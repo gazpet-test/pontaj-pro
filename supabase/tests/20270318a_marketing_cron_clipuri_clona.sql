@@ -12,7 +12,12 @@
 --   un rand refuzat de o regula de proba (restul lotului tot la om; postarea programata e luata de rezervarea functiei - aceeasi conditie
 --   ca meta-publish, r2 P2-05) si o coada pg_net simulata care pica (inchiderile raman; fara inchideri eroarea merge mai departe ca azi).
 --   Concurenta (FOR UPDATE SKIP LOCKED) cere doua sesiuni: supabase/tests/20270318a_marketing_cron_clipuri_concurenta.sh.
--- Tot ce scrie e in obiecte temporare, intr-o tranzactie ANULATA la final (ROLLBACK): clona ramane cum era; datele reale nu se citesc.
+--   (r5 Jakarinos P1) Garda din baza pentru codul clipului cunoscut (trigger-ul trg_marketing_postari_clip_cunoscut, instalat de
+--   migrare): cu un cont SINTETIC de aprobator (c318a000-*, @example.invalid) si doua postari sintetice 'de_verificat' (id 2000000318 /
+--   2000000319), ca authenticated cu JWT: "nu a aparut" pe clipul cu cod = refuz PT409 MARKETING_CLIP_CUNOSCUT (nimic scris); fara cod =
+--   trece (eroare, mesajul omului); ca service_role (meta-publish) trece si cu cod.
+-- Tot ce scrie e in obiecte temporare sau in randurile sintetice de mai sus, intr-o tranzactie ANULATA la final (ROLLBACK): clona ramane
+--   cum era; datele reale nu se citesc (filtrele sunt pe id-urile sintetice).
 -- Nu depinde de CRLF / BOM (doar ASCII, fara \ir; md5 pe prosrc fara CR).
 -- Iesirea: randuri "OK ..." si, la final, "PROBA_20270318a_GATA"; orice abatere = EXCEPTION (ON_ERROR_STOP) si ROLLBACK.
 \set ON_ERROR_STOP 1
@@ -24,16 +29,22 @@ DO $proba$
 DECLARE
   -- C_CLONA inceput (acelasi md5 ca postconditia migrarii; scripts/marketing/ceas_amprente.mjs)
   c_nou CONSTANT text := '3d77ead1a2eb20875cbf85090c26bd14';
+  c_tg_nou CONSTANT text := 'c1810fb1d81d9a696ccbae99775699a8';
   -- C_CLONA sfarsit
   c_tabel CONSTANT text := 'public.marketing_postari';
   c_secret CONSTANT text := 'SELECT decrypted_secret INTO s FROM vault.decrypted_secrets WHERE name = ''MARKETING_CRON_SECRET'' LIMIT 1;';
   c_http CONSTANT text := 'PERFORM net.http_post(';
   c_aprobator CONSTANT uuid := '00000000-0000-4000-8000-000000000318';
+  -- contul si randurile sintetice ale probei trigger-ului (sectiunea 6): nu exista in realitate; totul anulat la ROLLBACK
+  c_cont CONSTANT uuid := 'c318a000-0000-4000-8000-000000000001';
+  c_rand CONSTANT bigint := 2000000318;
   v_oid oid := to_regprocedure('public.marketing_cron_tick()');
+  v_tg oid := to_regprocedure('public.fn_marketing_postari_clip_cunoscut()');
   v_corp text;
   v_n integer;
   v_upd timestamptz;
   v_apel record;
+  v_st text;
   c record;
 BEGIN
   -- 0. migrarea aplicata: corpul livrat, DEFINER, proprietar, search_path, drepturi
@@ -49,6 +60,17 @@ BEGIN
     RAISE EXCEPTION 'PROBA: atributele / drepturile ceasului nu sunt cele livrate';
   END IF;
   RAISE NOTICE 'OK corpul instalat = cel livrat (md5 %), DEFINER postgres, EXECUTE doar service_role', c_nou;
+  -- trigger-ul gardei (r5): functia livrata (md5, INVOKER, postgres, search_path, EXECUTE doar proprietarul), BEFORE UPDATE pe rand, activ,
+  -- fara WHEN / argumente, numit inaintea regulilor 20270315a
+  IF v_tg IS NULL OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_tg AND md5(replace(p.prosrc, chr(13), '')) = c_tg_nou AND NOT p.prosecdef
+                                   AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.prorettype = 'trigger'::regtype)
+     OR has_function_privilege('anon', v_tg, 'EXECUTE') OR has_function_privilege('authenticated', v_tg, 'EXECUTE') OR has_function_privilege('service_role', v_tg, 'EXECUTE')
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.marketing_postari'::regclass AND t.tgname = 'trg_marketing_postari_clip_cunoscut'
+                      AND t.tgfoid = v_tg AND t.tgtype = 19 AND t.tgenabled = 'O' AND t.tgqual IS NULL AND t.tgnargs = 0)
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.marketing_postari'::regclass AND t.tgname = 'trg_marketing_postari_reguli' AND t.tgenabled = 'O') THEN
+    RAISE EXCEPTION 'PROBA: trigger-ul trg_marketing_postari_clip_cunoscut / functia lui nu sunt cele livrate de 20270318a';
+  END IF;
+  RAISE NOTICE 'OK garda din baza instalata: fn_marketing_postari_clip_cunoscut (md5 %) INVOKER, trigger BEFORE UPDATE pe rand, inaintea regulilor 20270315a', c_tg_nou;
   IF (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY a.attname)
         FROM pg_attribute a WHERE a.attrelid = 'public.marketing_postari'::regclass AND NOT a.attisdropped
          AND a.attname IN ('status', 'programat_la', 'publicare_inceput_la', 'eroare', 'updated_at', 'aprobat_de'))
@@ -208,6 +230,63 @@ BEGIN
   IF v_n <> 1 THEN RAISE EXCEPTION 'PROBA: fara inchideri, eroarea cozii nu a mers mai departe'; END IF;
   UPDATE pg_temp.mk318_cfg SET apel_pica = false;
   RAISE NOTICE 'OK coada picata: inchiderile raman; fara inchideri eroarea merge mai departe';
+
+  -- 6. (r5 Jakarinos P1) garda din baza pe tabela REALA, cu cont si randuri sintetice (anulate la ROLLBACK): un aprobator cu drept de
+  --    editare (ca in ecran) NU poate marca "nu a aparut" (de_verificat -> eroare) clipul cu codul primit de la Facebook; fara cod trece;
+  --    serverul (service_role, meta-publish cu raspunsul lui Facebook) trece si cu cod. Nicio alta scriere pe randuri reale.
+  IF EXISTS (SELECT 1 FROM auth.users WHERE id = c_cont) OR EXISTS (SELECT 1 FROM public.profiles WHERE id = c_cont)
+     OR EXISTS (SELECT 1 FROM public.marketing_postari WHERE id IN (c_rand, c_rand + 1)) THEN
+    RAISE EXCEPTION 'PROBA: contul / randurile sintetice exista deja (alta rulare neterminata?)';
+  END IF;
+  INSERT INTO auth.users (id, email) VALUES (c_cont, 'c318a-1@example.invalid');
+  INSERT INTO public.profiles (id, email, name, role, is_owner) VALUES (c_cont, 'c318a-1@example.invalid', 'TEST 318A', 'manager_santier', false);
+  INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES (c_cont, 'marketing', 'editor');
+  INSERT INTO public.marketing_aprobatori (profile_id) VALUES (c_cont);
+  IF public.fn_marketing_poate_aproba(c_cont) IS NOT TRUE THEN RAISE EXCEPTION 'PROBA: contul sintetic nu e aprobator cu drept de editare'; END IF;
+  -- doua postari libere 'de_verificat' scrise ca server (postgres): una cu codul clipului, una fara
+  INSERT INTO public.marketing_postari (id, tip, site_id, titlu, text_postare, poze, status, publicare_incercare, publicare_inceput_la, fb_video_id, eroare)
+  VALUES (c_rand, 'libera', NULL, 'proba 318 clip', 'proba', '{}', 'de_verificat', gen_random_uuid(), now() - interval '1 hour', 'proba318clip', 'neclar'),
+         (c_rand + 1, 'libera', NULL, 'proba 318 poze', 'proba', '{}', 'de_verificat', gen_random_uuid(), now() - interval '1 hour', NULL, 'neclar');
+  -- ca aprobatorul sintetic (authenticated + JWT in ambele locuri, ca PostgREST)
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', c_cont, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', c_cont::text, true);
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  BEGIN
+    UPDATE public.marketing_postari SET status = 'eroare', updated_at = now() WHERE id = c_rand AND status = 'de_verificat';
+    v_st := CASE WHEN FOUND THEN '00000 scris' ELSE '00000 niciun rand' END;
+  EXCEPTION WHEN OTHERS THEN v_st := SQLSTATE || ' ' || SQLERRM;
+  END;
+  IF v_st IS DISTINCT FROM 'PT409 MARKETING_CLIP_CUNOSCUT' THEN
+    RAISE EXCEPTION 'PROBA: "nu a aparut" din client pe clipul cu cod cunoscut a dat "%" (asteptat PT409 MARKETING_CLIP_CUNOSCUT)', v_st;
+  END IF;
+  BEGIN
+    UPDATE public.marketing_postari SET status = 'eroare', updated_at = now() WHERE id = c_rand + 1 AND status = 'de_verificat';
+    v_st := CASE WHEN FOUND THEN '00000 scris' ELSE '00000 niciun rand' END;
+  EXCEPTION WHEN OTHERS THEN v_st := SQLSTATE || ' ' || SQLERRM;
+  END;
+  IF v_st IS DISTINCT FROM '00000 scris' THEN
+    RAISE EXCEPTION 'PROBA: "nu a aparut" din client pe postarea FARA cod a dat "%" (asteptat scris)', v_st;
+  END IF;
+  EXECUTE 'RESET ROLE';
+  PERFORM set_config('request.jwt.claims', '', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  IF NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE id = c_rand AND status = 'de_verificat' AND fb_video_id = 'proba318clip' AND eroare = 'neclar')
+     OR NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE id = c_rand + 1 AND status = 'eroare' AND eroare LIKE 'Verificat de om%') THEN
+    RAISE EXCEPTION 'PROBA: starea randurilor sintetice dupa scrierile clientului nu e cea asteptata';
+  END IF;
+  -- serverul (meta-publish, service_role): Facebook a spus "eroare de prelucrare" -> eroare, chiar cu codul cunoscut
+  EXECUTE 'SET LOCAL ROLE service_role';
+  BEGIN
+    UPDATE public.marketing_postari SET status = 'eroare', eroare = 'Facebook nu a putut prelucra clipul (proba)', updated_at = now()
+     WHERE id = c_rand AND status = 'de_verificat' AND fb_video_id = 'proba318clip';
+    v_st := CASE WHEN FOUND THEN '00000 scris' ELSE '00000 niciun rand' END;
+  EXCEPTION WHEN OTHERS THEN v_st := SQLSTATE || ' ' || SQLERRM;
+  END;
+  EXECUTE 'RESET ROLE';
+  IF v_st IS DISTINCT FROM '00000 scris' OR NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE id = c_rand AND status = 'eroare' AND eroare LIKE 'Facebook nu a putut%') THEN
+    RAISE EXCEPTION 'PROBA: serverul nu a putut scrie eroarea de prelucrare pe clipul cu cod ("%")', v_st;
+  END IF;
+  RAISE NOTICE 'OK garda din baza: "nu a aparut" din client refuzat (PT409 MARKETING_CLIP_CUNOSCUT) pe clipul cu cod, permis fara cod; serverul trece';
   RAISE NOTICE 'PROBA_20270318a_GATA';
 END $proba$;
 ROLLBACK;

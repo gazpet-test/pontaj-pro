@@ -24,9 +24,17 @@
 //       (clipurile din prima zi, apoi incercarile in_publicare), apoi rar (primul abia la 6 h de la ultima verificare); incercarile
 //       'in_publicare' sunt inchise local la 25 h; mutantii fara verificarea rara / cu verificarea deasa la nesfarsit sunt prinsi
 //   t7  recuperarea la esec, tick cu tick (tranzactia lui, ca pg_cron): (a) un rand refuzat de o regula -> restul lotului la om, publicarea
-//       programata pleaca (rezervarea functiei, aceeasi conditie ca meta-publish, o ia - aprobat_de nenul), WARNING cu id-ul la fiecare
-//       tick; (b) coada pg_net pica -> inchiderile din acelasi tick raman scrise (WARNING), iar fara inchideri eroarea merge mai departe ca
-//       azi; 6 mutanti ai blocurilor de exceptie / relansarii prinsi
+//       programata pleaca: fixtura 9100 e o postare pe care functia chiar o publica (r5 P2-05: aprobator sintetic cu drept de aprobare,
+//       text, santier postabil - aceleasi verificari ca publicaPost, prin aceleasi functii SQL), rezervarea functiei (aceeasi conditie ca
+//       meta-publish) o ia, apoi scrierea finala a functiei (service_role, prin trigger) o duce in 'publicata'; aceeasi fixtura trece prin
+//       handlerul REAL in supabase/functions/meta-publish/p1_clip_test.ts (P2-05); WARNING cu id-ul la fiecare tick; (b) coada pg_net pica
+//       -> inchiderile din acelasi tick raman scrise (WARNING), iar fara inchideri eroarea merge mai departe ca azi; 6 mutanti ai
+//       blocurilor de exceptie / relansarii prinsi
+//   t8  (r5 Jakarinos P1) garda din baza pentru codul clipului cunoscut (trigger-ul nou trg_marketing_postari_clip_cunoscut): inainte de
+//       migrare "nu a aparut" din client (aprobator cu drept, JWT) trece pe clipul cu cod (defectul); dupa: refuz PT409
+//       MARKETING_CLIP_CUNOSCUT (nimic scris), permis fara cod, serverul (service_role) trece si cu cod, in_procesare ramane blocat
+//       (regula 20270315a, neschimbata); migrarea refuza daca trigger-ul exista deja; revenirea scoate trigger-ul (comportamentul vechi);
+//       mutanti ai trigger-ului / ai migrarii prinsi (de proba sau de postconditie)
 // Iesire: linii "OK ..." / "NU ..." si la final "VERDICT ... esec=<n>"; cod 1 la orice esec.
 import { createHash } from 'node:crypto'
 import { citeste, bazaChat, caRunner } from './20270312a_chat_web_baza.mjs'
@@ -47,6 +55,10 @@ const aplica = (db, text = MIG, o) => caRunner(db, NUME, text, o)
 const revino = (db, text = REV, o) => caRunner(db, NUME + '_ROLLBACK', text, o)
 const corpDin = t => { const i = t.indexOf('CREATE OR REPLACE FUNCTION public.marketing_cron_tick()'); const a = t.indexOf('AS $$', i) + 5; return t.slice(a, t.indexOf('$$;', a)) }
 const CORP_VECHI = corpDin(REV), CORP_NOU = corpDin(MIG)
+// corpul functiei trigger (r5): intre "AS $tg$" si "$tg$;"
+const corpTgDin = t => { const i = t.indexOf('CREATE FUNCTION public.fn_marketing_postari_clip_cunoscut() RETURNS trigger'); const a = t.indexOf('AS $tg$', i) + 7; return t.slice(a, t.indexOf('$tg$;', a)) }
+const CORP_TG = corpTgDin(MIG)
+const ANTET_TG = 'CREATE OR REPLACE FUNCTION public.fn_marketing_postari_clip_cunoscut() RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $tg$'
 const MD5_VECHI = '0554897d02c068007c5a7783b5765004'   // exportul productiei (dump-ul clonei 176), sursa independenta de fisierele PR-ului
 const URL_EDGE = 'https://dxczwkbciseqniprspcu.supabase.co/functions/v1/meta-publish'
 const APROBATOR = '00000000-0000-4000-8000-000000000318'   // aprobat_de nu are FK (scheletul 20270315a): un uuid fix ajunge
@@ -187,7 +199,45 @@ async function fn(db) {
     FROM pg_proc p WHERE p.oid = 'public.marketing_cron_tick()'::regprocedure`)).rows[0]
 }
 const refuza = async (f, re) => { try { await f(); return 'NU A REFUZAT' } catch (e) { return re.test(e.message) ? true : e.message } }
-const cuAmprenta = text => { const c = corpDin(text); return text.replace(/c_nou CONSTANT text := '[0-9a-f]{32}'/, `c_nou CONSTANT text := '${md5(c)}'`) }
+// amprentele recalculate pe textul (mutat): ceasul (c_nou) si, in migrare, functia trigger (c_tg_nou)
+const cuAmprenta = text => {
+  let t = text.replace(/c_nou CONSTANT text := '[0-9a-f]{32}'/, `c_nou CONSTANT text := '${md5(corpDin(text))}'`)
+  if (t.includes('c_tg_nou CONSTANT')) t = t.replace(/c_tg_nou CONSTANT text := '[0-9a-f]{32}'/, `c_tg_nou CONSTANT text := '${md5(corpTgDin(t))}'`)
+  return t
+}
+// starea gardei din baza (r5): functia trigger + trigger-ul + toate trigger-ele tabelului (null = lipsa)
+async function tg(db) {
+  await db.exec('RESET ROLE')
+  return (await db.query(`SELECT (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_marketing_postari_clip_cunoscut()')) AS md5,
+      (SELECT NOT p.prosecdef FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_marketing_postari_clip_cunoscut()')) AS invoker,
+      (SELECT (SELECT string_agg(pg_get_userbyid(a.grantee) || '|' || a.privilege_type, ',' ORDER BY 1) FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a)
+         FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_marketing_postari_clip_cunoscut()')) AS acl,
+      (SELECT t.tgtype::int || ':' || t.tgenabled::text || ':' || (t.tgqual IS NULL)::text || ':' || t.tgnargs FROM pg_trigger t
+        WHERE t.tgrelid = 'public.marketing_postari'::regclass AND t.tgname = 'trg_marketing_postari_clip_cunoscut') AS trigger,
+      (SELECT string_agg(t.tgname, ',' ORDER BY t.tgname COLLATE "C") FROM pg_trigger t WHERE t.tgrelid = 'public.marketing_postari'::regclass AND NOT t.tgisinternal) AS toate`)).rows[0]
+}
+// o scriere ca un rol (authenticated cu JWT in ambele locuri, service_role, postgres), intr-o tranzactie ANULATA: intoarce { st: 'SQLSTATE
+// mesaj' sau '00000 <randuri>', dupa: sonda citita ca postgres inainte de ROLLBACK }
+async function scrieCa(db, rol, uid, sql, sonda) {
+  await db.exec('RESET ROLE')
+  const note = []
+  let dupa = null
+  await db.exec('BEGIN')
+  try {
+    if (uid) await db.exec(`SELECT set_config('request.jwt.claim.sub', '${uid}', true), set_config('request.jwt.claims', '${JSON.stringify({ sub: uid, role: rol })}', true)`)
+    if (rol !== 'postgres') await db.exec(`SET LOCAL ROLE ${rol}`)
+    await db.exec(`DO $d$ DECLARE n integer; BEGIN ${sql}; GET DIAGNOSTICS n = ROW_COUNT; RAISE NOTICE 'ST 00000 %', n; EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'ST % %', SQLSTATE, SQLERRM; END $d$`,
+      { onNotice: x => note.push(x.message) })
+    await db.exec('RESET ROLE')
+    if (sonda) dupa = (await db.query(sonda)).rows[0]?.v ?? null
+  } finally { await db.exec('ROLLBACK') }
+  return { st: (note.find(x => x.startsWith('ST ')) || 'ST ?').slice(3), dupa }
+}
+// contul sintetic al probelor t7 / t8: aprobator cu drept de editare (profil + modul + lista aprobatorilor), ca in realitate
+const cont = (uid, nume) => `INSERT INTO auth.users (id, email) VALUES ('${uid}', '${nume}@example.invalid');
+INSERT INTO public.profiles (id, email, name, is_owner) VALUES ('${uid}', '${nume}@example.invalid', 'TEST ${nume}', false);
+INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('${uid}', 'marketing', 'editor');
+INSERT INTO public.marketing_aprobatori (profile_id) VALUES ('${uid}');`
 const muteaza = (text, din, in_, aparitii = 1) => { const k = text.split(din).length - 1; if (k !== aparitii) throw new Error(`mutant: "${din}" apare de ${k} ori (asteptat ${aparitii})`); return text.split(din).join(in_) }
 // textele exacte din corp pe care le ating mutantii si probele (daca s-ar schimba, mutantii ies INVALID, nu trec pe tacute)
 const EXPIRAT = "status = 'in_publicare' AND publicare_inceput_la <= now() - interval '25 hours'"
@@ -210,6 +260,9 @@ if (ruleaza('t1')) {
   ok(f1.oid === f0.oid && f1.owner === 'postgres' && f1.definer === true && f1.config === f0.config && f1.vol === 'v' && f1.acl === f0.acl,
     `t1 aceeasi functie: oid ${f1.oid}, DEFINER, proprietar ${f1.owner}, ${f1.config}, ACL ${f1.acl}`)
   ok(f1.md5 === md5(CORP_NOU), `t1 corpul instalat = cel din migrare (md5 ${f1.md5})`)
+  const g1 = await tg(db)
+  ok(g1.md5 === md5(CORP_TG) && g1.invoker === true && g1.acl === 'postgres|EXECUTE' && g1.trigger === '19:O:true:0' && g1.toate === 'trg_marketing_postari_clip_cunoscut,trg_marketing_postari_reguli',
+    `t1 garda din baza instalata: functia trigger (md5 ${g1.md5}) INVOKER, EXECUTE doar postgres; trigger BEFORE UPDATE pe rand (${g1.trigger}), inaintea regulilor 20270315a (${g1.toate})`)
   await matrice(db, 5, 't1 DUPA migrare, ca service_role (apeluri + inchiderea locala prin trigger-ul / CHECK-urile reale)', 'service_role')
   await matrice(db, 5, 't1 DUPA migrare, ca postgres (cron)', 'postgres')
   await matrice(db, 5, 't1 DUPA migrare, inchiderea refuzata de o regula: tick-ul nu pica (WARNING), limita din conditie opreste apelurile', 'postgres', { refuz: true })
@@ -227,18 +280,36 @@ if (ruleaza('t2')) {
   await revino(db)
   let f = await fn(db)
   ok(f.md5 === MD5_VECHI && f.acl === '{postgres|EXECUTE,service_role|EXECUTE}', 't2 revenirea = corpul si drepturile de azi')
+  let g = await tg(db)
+  ok(g.md5 === null && g.trigger === null && g.toate === 'trg_marketing_postari_reguli', `t2 revenirea scoate trigger-ul si functia gardei (raman: ${g.toate})`)
   await matrice(db, 6, 't2 dupa revenire: comportamentul de azi (nicio inchidere)')
   let r = await refuza(() => revino(db), /nu e cea livrata de 20270318a/)
   ok(r === true, `t2 a doua revenire refuzata (${r})`)
   await aplica(db)
   f = await fn(db)
-  ok(f.md5 === md5(CORP_NOU), 't2 reaplicarea dupa revenire')
+  g = await tg(db)
+  ok(f.md5 === md5(CORP_NOU) && g.md5 === md5(CORP_TG) && g.trigger === '19:O:true:0', 't2 reaplicarea dupa revenire (ceasul + garda)')
   await matrice(db, 5, 't2 dupa reaplicare')
   r = await refuza(() => aplica(db), /nu e in forma de azi/)
   ok(r === true, `t2 a doua aplicare refuzata (${r})`)
   await revino(db)
   r = await refuza(() => aplica(db, MIG, { marcaj: false }), /garda start invalida/)
   ok(r === true && (await fn(db)).md5 === MD5_VECHI, `t2 aplicarea fara marcajul runner-ului refuzata, nimic schimbat (${r})`)
+  // garda deja prezenta (alt trigger cu acelasi nume / functia deja definita) -> refuz, nimic schimbat
+  await db.exec(`CREATE FUNCTION public.zz_tg() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END $f$;
+    CREATE TRIGGER trg_marketing_postari_clip_cunoscut BEFORE UPDATE ON public.marketing_postari FOR EACH ROW EXECUTE FUNCTION public.zz_tg();`)
+  r = await refuza(() => aplica(db), /exista deja/)
+  ok(r === true && (await fn(db)).md5 === MD5_VECHI, `t2 un trigger cu numele gardei exista deja -> refuz, ceasul neatins (${r})`)
+  await db.exec('DROP TRIGGER trg_marketing_postari_clip_cunoscut ON public.marketing_postari; DROP FUNCTION public.zz_tg();')
+  await db.exec(`CREATE FUNCTION public.fn_marketing_postari_clip_cunoscut() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NEW; END $f$`)
+  r = await refuza(() => aplica(db), /exista deja/)
+  ok(r === true && (await fn(db)).md5 === MD5_VECHI, `t2 functia gardei exista deja -> refuz (${r})`)
+  await db.exec('DROP FUNCTION public.fn_marketing_postari_clip_cunoscut()')
+  // trigger-ul regulilor 20270315a lipsa / dezactivat -> refuz (garda noua le completeaza, nu le inlocuieste)
+  await db.exec('ALTER TABLE public.marketing_postari DISABLE TRIGGER trg_marketing_postari_reguli')
+  r = await refuza(() => aplica(db), /trg_marketing_postari_reguli \(20270315a\) nu e in forma de azi/)
+  ok(r === true, `t2 trigger-ul regulilor 20270315a dezactivat -> refuz (${r})`)
+  await db.exec('ALTER TABLE public.marketing_postari ENABLE TRIGGER trg_marketing_postari_reguli')
   // deriva: corpul de azi diferit (un spatiu in plus) / drepturi largite / INVOKER / coloana lipsa / RLS FORCE -> refuz, nimic schimbat
   await db.exec(`CREATE OR REPLACE FUNCTION public.marketing_cron_tick() RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp' AS $$${CORP_VECHI} $$`)
   r = await refuza(() => aplica(db), /nu e in forma de azi/)
@@ -328,9 +399,9 @@ if (ruleaza('t4')) {
   await aplica(db)
   r = await ruleazaClona(db)
   const okuri = r.note.filter(x => x.startsWith('OK '))
-  ok(r.eroare === null && r.note.includes('PROBA_20270318a_GATA') && okuri.length === 30, `t4 proba de clona trece dupa migrare (${okuri.length} OK)${r.eroare ? ' ' + r.eroare : ''}`)
-  const urme = (await db.query("SELECT (SELECT count(*)::int FROM net.apeluri) AS a, (SELECT count(*)::int FROM pg_class WHERE relname LIKE 'mk318%') AS t, (SELECT count(*)::int FROM public.marketing_postari) AS p")).rows[0]
-  ok(urme.a === 0 && urme.t === 0 && urme.p === 0, 't4 proba nu a facut apeluri prin net.http_post, nu a scris in marketing_postari si nu a lasat obiecte')
+  ok(r.eroare === null && r.note.includes('PROBA_20270318a_GATA') && okuri.length === 32, `t4 proba de clona trece dupa migrare (${okuri.length} OK)${r.eroare ? ' ' + r.eroare : ''}`)
+  const urme = (await db.query("SELECT (SELECT count(*)::int FROM net.apeluri) AS a, (SELECT count(*)::int FROM pg_class WHERE relname LIKE 'mk318%') AS t, (SELECT count(*)::int FROM public.marketing_postari) AS p, (SELECT count(*)::int FROM auth.users WHERE id::text LIKE 'c318a000-%') AS u")).rows[0]
+  ok(urme.a === 0 && urme.t === 0 && urme.p === 0 && urme.u === 0, 't4 proba nu a facut apeluri prin net.http_post, nu a lasat randuri in marketing_postari, conturi sintetice sau obiecte')
   // mutantii probei: asteptarea unui caz / a lotului schimbata -> proba pica (tabelul de cazuri si lotul chiar sunt verificate)
   for (const [nume, din, in_, re] of [
     ['apelurile unui caz (clip vechi verificat de curand)', "('in_procesare 26h, verificat acum 1h', 'in_procesare',  NULL, interval '-26 hours', interval '-1 hour', 0, 'in_procesare')", "('in_procesare 26h, verificat acum 1h', 'in_procesare',  NULL, interval '-26 hours', interval '-1 hour', 1, 'in_procesare')", /in_procesare 26h, verificat acum 1h/],
@@ -340,6 +411,8 @@ if (ruleaza('t4')) {
     ['randul refuzat', "eroare LIKE '%NU se retrimite%') <> 49", "eroare LIKE '%NU se retrimite%') <> 50", /un rand refuzat a blocat lotul/],
     ['rezervarea postarii programate (fara aprobat_de)', "'vechi', '2000-01-01', c_aprobator);\n  PERFORM pg_temp.mk318_tick();\n  IF (SELECT count(*) FROM pg_temp.mk318_postari WHERE status = 'de_verificat' AND eroare LIKE '%NU se retrimite%') <> 49", "'vechi', '2000-01-01', NULL);\n  PERFORM pg_temp.mk318_tick();\n  IF (SELECT count(*) FROM pg_temp.mk318_postari WHERE status = 'de_verificat' AND eroare LIKE '%NU se retrimite%') <> 49", /nu trece de rezervarea functiei/],
     ['coada picata', "eroare LIKE '%NU se retrimite%') <> 10", "eroare LIKE '%NU se retrimite%') <> 9", /coada picata a anulat/],
+    ['garda din baza (refuzul asteptat pe clipul cu cod)', "IF v_st IS DISTINCT FROM 'PT409 MARKETING_CLIP_CUNOSCUT' THEN", "IF v_st IS DISTINCT FROM '00000 scris' THEN", /din client pe clipul cu cod cunoscut/],
+    ['garda din baza (serverul)', "IF v_st IS DISTINCT FROM '00000 scris' OR NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE id = c_rand AND status = 'eroare'", "IF v_st IS DISTINCT FROM '00000 niciun rand' OR NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE id = c_rand AND status = 'eroare'", /serverul nu a putut scrie/],
   ]) {
     const mut = fara.replace(din, in_)
     if (mut === fara) { ok(false, `t4 mutantul probei "${nume}" nu se aplica`); continue }
@@ -350,6 +423,18 @@ if (ruleaza('t4')) {
   await db.exec(`CREATE OR REPLACE FUNCTION public.marketing_cron_tick() RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp' AS $$${CORP_NOU.replace("interval '15 minutes'", "interval '10 minutes'")}$$`)
   r = await ruleazaClona(db)
   ok(r.eroare && /nu e aplicata/.test(r.eroare), `t4 corp instalat schimbat -> proba refuza (${r.eroare})`)
+  await db.exec(`CREATE OR REPLACE FUNCTION public.marketing_cron_tick() RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'pg_temp' AS $$${CORP_NOU}$$`)
+  // garda din baza schimbata / scoasa dupa aplicare: proba refuza
+  await db.exec(`${ANTET_TG}${CORP_TG} $tg$`)
+  r = await ruleazaClona(db)
+  ok(r.eroare && /trg_marketing_postari_clip_cunoscut \/ functia lui nu sunt cele livrate/.test(r.eroare), `t4 functia gardei schimbata -> proba refuza (${r.eroare})`)
+  await db.exec(`${ANTET_TG}${CORP_TG}$tg$`)
+  await db.exec('ALTER TABLE public.marketing_postari DISABLE TRIGGER trg_marketing_postari_clip_cunoscut')
+  r = await ruleazaClona(db)
+  ok(r.eroare && /nu sunt cele livrate/.test(r.eroare), `t4 trigger-ul gardei dezactivat -> proba refuza (${r.eroare})`)
+  await db.exec('ALTER TABLE public.marketing_postari ENABLE TRIGGER trg_marketing_postari_clip_cunoscut')
+  r = await ruleazaClona(db)
+  ok(r.eroare === null, 't4 dupa readucerea gardei proba trece iar')
 }
 
 if (ruleaza('t5')) {
@@ -365,8 +450,26 @@ if (ruleaza('t5')) {
   await db.exec('REVOKE EXECUTE ON FUNCTION public.marketing_cron_tick() FROM anon')
   r = await refuza(() => revino(db, REV, { marcaj: false }), /garda start invalida/)
   ok(r === true, `t5 revenirea fara marcaj refuzata (${r})`)
+  // garda din baza schimbata / dezactivata / scoasa dupa aplicare -> revenirea refuza, nimic schimbat
+  await db.exec(`${ANTET_TG}${CORP_TG} $tg$`)
+  r = await refuza(() => revino(db), /nu sunt cele livrate de 20270318a/)
+  ok(r === true && (await fn(db)).md5 === md5(CORP_NOU), `t5 functia gardei schimbata -> revenirea refuza (${r})`)
+  await db.exec(`${ANTET_TG}${CORP_TG}$tg$`)
+  await db.exec('ALTER TABLE public.marketing_postari DISABLE TRIGGER trg_marketing_postari_clip_cunoscut')
+  r = await refuza(() => revino(db), /nu sunt cele livrate de 20270318a/)
+  ok(r === true, `t5 trigger-ul gardei dezactivat -> revenirea refuza (${r})`)
+  await db.exec('ALTER TABLE public.marketing_postari ENABLE TRIGGER trg_marketing_postari_clip_cunoscut')
+  await db.exec('GRANT EXECUTE ON FUNCTION public.fn_marketing_postari_clip_cunoscut() TO authenticated')
+  r = await refuza(() => revino(db), /nu sunt cele livrate de 20270318a/)
+  ok(r === true, `t5 drepturi largite pe functia gardei -> revenirea refuza (${r})`)
+  await db.exec('REVOKE EXECUTE ON FUNCTION public.fn_marketing_postari_clip_cunoscut() FROM authenticated')
+  await db.exec('DROP TRIGGER trg_marketing_postari_clip_cunoscut ON public.marketing_postari')
+  r = await refuza(() => revino(db), /nu sunt cele livrate de 20270318a/)
+  ok(r === true && (await fn(db)).md5 === md5(CORP_NOU), `t5 trigger-ul gardei lipsa -> revenirea refuza, ceasul neatins (${r})`)
+  await db.exec('CREATE TRIGGER trg_marketing_postari_clip_cunoscut BEFORE UPDATE ON public.marketing_postari FOR EACH ROW EXECUTE FUNCTION public.fn_marketing_postari_clip_cunoscut()')
   await revino(db)
-  ok((await fn(db)).md5 === MD5_VECHI, 't5 revenirea trece pe forma livrata')
+  const g = await tg(db)
+  ok((await fn(db)).md5 === MD5_VECHI && g.md5 === null && g.trigger === null, 't5 revenirea trece pe forma livrata (ceasul de azi, garda scoasa)')
 }
 
 if (ruleaza('t6')) {
@@ -479,22 +582,38 @@ if (ruleaza('t7')) {
       string_agg(id::text, ',' ORDER BY id) FILTER (WHERE status = 'in_publicare' AND id < 9000) AS ramase, (SELECT count(*)::int FROM net.apeluri) AS apeluri,
       (SELECT status FROM public.marketing_postari WHERE id = 9100) AS programata
     FROM public.marketing_postari`)).rows[0]
-  // lotul: n incercari in_publicare expirate (26 h) + postarea programata scadenta, aprobata de cineva (aprobat_de nenul, ca in realitate:
-  // rezervarea functiei o cere) si programata de acelasi
+  // lotul: n incercari in_publicare expirate (26 h) + postarea programata scadenta 9100, pe care functia CHIAR o poate publica (r5 Jakarinos
+  // P2-05): aprobator sintetic cu drept de aprobare (profil + modul + lista aprobatorilor), santier postabil, text nenul, o poza - aceleasi
+  // verificari ca publicaPost (fn_marketing_poate_aproba / fn_marketing_santier_postabil / text). Aceeasi fixtura (FIXTURA_9100) trece prin
+  // handlerul real in supabase/functions/meta-publish/p1_clip_test.ts
   const lot = async (db, n) => {
     await db.exec('RESET ROLE')
+    await db.exec(cont(APROBATOR, '318apr'))
+    await db.exec('INSERT INTO public.marketing_santiere (site_id, postabil) VALUES (1, true)')
     await db.exec(`INSERT INTO public.marketing_postari (id, site_id, status, publicare_inceput_la, publicare_incercare)
       SELECT g, 1, 'in_publicare', now() - interval '26 hours', gen_random_uuid() FROM generate_series(1, ${n}) g`)
-    await db.exec(`INSERT INTO public.marketing_postari (id, site_id, status, programat_la, programat_de, aprobat_de, aprobat_la)
-      VALUES (9100, 1, 'aprobata', now() - interval '1 minute', '${APROBATOR}', '${APROBATOR}', now() - interval '1 hour')`)
+    await db.exec(`INSERT INTO public.marketing_postari (id, tip, site_id, status, text_postare, poze, programat_la, programat_de, aprobat_de, aprobat_la)
+      VALUES (9100, 'santier', 1, 'aprobata', 'Postare programata (proba)', '{r/1.jpg}', now() - interval '1 minute', '${APROBATOR}', '${APROBATOR}', now() - interval '1 hour')`)
+    const v = (await db.query(`SELECT public.fn_marketing_poate_aproba('${APROBATOR}') AS apr, public.fn_marketing_santier_postabil(1) AS post,
+      (SELECT text_postare ~ '[^[:space:]]' AND cardinality(poze) = 1 AND status = 'aprobata' AND aprobat_de IS NOT NULL AND programat_la <= now() FROM public.marketing_postari WHERE id = 9100) AS gata`)).rows[0]
+    if (v.apr !== true || v.post !== true || v.gata !== true) throw new Error(`fixtura 9100 nu e publicabila: ${JSON.stringify(v)}`)
   }
   // rezervarea functiei (meta-publish publicaPost, aceeasi conditie: aprobata, aprobat_de nenul, programat_la trecut), ca service_role prin
-  // trigger-ul real; intoarce cate randuri a luat
+  // trigger-ul real; intoarce cate randuri a luat si incercarea
   const rezerva = async db => {
     await db.exec('BEGIN; SET LOCAL ROLE service_role;')
     const r = await db.query(`UPDATE public.marketing_postari SET status = 'in_publicare', publicare_incercare = gen_random_uuid(), publicare_inceput_la = now(),
         programat_la = NULL, eroare = NULL, updated_at = now()
-      WHERE id = 9100 AND status = 'aprobata' AND aprobat_de IS NOT NULL AND programat_la IS NOT NULL AND programat_la <= now() RETURNING id`)
+      WHERE id = 9100 AND status = 'aprobata' AND aprobat_de IS NOT NULL AND programat_la IS NOT NULL AND programat_la <= now() RETURNING id, publicare_incercare`)
+    await db.exec('COMMIT')
+    return r.rows
+  }
+  // scrierea finala a functiei dupa raspunsul Facebook (publicaPost: CAS pe in_publicare + incercarea rezervata), ca service_role prin trigger
+  const publica = async (db, inc) => {
+    await db.exec('BEGIN; SET LOCAL ROLE service_role;')
+    const r = await db.query(`UPDATE public.marketing_postari SET status = 'publicata', fb_post_id = '1_9100', fb_permalink = 'https://www.facebook.com/1_9100', fb_photo_ids = '{9100_1}',
+        fb_video_id = NULL, publicat_de = aprobat_de, publicat_la = now(), eroare = NULL, updated_at = now()
+      WHERE id = 9100 AND status = 'in_publicare' AND publicare_incercare = '${inc}' RETURNING id`)
     await db.exec('COMMIT')
     return r.rows.length
   }
@@ -516,7 +635,12 @@ if (ruleaza('t7')) {
       if (pas === 1) {
         if (s.programata !== 'aprobata') rau.push(`tick 1: postarea programata e ${s.programata} (ceasul nu o atinge)`)
         const luate = await rezerva(db)
-        if (luate !== 1 || (await stari(db)).programata !== 'in_publicare') rau.push(`rezervarea functiei a luat ${luate} randuri (asteptat 1: publicarea programata pleaca)`)
+        if (luate.length !== 1 || (await stari(db)).programata !== 'in_publicare') rau.push(`rezervarea functiei a luat ${luate.length} randuri (asteptat 1: publicarea programata pleaca)`)
+        else {
+          const scrise = await publica(db, luate[0].publicare_incercare)
+          const p = (await db.query("SELECT status, fb_post_id, publicat_de::text AS de, publicat_la IS NOT NULL AS la FROM public.marketing_postari WHERE id = 9100")).rows[0]
+          if (scrise !== 1 || p.status !== 'publicata' || p.fb_post_id !== '1_9100' || p.de !== APROBATOR || !p.la) rau.push(`publicarea programata nu a ajuns 'publicata' (${JSON.stringify(p)})`)
+        }
       }
     }
     return rau
@@ -541,7 +665,15 @@ if (ruleaza('t7')) {
   for (const [eticheta, proba] of [['(a) un rand refuzat', probaRefuz], ['(b) coada pg_net pica', probaCoada]]) {
     const db = await baza(); await aplica(db)
     const rau = await proba(db)
-    ok(rau.length === 0, `t7 ${eticheta}: ${rau.length ? rau.join('; ') : 'restul lotului la om, inchiderile raman scrise, publicarea programata e luata de rezervare, semnal in jurnal'}`)
+    ok(rau.length === 0, `t7 ${eticheta}: ${rau.length ? rau.join('; ') : 'restul lotului la om, inchiderile raman scrise, publicarea programata e luata de rezervare si ajunge publicata, semnal in jurnal'}`)
+  }
+  // fixtura veche (fara aprobat_de): rezervarea NU o ia (aceeasi conditie ca in functie) - fixtura buna chiar conteaza
+  {
+    const db = await baza(); await aplica(db)
+    await lot(db, 0)
+    await db.exec('UPDATE public.marketing_postari SET aprobat_de = NULL WHERE id = 9100')
+    const luate = await rezerva(db)
+    ok(luate.length === 0 && (await stari(db)).programata === 'aprobata', `t7 fixtura fara aprobat_de: rezervarea nu o ia (${luate.length} randuri), ramane aprobata`)
   }
   // mutantii (amprenta recalculata): fiecare trebuie prins de proba lui
   for (const [nume, din, in_, proba] of [
@@ -557,6 +689,94 @@ if (ruleaza('t7')) {
     try { text = cuAmprenta(muteaza(MIG, din, in_)); await aplica(db, text) } catch (e) { ok(false, `t7 mutant "${nume}" INVALID: ${e.message}`); continue }
     const rau = await proba(db)
     ok(rau.length > 0, `t7 mutant "${nume}" prins: ${rau.slice(0, 1).join('')}`)
+  }
+}
+
+if (ruleaza('t8')) {
+  // r5 Jakarinos P1: codul clipului cunoscut nu se poate "pierde" din client. Scrierile sunt cele ale ecranului (PATCH status = 'eroare' pe o
+  // postare de_verificat, ca aprobator cu drept, cu JWT) si ale serverului (service_role, meta-publish cu raspunsul lui Facebook), fiecare in
+  // tranzactia ei anulata; se citeste SQLSTATE-ul si randul de dupa.
+  const CONT = 'c318a000-0000-4000-8000-000000000001'
+  const fixtura = async db => {
+    await db.exec('RESET ROLE')
+    await db.exec(cont(CONT, '318t8'))
+    await db.exec(`INSERT INTO public.marketing_postari (id, tip, site_id, titlu, text_postare, poze, status, publicare_incercare, publicare_inceput_la, fb_video_id, eroare)
+      VALUES (318001, 'libera', NULL, 'clip', 'proba', '{}', 'de_verificat', gen_random_uuid(), now() - interval '1 hour', '4004', 'neclar'),
+             (318002, 'libera', NULL, 'poze', 'proba', '{}', 'de_verificat', gen_random_uuid(), now() - interval '1 hour', NULL, 'neclar'),
+             (318003, 'libera', NULL, 'clip 2', 'proba', '{}', 'in_procesare', gen_random_uuid(), now() - interval '1 hour', '4005', NULL)`)
+    const v = (await db.query(`SELECT public.fn_marketing_poate_aproba('${CONT}') AS apr`)).rows[0]
+    if (v.apr !== true) throw new Error('contul sintetic nu e aprobator cu drept')
+  }
+  const UPD = id => `UPDATE public.marketing_postari SET status = 'eroare', updated_at = now() WHERE id = ${id} AND status = 'de_verificat'`
+  const sonda = id => `SELECT status || '/' || coalesce(fb_video_id, '-') || '/' || coalesce(eroare, '-') AS v FROM public.marketing_postari WHERE id = ${id}`
+  const garda = async db => ({
+    a: await scrieCa(db, 'authenticated', CONT, UPD(318001), sonda(318001)),   // "nu a aparut" din client pe clipul cu cod
+    b: await scrieCa(db, 'authenticated', CONT, UPD(318002), sonda(318002)),   // la fel, pe postarea fara cod (permis)
+    c: await scrieCa(db, 'service_role', null, `UPDATE public.marketing_postari SET status = 'eroare', eroare = 'Facebook nu a putut prelucra clipul (proba)', updated_at = now()
+         WHERE id = 318001 AND status = 'de_verificat' AND fb_video_id = '4004'`, sonda(318001)),   // serverul, cu raspunsul lui Facebook
+    d: await scrieCa(db, 'authenticated', CONT, `UPDATE public.marketing_postari SET status = 'eroare', updated_at = now() WHERE id = 318003`, sonda(318003)),   // in_procesare: regula 20270315a
+    e: await scrieCa(db, 'authenticated', CONT, `UPDATE public.marketing_postari SET status = 'eroare', fb_video_id = NULL, updated_at = now() WHERE id = 318001`, sonda(318001)),   // codul golit in aceeasi scriere
+    f: await scrieCa(db, 'authenticated', CONT, `UPDATE public.marketing_postari SET status = 'ciorna', updated_at = now() WHERE id = 318001`, sonda(318001)),   // alta trecere din de_verificat (blocata oricum de 20270315a)
+  })
+  const PERMIS_B = g => g.b.st === '00000 1' && g.b.dupa === 'eroare/-/Verificat de om: postarea nu a aparut pe pagina.'
+  const SERVER_C = g => g.c.st === '00000 1' && g.c.dupa === 'eroare/4004/Facebook nu a putut prelucra clipul (proba)'
+  // regulile 20270315a raman: clipul in prelucrare e blocat, iar din de_verificat singura trecere a clientului e cea in eroare (restul =
+  // postare blocata); codul golit in aceeasi scriere e oprit (de regulile 20270315a azi - camp al serverului; de garda noua dupa migrare,
+  // care se uita la OLD si ruleaza prima) - nimic scris nicaieri
+  const REGULI_315 = g => g.d.st === 'PT409 MARKETING_POSTARE_BLOCATA' && g.d.dupa === 'in_procesare/4005/-'
+    && g.f.st === 'PT409 MARKETING_POSTARE_BLOCATA' && g.f.dupa === 'de_verificat/4004/neclar' && g.e.dupa === 'de_verificat/4004/neclar'
+  const REFUZ_A = g => g.a.st === 'PT409 MARKETING_CLIP_CUNOSCUT' && g.a.dupa === 'de_verificat/4004/neclar'
+  const AZI = g => g.a.st === '00000 1' && g.a.dupa === 'eroare/4004/Verificat de om: postarea nu a aparut pe pagina.' && g.e.st === '42501 MARKETING_CAMP_SERVER'
+    && PERMIS_B(g) && SERVER_C(g) && REGULI_315(g)
+  const dupaMigrare = g => REFUZ_A(g) && g.e.st === 'PT409 MARKETING_CLIP_CUNOSCUT' && PERMIS_B(g) && SERVER_C(g) && REGULI_315(g)
+  const scurt = g => Object.entries(g).map(([k, v]) => `${k}=${v.st}`).join(' ')
+  {
+    const db = await baza(); await fixtura(db)
+    let g = await garda(db)
+    ok(AZI(g), `t8 INAINTE de migrare: "nu a aparut" din client TRECE pe clipul cu cod (defectul: reaprobarea ar retrimite clipul) (${scurt(g)})`)
+    await aplica(db)
+    g = await garda(db)
+    ok(dupaMigrare(g), `t8 DUPA migrare: refuz PT409 MARKETING_CLIP_CUNOSCUT pe clipul cu cod, nimic scris; permis fara cod; serverul trece; regulile 20270315a neschimbate (${scurt(g)})`)
+    // ecranul traduce codul (mesajul exact nu conteaza aici, doar ca exista o traducere a codului nou)
+    const st = citeste('src/marketing/marketingStari.js')
+    ok(st.includes("['MARKETING_CLIP_CUNOSCUT', '"), 't8 ecranul are traducerea codului MARKETING_CLIP_CUNOSCUT (src/marketing/marketingStari.js)')
+    await revino(db)
+    g = await garda(db)
+    ok(AZI(g), `t8 dupa revenire: comportamentul de azi (trece iar) (${scurt(g)})`)
+    await aplica(db)
+    g = await garda(db)
+    ok(dupaMigrare(g), `t8 dupa reaplicare: garda din nou (${scurt(g)})`)
+  }
+  // mutantii migrarii: slabiri ale conditiei (prinse de proba) sau ale instalarii (prinse de postconditie)
+  for (const [nume, din, in_, aparitii, prins, re] of [
+    ['fara conditia pe codul clipului (refuza si postarea fara cod)', ' AND OLD.fb_video_id IS NOT NULL', '', 1, g => !PERMIS_B(g)],
+    ['fara conditia pe rolul clientului (refuza si serverul)', "current_user IN ('authenticated', 'anon') AND ", '', 1, g => !SERVER_C(g)],
+    ['doar pe OLD.status, nu si pe trecerea in eroare (orice scriere a clientului pe clipul de_verificat ar fi refuzata cu codul nou)', " AND NEW.status = 'eroare'", '', 1, g => g.f.st !== 'PT409 MARKETING_POSTARE_BLOCATA'],
+    ['alt cod de eroare (42501 in loc de PT409)', "RAISE EXCEPTION 'MARKETING_CLIP_CUNOSCUT' USING ERRCODE = 'PT409';", "RAISE EXCEPTION 'MARKETING_CLIP_CUNOSCUT' USING ERRCODE = '42501';", 1, g => !REFUZ_A(g)],
+    ['trigger-ul dezactivat la instalare', '  FOR EACH ROW EXECUTE FUNCTION public.fn_marketing_postari_clip_cunoscut();', '  FOR EACH ROW EXECUTE FUNCTION public.fn_marketing_postari_clip_cunoscut();\nALTER TABLE public.marketing_postari DISABLE TRIGGER trg_marketing_postari_clip_cunoscut;', 1, 'refuz', /nu are forma livrata/],
+    ['fara CREATE TRIGGER (functia exista, nu e legata)', 'CREATE TRIGGER trg_marketing_postari_clip_cunoscut BEFORE UPDATE ON public.marketing_postari\n  FOR EACH ROW EXECUTE FUNCTION public.fn_marketing_postari_clip_cunoscut();\n', '', 1, 'refuz', /nu are forma livrata/],
+    ['BEFORE INSERT in loc de BEFORE UPDATE', 'trg_marketing_postari_clip_cunoscut BEFORE UPDATE ON', 'trg_marketing_postari_clip_cunoscut BEFORE INSERT ON', 1, 'refuz', /nu are forma livrata/],
+    ['pe instructiune, nu pe rand', '  FOR EACH ROW EXECUTE FUNCTION public.fn_marketing_postari_clip_cunoscut();', '  FOR EACH STATEMENT EXECUTE FUNCTION public.fn_marketing_postari_clip_cunoscut();', 1, 'refuz', /nu are forma livrata/],
+    ['nume dupa regulile 20270315a (ar rula dupa ele)', 'trg_marketing_postari_clip_cunoscut', 'trg_marketing_postari_zz_clip', 'toate', 'refuz', /nu are forma livrata/],
+    ['SECURITY DEFINER pe functia trigger', 'RETURNS trigger\nLANGUAGE plpgsql SECURITY INVOKER SET search_path', 'RETURNS trigger\nLANGUAGE plpgsql SECURITY DEFINER SET search_path', 1, 'refuz', /nu are corpul \/ atributele livrate/],
+    ['EXECUTE lasat la authenticated', 'REVOKE ALL ON FUNCTION public.fn_marketing_postari_clip_cunoscut() FROM PUBLIC, anon, authenticated, service_role;', 'REVOKE ALL ON FUNCTION public.fn_marketing_postari_clip_cunoscut() FROM PUBLIC, anon, service_role;', 1, 'refuz', /drepturile pe fn_marketing_postari_clip_cunoscut/],
+  ]) {
+    const db = await baza(); await fixtura(db)
+    let text
+    try {
+      text = aparitii === 'toate' ? MIG.split(din).join(in_) : muteaza(MIG, din, in_, aparitii)
+      text = cuAmprenta(text)
+    } catch (e) { ok(false, `t8 mutant "${nume}" INVALID: ${e.message}`); continue }
+    if (prins === 'refuz') {
+      // postconditia migrarii refuza instalarea; nimic schimbat (ceasul de azi, fara trigger / functie noua)
+      const r = await refuza(() => aplica(db, text), re)
+      const g = await tg(db)
+      ok(r === true && (await fn(db)).md5 === MD5_VECHI && g.md5 === null && g.trigger === null, `t8 mutant "${nume}" refuzat de postconditie, nimic schimbat (${r})`)
+    } else {
+      try { await aplica(db, text) } catch (e) { ok(false, `t8 mutant "${nume}" INVALID (migrarea mutata nu se aplica): ${e.message}`); continue }
+      const g = await garda(db)
+      ok(prins(g), `t8 mutant "${nume}" prins de proba (${scurt(g)})`)
+    }
   }
 }
 

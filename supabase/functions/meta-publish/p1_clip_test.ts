@@ -569,7 +569,7 @@ Deno.test('mutanți r1: confirmare fără verificarea legăturii / rezervare fă
     await (await hm(cerere({ actiune: 'publica', postare_id: 21 }, bearer('tok-apr')))).body?.cancel()
     assert.equal(post(21).fb_reach, 9, 'mutantul păstrează statisticile încercării vechi')
   })
-  await cuSursaModificata(ENTRY, [["\n        await cas('in_procesare', {});\n", '\n']], async (u) => {
+  await cuSursaModificata(ENTRY, [["\n        const wp = await cas('in_procesare', {});\n        if (wp !== 'ok') return wp === 'conflict' ? conflict : eroareScriere;\n", '\n']], async (u) => {
     const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
     const s = baza()
     for (let i = 0; i < 21; i++) {
@@ -807,6 +807,54 @@ Deno.test('P2-03: răspuns 200 fără video_status (sau cu valoare necunoscută)
   assert.match(r.j.error, /nu a putut fi salvat/, JSON.stringify(r.j)); assert.equal(r.j.stare, 'de_verificat'); assert.equal(post(20).status, 'de_verificat')
 })
 
+// r5 Jakarinos P2: la „se prelucrează”, scrierea rotației (updated_at) are rezultat: nescrisă → spusă ca atare (nu „ok”); rândul schimbat
+// între citire și scriere → „s-a schimbat între timp”. Altfel ceasul l-ar chema la fiecare tick, iar răspunsul ar pretinde succes.
+Deno.test('r5: „se prelucrează” cu scrierea rotației refuzată → eroare spusă (nu „ok”), nimic schimbat; altă încercare între timp → „s-a schimbat între timp”', async () => {
+  const s = inProcesare(VECHI_25H); s.eroriScriere = { marketing_postari: 'statement timeout (proba)' }
+  pregateste(s)
+  let r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+  assert.equal(r.j.ok, false, JSON.stringify(r.j)); assert.match(r.j.error, /nu a putut fi salvat/); assert.doesNotMatch(JSON.stringify(r.j), /de peste o zi/)
+  assert.equal(post(20).status, 'in_procesare'); assert.equal(post(20).updated_at, T0)
+  // cron: la fel, pe rândul lui
+  pregateste(s)
+  r = await corp(await h(cerere({ actiune: 'publica_programate' }, CRON)))
+  assert.equal(r.j.verificate[0].ok, false, JSON.stringify(r.j)); assert.match(r.j.verificate[0].error, /nu a putut fi salvat/); assert.equal(r.j.verificate[0].mesaj, undefined)
+  // altă încercare pornită între citire și scriere → conflict, nu „ok”
+  pregateste(inProcesare(VECHI_25H, () => { Object.assign(post(20), { publicare_incercare: IB2 }); return inPrelucrare() }))
+  r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+  assert.equal(r.j.ok, false, JSON.stringify(r.j)); assert.match(r.j.error, /s-a schimbat între timp/); assert.equal(post(20).updated_at, T0)
+  // starea de necitit + rotația nescrisă: ambele spuse
+  const s3 = inProcesare(VECHI_25H, timeout); s3.eroriScriere = { marketing_postari: 'statement timeout (proba)' }
+  pregateste(s3)
+  r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+  assert.match(r.j.error, /nu a mers acum/, JSON.stringify(r.j)); assert.match(r.j.error, /nici ultima verificare nu s-a putut consemna/)
+  // scrierea reușită: mesajul obișnuit, ok
+  pregateste(inProcesare(VECHI_25H))
+  r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+  assert.equal(r.j.ok, true, JSON.stringify(r.j)); assert.match(r.j.mesaj, /de peste o zi/); assert.notEqual(post(20).updated_at, T0)
+})
+
+// r5 Jakarinos P2-05: rândul programat din fixtura PGlite t7 (supabase/tests/pglite/20270318a_marketing_cron_local.mjs, FIXTURA_9100: aprobată de un
+// aprobator cu drept de aprobare, text, șantier postabil, scadentă) trece prin handler până la trimiterea simulată și salvarea rezultatului.
+const FIXTURA_9100 = { id: 9100, tip: 'santier', site_id: 7, status: 'aprobata', text_postare: 'Postare programata (proba)', poze: ['r/1.jpg'],
+  aprobat_de: 'u-apr', aprobat_la: TRECUT, programat_la: TRECUT, programat_de: 'u-apr' }
+Deno.test('P2-05: postarea programată (fixtura t7) e publicată de cron prin handler: reverificări trecute, POST la Facebook, publicata cu cine a aprobat-o; fără aprobat_de nu pleacă', async () => {
+  const s = baza(); s.tabele.marketing_postari.push({ ...baza0, ...FIXTURA_9100 })
+  const j = pregateste(s)
+  const r = await corp(await h(cerere({ actiune: 'publica_programate' }, CRON)))
+  assert.deepEqual(r.j.publicate.map((p: any) => [p.id, p.stare]), [[9100, 'publicata']], JSON.stringify(r.j))
+  assert.equal(apeluri(j, 'POST /v22.0/pg/photos'), 1); assert.equal(apeluri(j, 'POST /v22.0/pg/feed'), 1)
+  const p = post(9100)
+  assert.equal(p.status, 'publicata'); assert.equal(p.fb_post_id, 'pg_123'); assert.equal(p.publicat_de, 'u-apr'); assert.equal(p.programat_la, null); assert.equal(p.eroare, null)
+  assert.ok(j.rpc.some((x) => x.nume === 'fn_marketing_poate_aproba' && x.args.p_uid === 'u-apr'), 'aprobatorul e reverificat în bază')
+  // fără aprobat_de (fixtura veche a lui t7): rezervarea nu o ia (409 pe rând), nimic trimis, rămâne aprobată
+  const s2 = baza(); s2.tabele.marketing_postari.push({ ...baza0, ...FIXTURA_9100, aprobat_de: null })
+  const j2 = pregateste(s2)
+  const r2 = await corp(await h(cerere({ actiune: 'publica_programate' }, CRON)))
+  assert.deepEqual(r2.j.publicate.map((p: any) => [p.id, p.ok, p.http]), [[9100, false, 409]], JSON.stringify(r2.j))
+  assert.equal(j2.extern.filter((e) => e.metoda === 'POST').length, 0); assert.equal(post(9100).status, 'aprobata')
+})
+
 Deno.test('mutanți 20270318a r2: fiecare slăbire a unei reguli e prinsă de testul ei', async () => {
   // P2-02: rezultatul scris doar din in_procesare → trecerea la om între citire și scriere pierde rezultatul
   await cuSursaModificata(ENTRY, [[".in('status', ['in_procesare', 'de_verificat'])", ".eq('status', 'in_procesare')"]], async (u) => {
@@ -872,5 +920,13 @@ Deno.test('mutanți 20270318a r2: fiecare slăbire a unei reguli e prinsă de te
     pregateste(inProcesare(VECHI_25H, () => { Object.assign(post(20), { fb_video_id: 'v2', fb_post_id: 'v2' }); return gata('v1')() }))
     await (await hm(cerere({ actiune: 'publica_programate' }, CRON))).body?.cancel()
     assert.equal(post(20).status, 'publicata', 'mutantul scrie rezultatul clipului v1 peste codul v2')
+  })
+  // r5: rezultatul scrierii rotației ignorat → „ok” deși nimic nu s-a scris (ceasul îl cheamă la fiecare tick)
+  await cuSursaModificata(ENTRY, [["if (wp !== 'ok') return wp === 'conflict' ? conflict : eroareScriere;", '']], async (u) => {
+    const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
+    const s = inProcesare(VECHI_25H); s.eroriScriere = { marketing_postari: 'statement timeout (proba)' }
+    pregateste(s)
+    const r = await corp(await hm(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+    assert.equal(r.j.ok, true, 'mutantul spune „ok” deși rotația nu s-a scris')
   })
 })

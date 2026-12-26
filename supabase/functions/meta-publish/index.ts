@@ -610,8 +610,10 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
         const r = await rezultatClip(await stareClip(String(ps.fb_video_id), PT));
         if (r) return r;
         // Facebook spune explicit ca il prelucreaza: ramane in_procesare, oricat (fara cale de republicare); doar updated_at (rotatia din cron,
-        // iar dupa prima zi ceasul il mai verifica doar la CLIP_VERIFICARE_RARA_MS de la ultima verificare)
-        await cas('in_procesare', {});
+        // iar dupa prima zi ceasul il mai verifica doar la CLIP_VERIFICARE_RARA_MS de la ultima verificare). Rezultatul scrierii conteaza
+        // (r5 Jakarinos P2): nescris = ceasul il tot cheama la fiecare tick; conflict = randul s-a schimbat intre citire si scriere.
+        const wp = await cas('in_procesare', {});
+        if (wp !== 'ok') return wp === 'conflict' ? conflict : eroareScriere;
         return { ok: true, stare, mesaj: clipVechi(ps.publicare_inceput_la, Date.now())
           ? 'Facebook încă prelucrează clipul, de peste o zi. Se mai verifică din când în când (la câteva ore); clipul NU se retrimite. Poți apăsa și „Verifică acum”.'
           : 'Facebook încă prelucrează clipul. Apare pe pagină când e gata (de obicei câteva minute).' };
@@ -645,8 +647,9 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
       return { ok: true, stare, mesaj: 'Nu e nimic de verificat.' };
     } catch (e) {
       // verificarea nu schimba starea la eroare (se poate repeta, oricat: necunoscut nu e nici gata, nici esec); clipul trece la coada rotatiei
-      if (stare === 'in_procesare') await cas('in_procesare', {});
-      return { ok: false, stare, error: `Verificarea nu a mers acum: ${(e as Error)?.message || e}` };
+      // (daca nici rotatia nu s-a putut scrie, se spune: ceasul il va chema iar la tick-ul urmator)
+      const rotatie = stare === 'in_procesare' ? await cas('in_procesare', {}) : 'ok';
+      return { ok: false, stare, error: `Verificarea nu a mers acum: ${(e as Error)?.message || e}${rotatie === 'ok' ? '' : ' (nici ultima verificare nu s-a putut consemna)'}` };
     }
   }
 

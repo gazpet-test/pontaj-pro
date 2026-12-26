@@ -5,8 +5,10 @@
 # NU cheama functia reala (corpul ei trimite o cerere HTTP la meta-publish de productie) si NU atinge public.marketing_postari: ia corpul
 # INSTALAT (pg_proc, md5 verificat cu amprenta din proba de clona), il copiaza intr-o functie din schema de proba mk318_proba cu aceleasi
 # trei inlocuiri numarate (tabela -> mk318_proba.postari, secretul -> constanta, net.http_post -> un inregistrator), plus un MUTANT al
-# copiei fara SKIP LOCKED. Doua sesiuni au nevoie de randuri vizibile amandurora, deci schema de proba e comisa pe clona si STEARSA la final
-# (trap), iar randurile reale nu se citesc si nu se scriu (amprenta pe public.marketing_postari identica la final).
+# copiei fara SKIP LOCKED (pe instructiunea exacta "ORDER BY id FOR UPDATE SKIP LOCKED LOOP", numarata o data; textele numarate sunt
+# verificate pe corpul din migrare de supabase/tests/20270318a_marketing_cron_clipuri.test.js). Doua sesiuni au nevoie de randuri vizibile
+# amandurora, deci schema de proba e comisa pe clona si STEARSA la final (trap, cu verificarea ca a disparut: altfel cod 1 si mesaj), iar
+# randurile reale nu se citesc si nu se scriu (amprenta pe public.marketing_postari identica la final).
 # Sesiunea H (tinuta deschisa prin coproc) blocheaza un rand si se opreste la un marcaj (\warn PAS_<n> :SQLSTATE); abia apoi sesiunea S
 # (psql sincron, lock_timeout scurt, tranzactie anulata) ruleaza tick-ul copiat. SQLSTATE-ul vine din psql (:SQLSTATE), nu din text.
 #   C1: H tine randul 3 (expirat) blocat -> tick-ul in S termina FARA sa astepte (00000), inchide celelalte 9, randul 3 ramane
@@ -23,13 +25,23 @@ AICI=$(cd "$(dirname "$0")" && pwd)
 TMP=$(mktemp -d)
 HPID=''
 SCHEMA_CREATA=0
+# curatenia (si la esec): sesiunea H inchisa, schema de proba stearsa SI verificata ca a disparut (o schema ramasa = cod 1, nu tacere)
 curata() {
+  local rc=$? ramasa
   if [ -n "$HPID" ] && kill -0 "$HPID" 2>/dev/null; then
     printf 'ROLLBACK;\n\\q\n' >&"$HIN" 2>/dev/null || true
     wait "$HPID" 2>/dev/null || true
   fi
-  if [ "$SCHEMA_CREATA" = 1 ]; then "${PSQL[@]}" -c 'DROP SCHEMA IF EXISTS mk318_proba CASCADE' >/dev/null 2>&1 || true; fi
+  if [ "$SCHEMA_CREATA" = 1 ]; then
+    "${PSQL[@]}" -c 'DROP SCHEMA IF EXISTS mk318_proba CASCADE' >/dev/null 2>&1 || true
+    ramasa=$("${PSQL[@]}" -At -c "SELECT count(*) FROM pg_namespace WHERE nspname = 'mk318_proba'" 2>/dev/null || echo necunoscut)
+    if [ "$ramasa" != 0 ]; then
+      echo "PROBA_CONCURENTA_ATENTIE: schema mk318_proba NU a putut fi stearsa / verificata ($ramasa); sterge-o manual: DROP SCHEMA mk318_proba CASCADE"
+      [ "$rc" = 0 ] && rc=1
+    fi
+  fi
   rm -rf "$TMP"
+  exit "$rc"
 }
 trap curata EXIT INT TERM
 esec() { echo "PROBA_CONCURENTA_ESEC: $*"; exit 1; }
@@ -64,7 +76,8 @@ DECLARE
   c_tabel CONSTANT text := 'public.marketing_postari';
   c_secret CONSTANT text := 'SELECT decrypted_secret INTO s FROM vault.decrypted_secrets WHERE name = ''MARKETING_CRON_SECRET'' LIMIT 1;';
   c_http CONSTANT text := 'PERFORM net.http_post(';
-  c_skip CONSTANT text := 'FOR UPDATE SKIP LOCKED';
+  -- instructiunea exacta a selectiei (NU doar "FOR UPDATE SKIP LOCKED": textul apare si intr-un comentariu din corp; r5 Jakarinos P2)
+  c_skip CONSTANT text := 'ORDER BY id FOR UPDATE SKIP LOCKED LOOP';
   v_corp text;
 BEGIN
   SELECT replace(p.prosrc, chr(13), '') INTO v_corp FROM pg_proc p WHERE p.oid = to_regprocedure('public.marketing_cron_tick()');
@@ -72,15 +85,17 @@ BEGIN
      OR (length(v_corp) - length(replace(v_corp, c_secret, ''))) / length(c_secret) <> 1
      OR (length(v_corp) - length(replace(v_corp, c_http, ''))) / length(c_http) <> 1
      OR (length(v_corp) - length(replace(v_corp, c_skip, ''))) / length(c_skip) <> 1 THEN
-    RAISE EXCEPTION 'PROBA: inlocuirile din corp nu sunt exact 5 + 1 + 1 + 1';
+    RAISE EXCEPTION 'PROBA: inlocuirile din corp nu sunt exact 5 + 1 + 1 + 1 (tabela %, secret %, apel %, selectia %)',
+      (length(v_corp) - length(replace(v_corp, c_tabel, ''))) / length(c_tabel), (length(v_corp) - length(replace(v_corp, c_secret, ''))) / length(c_secret),
+      (length(v_corp) - length(replace(v_corp, c_http, ''))) / length(c_http), (length(v_corp) - length(replace(v_corp, c_skip, ''))) / length(c_skip);
   END IF;
   v_corp := replace(replace(replace(v_corp, c_tabel, 'mk318_proba.postari'), c_secret, 's := ''secret-proba'';'), c_http, 'PERFORM mk318_proba.apel(');
   EXECUTE format('CREATE FUNCTION mk318_proba.tick() RETURNS void LANGUAGE plpgsql AS %L', v_corp);
-  EXECUTE format('CREATE FUNCTION mk318_proba.tick_fara_skip() RETURNS void LANGUAGE plpgsql AS %L', replace(v_corp, c_skip, 'FOR UPDATE'));
+  EXECUTE format('CREATE FUNCTION mk318_proba.tick_fara_skip() RETURNS void LANGUAGE plpgsql AS %L', replace(v_corp, c_skip, 'ORDER BY id FOR UPDATE LOOP'));
 END $d$;
 INSERT INTO mk318_proba.postari SELECT g, 'in_publicare', NULL, now() - interval '26 hours', 'vechi', '2000-01-01', NULL FROM generate_series(1, 10) g;
 SQL
-echo "OK schema de proba: copia corpului instalat (5 + 1 + 1 inlocuiri numarate) + mutantul fara SKIP LOCKED; 10 incercari expirate"
+echo "OK schema de proba: copia corpului instalat (5 + 1 + 1 inlocuiri numarate, selectia o data) + mutantul fara SKIP LOCKED; 10 incercari expirate"
 
 # sesiunea H: psql tinut deschis; stdout in fisier, stderr (marcajele \warn) in teava citita aici
 porneste_h() {

@@ -5,13 +5,18 @@
 // (2) O singura regula: pragurile SQL = constantele din meta-publish/acces.ts (INCERCARE_BLOCATA_MS, CLIP_VERIFICARE_DEASA_MS,
 //     CLIP_VERIFICARE_RARA_MS, INCERCARE_INCHIDERE_MS), selectia din index.ts si pragul din ecran (Marketing.jsx) le folosesc pe aceleasi.
 // (3) clipVechi (ritmul rar / mesajul "de peste o zi"): limita exacta, data lipsa / de necitit = vechi.
-// (4) Forma fisierelor pentru runner (fara CR / BOM / BEGIN / COMMIT, garda cu marcajul exact, ASCII) si perimetrul (doar ceasul; fara
-//     secrete, fara apeluri reale in proba de clona; scriptul de concurenta doar pe schema lui de proba).
+// (4) Forma fisierelor pentru runner (fara CR / BOM / BEGIN / COMMIT, garda cu marcajul exact, ASCII) si perimetrul (ceasul + garda
+//     codului cunoscut; fara secrete, fara apeluri reale in proba de clona; scriptul de concurenta doar pe schema lui de proba).
+// (5) Textele pe care proba de clona si scriptul de concurenta le NUMARA in corpul instalat (tabela x5, secretul x1, apelul x1, selectia
+//     FOR UPDATE SKIP LOCKED x1) apar exact de atatea ori in corpul nou (r5 Jakarinos P2: un text generic aparea si intr-un comentariu).
+// (6) Garda codului cunoscut (r5 Jakarinos P1): functia trigger INVOKER cu conditia exacta si codul PT409 MARKETING_CLIP_CUNOSCUT,
+//     trigger BEFORE UPDATE pe rand numit inaintea regulilor 20270315a, EXECUTE retras; revenirea le scoate exact pe ele; ecranul traduce codul.
 // Comportamentul pe BD: supabase/tests/pglite/20270318a_marketing_cron_local.mjs + proba de clona + proba de concurenta (doua sesiuni).
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { CLIP_VERIFICARE_DEASA_MS, CLIP_VERIFICARE_RARA_MS, clipVechi, INCERCARE_BLOCATA_MS, INCERCARE_INCHIDERE_MS } from '../functions/meta-publish/acces.ts'
+import { mesajBaza } from '../../src/marketing/marketingStari.js'
 
 const brut = p => readFileSync(new URL('../../' + p, import.meta.url), 'utf8')
 const NL = String.fromCharCode(10), CR = String.fromCharCode(13)
@@ -20,6 +25,8 @@ const MIG = brut('supabase/migrations/20270318a_marketing_cron_clipuri.sql')
 const REV = brut('supabase/revenire/20270318a_marketing_cron_clipuri_ROLLBACK.sql')
 const CLONA = brut('supabase/tests/20270318a_marketing_cron_clipuri_clona.sql')
 const CONCURENTA = brut('supabase/tests/20270318a_marketing_cron_clipuri_concurenta.sh')
+const PGLITE = brut('supabase/tests/pglite/20270318a_marketing_cron_local.mjs')
+const DENO = fara(brut('supabase/functions/meta-publish/p1_clip_test.ts'))
 const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
 const CREATE = 'CREATE OR REPLACE FUNCTION public.marketing_cron_tick() RETURNS void'
 const corp = t => {
@@ -30,6 +37,14 @@ const corp = t => {
   return t.slice(a, t.indexOf('$$;', a))
 }
 const VECHI = corp(REV), NOU = corp(MIG)
+// garda codului cunoscut: functia trigger (corpul intre "AS $tg$" si "$tg$;"), REVOKE-ul si CREATE TRIGGER, exact cum sunt livrate
+const CREATE_TG = 'CREATE FUNCTION public.fn_marketing_postari_clip_cunoscut() RETURNS trigger' + NL + 'LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $tg$'
+// (null daca lipseste sau apare de mai multe ori: testele de mai jos pica fiecare pe asertiunea lui, nu tot fisierul la incarcare)
+const corpTg = t => { t = fara(t); const i = t.indexOf(CREATE_TG); if (i < 0 || t.indexOf(CREATE_TG, i + 1) >= 0) return null; const a = i + CREATE_TG.length; return t.slice(a, t.indexOf('$tg$;', a)) }
+const CORP_TG = corpTg(MIG) ?? ''
+const REVOKE_TG = 'REVOKE ALL ON FUNCTION public.fn_marketing_postari_clip_cunoscut() FROM PUBLIC, anon, authenticated, service_role;'
+const TRIGGER_TG = 'CREATE TRIGGER trg_marketing_postari_clip_cunoscut BEFORE UPDATE ON public.marketing_postari' + NL + '  FOR EACH ROW EXECUTE FUNCTION public.fn_marketing_postari_clip_cunoscut();'
+const apare = (t, s) => t.split(s).length - 1
 // exportul productiei (dump-ul clonei 176, pg_dump): sursa independenta de fisierele acestui PR
 const MD5_EXPORT = '0554897d02c068007c5a7783b5765004'
 const LINIA_VECHE = "  IF NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'aprobata' AND programat_la IS NOT NULL AND programat_la <= now()) THEN RETURN; END IF;"
@@ -103,15 +118,71 @@ describe('20270318a: corpul ceasului', () => {
     expect(c(REV, 'c_nou')).toEqual([`c_nou CONSTANT text := '${md5(NOU)}'`])
     expect(c(REV, 'c_vechi')).toEqual([`c_vechi CONSTANT text := '${md5(VECHI)}'`])
     expect(c(CLONA, 'c_nou')).toEqual([`c_nou CONSTANT text := '${md5(NOU)}'`])
+    // functia trigger: aceeasi amprenta in migrare (post), revenire (garda) si proba de clona
+    expect(CORP_TG).not.toBe('')
+    for (const t of [MIG, REV, CLONA]) expect(c(t, 'c_tg_nou')).toEqual([`c_tg_nou CONSTANT text := '${md5(CORP_TG)}'`])
     // scriptul de concurenta ia amprenta din proba de clona (o singura sursa), nu o repeta
     expect(CONCURENTA).toContain("c_nou CONSTANT text := '")
     expect(fara(CONCURENTA)).not.toMatch(/[0-9a-f]{32}/)
   })
-  it('antetul functiei repeta exact atributele de azi (DEFINER, search_path) in migrare si revenire', () => {
+  it('antetul functiei repeta exact atributele de azi (DEFINER, search_path) in migrare si revenire; in afara gardei codului cunoscut niciun GRANT / REVOKE / DROP', () => {
     for (const t of [MIG, REV]) {
       expect(fara(t)).toContain(`${CREATE}\n    LANGUAGE plpgsql SECURITY DEFINER\n    SET search_path TO 'public', 'pg_temp'\n    AS $$`)
-      expect(faraComentarii(fara(t))).not.toMatch(/\b(GRANT|REVOKE|ALTER FUNCTION|DROP)\b/)
     }
+    expect(faraComentarii(fara(MIG)).replace(REVOKE_TG, '')).not.toMatch(/\b(GRANT|REVOKE|ALTER FUNCTION|DROP)\b/)
+    expect(faraComentarii(fara(REV)).replace('DROP TRIGGER trg_marketing_postari_clip_cunoscut ON public.marketing_postari;', '')
+      .replace('DROP FUNCTION public.fn_marketing_postari_clip_cunoscut();', '')).not.toMatch(/\b(GRANT|REVOKE|ALTER FUNCTION|DROP)\b/)
+  })
+  it('textele numarate de proba de clona si de scriptul de concurenta apar in corpul nou exact de atatea ori (tabela 5, secretul 1, apelul 1, selectia 1)', () => {
+    const c = (t, nume) => { const m = fara(t).match(new RegExp(`${nume} CONSTANT text := '((?:[^']|'')*)';`)); expect(m, `${nume} in fisier`).not.toBeNull(); return m[1].split("''").join("'") }
+    for (const [t, nume] of [[CLONA, 'clona'], [CONCURENTA, 'concurenta']]) {
+      const tabel = c(t, 'c_tabel'), secret = c(t, 'c_secret'), http = c(t, 'c_http')
+      expect(tabel).toBe('public.marketing_postari'); expect(http).toBe('PERFORM net.http_post(')
+      expect(secret).toBe("SELECT decrypted_secret INTO s FROM vault.decrypted_secrets WHERE name = 'MARKETING_CRON_SECRET' LIMIT 1;")
+      expect(apare(NOU, tabel), `${nume}: tabela`).toBe(5); expect(apare(NOU, secret), `${nume}: secretul`).toBe(1); expect(apare(NOU, http), `${nume}: apelul`).toBe(1)
+      // si in corpul de azi, cele trei texte exista (copia probei pleaca de la aceeasi forma)
+      expect(apare(VECHI, secret)).toBe(1); expect(apare(VECHI, http)).toBe(1)
+    }
+    // selectia inchiderii: instructiunea exacta, o singura data (textul generic "FOR UPDATE SKIP LOCKED" apare si in comentariul din corp)
+    const skip = c(CONCURENTA, 'c_skip')
+    expect(skip).toBe('ORDER BY id FOR UPDATE SKIP LOCKED LOOP')
+    expect(apare(NOU, skip)).toBe(1); expect(apare(NOU, 'FOR UPDATE SKIP LOCKED')).toBeGreaterThan(1)
+    expect(fara(CLONA)).toContain(`position('${skip}' IN v_corp)`)
+    expect(fara(CONCURENTA)).toContain("replace(v_corp, c_skip, 'ORDER BY id FOR UPDATE LOOP')")
+    expect(fara(CONCURENTA)).toContain('/ length(c_skip) <> 1 THEN')
+  })
+})
+
+describe('20270318a: garda codului cunoscut (trigger-ul din baza)', () => {
+  it('functia trigger: INVOKER, search_path, conditia exacta (din client, de_verificat -> eroare, OLD.fb_video_id cunoscut) si codul PT409; nimic altceva', () => {
+    expect(CORP_TG, 'functia trigger livrata exact o data in migrare').not.toBe('')
+    const cod = faraComentarii(CORP_TG)
+    expect(cod).toBe(['', 'BEGIN',
+      "  IF current_user IN ('authenticated', 'anon') AND OLD.status = 'de_verificat' AND NEW.status = 'eroare' AND OLD.fb_video_id IS NOT NULL THEN",
+      "    RAISE EXCEPTION 'MARKETING_CLIP_CUNOSCUT' USING ERRCODE = 'PT409';",
+      '  END IF;', '  RETURN NEW;', 'END '].join(NL))
+    expect(apare(fara(MIG), REVOKE_TG)).toBe(1); expect(apare(fara(MIG), TRIGGER_TG)).toBe(1)
+    // ordinea de rulare: numele gardei inaintea regulilor 20270315a (alfabetic, C)
+    expect('trg_marketing_postari_clip_cunoscut' < 'trg_marketing_postari_reguli').toBe(true)
+    // postconditia o verifica (tgtype 19 = ROW + BEFORE + UPDATE, activ, fara WHEN / argumente) si revenirea o cere la fel
+    for (const t of [MIG, REV, CLONA]) expect(fara(t)).toContain("t.tgtype = 19 AND t.tgenabled = 'O' AND t.tgqual IS NULL AND t.tgnargs = 0")
+    expect(fara(MIG)).toContain(`'trg_marketing_postari_clip_cunoscut' COLLATE "C" >= 'trg_marketing_postari_reguli' COLLATE "C"`)
+    // preconditia refuza daca functia / trigger-ul exista deja; revenirea le scoate exact pe ele
+    expect(fara(MIG)).toContain('fn_marketing_postari_clip_cunoscut / trg_marketing_postari_clip_cunoscut exista deja - nimic schimbat')
+    expect(fara(REV)).toContain('DROP TRIGGER trg_marketing_postari_clip_cunoscut ON public.marketing_postari;' + NL + 'DROP FUNCTION public.fn_marketing_postari_clip_cunoscut();')
+  })
+  it('ecranul traduce codul (mesajBaza), iar lamurirea trimite la „Verifica acum”', () => {
+    const m = mesajBaza({ message: 'MARKETING_CLIP_CUNOSCUT' })
+    expect(m).toMatch(/codul de la Facebook/); expect(m).toMatch(/Verific. acum/)
+    expect(mesajBaza({ code: 'PT409', message: 'x', details: 'MARKETING_CLIP_CUNOSCUT' })).toBe(m)
+    expect(m).not.toMatch(/\b(AI|Claude|Rocky)\b/)
+  })
+  it('aceeasi fixtura a postarii programate in proba PGlite (t7) si in testul handlerului (P2-05)', () => {
+    const text = "'Postare programata (proba)'"
+    expect(apare(PGLITE, text)).toBeGreaterThanOrEqual(1); expect(apare(DENO, text)).toBeGreaterThanOrEqual(1)
+    expect(DENO).toContain("const FIXTURA_9100 = { id: 9100, tip: 'santier', site_id: 7, status: 'aprobata', text_postare: 'Postare programata (proba)', poze: ['r/1.jpg'],")
+    expect(PGLITE).toContain("VALUES (9100, 'santier', 1, 'aprobata', 'Postare programata (proba)', '{r/1.jpg}', now() - interval '1 minute', '${APROBATOR}', '${APROBATOR}', now() - interval '1 hour')")
+    expect(PGLITE).toContain("fn_marketing_poate_aproba('${APROBATOR}') AS apr, public.fn_marketing_santier_postabil(1) AS post")
   })
 })
 
@@ -180,16 +251,23 @@ describe('20270318a: forma pentru runner si perimetrul', () => {
       expect(t).toContain("PERFORM set_config('lock_timeout', '2000ms', true);")
     })
   }
-  it('migrarea: antetul cu versiunea, NEAPLICAT, IZO_PORTI; atinge doar ceasul', () => {
+  it('migrarea: antetul cu versiunea, NEAPLICAT, IZO_PORTI; atinge doar ceasul si garda codului cunoscut', () => {
     expect(MIG.startsWith('-- Version 20270318100000. NEAPLICAT.')).toBe(true)
     expect(REV.startsWith('-- REVENIRE 20270318a_marketing_cron_clipuri. Versiunea 20270318100001. NEAPLICAT.')).toBe(true)
     expect(MIG).toMatch(/^-- IZO_PORTI: /m)
     const cod = faraComentarii(MIG)
     expect(cod.match(/CREATE OR REPLACE FUNCTION public\./g)).toHaveLength(1)
-    // in afara corpului functiei (care ruleaza doar la tick-uri): nicio scriere de date, nicio schimbare de schema / cron
-    const faraCorp = faraComentarii(fara(MIG).replace(NOU, ''))
+    expect(cod.match(/CREATE FUNCTION public\./g)).toHaveLength(1)
+    expect(cod.match(/CREATE TRIGGER/g)).toHaveLength(1)
+    // in afara corpurilor (ceasul ruleaza doar la tick-uri, garda doar la scrieri) si a celor doua instructiuni ale gardei: nicio scriere
+    // de date, nicio schimbare de schema / cron
+    expect(CORP_TG).not.toBe('')
+    const faraCorp = faraComentarii(fara(MIG).replace(NOU, '').replace(CORP_TG, '').replace(TRIGGER_TG, '').replace(REVOKE_TG, ''))
     expect(faraCorp).not.toMatch(/\b(CREATE TABLE|ALTER TABLE|CREATE POLICY|CREATE TRIGGER|cron\.schedule|cron\.job|INSERT INTO|UPDATE public|DELETE FROM)\b/i)
     expect(faraComentarii(NOU)).not.toMatch(/\b(CREATE|ALTER|DROP|GRANT|REVOKE|INSERT INTO|DELETE FROM|cron\.)\b/i)
+    expect(faraComentarii(CORP_TG)).not.toMatch(/\b(CREATE|ALTER|DROP|GRANT|REVOKE|INSERT|UPDATE|DELETE|PERFORM|EXECUTE|SELECT)\b/i)
+    // lock-ul pentru CREATE TRIGGER e anuntat in antet (L06) si limitat (lock_timeout)
+    expect(MIG).toMatch(/CREATE TRIGGER ia SHARE ROW EXCLUSIVE pe marketing_postari/)
   })
   it('proba de clona: tranzactie anulata, fara apelul real si fara citirea secretului real, ASCII, fara \\ir', () => {
     expect(CLONA.includes(CR)).toBe(false)
@@ -213,10 +291,14 @@ describe('20270318a: forma pentru runner si perimetrul', () => {
     expect(CONCURENTA).not.toMatch(/SELECT public\.marketing_cron_tick|PERFORM public\.marketing_cron_tick/)
     expect(CONCURENTA.split('FROM vault.').length - 1).toBe(1)   // doar textul cautat in corp
     expect(CONCURENTA).not.toMatch(/net\.http_post\(\s*url/)   // apelul real nu e scris nicaieri
-    expect(CONCURENTA).toContain("'FOR UPDATE SKIP LOCKED'")   // mutantul fara SKIP LOCKED trebuie sa astepte (55P03 / 57014)
+    expect(CONCURENTA).toContain("c_skip CONSTANT text := 'ORDER BY id FOR UPDATE SKIP LOCKED LOOP';")   // mutantul fara SKIP LOCKED trebuie sa astepte (55P03 / 57014)
     expect(CONCURENTA).toContain('55P03'); expect(CONCURENTA).toContain('57014')
     expect(CONCURENTA).toContain('PROBA_CONCURENTA_GATA')
     // nu scrie in tabela reala
     expect(CONCURENTA).not.toMatch(/(INSERT INTO|UPDATE|DELETE FROM)\s+public\.marketing_postari/)
+    // curatenia nu tace: schema de proba e verificata ca a disparut, iar codul de iesire al rularii se pastreaza (fara "|| true" pe verdict)
+    expect(CONCURENTA).toContain('local rc=$? ramasa')
+    expect(CONCURENTA).toContain(`ramasa=$("\${PSQL[@]}" -At -c "SELECT count(*) FROM pg_namespace WHERE nspname = 'mk318_proba'" 2>/dev/null || echo necunoscut)`)
+    expect(CONCURENTA).toContain('[ "$rc" = 0 ] && rc=1'); expect(CONCURENTA).toContain('exit "$rc"'); expect(CONCURENTA).toContain('PROBA_CONCURENTA_ATENTIE')
   })
 })

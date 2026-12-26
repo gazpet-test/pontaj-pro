@@ -92,9 +92,14 @@ Valoarea curentă nu a putut fi citită din sesiunea de cod: de verificat la apl
    ca azi (rularea pică).
 10. **Codul cunoscut nu se înlocuiește**: pe o postare `de_verificat` care are deja codul primit de la Facebook la trimitere
    (`fb_video_id`), „Da, asta e” pe ALT clip e refuzat înainte de orice apel la Facebook (409), iar ecranul nu oferă „Nu a apărut”
-   (lămurire în loc de buton). „Verifică acum” citește clipul direct după cod, nu prin căutarea după text (descrierea poate fi
-   schimbată pe Facebook): gata → `publicata` (cu linkul); eroare → `eroare` (se poate reaproba); „se prelucrează” → înapoi
-   `in_procesare` (Facebook l-a confirmat); necitibil → rămâne `de_verificat`, cu motivul spus omului.
+   (lămurire în loc de buton). **Garda e și în bază** (20270318a, r5): trigger-ul `trg_marketing_postari_clip_cunoscut` (INVOKER,
+   rulează înaintea regulilor 20270315a) refuză din client (`authenticated` / `anon`) trecerea `de_verificat → eroare` pe un rând
+   care are deja `fb_video_id`, pe orice cale (ecran vechi, cerere directă la API): `MARKETING_CLIP_CUNOSCUT` (PT409; ecranul îl
+   traduce), nimic scris, deci nici reaprobarea care ar retrimite clipul. Serverul (`meta-publish`, cu răspunsul lui Facebook) trece
+   neatins; celelalte reguli 20270315a rămân cum sunt. „Verifică acum” citește clipul direct după cod, nu prin căutarea după text
+   (descrierea poate fi schimbată pe Facebook): gata → `publicata` (cu linkul); eroare → `eroare` (se poate reaproba); „se
+   prelucrează” → înapoi `in_procesare` (Facebook l-a confirmat; dacă nici această consemnare nu se poate scrie, răspunsul e eroare,
+   nu „ok”); necitibil → rămâne `de_verificat`, cu motivul spus omului.
 
 ## Facebook (Graph v22.0) — de confirmat în documentația Meta
 
@@ -116,7 +121,8 @@ Testele folosesc doar un Facebook simulat (`supabase/functions/meta-publish/p1_c
   încărcate de colegi NU sunt citite (nici de AI): doar trimise la Facebook prin adresă semnată.
 - **(b) ce poate scrie / face**: rândurile `marketing_postari` (starea și câmpurile de publicare); publică pe pagina firmei;
   fără bani, fără drepturi, fără mailuri. Ceasul din bază (20270318a) scrie doar trecerea încercărilor `in_publicare` de peste 25 h
-  în `de_verificat` + mesajul (nu atinge clipurile `in_procesare`; nu publică, nu retrimite, nu șterge).
+  în `de_verificat` + mesajul (nu atinge clipurile `in_procesare`; nu publică, nu retrimite, nu șterge). Trigger-ul
+  `trg_marketing_postari_clip_cunoscut` (20270318a) nu scrie nimic: doar refuză o scriere a clientului (punctul 10).
 - **(c) identitate**: `meta-publish` folosește service_role pentru scrierile de server (stările de publicare, pe care clientul nu
   le poate scrie); dreptul utilizatorului se decide înainte (JWT + aceleași reguli ca baza), iar la publicare baza reverifică
   aprobatorul.
@@ -133,16 +139,22 @@ Testele folosesc doar un Facebook simulat (`supabase/functions/meta-publish/p1_c
   `supabase/tests/20270315a_marketing_clona.sh` (îl rulează coordonatoarea).
 - Funcția: `supabase/functions/meta-publish/p1_*_test.ts` (reușită, refuz, timp depășit, 5xx, dublu-click, cron + buton,
   aprobator retras, clip, postare liberă, statistici, mutanți; 20270318a r2: clipul rămâne în prelucrare și după o zi, codul cunoscut
-  nu se înlocuiește, selecția cron = ceasul, rezultatul scris din ambele stări, 200 fără stare ≠ „se prelucrează”, eroarea de scriere).
-- Ceasul (20270318a): `supabase/tests/20270318a_marketing_cron_clipuri.test.js` (corp verbatim, amprente, paritatea pragurilor cu
-  `acces.ts`, `index.ts` și ecranul), `supabase/tests/pglite/20270318a_marketing_cron_local.mjs` (peste stiva reală 20270315a —
-  trigger, CHECK-uri; funcția de azi vs cea nouă pe aceeași matrice de cazuri, și cu închiderea refuzată; lotul de 201 clipuri +
-  30 de încercări cu ceasul simulat 48 h, funcția stricată / parțială: niciun clip la om, verificarea rară după prima zi; un rând
-  refuzat în lot și coada care pică, tick cu tick; revenire, refuzuri, mutanți; `net.http_post` simulat), pe clonă
+  nu se înlocuiește, selecția cron = ceasul, rezultatul scris din ambele stări, 200 fără stare ≠ „se prelucrează”, eroarea de scriere;
+  r5: „se prelucrează” cu consemnarea refuzată = eroare spusă, iar postarea programată din fixtura t7 trece prin handlerul real până la
+  `publicata`).
+- Ceasul (20270318a): `supabase/tests/20270318a_marketing_cron_clipuri.test.js` (corp verbatim, amprente — și a funcției trigger —,
+  paritatea pragurilor cu `acces.ts`, `index.ts` și ecranul, textele numărate de proba de clonă și de scriptul de concurență regăsite
+  exact de atâtea ori în corpul nou, forma trigger-ului și traducerea codului în ecran), `supabase/tests/pglite/20270318a_marketing_cron_local.mjs`
+  (peste stiva reală 20270315a — trigger, CHECK-uri; funcția de azi vs cea nouă pe aceeași matrice de cazuri, și cu închiderea
+  refuzată; lotul de 201 clipuri + 30 de încercări cu ceasul simulat 48 h, funcția stricată / parțială: niciun clip la om, verificarea
+  rară după prima zi; un rând refuzat în lot și coada care pică, tick cu tick, cu o postare programată pe care rezervarea o ia și
+  scrierea finală o duce în `publicata`; garda codului cunoscut înainte / după migrare, ca aprobator cu JWT și ca server, cu revenire
+  și mutanți ai trigger-ului / ai instalării; revenire, refuzuri, mutanți; `net.http_post` simulat), pe clonă
   `supabase/tests/20270318a_marketing_cron_clipuri_clona.sql` (NU cheamă funcția reală: copie temporară a corpului instalat, fără
-  apel HTTP și fără secretul real, inclusiv un lot de 230 de încercări expirate, un rând refuzat și coada care pică) și proba de
-  concurență cu două sesiuni `supabase/tests/20270318a_marketing_cron_clipuri_concurenta.sh` (rând blocat de altă tranzacție →
-  sărit, nu așteptat; mutantul fără `SKIP LOCKED` așteaptă și pică); pe clonă le rulează coordonatoarea.
+  apel HTTP și fără secretul real, inclusiv un lot de 230 de încercări expirate, un rând refuzat, coada care pică și garda din bază cu
+  un cont sintetic, totul anulat la final) și proba de concurență cu două sesiuni
+  `supabase/tests/20270318a_marketing_cron_clipuri_concurenta.sh` (rând blocat de altă tranzacție → sărit, nu așteptat; mutantul fără
+  `SKIP LOCKED` așteaptă și pică; schema de probă verificată că a dispărut); pe clonă le rulează coordonatoarea.
 
 ## Rămâne de probat cu un om de față (după aplicare)
 
