@@ -60,7 +60,7 @@ CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $f$
 GRANT EXECUTE ON FUNCTION auth.uid() TO PUBLIC;
 -- auth.users: coloanele folosite + indexul unic pe email (GoTrue)
 CREATE TABLE auth.users (id uuid PRIMARY KEY, email varchar(255), raw_app_meta_data jsonb, raw_user_meta_data jsonb, created_at timestamptz DEFAULT now(),
-  last_sign_in_at timestamptz, banned_until timestamptz, email_confirmed_at timestamptz);
+  last_sign_in_at timestamptz, banned_until timestamptz, email_confirmed_at timestamptz, instance_id uuid, aud varchar(255), role varchar(255), updated_at timestamptz);
 ALTER TABLE auth.users OWNER TO supabase_auth_admin;
 GRANT SELECT, UPDATE ON auth.users TO postgres;
 CREATE TABLE public.employees (id integer PRIMARY KEY, name text NOT NULL, active boolean DEFAULT true, termination_date date);
@@ -411,6 +411,44 @@ for (const [nume, f] of MUTANTI) {
   ok(/EXECUTE/.test(nume) ? prins !== null : (prins !== null && prins !== 'aplicare refuzata'), `mutant ${nume}: prins (${prins})`)
 }
 ok((await scenariiPrind(MIG)) === null, 'migrarea nemodificata trece toate scenariile (martor)')
+
+console.log('t7 scriptul de clona (supabase/tests) rulat aici: ambele moduri, fara urme, refuzuri si mutanti')
+{
+  const CLONA = citeste(`supabase/tests/${NUME}_clona.sql`)
+  const BRUT = (await import('node:fs')).readFileSync(join(ROOT, `supabase/tests/${NUME}_clona.sql`))
+  ok(!BRUT.includes(13) && BRUT.every(o => o < 128), 'scriptul de clona: ASCII (fara BOM), fara CR')
+  const ruleaza = async d => {
+    const note = []
+    try { await d.exec(CLONA.replace(/^\\set .*$/m, ''), { onNotice: n => note.push(n.message) }); return { note } }
+    catch (e) { await d.exec('ROLLBACK').catch(() => {}); return { err: e.message, note } }
+  }
+  const gata = r => !r.err && r.note.some(n => n.startsWith('PROBA_20270317a_GATA'))
+  // modul "reluare": contul ramas blocat ca fisa 194 pe productie
+  const a = await baza(); await aplica(a); await rezerva(a); await gotrue(a, { meta: metaOk() })
+  const pa = await poza(a)
+  const ra = await ruleaza(a)
+  ok(gata(ra) && ra.note.some(n => /blocajul real/.test(n)), `clona, modul reluare: trece (${ra.err || ra.note.length + ' randuri'})`)
+  ok(egal(await poza(a), pa), 'clona, modul reluare: ROLLBACK, nicio urma')
+  // modul "sintetic": clona fara blocaj -> rezervare reala + ordinea GoTrue facute de script
+  const b = await baza(); await aplica(b)
+  const pb = await poza(b)
+  const rb = await ruleaza(b)
+  ok(gata(rb) && rb.note.some(n => /ordinea GoTrue/.test(n)), `clona, modul sintetic: trece (${rb.err || rb.note.length + ' randuri'})`)
+  ok(egal(await poza(b), pb), 'clona, modul sintetic: ROLLBACK, nicio urma')
+  const c = await baza()
+  ok(/nu e aplicata/.test((await ruleaza(c)).err || ''), 'clona fara migrare = oprire cu mesaj clar')
+  const e = await baza(); await aplica(e); await rezerva(e); await gotrue(e, { meta: metaOk() }); await leaga(e)
+  ok(/deja cont teren legat/.test((await ruleaza(e)).err || ''), 'cont deja legat = oprire (proba nu dovedeste nimic acolo)')
+  const g = await baza(); await aplica(g); await rezerva(g); await gotrue(g, { meta: metaOk(195) })
+  ok(/nu e in starea gresita/.test((await ruleaza(g)).err || ''), 'cont cu alte metadate = oprire inainte de orice proba')
+  for (const nume of ['fara verificarea logarii', 'fara verificarea sursei', 'alta sursa scrisa (nu provisioning_e1_1b)', 'clasificat_de neschimbat']) {
+    let t = MUTANTI.find(m => m[0] === nume)[1](MIG)
+    t = t.split(`'${valori().leaga}'`).join(`'${amprenta(corp(t, 'public.fn_portal_cont_leaga('), true)}'`)
+    const x = await baza(); const ax = await aplica(x, t)
+    const rx = ax.ok ? await ruleaza(x) : { err: 'aplicare refuzata' }
+    ok(!gata(rx) && ax.ok, `clona prinde mutantul ${nume} (${(rx.err || '').slice(0, 70)})`)
+  }
+}
 
 console.log(`\n${nrOk} OK, ${esec} NU`)
 process.exit(esec ? 1 : 0)
