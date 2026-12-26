@@ -297,3 +297,6 @@ supabase/tests/20270313a_* text eol=lf
 supabase/tests/pglite/20270313a_* text eol=lf
 supabase/migrations/20270316a_conturi_neaprobate_lista.sql text eol=lf
 supabase/revenire/20270316a_conturi_neaprobate_lista_ROLLBACK.sql text eol=lf
+supabase/migrations/20270315a_marketing_drepturi_media.sql text eol=lf
+supabase/revenire/20270315a_marketing_drepturi_media_ROLLBACK.sql text eol=lf
+supabase/tests/20270315a_* text eol=lf

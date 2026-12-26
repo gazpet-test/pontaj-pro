@@ -1,0 +1,114 @@
+# Marketing: clipuri video și postări libere pe pagina de Facebook
+
+Cererea: din modulul Marketing se pot publica pe pagina firmei (a) un clip video și (b) o postare care nu ține de un șantier
+(ex. o felicitare de sărbători cu poză proprie și text). Livrarea are trei piese, în ordinea asta:
+
+1. **Migrarea `20270315a_marketing_drepturi_media`** (revenire în `supabase/revenire/`): drepturile modulului în bază,
+   coloanele și stările noi, bucket-ul privat `marketing-media`.
+2. **Funcția `meta-publish`**: publicarea o singură dată, clipul, postarea liberă, verificarea fără retrimitere.
+3. **Ecranul `src/Marketing.jsx`** (PR separat): „Postare nouă” → „Din șantier” sau „Liberă”. Merge și fără 1–2: postarea
+   liberă apare „indisponibilă deocamdată”.
+
+## Cine ce poate (decide baza, pe toate căile)
+
+| Acțiune | Cine |
+|---|---|
+| vede postări, șantiere, lista de aprobatori, fișiere | owner, orice nivel pe modulul `marketing`, aprobatorii |
+| creează / editează ciorne, încarcă fișiere | owner, nivel `editor` / `admin` pe `marketing` |
+| aprobă, programează | (owner sau aprobator) **și** drept de editare; `aprobat_de` / `programat_de` le scrie baza (`auth.uid()`) |
+| publică (buton) / „Verifică acum” | la fel ca aprobarea |
+| publică programat (cron) | cron-ul, care reverifică ACUM aprobatorul și pe cine a programat (`fn_marketing_poate_aproba`) |
+| stările `in_publicare` / `in_procesare` / `publicata`, `fb_*`, `publicat_*` | doar serverul (`meta-publish`, service_role) |
+| „postabil” pe un șantier | doar owner-ul |
+| anon | nimic |
+
+Orice schimbare de conținut (text, poze, clip, durată, tip, șantier) pe o postare aprobată o trece înapoi în ciornă și
+șterge aprobarea și programarea. O postare în publicare / la Facebook / publicată / anulată nu se mai schimbă din ecran.
+
+## Postarea liberă
+
+- `tip = 'libera'`, fără șantier, cu titlu intern scurt (≤ 120 de caractere, nu apare pe Facebook), fără rapoarte.
+- Ori până la 10 poze JPG / PNG (≤ 15 MiB fiecare), ori **un** clip MP4 (H.264 + AAC, ≤ 200 MiB). MOV și alte formate
+  se refuză în ecran cu mesaj clar („salvează clipul ca MP4”).
+- Fișierele stau în `marketing-media` (privat), la `<id_postare>/<uuid>.<ext>`. Încărcare doar cât postarea e ciornă / eroare;
+  nicio înlocuire, mutare sau ștergere din ecran. Baza verifică la atașare și la aprobare că fișierul există, că tipul
+  din Storage se potrivește cu extensia și că mărimea e în plafon.
+- Nu are nevoie de „postabil”, dar are nevoie de aprobare, ca orice postare.
+- Textul propus de AI vine **doar** din indicațiile scrise de om (fără rapoarte, fără șantier, fără conținutul fișierelor).
+
+**Limita globală Storage**: bucket-ul are 200 MiB / fișier, dar limita GLOBALĂ a proiectului (Dashboard → Storage →
+Settings → „Upload file size limit”) trebuie să fie și ea ≥ 200 MiB, altfel clipurile mari sunt refuzate de serviciu.
+Valoarea curentă nu a putut fi citită din sesiunea de cod: de verificat la aplicare.
+
+## Publicarea o singură dată
+
+1. Rezervare atomică: `aprobata → in_publicare` cu un id de încercare (`publicare_incercare`) și ora (`publicare_inceput_la`).
+   Dublu-click, două taburi sau cron + buton: o singură cerere câștigă, celelalte primesc „se publică deja”.
+2. Reverificări pe rândul rezervat: aprobatorul (și, la cron, cine a programat) are și acum drept de aprobare; text nevid;
+   șantier postabil / fișierele postării libere în regulă. Orice refuz aici = `eroare` (nimic trimis).
+3. Facebook:
+   - **poze**: fiecare poză urcată nepublicată (`/{page}/photos`, `published=false`), apoi `/{page}/feed` cu `attached_media`;
+   - **clip**: `POST /{page}/videos` cu `file_url` (adresă semnată, valabilă 3 ore) și `description` = textul, cu tokenul paginii.
+4. Rezultatul:
+   - succes la poze → `publicata` (id + link);
+   - clip acceptat → `in_procesare` (id-ul clipului); „Verifică acum” sau cron-ul citesc `GET /{video-id}?fields=status,permalink_url`:
+     gata → `publicata` cu linkul; eroare de prelucrare → `eroare`;
+   - refuz **determinist** de la Facebook (HTTP 4xx + obiect de eroare cu `code` din lista albă: 10, 100, 102, 104, 190,
+     200–299, 368, 506, fără `is_transient`) → `eroare` (se poate reaproba);
+   - **orice alt răspuns** după ce cererea finală a plecat (timp depășit, rețea, 5xx, corp de necitit, eroare fără cod, cod
+     tranzitoriu / necunoscut, limită de apeluri) → `de_verificat`: NU se retrimite. „Verifică acum” arată **candidații** de pe
+     pagină (exact același text, apăruți în fereastra încercării: −2 min … +60 min), fiecare cu linkul și cu postarea din ERP de
+     care e deja legat; nu leagă nimic singur. Omul deschide linkul și apasă „Da, asta e” (acțiunea `confirma`: candidatul se
+     caută din nou pe server și nu poate fi deja legat de alt rând; confirmarea poartă id-ul încercării văzute de om, iar dacă
+     între timp a pornit altă încercare = refuz) sau „Nu a apărut” (= `eroare`, apoi se poate aproba din nou). Căutarea citește
+     paginile de pe Facebook până sub fereastră (fără tăiere); peste 20 de pagini spune omului că n-a putut citi tot.
+   - o încercare rămasă `in_publicare` peste 15 minute (funcția oprită la jumătate) trece în `de_verificat` la verificare.
+5. Fiecare scriere după rezervare e condiționată de id-ul încercării (o încercare veche nu poate suprascrie una nouă); rezervarea
+   golește rezultatul unei încercări vechi (id-uri Facebook, link, statistici).
+6. Baza are index unic pe `fb_post_id` și pe `fb_video_id`: o postare / un clip de pe pagină se leagă de cel mult un rând.
+7. Cron-ul verifică întâi clipurile verificate cel mai demult (o verificare fără rezultat mută `updated_at`), deci niciun clip nu
+   rămâne ignorat; o eroare de citire se raportează (nu „nimic de verificat”).
+
+## Facebook (Graph v22.0) — de confirmat în documentația Meta
+
+Documentația Meta nu a putut fi deschisă din sesiunea de cod; punctele de mai jos sunt de confirmat la aplicare:
+
+- publicarea clipului pe pagină: `POST /{page-id}/videos` cu `file_url` + `description` (opțional `title`), cu **tokenul paginii**;
+  răspunsul are `id`; prelucrarea e asincronă (`status.video_status`: `processing` / `ready` / `error`);
+- permisiuni: `pages_manage_posts` (plus `pages_read_engagement`, `pages_show_list`) și sarcina `CREATE_CONTENT` pe pagină;
+- **verificarea fără să publici**: acțiunea `status` din `meta-publish` citește `me/accounts` (câmpul `tasks` al paginii) și
+  `me/permissions` (doar citiri) și întoarce `poate_publica` + lista permisiunilor acordate;
+- statisticile clipului: obiectul e clipul (fără `shares`), impresiile prin `/{video-id}/video_insights`
+  (`total_video_impressions_unique`, `total_video_impressions`).
+
+Testele folosesc doar un Facebook simulat (`supabase/functions/meta-publish/p1_clip_test.ts`); nicio cerere reală.
+
+## Fișa de securitate
+
+- **(a) conținut extern citit**: indicațiile scrise de colegi (trimise la AI pentru textul propus), răspunsurile Graph; fișierele
+  încărcate de colegi NU sunt citite (nici de AI): doar trimise la Facebook prin adresă semnată.
+- **(b) ce poate scrie / face**: rândurile `marketing_postari` (starea și câmpurile de publicare); publică pe pagina firmei;
+  fără bani, fără drepturi, fără mailuri.
+- **(c) identitate**: `meta-publish` folosește service_role pentru scrierile de server (stările de publicare, pe care clientul nu
+  le poate scrie); dreptul utilizatorului se decide înainte (JWT + aceleași reguli ca baza), iar la publicare baza reverifică
+  aprobatorul.
+- **(d) cine pornește**: butoanele (JWT; publicare / verificare = aprobator cu drept de editare; generare = editor); cron-ul cu
+  secretul din Vault (doar publicarea programată + verificarea clipurilor / încercărilor rămase).
+- **(e) confirmare umană**: aprobarea de către un aprobator e obligatorie înaintea oricărei publicări (și la postarea liberă);
+  publicarea manuală cere confirmarea din ecran (text, numărul de poze sau clipul cu durata); `de_verificat` îl închide un om.
+
+## Teste
+
+- Baza: `supabase/tests/20270315a_marketing.test.sql` (drepturi pe conturi: fără modul, viewer, editor, aprobator viewer /
+  editor, owner, anon; toate scrierile ecranului E1–E9; Storage; CHECK-uri), rulat local pe PGlite cu aplicare → test →
+  revenire → reaplicare și mutanți (`supabase/tests/pglite/20270315a_marketing_local.mjs`); pe clonă:
+  `supabase/tests/20270315a_marketing_clona.sh` (îl rulează coordonatoarea).
+- Funcția: `supabase/functions/meta-publish/p1_*_test.ts` (reușită, refuz, timp depășit, 5xx, dublu-click, cron + buton,
+  aprobator retras, clip, postare liberă, statistici, mutanți).
+
+## Rămâne de probat cu un om de față (după aplicare)
+
+- acțiunea `status`: `poate_publica` adevărat (sarcina + permisiunea);
+- un clip scurt MP4 pe o postare liberă de test, publicat de un aprobator; clipul apare după prelucrare, linkul se salvează;
+- o felicitare cu o poză; statisticile la ambele după câteva ore;
+- limita globală Storage ≥ 200 MiB și încărcarea unui clip mare (cu reluare după întrerupere).

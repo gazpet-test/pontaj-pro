@@ -35,6 +35,9 @@ const baza = (o: Partial<Stare> = {}): Stare => ({
   rpc: {
     marketing_cron_secret: (_a, c) => (c.service ? 'secret-cron-test' : null),
     marketing_meta_token: (_a, c) => (c.service ? 'meta-token-test' : null),
+    // 20270315a: reverificarea aprobatorului la publicare (aceeași regulă ca acces.ts: owner sau aprobator cu drept de editare)
+    fn_marketing_poate_aproba: (a) => ['u-owner', 'u-apr-editor'].includes(a.p_uid),
+    fn_marketing_media_lipsa: () => null,
   },
   extern: (url) => {
     if (url.hostname === 'api.anthropic.com') return new Response(JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Text nou generat' }] }), { status: 200 })
