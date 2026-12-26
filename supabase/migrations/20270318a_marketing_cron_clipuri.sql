@@ -7,23 +7,27 @@
 --   azi raman VERBATIM; corpul nou = corpul de azi cu (a) variabile noi dupa "DECLARE s text;", (b) linia conditiei de iesire ("IF NOT EXISTS
 --   ... THEN RETURN; END IF;") inlocuita de inchiderea locala + conditia extinsa, (c) citirea secretului + apelul inchise intr-un bloc
 --   (verificat de supabase/tests/20270318a_marketing_cron_clipuri.test.js: scoaterea exacta a adaugirilor da corpul de azi).
---   1. Inchiderea LOCALA (fara niciun apel extern, la fiecare tick): orice postare 'in_procesare' / 'in_publicare' cu publicare_inceput_la
---      mai vechi de 25 h trece in 'de_verificat' cu mesaj pentru om (fara retrimitere), oricate ar fi si chiar daca meta-publish e stricat
---      sau verifica doar 20 / apel. Conditia pe stare + varsta se reevalueaza pe rand: un rezultat scris intre timp de meta-publish
---      (publicata / eroare) ramane. Fiecare rand in blocul lui de exceptie: un rand refuzat nu anuleaza restul lotului; refuzurile raman in
---      jurnalul bazei (WARNING cu numarul si id-urile, la fiecare tick cat persista), iar plafonul de 25 h din pasul 2 le tine in afara
---      apelurilor; publicarile programate nu se opresc.
---   3. Apelul (secretul + coada pg_net) in blocul lui: o eroare SQL acolo nu anuleaza inchiderile facute in acelasi tick (WARNING); fara
---      nicio inchidere eroarea merge mai departe ca azi (tick-ul pica, vizibil in jurnalul cron-ului).
+--   1. Inchiderea LOCALA (fara niciun apel extern, la fiecare tick): orice incercare 'in_publicare' (functia oprita la jumatate, rezultat
+--      NECUNOSCUT) cu publicare_inceput_la mai vechi de 25 h trece in 'de_verificat' cu mesaj pentru om (fara retrimitere), oricate ar fi si
+--      chiar daca meta-publish e stricat sau verifica doar 20 / apel. Clipurile 'in_procesare' NU se inchid (r2, Astra 6.3 P1-01): Facebook
+--      a spus explicit ca le prelucreaza si avem codul lor; la om ar primi cale de republicare (dublura cand primul apare). Randurile
+--      expirate se iau cu FOR UPDATE SKIP LOCKED (r2, P1-03): un rand tinut blocat de alta tranzactie e sarit (il prinde tick-ul urmator),
+--      nu asteptat - publicarile programate nu intarzie. Conditia pe stare + varsta se reevalueaza pe rand: un rezultat scris intre timp de
+--      meta-publish ramane. Fiecare rand in blocul lui de exceptie: un rand refuzat nu anuleaza restul lotului; refuzurile raman in jurnalul
+--      bazei (WARNING cu numarul si id-urile, la fiecare tick cat persista), iar limita de 25 h din pasul 2 le tine in afara apelurilor.
 --   2. Ceasul porneste meta-publish daca:
 --     * exista o postare 'aprobata' cu programat_la <= now() (ca azi, conditia neschimbata), SAU
---     * exista o postare 'in_procesare' cu publicare_inceput_la in ultimele 25 h, SAU
+--     * exista un clip 'in_procesare' din ultimele 24 h (CLIP_VERIFICARE_DEASA_MS: in prima zi la fiecare tick) SAU unul mai vechi a carui
+--       ultima verificare (updated_at, mutat de functie la fiecare verificare fara rezultat) e mai veche de 6 h (CLIP_VERIFICARE_RARA_MS:
+--       apoi rar, cat timp Facebook spune "se prelucreaza"; nu exista plafon care sa-l duca la om), SAU
 --     * exista o postare 'in_publicare' cu publicare_inceput_la mai vechi de 15 min (= INCERCARE_BLOCATA_MS din meta-publish/acces.ts,
---       acelasi prag ca filtrul .lt('publicare_inceput_la', limita) al functiei) si tot in ultimele 25 h.
---   Plafonul de 25 h = PROCESARE_PLAFON_MS (24 h, meta-publish/acces.ts) + CEAS_REZERVA_MS (1 h). Dupa 24 h meta-publish trece clipul
---   nepregatit (sau necitibil) in 'de_verificat' cu mesaj pentru om; ora de rezerva lasa ceasului 6 tick-uri sa prinda trecerea, iar ce
---   ramane (lot mare, functie stricata) il inchide pasul 1. Dupa 25 h nicio postare nu mai porneste apeluri (cel mult ~150 / incercare).
---   Testul de paritate leaga valorile.
+--       acelasi prag ca filtrul .lt('publicare_inceput_la', limita) al functiei) si din ultimele 25 h (INCERCARE_INCHIDERE_MS; peste,
+--       pasul 1 le-a inchis sau le va inchide).
+--   Functia selecteaza EXACT aceleasi randuri (aceleasi praguri; testul de paritate leaga valorile), deci un rand pe care ceasul nu-l mai
+--   urmareste nu ocupa locurile din apel. Cu functia stricata (nu muta updated_at), un clip vechi tine ceasul la fiecare tick, ca in prima
+--   zi: vizibil in jurnalul pg_net; clipul ramane 'in_procesare' si se vede in ecran ("de peste o zi").
+--   3. Apelul (secretul + coada pg_net) in blocul lui: o eroare SQL acolo nu anuleaza inchiderile facute in acelasi tick (WARNING); fara
+--      nicio inchidere eroarea merge mai departe ca azi (tick-ul pica, vizibil in jurnalul cron-ului).
 -- Drepturi / identitate: neschimbate. CREATE OR REPLACE pastreaza proprietarul (postgres), oid-ul si ACL-ul (EXECUTE doar postgres +
 --   service_role); antetul repeta exact SECURITY DEFINER + SET search_path TO 'public', 'pg_temp'. Verificate inainte si dupa.
 -- Secretul: corpul il citeste din Vault la rulare, ca azi (nicio valoare in repo, in migrare sau in mesaje).
@@ -32,14 +36,17 @@
 -- Fisa de securitate a-e: (a) nu citeste continut extern (doar starile postarilor); (b) cheama meta-publish {publica_programate} -
 --   publicarea programata o aprobase deja un om, verificarea clipurilor nu trimite nimic; acum si cand exista clipuri / incercari de
 --   verificat (cel mult la 10 min, cel mult 25 h / incercare); NOU: scrie in marketing_postari doar trecerea incercarilor de peste 25 h in
---   'de_verificat' + mesajul (nu publica, nu retrimite, nu sterge; trigger-ul 20270315a o vede ca server); (c) DEFINER postgres, necesar
+--   'de_verificat' + mesajul (doar 'in_publicare'; nu publica, nu retrimite, nu sterge; trigger-ul 20270315a o vede ca server); (c) DEFINER postgres, necesar
 --   pentru Vault; (d) doar pg_cron (postgres) si service_role; (e) aprobarea, publicarea si "nu a aparut" raman clic de om.
--- Ordinea livrarii: independenta de functia meta-publish (fara ea, ceasul tot se opreste la 25 h; cu ea, clipul ajunge la om dupa 24 h).
+-- Ordinea livrarii: impreuna cu functia meta-publish din acelasi PR (selectia ei are aceleasi praguri; functia de azi ar duce clipurile de
+--   peste 24 h la om si ar lega un cod peste altul - exact ce repara r2).
 -- Revenire: supabase/revenire/20270318a_marketing_cron_clipuri_ROLLBACK.sql (pune la loc corpul de azi daca functia e exact cea livrata).
 -- IZO_PORTI: nu atinge niciun obiect amprentat de portile Izometrie (fara izo / executie_*, fara SQL dinamic, fara storage).
 -- Ordinea lock-urilor (L06): la aplicare niciun lock pe tabele; CREATE OR REPLACE ia doar randul functiei din pg_proc (un tick care
 --   ruleaza chiar atunci termina cu corpul vechi; urmatorul il foloseste pe cel nou). La rulare, inchiderea locala blocheaza doar randurile
---   expirate (ROW EXCLUSIVE pe tabel, ca orice UPDATE); meta-publish si ecranul scriu cate un rand pe cerere, deci fara ciclu.
+--   expirate pe care le ia (FOR UPDATE SKIP LOCKED: niciodata nu asteapta un rand blocat de altcineva; ROW EXCLUSIVE pe tabel, ca orice
+--   UPDATE); meta-publish si ecranul scriu cate un rand pe cerere, deci fara ciclu. Proba cu doua sesiuni pe clona:
+--   supabase/tests/20270318a_marketing_cron_clipuri_concurenta.sh.
 DO $garda$ BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270318a_marketing_cron_clipuri:' || txid_current() THEN
@@ -119,22 +126,21 @@ DECLARE s text;
   v_refuzate integer := 0;
   v_ids text := '';
 BEGIN
-  -- 20270318a: inchiderea LOCALA, fara niciun apel extern: o incercare ramasa 'in_procesare' / 'in_publicare' 25 h (PROCESARE_PLAFON_MS
-  -- 24 h + CEAS_REZERVA_MS 1 h din meta-publish) trece la om ('de_verificat', mesaj pe postare), oricate ar fi si chiar daca meta-publish
-  -- nu raspunde; NU se retrimite nimic. Conditia pe stare + varsta se reevalueaza pe rand: un rezultat scris intre timp de meta-publish
-  -- (publicata / eroare) ramane. Fiecare rand in blocul lui: un rand refuzat (ex. o regula noua) nu anuleaza restul lotului; refuzurile
-  -- raman in jurnalul bazei (WARNING cu id-urile, la fiecare tick cat persista), iar plafonul de 25 h din conditia de mai jos le tine in
-  -- afara apelurilor. Lock-uri (L06): cate un rand din marketing_postari, in ordinea id; meta-publish si ecranul scriu cate un rand pe
-  -- cerere (fara ciclu).
+  -- 20270318a: inchiderea LOCALA, fara niciun apel extern: o incercare ramasa 'in_publicare' 25 h (INCERCARE_INCHIDERE_MS din meta-publish;
+  -- functia oprita la jumatate, rezultat necunoscut) trece la om ('de_verificat', mesaj pe postare), oricate ar fi si chiar daca meta-publish
+  -- nu raspunde; NU se retrimite nimic. Clipurile 'in_procesare' NU se inchid: Facebook a spus ca le prelucreaza si avem codul lor (la om ar
+  -- primi cale de republicare). Randurile se iau cu FOR UPDATE SKIP LOCKED: unul blocat de alta tranzactie e sarit (tick-ul urmator), nu
+  -- asteptat. Conditia pe stare + varsta se reevalueaza pe rand: un rezultat scris intre timp de meta-publish ramane. Fiecare rand in blocul
+  -- lui: un rand refuzat (ex. o regula noua) nu anuleaza restul lotului; refuzurile raman in jurnalul bazei (WARNING cu id-urile, la fiecare
+  -- tick cat persista), iar limita de 25 h din conditia de mai jos le tine in afara apelurilor. Lock-uri (L06): cate un rand din
+  -- marketing_postari, in ordinea id, fara asteptare; meta-publish si ecranul scriu cate un rand pe cerere (fara ciclu).
   FOR v_r IN SELECT id FROM public.marketing_postari
-              WHERE status IN ('in_procesare', 'in_publicare') AND publicare_inceput_la <= now() - interval '25 hours' ORDER BY id LOOP
+              WHERE status = 'in_publicare' AND publicare_inceput_la <= now() - interval '25 hours' ORDER BY id FOR UPDATE SKIP LOCKED LOOP
     BEGIN
       UPDATE public.marketing_postari
          SET status = 'de_verificat', updated_at = now(),
-             eroare = CASE WHEN status = 'in_procesare'
-               THEN 'Clipul a fost trimis la Facebook, dar in 24 de ore nu s-a putut confirma ca e gata. Verificarea automata s-a oprit si clipul NU se retrimite singur. Uita-te pe pagina de Facebook: daca a aparut, apasa "Verifica acum"; daca nu a aparut, apasa "Nu a aparut pe pagina" si o poti aproba din nou.'
-               ELSE 'Publicarea s-a intrerupt fara raspuns si nu a putut fi verificata automat. Postarea NU se retrimite singura. Uita-te pe pagina de Facebook: daca a aparut, apasa "Verifica acum"; daca nu a aparut, apasa "Nu a aparut pe pagina" si o poti aproba din nou.' END
-       WHERE id = v_r.id AND status IN ('in_procesare', 'in_publicare') AND publicare_inceput_la <= now() - interval '25 hours';
+             eroare = 'Publicarea s-a intrerupt fara raspuns si nu a putut fi verificata automat. Postarea NU se retrimite singura. Uita-te pe pagina de Facebook: daca a aparut, apasa "Verifica acum"; daca nu a aparut, apasa "Nu a aparut pe pagina" si o poti aproba din nou.'
+       WHERE id = v_r.id AND status = 'in_publicare' AND publicare_inceput_la <= now() - interval '25 hours';
       IF FOUND THEN v_inchise := v_inchise + 1; END IF;
     EXCEPTION WHEN OTHERS THEN
       v_refuzate := v_refuzate + 1;
@@ -145,10 +151,13 @@ BEGIN
     RAISE WARNING '20270318a marketing_cron_tick: % incercari expirate NU au putut fi date omului (id:%), % inchise', v_refuzate, v_ids, v_inchise;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'aprobata' AND programat_la IS NOT NULL AND programat_la <= now())
-     -- 20270318a: si clipurile la Facebook ('in_procesare') si incercarile intrerupte ('in_publicare' mai vechi de 15 min = INCERCARE_BLOCATA_MS
-     -- din meta-publish), doar in primele 25 h de la inceputul incercarii (PROCESARE_PLAFON_MS 24 h + CEAS_REZERVA_MS 1 h): dupa plafon
-     -- le inchide pasul de mai sus; limita ramane si aici, ca o incercare neinchisa (pasul a esuat) sa nu cheme functia la nesfarsit
-     AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_procesare' AND publicare_inceput_la > now() - interval '25 hours')
+     -- 20270318a: si clipurile la Facebook ('in_procesare'): in prima zi la fiecare tick (CLIP_VERIFICARE_DEASA_MS din meta-publish), apoi
+     -- rar, doar cand ultima verificare (updated_at, mutat de functie) e mai veche de 6 h (CLIP_VERIFICARE_RARA_MS) - cat timp Facebook spune
+     -- "se prelucreaza", fara plafon care sa le duca la om; si incercarile intrerupte ('in_publicare' mai vechi de 15 min =
+     -- INCERCARE_BLOCATA_MS) din primele 25 h (peste, le inchide pasul de mai sus; limita ramane si aici, ca o incercare neinchisa - pasul a
+     -- esuat - sa nu cheme functia la nesfarsit). Functia selecteaza exact aceleasi randuri.
+     AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_procesare'
+                       AND (publicare_inceput_la > now() - interval '24 hours' OR updated_at < now() - interval '6 hours'))
      AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_publicare' AND publicare_inceput_la < now() - interval '15 minutes'
                        AND publicare_inceput_la > now() - interval '25 hours') THEN RETURN; END IF;
   -- 20270318a: apelul (secretul + coada pg_net, liniile de azi neschimbate) in blocul lui: o eroare SQL aici nu mai anuleaza inchiderile
@@ -170,7 +179,7 @@ END $$;
 DO $post$
 DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR al corpului de mai sus)
-  c_nou CONSTANT text := '538d0596a01f2b06d404d9bc9e8f0cd0';
+  c_nou CONSTANT text := '3d77ead1a2eb20875cbf85090c26bd14';
   -- C_POST sfarsit
   v_oid oid := to_regprocedure('public.marketing_cron_tick()');
 BEGIN

@@ -326,14 +326,40 @@ domObligatoriu('Marketing › ecran (postări libere, clip, publicare o singură
     await m.pana(() => scrieriPostari('update').some((s) => s.payload.status === 'eroare'))
   })
 
-  // 20270318a: mesajul scris de server pe postare (ex. clipul oprit după 24 h) se vede la „de verificat”; fără mesaj, textul general
-  it('de verificat: mesajul serverului (clip oprit după 24 h) se vede; fără mesaj rămâne textul general', async () => {
-    const msg = 'Clipul a fost trimis la Facebook, dar după 24 de ore tot nu e gata (Facebook încă îl prelucrează). Verificarea automată s-a oprit și clipul NU se retrimite singur.'
-    let m = await deschide({ postari: [pL({ status: 'de_verificat', clip: '20/a.mp4', eroare: msg })] })
-    expect(m.text()).toContain('după 24 de ore tot nu e gata'); expect(m.text()).not.toContain('Eroare: Clipul')
+  // 20270318a: mesajul scris de server pe postare (ex. încercarea închisă de ceas după 25 h) se vede la „de verificat”; fără mesaj, textul general
+  it('de verificat: mesajul serverului (încercare închisă de ceas) se vede; fără mesaj rămâne textul general', async () => {
+    const msg = 'Publicarea s-a intrerupt fara raspuns si nu a putut fi verificata automat. Postarea NU se retrimite singura. Uita-te pe pagina de Facebook: daca a aparut, apasa "Verifica acum"; daca nu a aparut, apasa "Nu a aparut pe pagina" si o poti aproba din nou.'
+    let m = await deschide({ postari: [pL({ status: 'de_verificat', clip: '20/a.mp4', eroare: msg, publicare_incercare: 'bbbbbbbb-0000-4000-8000-000000000001' })] })
+    expect(m.text()).toContain('nu a putut fi verificata automat'); expect(m.text()).not.toContain('Eroare: Publicarea')
     expect(m.butoane().filter((x) => x.textContent.includes('Nu a apărut pe pagină')).length).toBe(1)
     m = await deschide({ postari: [pL({ status: 'de_verificat', poze: ['20/a.jpg'], eroare: null })] })
     expect(m.text()).toContain('Facebook nu a dat un răspuns clar. Postarea NU se retrimite singură.')
+  })
+
+  // 20270318a r2 (P1-01 / P1-02): clipul „în prelucrare” nu trece la om; de peste o zi = mesaj; un clip cu codul de la Facebook nu primește „Nu a apărut”
+  it('clip în prelucrare: sub o zi „câteva minute”, de peste o zi mesajul rar; de verificat cu codul clipului: fără „Nu a apărut”, cu lămurire', async () => {
+    const I = 'bbbbbbbb-0000-4000-8000-000000000001'
+    const acum = Date.now()
+    let m = await deschide({ postari: [pL({ status: 'in_procesare', clip: '20/a.mp4', fb_video_id: '4004', publicare_incercare: I, publicare_inceput_la: new Date(acum - 3600e3).toISOString() })] })
+    expect(m.text()).toContain('de obicei câteva minute'); expect(m.text()).not.toContain('de peste o zi')
+    expect(m.butoane().filter((x) => x.textContent.includes('Verifică acum')).length).toBe(1)
+    expect(m.butoane().filter((x) => x.textContent.includes('Nu a apărut pe pagină')).length).toBe(0)
+    m = await deschide({ postari: [pL({ status: 'in_procesare', clip: '20/a.mp4', fb_video_id: '4004', publicare_incercare: I, publicare_inceput_la: new Date(acum - 25 * 3600e3).toISOString() })] })
+    expect(m.text()).toContain('de peste o zi'); expect(m.text()).toContain('NU se retrimite')
+    // la 24 h fix nu e „vechi”; fără data de început = vechi
+    m = await deschide({ postari: [pL({ status: 'in_procesare', clip: '20/a.mp4', fb_video_id: '4004', publicare_incercare: I, publicare_inceput_la: new Date(acum - 24 * 3600e3 + 60e3).toISOString() })] })
+    expect(m.text()).not.toContain('de peste o zi')
+    m = await deschide({ postari: [pL({ status: 'in_procesare', clip: '20/a.mp4', fb_video_id: '4004', publicare_incercare: I, publicare_inceput_la: null })] })
+    expect(m.text()).toContain('de peste o zi')
+    // de verificat cu codul clipului cunoscut: „Verifică acum” da, „Nu a apărut” nu (ar duce la a doua trimitere), lămurirea se vede
+    m = await deschide({ postari: [pL({ status: 'de_verificat', clip: '20/a.mp4', fb_video_id: '4004', publicare_incercare: I, eroare: 'Publicarea s-a intrerupt (proba)' })] })
+    expect(m.butoane().filter((x) => x.textContent.includes('Verifică acum')).length).toBe(1)
+    expect(m.butoane().filter((x) => x.textContent.includes('Nu a apărut pe pagină')).length).toBe(0)
+    expect(m.text()).toContain('„Verifică acum” îi citește starea direct')
+    expect(scrieriPostari('update').length).toBe(0)
+    // fără cod (poze sau clipul a picat înainte de a primi codul): butonul rămâne
+    m = await deschide({ postari: [pL({ status: 'de_verificat', clip: '20/a.mp4', fb_video_id: null, publicare_incercare: I })] })
+    expect(m.butoane().filter((x) => x.textContent.includes('Nu a apărut pe pagină')).length).toBe(1)
   })
 
   it('căutare incompletă pe pagină → avertisment clar că lipsa din listă nu dovedește că nu a apărut', async () => {

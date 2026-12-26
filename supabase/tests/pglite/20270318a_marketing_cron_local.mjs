@@ -1,6 +1,7 @@
-// Proba locala a migrarii 20270318a (ceasul Marketing porneste si pentru clipuri / incercari intrerupte; inchiderea locala la 25 h) pe
-// PGlite - NU atinge nicio baza reala si nu face niciun apel HTTP (net.http_post e un inregistrator; secretul din Vault e o valoare de test).
-// Rulare: node supabase/tests/pglite/20270318a_marketing_cron_local.mjs [t1|t2|t3|t4|t5|t6 ...]   (fara argumente = toate)
+// Proba locala a migrarii 20270318a (ceasul Marketing porneste si pentru clipuri / incercari intrerupte; inchiderea locala a incercarilor
+// 'in_publicare' la 25 h; clipurile 'in_procesare' raman si se verifica rar dupa 24 h) pe PGlite - NU atinge nicio baza reala si nu face
+// niciun apel HTTP (net.http_post e un inregistrator; secretul din Vault e o valoare de test).
+// Rulare: node supabase/tests/pglite/20270318a_marketing_cron_local.mjs [t1|t2|t3|t4|t5|t6|t7 ...]   (fara argumente = toate)
 // PGlite: in .tmp/pglite (npm install --prefix .tmp/pglite @electric-sql/pglite@0.4.6; .tmp e ignorat de git) sau PGLITE_DIR=<folder>.
 // Baza: stiva REALA a modulului - pornirea 20270312a (postgres NOSUPERUSER + BYPASSRLS, rolurile API, drepturile implicite Supabase) +
 //   scheletul exportului (supabase/tests/20270315a_marketing_schelet.sql) + migrarea 20270315a prin runner (trigger-ul de reguli, CHECK-urile
@@ -8,22 +9,24 @@
 //   productiei (corpul din revenire, md5 0554897d...; drepturi postgres + service_role). Randurile de proba trec prin trigger si CHECK-uri.
 //   t1  functia de azi NU porneste pentru clipuri (defectul); migrarea prin runner; aceeasi functie (oid, DEFINER, search_path, ACL);
 //       matricea de cazuri (apeluri + starea fiecarui rand dupa tick; asteptari scrise aici, independent de corp) ca service_role si postgres;
-//       aceeasi matrice cu inchiderea refuzata de o regula de proba: tick-ul nu pica (WARNING), plafonul din conditie opreste apelurile
+//       aceeasi matrice cu inchiderea refuzata de o regula de proba: tick-ul nu pica (WARNING), limita din conditie opreste apelurile
 //   t2  anon / authenticated nu o pot rula; revenirea = corpul de azi (comportamentul vechi); a doua revenire refuzata; reaplicare;
 //       a doua aplicare, aplicarea fara marcaj, corp de azi diferit (deriva), drepturi diferite, coloana lipsa, RLS FORCE -> refuz
 //   t3  mutanti pe migrare (fiecare slabeste O regula, cu amprenta recalculata ca sa se aplice): matricea (obisnuita sau cu inchiderea
-//       refuzata) trebuie sa pice pe fiecare;
-//       un mutant fara amprenta recalculata e refuzat de postconditie
+//       refuzata) trebuie sa pice pe fiecare; un mutant fara amprenta recalculata e refuzat de postconditie.
+//       (FOR UPDATE SKIP LOCKED nu se poate proba pe o singura conexiune: supabase/tests/20270318a_marketing_cron_clipuri_concurenta.sh)
 //   t4  proba de clona (supabase/tests/20270318a_marketing_cron_clipuri_clona.sql) pe PGlite: trece dupa migrare, refuza inainte;
 //       mutant al corpului instalat / al asteptarilor probei -> refuz
 //   t5  revenirea refuza un corp schimbat dupa aplicare (deriva) si drepturi largite
-//   t6  lotul mare (r1 Jakarinos P1): 200 de clipuri santier + 1 clip liber (fisierul sters intre timp) pornite deodata, ceasul simulat la
-//       10 min (varsta creste cu 10 min / tick) pana la 26 h; meta-publish simulat stricat (nu raspunde) si partial (20 / apel, rotatie pe
-//       updated_at, plafon 24 h): toate ajung la om cel tarziu la tick-ul de 25 h, apoi niciun apel; codul clipului si incercarea raman;
-//       mutantul fara inchiderea locala lasa clipuri in_procesare fara ceas
+//   t6  lotul mare, ceasul simulat la 10 min pana la 48 h: 200 de clipuri santier + 1 clip liber (fisierul sters intre timp) + 30 de
+//       incercari 'in_publicare', toate pornite deodata; meta-publish simulat partial (20 de clipuri / apel, rotatie pe updated_at,
+//       Facebook spune mereu "se prelucreaza") si stricat (nu raspunde): niciun clip nu ajunge la om, pana la 25 h apel la fiecare tick
+//       (clipurile din prima zi, apoi incercarile in_publicare), apoi rar (primul abia la 6 h de la ultima verificare); incercarile
+//       'in_publicare' sunt inchise local la 25 h; mutantii fara verificarea rara / cu verificarea deasa la nesfarsit sunt prinsi
 //   t7  recuperarea la esec, tick cu tick (tranzactia lui, ca pg_cron): (a) un rand refuzat de o regula -> restul lotului la om, publicarea
-//       programata pleaca, WARNING cu id-ul la fiecare tick; (b) coada pg_net pica -> inchiderile din acelasi tick raman scrise (WARNING),
-//       iar fara inchideri eroarea merge mai departe ca azi; 6 mutanti ai blocurilor de exceptie / relansarii prinsi
+//       programata pleaca (rezervarea functiei, aceeasi conditie ca meta-publish, o ia - aprobat_de nenul), WARNING cu id-ul la fiecare
+//       tick; (b) coada pg_net pica -> inchiderile din acelasi tick raman scrise (WARNING), iar fara inchideri eroarea merge mai departe ca
+//       azi; 6 mutanti ai blocurilor de exceptie / relansarii prinsi
 // Iesire: linii "OK ..." / "NU ..." si la final "VERDICT ... esec=<n>"; cod 1 la orice esec.
 import { createHash } from 'node:crypto'
 import { citeste, bazaChat, caRunner } from './20270312a_chat_web_baza.mjs'
@@ -46,6 +49,7 @@ const corpDin = t => { const i = t.indexOf('CREATE OR REPLACE FUNCTION public.ma
 const CORP_VECHI = corpDin(REV), CORP_NOU = corpDin(MIG)
 const MD5_VECHI = '0554897d02c068007c5a7783b5765004'   // exportul productiei (dump-ul clonei 176), sursa independenta de fisierele PR-ului
 const URL_EDGE = 'https://dxczwkbciseqniprspcu.supabase.co/functions/v1/meta-publish'
+const APROBATOR = '00000000-0000-4000-8000-000000000318'   // aprobat_de nu are FK (scheletul 20270315a): un uuid fix ajunge
 
 // peste scheletul 20270315a (care are deja marketing_cron_secret): Vault, pg_net simulat, o alta functie din public, ceasul de AZI
 const EXTRA = `
@@ -75,54 +79,61 @@ async function baza() {
   return db
 }
 
-// matricea: [nume, status, programat_la relativ, publicare_inceput_la relativ, apeluri DUPA migrare, apeluri cu functia de azi,
-//            randurile inchise local DUPA migrare (true / false, sau lista pentru cazurile cu mai multe randuri)]
+// matricea: [nume, status, programat_la relativ, publicare_inceput_la relativ, updated_at relativ (ultima verificare; null = '2000-01-01',
+//            "niciodata"), apeluri DUPA migrare, apeluri cu functia de azi, randurile inchise local DUPA migrare (true / false, sau lista)]
+// r2: clipurile 'in_procesare' NU se inchid niciodata; in prima zi pornesc ceasul la fiecare tick, apoi doar daca ultima verificare e mai
+// veche de 6 h; doar incercarile 'in_publicare' de 25 h+ se inchid local
 const CAZURI = [
-  ['nimic', null, null, null, 0, 0, false],
-  ['aprobata scadenta', 'aprobata', '-1 minute', null, 1, 1, false],
-  ['aprobata viitoare', 'aprobata', '1 hour', null, 0, 0, false],
-  ['aprobata fara ora', 'aprobata', null, null, 0, 0, false],
-  ['in_procesare proaspat', 'in_procesare', null, '-1 minute', 1, 0, false],
-  ['in_procesare 2 h (postarea 10)', 'in_procesare', null, '-2 hours', 1, 0, false],
-  ['in_procesare 24h30', 'in_procesare', null, '-24 hours -30 minutes', 1, 0, false],
-  ['in_procesare 25h - 1s', 'in_procesare', null, '-24 hours -59 minutes -59 seconds', 1, 0, false],
-  ['in_procesare fix 25h (plafon)', 'in_procesare', null, '-25 hours', 0, 0, true],
-  ['in_procesare 26h', 'in_procesare', null, '-26 hours', 0, 0, true],
-  ['in_procesare 30 de zile', 'in_procesare', null, '-30 days', 0, 0, true],
-  ['in_publicare 5 min', 'in_publicare', null, '-5 minutes', 0, 0, false],
-  ['in_publicare fix 15 min (prag)', 'in_publicare', null, '-15 minutes', 0, 0, false],
-  ['in_publicare 16 min', 'in_publicare', null, '-16 minutes', 1, 0, false],
-  ['in_publicare 24h', 'in_publicare', null, '-24 hours', 1, 0, false],
-  ['in_publicare fix 25h', 'in_publicare', null, '-25 hours', 0, 0, true],
-  ['in_publicare 26h', 'in_publicare', null, '-26 hours', 0, 0, true],
-  ['de_verificat proaspat', 'de_verificat', null, '-1 minute', 0, 0, false],
-  ['de_verificat 26h (neatins)', 'de_verificat', null, '-26 hours', 0, 0, false],
-  ['publicata 26h (neatinsa)', 'publicata', '-26 hours', '-26 hours', 0, 0, false],
-  ['eroare 26h (neatinsa)', 'eroare', '-26 hours', '-26 hours', 0, 0, false],
-  ['ciorna', 'ciorna', '-1 hour', null, 0, 0, false],
-  ['clip in_procesare 26h + aprobata scadenta', ['in_procesare', 'aprobata'], [null, '-1 minute'], ['-26 hours', null], 1, 1, [true, false]],
-  ['in_publicare 26h + clip proaspat', ['in_publicare', 'in_procesare'], [null, null], ['-26 hours', '-1 minute'], 1, 0, [true, false]],
+  ['nimic', null, null, null, null, 0, 0, false],
+  ['aprobata scadenta', 'aprobata', '-1 minute', null, null, 1, 1, false],
+  ['aprobata viitoare', 'aprobata', '1 hour', null, null, 0, 0, false],
+  ['aprobata fara ora', 'aprobata', null, null, null, 0, 0, false],
+  ['in_procesare proaspat', 'in_procesare', null, '-1 minute', '-1 minute', 1, 0, false],
+  ['in_procesare 2 h (postarea 10), verificat acum 10 min', 'in_procesare', null, '-2 hours', '-10 minutes', 1, 0, false],
+  ['in_procesare 24h - 1s, verificat acum', 'in_procesare', null, '-23 hours -59 minutes -59 seconds', '-1 minute', 1, 0, false],
+  ['in_procesare fix 24h, verificat acum', 'in_procesare', null, '-24 hours', '-1 minute', 0, 0, false],
+  ['in_procesare 26h, verificat acum 1h', 'in_procesare', null, '-26 hours', '-1 hour', 0, 0, false],
+  ['in_procesare 26h, verificat fix 6h', 'in_procesare', null, '-26 hours', '-6 hours', 0, 0, false],
+  ['in_procesare 26h, verificat acum 6h1s', 'in_procesare', null, '-26 hours', '-6 hours -1 second', 1, 0, false],
+  ['in_procesare 26h, niciodata verificat', 'in_procesare', null, '-26 hours', null, 1, 0, false],
+  ['in_procesare 30 de zile, verificat acum 1h', 'in_procesare', null, '-30 days', '-1 hour', 0, 0, false],
+  ['in_procesare 30 de zile, verificat acum 7h', 'in_procesare', null, '-30 days', '-7 hours', 1, 0, false],
+  ['in_publicare 5 min', 'in_publicare', null, '-5 minutes', null, 0, 0, false],
+  ['in_publicare fix 15 min (prag)', 'in_publicare', null, '-15 minutes', null, 0, 0, false],
+  ['in_publicare 16 min', 'in_publicare', null, '-16 minutes', null, 1, 0, false],
+  ['in_publicare 24h', 'in_publicare', null, '-24 hours', null, 1, 0, false],
+  ['in_publicare 25h - 1s', 'in_publicare', null, '-24 hours -59 minutes -59 seconds', null, 1, 0, false],
+  ['in_publicare fix 25h (inchidere)', 'in_publicare', null, '-25 hours', null, 0, 0, true],
+  ['in_publicare 26h', 'in_publicare', null, '-26 hours', null, 0, 0, true],
+  ['de_verificat proaspat', 'de_verificat', null, '-1 minute', null, 0, 0, false],
+  ['de_verificat 26h (neatins)', 'de_verificat', null, '-26 hours', null, 0, 0, false],
+  ['publicata 26h (neatinsa)', 'publicata', '-26 hours', '-26 hours', null, 0, 0, false],
+  ['eroare 26h (neatinsa)', 'eroare', '-26 hours', '-26 hours', null, 0, 0, false],
+  ['ciorna', 'ciorna', '-1 hour', null, null, 0, 0, false],
+  ['in_publicare 26h + aprobata scadenta', ['in_publicare', 'aprobata'], [null, '-1 minute'], ['-26 hours', null], [null, null], 1, 1, [true, false]],
+  ['in_publicare 26h + clip proaspat', ['in_publicare', 'in_procesare'], [null, null], ['-26 hours', '-1 minute'], [null, '-1 minute'], 1, 0, [true, false]],
+  ['clip vechi verificat de curand + in_publicare 26h', ['in_procesare', 'in_publicare'], [null, null], ['-26 hours', '-26 hours'], ['-1 hour', null], 0, 0, [false, true]],
 ]
 const lit = v => v == null ? 'NULL' : `now() + interval '${v}'`
-// semnatura asteptata a unui rand dupa tick: stare / mesaj (v = cel vechi, c = inchis clip, p = inchis publicare) / codul clipului / updated_at
+// semnatura asteptata a unui rand dupa tick: stare / mesaj (v = cel vechi, p = inchis publicare) / codul clipului / updated_at (u1 = scris acum) / incercare
 const semn = (st, inchis) => inchis
-  ? `de_verificat/${st === 'in_procesare' ? 'c' : 'p'}/${st === 'in_procesare' ? 'f' : '-'}/u1/i`
+  ? 'de_verificat/p/-/u1/i'
   : `${st}/v/${st === 'in_procesare' ? 'f' : '-'}/u0/${['in_publicare', 'in_procesare', 'de_verificat'].includes(st) ? 'i' : '-'}`
-const SEMN_SQL = `string_agg(status || '/' || CASE WHEN eroare = 'vechi' THEN 'v' WHEN eroare LIKE 'Clipul a fost trimis la Facebook, dar in 24 de ore%NU se retrimite singur%' THEN 'c'
+const SEMN_SQL = `string_agg(status || '/' || CASE WHEN eroare = 'vechi' THEN 'v'
     WHEN eroare LIKE 'Publicarea s-a intrerupt%NU se retrimite singura%' THEN 'p' ELSE '?' END || '/' || CASE WHEN fb_video_id IS NULL THEN '-' ELSE 'f' END || '/'
-    || CASE WHEN updated_at = '2000-01-01' THEN 'u0' WHEN updated_at = now() THEN 'u1' ELSE 'u?' END || '/' || CASE WHEN publicare_incercare IS NULL THEN '-' ELSE 'i' END, ',' ORDER BY id)`
+    || CASE WHEN updated_at = now() THEN 'u1' ELSE 'u0' END || '/' || CASE WHEN publicare_incercare IS NULL THEN '-' ELSE 'i' END, ',' ORDER BY id)`
 // un rand de proba prin trigger-ul si CHECK-urile reale (ca server): santier 1, incercare + cod de clip unde forma o cere
-const insereaza = (st, p, i) => `INSERT INTO public.marketing_postari (site_id, status, programat_la, publicare_inceput_la, publicare_incercare, fb_video_id, eroare, updated_at)
+const insereaza = (st, p, i, u) => `INSERT INTO public.marketing_postari (site_id, status, programat_la, publicare_inceput_la, publicare_incercare, fb_video_id, eroare, updated_at)
   VALUES (1, '${st}', ${lit(p)}, ${lit(i)}, ${['in_publicare', 'in_procesare', 'de_verificat'].includes(st) ? 'gen_random_uuid()' : 'NULL'},
-          ${st === 'in_procesare' ? 'gen_random_uuid()::text' : 'NULL'}, 'vechi', '2000-01-01')`
+          ${st === 'in_procesare' ? 'gen_random_uuid()::text' : 'NULL'}, 'vechi', ${u == null ? "'2000-01-01'" : lit(u)})`
 // un caz: o tranzactie (now() comun intre INSERT si apel = praguri exacte), apelul ca `rol`, apelurile + starea randurilor; ROLLBACK
 async function cheama(db, c, rol = 'service_role') {
-  const [, st, pr, inc] = c
-  const randuri = st == null ? [] : (Array.isArray(st) ? st.map((s, i) => [s, pr[i], inc[i]]) : [[st, pr, inc]])
+  const [, st, pr, inc, upd] = c
+  const randuri = st == null ? [] : (Array.isArray(st) ? st.map((s, i) => [s, pr[i], inc[i], upd[i]]) : [[st, pr, inc, upd]])
   await db.exec('RESET ROLE')
   await db.exec('BEGIN; DELETE FROM net.apeluri; DELETE FROM public.marketing_postari;')
   try {
-    for (const [s, p, i] of randuri) await db.exec(insereaza(s, p, i))
+    for (const [s, p, i, u] of randuri) await db.exec(insereaza(s, p, i, u))
     await db.exec(`SET LOCAL ROLE ${rol}`)
     const note = []
     await db.exec('SELECT public.marketing_cron_tick()', { onNotice: x => note.push(x.message) })
@@ -132,12 +143,12 @@ async function cheama(db, c, rol = 'service_role') {
   } finally { await db.exec('ROLLBACK') }
 }
 // o regula noua (trigger de proba) care refuza trecerea in de_verificat: inchiderea locala esueaza -> ceasul trebuie sa mearga mai departe
-// (WARNING), iar plafonul din conditie tine incercarile expirate in afara apelurilor
+// (WARNING), iar limita din conditie tine incercarile expirate in afara apelurilor
 const REFUZ_ON = `CREATE FUNCTION public.zz_proba_refuz() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'refuz de proba'; END $f$;
 CREATE TRIGGER zz_proba_refuz BEFORE UPDATE ON public.marketing_postari FOR EACH ROW WHEN (NEW.status = 'de_verificat' AND OLD.status <> 'de_verificat')
   EXECUTE FUNCTION public.zz_proba_refuz();`
 const REFUZ_OFF = 'DROP TRIGGER zz_proba_refuz ON public.marketing_postari; DROP FUNCTION public.zz_proba_refuz();'
-// coloana 4 = dupa migrare (cu inchiderea locala), 5 = functia de azi (nimic nu se inchide); refuz = inchiderea refuzata de o regula
+// coloana 5 = dupa migrare (cu inchiderea locala), 6 = functia de azi (nimic nu se inchide); refuz = inchiderea refuzata de o regula
 async function matrice(db, coloana, eticheta, rol, { refuz = false } = {}) {
   const rau = []
   if (refuz) { await db.exec('RESET ROLE'); await db.exec(REFUZ_ON) }
@@ -148,26 +159,24 @@ async function matrice(db, coloana, eticheta, rol, { refuz = false } = {}) {
   return rau
 }
 async function cazMatrice(db, c, coloana, rol, refuz, rau) {
-  {
-    let r
-    try { r = await cheama(db, c, rol) } catch (e) { rau.push(`${c[0]}: tick-ul a picat (${e.message})`); return }
-    const astept = c[coloana]
-    if (r.n !== astept) rau.push(`${c[0]}: ${r.n} apeluri (asteptat ${astept})`)
-    if (r.n === 1) {
-      const u = r.ultim
-      if (u.url !== URL_EDGE || JSON.stringify(u.body) !== '{"actiune":"publica_programate"}' || u.timeout_ms !== 120000
-          || u.headers['x-marketing-secret'] !== 'secret-de-test' || u.headers['Content-Type'] !== 'application/json') rau.push(`${c[0]}: forma apelului`)
-    }
-    if (c[1] != null) {
-      const sts = Array.isArray(c[1]) ? c[1] : [c[1]]
-      const inch = coloana === 4 && !refuz ? (Array.isArray(c[6]) ? c[6] : [c[6]]) : sts.map(() => false)
-      const asteptat = sts.map((s, i) => semn(s, inch[i])).join(',')
-      if (r.semn !== asteptat) rau.push(`${c[0]}: randuri ${r.semn} (asteptat ${asteptat})`)
-      // inchiderea refuzata se vede in jurnal (WARNING), doar cand era ceva de inchis
-      const deInchis = coloana === 4 && (Array.isArray(c[6]) ? c[6] : [c[6]]).some(Boolean)
-      const avert = r.note.some(x => /^20270318a marketing_cron_tick: [1-9][0-9]* incercari expirate NU au putut fi date omului \(id:( [0-9]+)+\), 0 inchise$/.test(x))
-      if (refuz && avert !== deInchis) rau.push(`${c[0]}: WARNING ${avert} (asteptat ${deInchis})`)
-    }
+  let r
+  try { r = await cheama(db, c, rol) } catch (e) { rau.push(`${c[0]}: tick-ul a picat (${e.message})`); return }
+  const astept = c[coloana]
+  if (r.n !== astept) rau.push(`${c[0]}: ${r.n} apeluri (asteptat ${astept})`)
+  if (r.n === 1) {
+    const u = r.ultim
+    if (u.url !== URL_EDGE || JSON.stringify(u.body) !== '{"actiune":"publica_programate"}' || u.timeout_ms !== 120000
+        || u.headers['x-marketing-secret'] !== 'secret-de-test' || u.headers['Content-Type'] !== 'application/json') rau.push(`${c[0]}: forma apelului`)
+  }
+  if (c[1] != null) {
+    const sts = Array.isArray(c[1]) ? c[1] : [c[1]]
+    const inch = coloana === 5 && !refuz ? (Array.isArray(c[7]) ? c[7] : [c[7]]) : sts.map(() => false)
+    const asteptat = sts.map((s, i) => semn(s, inch[i])).join(',')
+    if (r.semn !== asteptat) rau.push(`${c[0]}: randuri ${r.semn} (asteptat ${asteptat})`)
+    // inchiderea refuzata se vede in jurnal (WARNING), doar cand era ceva de inchis
+    const deInchis = coloana === 5 && (Array.isArray(c[7]) ? c[7] : [c[7]]).some(Boolean)
+    const avert = r.note.some(x => /^20270318a marketing_cron_tick: [1-9][0-9]* incercari expirate NU au putut fi date omului \(id:( [0-9]+)+\), 0 inchise$/.test(x))
+    if (refuz && avert !== deInchis) rau.push(`${c[0]}: WARNING ${avert} (asteptat ${deInchis})`)
   }
 }
 async function fn(db) {
@@ -181,7 +190,9 @@ const refuza = async (f, re) => { try { await f(); return 'NU A REFUZAT' } catch
 const cuAmprenta = text => { const c = corpDin(text); return text.replace(/c_nou CONSTANT text := '[0-9a-f]{32}'/, `c_nou CONSTANT text := '${md5(c)}'`) }
 const muteaza = (text, din, in_, aparitii = 1) => { const k = text.split(din).length - 1; if (k !== aparitii) throw new Error(`mutant: "${din}" apare de ${k} ori (asteptat ${aparitii})`); return text.split(din).join(in_) }
 // textele exacte din corp pe care le ating mutantii si probele (daca s-ar schimba, mutantii ies INVALID, nu trec pe tacute)
-const EXPIRAT = "status IN ('in_procesare', 'in_publicare') AND publicare_inceput_la <= now() - interval '25 hours'"
+const EXPIRAT = "status = 'in_publicare' AND publicare_inceput_la <= now() - interval '25 hours'"
+const SELECTIE = `              WHERE ${EXPIRAT} ORDER BY id FOR UPDATE SKIP LOCKED LOOP`
+const COND_CLIP = "     AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_procesare'\n                       AND (publicare_inceput_la > now() - interval '24 hours' OR updated_at < now() - interval '6 hours'))\n"
 const BLOC_EXC_RAND = "    EXCEPTION WHEN OTHERS THEN\n      v_refuzate := v_refuzate + 1;\n      IF v_refuzate <= 20 THEN v_ids := v_ids || ' ' || v_r.id; END IF;\n"
 const RAISE_REFUZ = "    RAISE WARNING '20270318a marketing_cron_tick: % incercari expirate NU au putut fi date omului (id:%), % inchise', v_refuzate, v_ids, v_inchise;"
 const RELANSARE = '    IF v_inchise = 0 THEN RAISE; END IF;\n'
@@ -192,16 +203,16 @@ if (ruleaza('t1')) {
   const f0 = await fn(db)
   ok(f0.md5 === MD5_VECHI && md5(CORP_VECHI) === MD5_VECHI, `t1 functia de azi = exportul productiei (md5 ${f0.md5})`)
   ok(f0.acl === '{postgres|EXECUTE,service_role|EXECUTE}', `t1 drepturile de azi ${f0.acl}`)
-  await matrice(db, 5, 't1 functia de AZI: porneste doar pentru postarile aprobate scadente (clipurile raman fara ceas = defectul)')
+  await matrice(db, 6, 't1 functia de AZI: porneste doar pentru postarile aprobate scadente (clipurile raman fara ceas = defectul)')
   const jurnal = await aplica(db)
   ok(true, 't1 migrarea aplicata prin runner (peste 20270315a)' + (jurnal.length ? ` (${jurnal.length} mesaje)` : ''))
   const f1 = await fn(db)
   ok(f1.oid === f0.oid && f1.owner === 'postgres' && f1.definer === true && f1.config === f0.config && f1.vol === 'v' && f1.acl === f0.acl,
     `t1 aceeasi functie: oid ${f1.oid}, DEFINER, proprietar ${f1.owner}, ${f1.config}, ACL ${f1.acl}`)
   ok(f1.md5 === md5(CORP_NOU), `t1 corpul instalat = cel din migrare (md5 ${f1.md5})`)
-  await matrice(db, 4, 't1 DUPA migrare, ca service_role (apeluri + inchiderea locala prin trigger-ul / CHECK-urile reale)', 'service_role')
-  await matrice(db, 4, 't1 DUPA migrare, ca postgres (cron)', 'postgres')
-  await matrice(db, 4, 't1 DUPA migrare, inchiderea refuzata de o regula: tick-ul nu pica (WARNING), plafonul din conditie opreste apelurile', 'postgres', { refuz: true })
+  await matrice(db, 5, 't1 DUPA migrare, ca service_role (apeluri + inchiderea locala prin trigger-ul / CHECK-urile reale)', 'service_role')
+  await matrice(db, 5, 't1 DUPA migrare, ca postgres (cron)', 'postgres')
+  await matrice(db, 5, 't1 DUPA migrare, inchiderea refuzata de o regula: tick-ul nu pica (WARNING), limita din conditie opreste apelurile', 'postgres', { refuz: true })
   const urme = (await db.query("SELECT (SELECT count(*)::int FROM net.apeluri) AS a, (SELECT count(*)::int FROM public.marketing_postari) AS p, current_setting('gazpet.mk318_oid', true) AS g")).rows[0]
   ok(urme.a === 0 && urme.p === 0 && (urme.g == null || urme.g === ''), 't1 aplicarea nu a scris date si nu a facut apeluri; marcajele sterse')
 }
@@ -216,13 +227,13 @@ if (ruleaza('t2')) {
   await revino(db)
   let f = await fn(db)
   ok(f.md5 === MD5_VECHI && f.acl === '{postgres|EXECUTE,service_role|EXECUTE}', 't2 revenirea = corpul si drepturile de azi')
-  await matrice(db, 5, 't2 dupa revenire: comportamentul de azi (nicio inchidere)')
+  await matrice(db, 6, 't2 dupa revenire: comportamentul de azi (nicio inchidere)')
   let r = await refuza(() => revino(db), /nu e cea livrata de 20270318a/)
   ok(r === true, `t2 a doua revenire refuzata (${r})`)
   await aplica(db)
   f = await fn(db)
   ok(f.md5 === md5(CORP_NOU), 't2 reaplicarea dupa revenire')
-  await matrice(db, 4, 't2 dupa reaplicare')
+  await matrice(db, 5, 't2 dupa reaplicare')
   r = await refuza(() => aplica(db), /nu e in forma de azi/)
   ok(r === true, `t2 a doua aplicare refuzata (${r})`)
   await revino(db)
@@ -259,30 +270,34 @@ if (ruleaza('t2')) {
 
 if (ruleaza('t3')) {
   const MUTANTI = [
-    ['fara clipurile in_procesare', "     AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_procesare' AND publicare_inceput_la > now() - interval '25 hours')\n", ''],
+    ['fara clipurile in_procesare', COND_CLIP, ''],
     ['fara incercarile in_publicare', "     AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_publicare' AND publicare_inceput_la < now() - interval '15 minutes'\n                       AND publicare_inceput_la > now() - interval '25 hours') THEN RETURN; END IF;", ' THEN RETURN; END IF;'],
-    ['clipuri fara plafon', "status = 'in_procesare' AND publicare_inceput_la > now() - interval '25 hours'", "status = 'in_procesare'"],
-    ['plafon clipuri 26 h', "status = 'in_procesare' AND publicare_inceput_la > now() - interval '25 hours'", "status = 'in_procesare' AND publicare_inceput_la > now() - interval '26 hours'"],
-    ['plafon clipuri inclusiv (>=)', "status = 'in_procesare' AND publicare_inceput_la > now()", "status = 'in_procesare' AND publicare_inceput_la >= now()"],
-    ['in_publicare fara plafon', "                       AND publicare_inceput_la > now() - interval '25 hours') THEN", '                       ) THEN'],
+    ['clipuri mereu (fara pragul des si fara verificarea rara)', "(publicare_inceput_la > now() - interval '24 hours' OR updated_at < now() - interval '6 hours')", 'true'],
+    ['clipuri fara verificarea rara (dupa 24 h niciodata)', " OR updated_at < now() - interval '6 hours')", ')'],
+    ['pragul des 25 h', "publicare_inceput_la > now() - interval '24 hours'", "publicare_inceput_la > now() - interval '25 hours'"],
+    ['pragul des 23 h', "publicare_inceput_la > now() - interval '24 hours'", "publicare_inceput_la > now() - interval '23 hours'"],
+    ['pragul des inclusiv (>=)', "publicare_inceput_la > now() - interval '24 hours'", "publicare_inceput_la >= now() - interval '24 hours'"],
+    ['verificarea rara la 5 h', "updated_at < now() - interval '6 hours'", "updated_at < now() - interval '5 hours'"],
+    ['verificarea rara la 7 h', "updated_at < now() - interval '6 hours'", "updated_at < now() - interval '7 hours'"],
+    ['verificarea rara inclusiv (<=)', "updated_at < now() - interval '6 hours'", "updated_at <= now() - interval '6 hours'"],
+    ['in_publicare fara limita', "                       AND publicare_inceput_la > now() - interval '25 hours') THEN", '                       ) THEN'],
     ['prag in_publicare inclusiv (<=)', "publicare_inceput_la < now() - interval '15 minutes'", "publicare_inceput_la <= now() - interval '15 minutes'"],
     ['prag in_publicare 10 min', "interval '15 minutes'", "interval '10 minutes'"],
     ['prag in_publicare 20 min', "interval '15 minutes'", "interval '20 minutes'"],
     ['OR in loc de AND (orice clip)', "     AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_procesare'", "     OR NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_procesare'"],
     ['conditia aprobata slabita (fara ora)', "status = 'aprobata' AND programat_la IS NOT NULL AND programat_la <= now())\n     -- 20270318a", "status = 'aprobata')\n     -- 20270318a"],
-    ['de_verificat in loc de in_procesare (ceas)', "status = 'in_procesare' AND publicare_inceput_la >", "status = 'de_verificat' AND publicare_inceput_la >"],
+    ['de_verificat in loc de in_procesare (ceas)', "WHERE status = 'in_procesare'\n", "WHERE status = 'de_verificat'\n"],
     // inchiderea locala (selectia rand cu rand + UPDATE-ul pe rand); [nume, din, in, aparitii] - aparitii 2 = ambele locuri deodata
-    ['fara inchiderea locala', `              WHERE ${EXPIRAT} ORDER BY id LOOP`, '              WHERE false ORDER BY id LOOP'],
-    ['selectia strict (<)', `              WHERE ${EXPIRAT} ORDER BY id LOOP`, `              WHERE ${EXPIRAT.replace('<=', '<')} ORDER BY id LOOP`],
+    ['fara inchiderea locala', SELECTIE, '              WHERE false ORDER BY id FOR UPDATE SKIP LOCKED LOOP'],
+    ['selectia strict (<)', SELECTIE, SELECTIE.replace('<=', '<')],
     ['UPDATE-ul strict (<)', `       WHERE id = v_r.id AND ${EXPIRAT};`, `       WHERE id = v_r.id AND ${EXPIRAT.replace('<=', '<')};`],
     ['inchiderea la 24 h', "publicare_inceput_la <= now() - interval '25 hours'", "publicare_inceput_la <= now() - interval '24 hours'", 2],
     ['inchiderea la 26 h', "publicare_inceput_la <= now() - interval '25 hours'", "publicare_inceput_la <= now() - interval '26 hours'", 2],
     ['inchiderea fara filtrul de stare', `${EXPIRAT}`, "publicare_inceput_la <= now() - interval '25 hours'", 2],
-    ['inchiderea doar pentru clipuri', `${EXPIRAT}`, EXPIRAT.replace(", 'in_publicare'", ''), 2],
-    ['inchiderea sterge codul clipului', "         SET status = 'de_verificat', updated_at = now(),", "         SET status = 'de_verificat', updated_at = now(), fb_video_id = NULL,"],
+    ['inchiderea si pentru clipuri (in_procesare la om = cale de republicare)', `${EXPIRAT}`, EXPIRAT.replace("status = 'in_publicare'", "status IN ('in_procesare', 'in_publicare')"), 2],
     ['inchiderea fara updated_at', "         SET status = 'de_verificat', updated_at = now(),", "         SET status = 'de_verificat',"],
-    ['mesajele inversate', "             eroare = CASE WHEN status = 'in_procesare'", "             eroare = CASE WHEN status = 'in_publicare'"],
     ['inchiderea in eroare (reaprobabila)', "         SET status = 'de_verificat', updated_at = now(),", "         SET status = 'eroare', updated_at = now(),"],
+    ['mesajul fara "NU se retrimite"', 'Postarea NU se retrimite singura.', 'Postarea se retrimite.'],
     ['fara blocul de exceptie pe rand (un refuz opreste ceasul)', BLOC_EXC_RAND, ''],
     ['refuzurile fara WARNING', RAISE_REFUZ, '    NULL;'],
   ]
@@ -292,7 +307,7 @@ if (ruleaza('t3')) {
     try { text = cuAmprenta(muteaza(MIG, din, in_, aparitii)) } catch (e) { ok(false, `t3 mutant "${nume}" INVALID: ${e.message}`); continue }
     try { await aplica(db, text) } catch (e) { ok(false, `t3 mutant "${nume}" INVALID (nu se aplica): ${e.message}`); continue }
     // prins de matricea obisnuita SAU de cea cu inchiderea refuzata (plasa din conditie)
-    const rau = [...await matrice(db, 4, null), ...await matrice(db, 4, null, 'postgres', { refuz: true })]
+    const rau = [...await matrice(db, 5, null), ...await matrice(db, 5, null, 'postgres', { refuz: true })]
     ok(rau.length > 0, `t3 mutant "${nume}" prins: ${rau.slice(0, 2).join('; ')}`)
   }
   // un corp schimbat fara amprenta recalculata e refuzat de postconditie (nimic aplicat)
@@ -313,15 +328,17 @@ if (ruleaza('t4')) {
   await aplica(db)
   r = await ruleazaClona(db)
   const okuri = r.note.filter(x => x.startsWith('OK '))
-  ok(r.eroare === null && r.note.includes('PROBA_20270318a_GATA') && okuri.length === 25, `t4 proba de clona trece dupa migrare (${okuri.length} OK)${r.eroare ? ' ' + r.eroare : ''}`)
+  ok(r.eroare === null && r.note.includes('PROBA_20270318a_GATA') && okuri.length === 30, `t4 proba de clona trece dupa migrare (${okuri.length} OK)${r.eroare ? ' ' + r.eroare : ''}`)
   const urme = (await db.query("SELECT (SELECT count(*)::int FROM net.apeluri) AS a, (SELECT count(*)::int FROM pg_class WHERE relname LIKE 'mk318%') AS t, (SELECT count(*)::int FROM public.marketing_postari) AS p")).rows[0]
   ok(urme.a === 0 && urme.t === 0 && urme.p === 0, 't4 proba nu a facut apeluri prin net.http_post, nu a scris in marketing_postari si nu a lasat obiecte')
   // mutantii probei: asteptarea unui caz / a lotului schimbata -> proba pica (tabelul de cazuri si lotul chiar sunt verificate)
   for (const [nume, din, in_, re] of [
-    ['apelurile unui caz', "('in_procesare 26h',                    'in_procesare',  NULL, interval '-26 hours', 0, 'de_verificat')", "('in_procesare 26h',                    'in_procesare',  NULL, interval '-26 hours', 1, 'de_verificat')", /in_procesare 26h/],
-    ['starea unui caz', "('in_publicare 26h',                    'in_publicare',  NULL, interval '-26 hours', 0, 'de_verificat')", "('in_publicare 26h',                    'in_publicare',  NULL, interval '-26 hours', 0, 'in_publicare')", /in_publicare 26h/],
+    ['apelurile unui caz (clip vechi verificat de curand)', "('in_procesare 26h, verificat acum 1h', 'in_procesare',  NULL, interval '-26 hours', interval '-1 hour', 0, 'in_procesare')", "('in_procesare 26h, verificat acum 1h', 'in_procesare',  NULL, interval '-26 hours', interval '-1 hour', 1, 'in_procesare')", /in_procesare 26h, verificat acum 1h/],
+    ['apelurile unui caz (clip vechi neverificat)', "interval '-30 days', interval '-7 hours', 1, 'in_procesare')", "interval '-30 days', interval '-7 hours', 0, 'in_procesare')", /verificat acum 7h/],
+    ['starea unui caz', "('in_publicare 26h',                    'in_publicare',  NULL, interval '-26 hours', NULL, 0, 'de_verificat')", "('in_publicare 26h',                    'in_publicare',  NULL, interval '-26 hours', NULL, 0, 'in_publicare')", /in_publicare 26h/],
     ['lotul', "updated_at = now()) <> 230", "updated_at = now()) <> 229", /lotul de 230/],
     ['randul refuzat', "eroare LIKE '%NU se retrimite%') <> 49", "eroare LIKE '%NU se retrimite%') <> 50", /un rand refuzat a blocat lotul/],
+    ['rezervarea postarii programate (fara aprobat_de)', "'vechi', '2000-01-01', c_aprobator);\n  PERFORM pg_temp.mk318_tick();\n  IF (SELECT count(*) FROM pg_temp.mk318_postari WHERE status = 'de_verificat' AND eroare LIKE '%NU se retrimite%') <> 49", "'vechi', '2000-01-01', NULL);\n  PERFORM pg_temp.mk318_tick();\n  IF (SELECT count(*) FROM pg_temp.mk318_postari WHERE status = 'de_verificat' AND eroare LIKE '%NU se retrimite%') <> 49", /nu trece de rezervarea functiei/],
     ['coada picata', "eroare LIKE '%NU se retrimite%') <> 10", "eroare LIKE '%NU se retrimite%') <> 9", /coada picata a anulat/],
   ]) {
     const mut = fara.replace(din, in_)
@@ -353,82 +370,99 @@ if (ruleaza('t5')) {
 }
 
 if (ruleaza('t6')) {
-  const N = 200
+  const N = 200, NP = 30, TICKURI = 288   // 48 h simulate in pasi de 10 min
   const CLIP_LIBER = '9001/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.mp4'
-  // lotul pornit "acum" (varsta 0); un clip liber al carui fisier a fost sters din bucket intre timp (inchiderea nu cere fisierele); o
-  // postare publicata veche, martor (nu se atinge)
+  // lotul pornit "acum" (varsta 0): 200 de clipuri santier (updated_at in urma cu g secunde), un clip liber al carui fisier a fost sters
+  // din bucket intre timp (verificarea nu cere fisierele), 30 de incercari in_publicare (functia nu le va atinge: le inchide ceasul la
+  // 25 h), o postare publicata veche, martor (nu se atinge)
   const pregatesteLot = async db => {
     await db.exec('RESET ROLE')
     await db.exec(`INSERT INTO public.marketing_postari (site_id, status, publicare_inceput_la, publicare_incercare, fb_video_id, eroare, updated_at)
       SELECT 1, 'in_procesare', now(), gen_random_uuid(), (100000 + g)::text, NULL, now() - g * interval '1 second' FROM generate_series(1, ${N}) g`)
     await db.exec(`INSERT INTO storage.objects (bucket_id, name, metadata) VALUES ('marketing-media', '${CLIP_LIBER}', '{"size": 1000, "mimetype": "video/mp4"}')`)
-    await db.exec(`INSERT INTO public.marketing_postari (id, tip, titlu, text_postare, clip, status, publicare_inceput_la, publicare_incercare, fb_video_id)
-      VALUES (9001, 'libera', 'Clip', 'Sarbatori fericite!', '${CLIP_LIBER}', 'in_procesare', now(), gen_random_uuid(), '999001')`)
+    await db.exec(`INSERT INTO public.marketing_postari (id, tip, titlu, text_postare, clip, status, publicare_inceput_la, publicare_incercare, fb_video_id, updated_at)
+      VALUES (9001, 'libera', 'Clip', 'Sarbatori fericite!', '${CLIP_LIBER}', 'in_procesare', now(), gen_random_uuid(), '999001', now() - interval '1 second')`)
     await db.exec("SET storage.allow_delete_query = 'true'; DELETE FROM storage.objects WHERE bucket_id = 'marketing-media'; RESET storage.allow_delete_query")
+    await db.exec(`INSERT INTO public.marketing_postari (id, site_id, status, publicare_inceput_la, publicare_incercare, eroare, updated_at)
+      SELECT 8000 + g, 1, 'in_publicare', now(), gen_random_uuid(), NULL, now() FROM generate_series(1, ${NP}) g`)
     await db.exec(`INSERT INTO public.marketing_postari (id, site_id, status, publicat_la, fb_post_id, eroare, updated_at) VALUES (9002, 1, 'publicata', now() - interval '40 hours', '1_9', 'martor', '2000-01-01')`)
-    return (await db.query("SELECT md5(string_agg(id || ':' || publicare_incercare || ':' || fb_video_id, ',' ORDER BY id)) AS m FROM public.marketing_postari WHERE id <> 9002")).rows[0].m
+    return (await db.query("SELECT md5(string_agg(id || ':' || publicare_incercare || ':' || fb_video_id, ',' ORDER BY id)) AS m FROM public.marketing_postari WHERE status = 'in_procesare'")).rows[0].m
   }
-  // meta-publish simulat (ca service_role, prin trigger): 'stricat' = nu face nimic; 'partial' = cel mult 20 de clipuri / apel, cele mai demult
-  // verificate intai (updated_at, id), peste 24 h -> de_verificat, altfel doar updated_at (rotatia)
+  // meta-publish simulat (ca service_role, prin trigger): 'stricat' = nu face nimic; 'partial' = cel mult 20 de clipuri / apel, cu ACEEASI
+  // selectie ca functia (prima zi sau ultima verificare > 6 h), cele mai demult verificate intai; Facebook spune mereu "se prelucreaza" ->
+  // doar updated_at (rotatia), nimic nu trece la om. Incercarile in_publicare nu le atinge (functia stricata pentru ele).
   const edge = async (db, mod) => {
     if (mod === 'stricat') return
     await db.exec('BEGIN; SET LOCAL ROLE service_role;')
-    await db.exec(`WITH lot AS (SELECT id, publicare_inceput_la < now() - interval '24 hours' AS expirat FROM public.marketing_postari
-        WHERE status = 'in_procesare' ORDER BY updated_at, id LIMIT 20)
-      UPDATE public.marketing_postari p SET status = CASE WHEN l.expirat THEN 'de_verificat' ELSE p.status END,
-        eroare = CASE WHEN l.expirat THEN 'functia: plafon 24 h' ELSE p.eroare END, updated_at = clock_timestamp()
-        FROM lot l WHERE p.id = l.id AND p.status = 'in_procesare'`)
+    await db.exec(`WITH lot AS (SELECT id FROM public.marketing_postari WHERE status = 'in_procesare'
+        AND (publicare_inceput_la > now() - interval '24 hours' OR updated_at < now() - interval '6 hours') ORDER BY updated_at, id LIMIT 20)
+      UPDATE public.marketing_postari p SET updated_at = clock_timestamp() FROM lot l WHERE p.id = l.id AND p.status = 'in_procesare'`)
     await db.exec('COMMIT')
   }
-  // ceasul simulat: la fiecare pas varsta incercarilor creste cu 10 min (publicare_inceput_la mutat inapoi), apoi tick-ul (ca pg_cron), apoi functia
+  // ceasul simulat: la fiecare pas timpul trece cu 10 min (publicare_inceput_la si updated_at mutate inapoi), apoi tick-ul (ca pg_cron),
+  // apoi functia daca a fost chemata
   const simuleaza = async (db, mod) => {
     const pasi = []
-    for (let k = 1; k <= 157; k++) {
-      await db.exec("RESET ROLE; UPDATE public.marketing_postari SET publicare_inceput_la = publicare_inceput_la - interval '10 minutes' WHERE id <> 9002; DELETE FROM net.apeluri;")
+    for (let k = 1; k <= TICKURI; k++) {
+      await db.exec("RESET ROLE; UPDATE public.marketing_postari SET publicare_inceput_la = publicare_inceput_la - interval '10 minutes', updated_at = updated_at - interval '10 minutes' WHERE id <> 9002; DELETE FROM net.apeluri;")
       await db.exec('SELECT public.marketing_cron_tick()')
       const apeluri = (await db.query('SELECT count(*)::int AS n FROM net.apeluri')).rows[0].n
       if (apeluri) await edge(db, mod)
-      const st = (await db.query("SELECT count(*) FILTER (WHERE status = 'in_procesare')::int AS ramase, count(*) FILTER (WHERE eroare LIKE 'Clipul a fost trimis%')::int AS local, count(*) FILTER (WHERE eroare = 'functia: plafon 24 h')::int AS functia FROM public.marketing_postari")).rows[0]
+      const st = (await db.query("SELECT count(*) FILTER (WHERE status = 'in_procesare')::int AS clipuri, count(*) FILTER (WHERE status = 'in_publicare')::int AS incercari, count(*) FILTER (WHERE status = 'de_verificat' AND eroare LIKE 'Publicarea s-a intrerupt%')::int AS inchise FROM public.marketing_postari")).rows[0]
       pasi.push({ k, varstaMin: 10 * k, apeluri, ...st })
     }
     return pasi
   }
   const verifica = async (db, mod, pasi, amprenta) => {
-    const inainte24 = pasi.filter(p => p.varstaMin < 24 * 60)
-    const dela25 = pasi.filter(p => p.varstaMin >= 25 * 60)
     const ultim = pasi[pasi.length - 1]
-    ok(inainte24.every(p => p.ramase === N + 1 && p.apeluri === 1), `t6 ${mod}: pana la 24 h niciun clip inchis, ceasul cheama functia la fiecare tick (${inainte24.length} tick-uri)`)
-    ok(dela25.every(p => p.ramase === 0 && p.apeluri === 0), `t6 ${mod}: de la tick-ul de 25 h niciun clip in prelucrare si niciun apel (${dela25.map(p => p.ramase + '/' + p.apeluri).join(' ')})`)
-    ok(ultim.local + ultim.functia === N + 1, `t6 ${mod}: toate ${N + 1} clipurile la om (inchise local ${ultim.local}, de functie ${ultim.functia})`)
-    const total = pasi.reduce((s, p) => s + p.apeluri, 0)
-    ok(total === 149, `t6 ${mod}: ${total} apeluri in total (asteptat 149: 10 min .. 24 h 50 min)`)
+    // clipurile: niciodata la om, toate raman in prelucrare, cu codul si incercarea lor; martorul neatins
+    ok(pasi.every(p => p.clipuri === N + 1), `t6 ${mod}: niciun clip nu trece la om in ${TICKURI} tick-uri (toate ${N + 1} raman in prelucrare)`)
     const randuri = (await db.query(`SELECT md5(string_agg(id || ':' || publicare_incercare || ':' || fb_video_id, ',' ORDER BY id)) AS m,
-      (SELECT count(*)::int FROM public.marketing_postari WHERE id <> 9002 AND status <> 'de_verificat') AS altele,
-      (SELECT row(status, eroare, updated_at = '2000-01-01')::text FROM public.marketing_postari WHERE id = 9002) AS martor FROM public.marketing_postari WHERE id <> 9002`)).rows[0]
+      (SELECT count(*)::int FROM public.marketing_postari WHERE fb_video_id IS NOT NULL AND status <> 'in_procesare') AS altele,
+      (SELECT row(status, eroare, updated_at = '2000-01-01')::text FROM public.marketing_postari WHERE id = 9002) AS martor FROM public.marketing_postari WHERE status = 'in_procesare'`)).rows[0]
     ok(randuri.m === amprenta && randuri.altele === 0 && randuri.martor === '(publicata,martor,t)', `t6 ${mod}: codul clipului si incercarea raman pe fiecare rand; martorul publicat neatins (${randuri.martor})`)
-    return { ultim, total }
+    // incercarile in_publicare: ceasul le cheama de la 16 min, functia (stricata pentru ele) nu le atinge, la 25 h le inchide local
+    ok(pasi.filter(p => p.varstaMin < 25 * 60).every(p => p.incercari === NP && p.inchise === 0) && pasi.filter(p => p.varstaMin >= 25 * 60).every(p => p.incercari === 0 && p.inchise === NP),
+      `t6 ${mod}: cele ${NP} incercari in_publicare raman pana la 25 h, apoi sunt toate inchise local (la om)`)
+    // pana la 25 h: apel la fiecare tick (clipurile in prima zi, apoi incercarile in_publicare inca urmarite, pana le inchide ceasul)
+    const pana25 = pasi.filter(p => p.varstaMin < 25 * 60)
+    ok(pana25.every(p => p.apeluri === 1), `t6 ${mod}: pana la 25 h ceasul cheama functia la fiecare tick (${pana25.length} tick-uri: clipurile din prima zi, apoi incercarile in_publicare)`)
+    return ultim
   }
   {
+    // functia partiala: dupa 24 h clipurile sunt verificate rar. Ultimele verificari (20 / apel, 201 clipuri = 11 apeluri pe rotatie) sunt
+    // la tick-urile 133..143; de la 144 clipurile nu mai sunt "din prima zi", iar functia (acelasi filtru) nu mai bumpa nimic. Pana la 149
+    // ceasul mai e tinut de incercarile in_publicare (sub 25 h); la 150 le inchide. Grupul verificat la 133 implineste 6 h la tick-ul 169
+    // (+ secundele reale ale simularii), deci primul apel rar e la 169 / 170, apoi cate un apel pe grup (rafale de ~11 la fiecare 6 h).
     const db = await baza(); await aplica(db)
     const a = await pregatesteLot(db)
-    const v = await verifica(db, 'functia stricata', await simuleaza(db, 'stricat'), a)
-    ok(v.ultim.local === N + 1, 't6 functia stricata: inchiderea locala le-a dus pe toate la om')
+    const pasi = await simuleaza(db, 'partial')
+    await verifica(db, 'functia partiala (20 / apel)', pasi, a)
+    const liniste = pasi.filter(p => p.k >= 150 && p.k <= 167)
+    ok(liniste.every(p => p.apeluri === 0), `t6 partiala: dupa inchiderea incercarilor, pana la 6 h de la ultima verificare a clipurilor, niciun apel (tick-urile 150..167: ${liniste.map(p => p.apeluri).join('')})`)
+    const rare = pasi.filter(p => p.k >= 150 && p.apeluri === 1).map(p => p.k)
+    ok(rare[0] >= 168 && rare[0] <= 171 && rare.length >= 11 && rare.length <= 60,
+      `t6 partiala: verificarea rara - primul apel la tick-ul ${rare[0]} (6 h de la ultima verificare), ${rare.length} apeluri in tick-urile 150..288 (fata de unul la fiecare tick in prima zi)`)
   }
   {
+    // functia stricata (nu muta updated_at): clipurile raman in prelucrare, iar ceasul cheama la fiecare tick (nu exista cale la om; se vede
+    // in jurnalul pg_net si in ecran, "de peste o zi")
     const db = await baza(); await aplica(db)
     const a = await pregatesteLot(db)
-    const v = await verifica(db, 'functia partiala (20 / apel)', await simuleaza(db, 'partial'), a)
-    // in ora de rezerva functia vede cel mult 6 tick-uri x 20 = 120 de clipuri; restul lotului (>= 81) il inchide pasul local
-    ok(v.ultim.functia > 0 && v.ultim.functia <= 120 && v.ultim.local >= N + 1 - 120, `t6 functia partiala: functia a dus ${v.ultim.functia} la om in ora de rezerva, restul de ${v.ultim.local} l-a inchis pasul local`)
+    const pasi = await simuleaza(db, 'stricat')
+    await verifica(db, 'functia stricata', pasi, a)
+    ok(pasi.every(p => p.apeluri === 1), 't6 stricata: fara nicio verificare consemnata, ceasul cheama la fiecare tick (si dupa prima zi)')
   }
-  {
-    // mutantul fara inchiderea locala (cu amprenta recalculata): clipurile raman in_procesare peste 25 h, fara ceas (defectul P1)
+  // mutantii (amprenta recalculata): fara verificarea rara -> dupa prima zi niciun apel, niciodata; clipuri mereu -> niciun tick de liniste
+  for (const [nume, din, in_, prins] of [
+    ['fara verificarea rara (dupa 24 h clipul nu mai e verificat niciodata)', " OR updated_at < now() - interval '6 hours')", ')', pasi => pasi.filter(p => p.k >= 150).every(p => p.apeluri === 0)],
+    ['clipuri mereu (verificare deasa la nesfarsit)', "(publicare_inceput_la > now() - interval '24 hours' OR updated_at < now() - interval '6 hours')", 'true', pasi => pasi.filter(p => p.k >= 150).every(p => p.apeluri === 1)],
+  ]) {
     const db = await baza()
-    await aplica(db, cuAmprenta(muteaza(MIG, `              WHERE ${EXPIRAT} ORDER BY id LOOP`, '              WHERE false ORDER BY id LOOP')))
+    await aplica(db, cuAmprenta(muteaza(MIG, din, in_)))
     await pregatesteLot(db)
     const pasi = await simuleaza(db, 'partial')
-    const ultim = pasi[pasi.length - 1]
-    ok(ultim.ramase > 0 && ultim.apeluri === 0, `t6 mutant fara inchiderea locala: ${ultim.ramase} clipuri raman in prelucrare fara niciun apel (prins)`)
+    ok(prins(pasi), `t6 mutant "${nume}" prins`)
   }
 }
 
@@ -441,16 +475,31 @@ if (ruleaza('t7')) {
     try { await db.exec('SELECT public.marketing_cron_tick()', { onNotice: x => note.push(x.message) }) } catch (e) { eroare = e }
     return { note, eroare }
   }
-  const stari = async db => (await db.query(`SELECT count(*) FILTER (WHERE status = 'de_verificat' AND eroare LIKE 'Clipul a fost trimis%')::int AS inchise,
-      string_agg(id::text, ',' ORDER BY id) FILTER (WHERE status = 'in_procesare') AS ramase, (SELECT count(*)::int FROM net.apeluri) AS apeluri
+  const stari = async db => (await db.query(`SELECT count(*) FILTER (WHERE status = 'de_verificat' AND eroare LIKE 'Publicarea s-a intrerupt%')::int AS inchise,
+      string_agg(id::text, ',' ORDER BY id) FILTER (WHERE status = 'in_publicare' AND id < 9000) AS ramase, (SELECT count(*)::int FROM net.apeluri) AS apeluri,
+      (SELECT status FROM public.marketing_postari WHERE id = 9100) AS programata
     FROM public.marketing_postari`)).rows[0]
+  // lotul: n incercari in_publicare expirate (26 h) + postarea programata scadenta, aprobata de cineva (aprobat_de nenul, ca in realitate:
+  // rezervarea functiei o cere) si programata de acelasi
   const lot = async (db, n) => {
     await db.exec('RESET ROLE')
-    await db.exec(`INSERT INTO public.marketing_postari (id, site_id, status, publicare_inceput_la, publicare_incercare, fb_video_id)
-      SELECT g, 1, 'in_procesare', now() - interval '26 hours', gen_random_uuid(), (500000 + g)::text FROM generate_series(1, ${n}) g`)
-    await db.exec("INSERT INTO public.marketing_postari (id, site_id, status, programat_la) VALUES (9100, 1, 'aprobata', now() - interval '1 minute')")
+    await db.exec(`INSERT INTO public.marketing_postari (id, site_id, status, publicare_inceput_la, publicare_incercare)
+      SELECT g, 1, 'in_publicare', now() - interval '26 hours', gen_random_uuid() FROM generate_series(1, ${n}) g`)
+    await db.exec(`INSERT INTO public.marketing_postari (id, site_id, status, programat_la, programat_de, aprobat_de, aprobat_la)
+      VALUES (9100, 1, 'aprobata', now() - interval '1 minute', '${APROBATOR}', '${APROBATOR}', now() - interval '1 hour')`)
   }
-  // (a) id 7 refuzat de o regula de proba; restul lotului de 50 + publicarea programata
+  // rezervarea functiei (meta-publish publicaPost, aceeasi conditie: aprobata, aprobat_de nenul, programat_la trecut), ca service_role prin
+  // trigger-ul real; intoarce cate randuri a luat
+  const rezerva = async db => {
+    await db.exec('BEGIN; SET LOCAL ROLE service_role;')
+    const r = await db.query(`UPDATE public.marketing_postari SET status = 'in_publicare', publicare_incercare = gen_random_uuid(), publicare_inceput_la = now(),
+        programat_la = NULL, eroare = NULL, updated_at = now()
+      WHERE id = 9100 AND status = 'aprobata' AND aprobat_de IS NOT NULL AND programat_la IS NOT NULL AND programat_la <= now() RETURNING id`)
+    await db.exec('COMMIT')
+    return r.rows.length
+  }
+  // (a) id 7 refuzat de o regula de proba; restul lotului de 50 + publicarea programata (pleaca la tick-ul 1: apel + rezervarea o ia;
+  //     la tick-ul 2 nu mai e nimic de chemat - 7 e peste limita de 25 h - dar refuzul e tot in jurnal)
   const probaRefuz = async db => {
     const rau = []
     await lot(db, 50)
@@ -461,9 +510,14 @@ if (ruleaza('t7')) {
       const t = await tick(db)
       const s = await stari(db)
       if (t.eroare) { rau.push(`tick ${pas} a picat: ${t.eroare.message}`); break }
-      if (s.inchise !== 49 || s.ramase !== '7' || s.apeluri !== 1) rau.push(`tick ${pas}: inchise ${s.inchise}, ramase ${s.ramase}, apeluri ${s.apeluri}`)
+      if (s.inchise !== 49 || s.ramase !== '7' || s.apeluri !== (pas === 1 ? 1 : 0)) rau.push(`tick ${pas}: inchise ${s.inchise}, ramase ${s.ramase}, apeluri ${s.apeluri}`)
       const asteptat = `20270318a marketing_cron_tick: 1 incercari expirate NU au putut fi date omului (id: 7), ${pas === 1 ? 49 : 0} inchise`
       if (!t.note.includes(asteptat)) rau.push(`tick ${pas}: WARNING lipsa / altul (${t.note.join(' | ')})`)
+      if (pas === 1) {
+        if (s.programata !== 'aprobata') rau.push(`tick 1: postarea programata e ${s.programata} (ceasul nu o atinge)`)
+        const luate = await rezerva(db)
+        if (luate !== 1 || (await stari(db)).programata !== 'in_publicare') rau.push(`rezervarea functiei a luat ${luate} randuri (asteptat 1: publicarea programata pleaca)`)
+      }
     }
     return rau
   }
@@ -487,7 +541,7 @@ if (ruleaza('t7')) {
   for (const [eticheta, proba] of [['(a) un rand refuzat', probaRefuz], ['(b) coada pg_net pica', probaCoada]]) {
     const db = await baza(); await aplica(db)
     const rau = await proba(db)
-    ok(rau.length === 0, `t7 ${eticheta}: ${rau.length ? rau.join('; ') : 'restul lotului la om, inchiderile raman scrise, semnal in jurnal'}`)
+    ok(rau.length === 0, `t7 ${eticheta}: ${rau.length ? rau.join('; ') : 'restul lotului la om, inchiderile raman scrise, publicarea programata e luata de rezervare, semnal in jurnal'}`)
   }
   // mutantii (amprenta recalculata): fiecare trebuie prins de proba lui
   for (const [nume, din, in_, proba] of [

@@ -1,17 +1,17 @@
 // Marketing (20270318a): verificari statice ale livrarii ceasului (fara baza de date).
-// (1) Corpul nou = corpul de azi + adaugiri exacte (variabile, inchiderea locala, conditia extinsa, blocul apelului); liniile de azi
-//     VERBATIM; corpul de azi din revenire = exportul
-//     productiei (md5 independent, din dump); amprentele din migrare / revenire / proba de clona = cele calculate din fisiere.
-// (2) Paritatea pragurilor SQL cu meta-publish/acces.ts (INCERCARE_BLOCATA_MS, PROCESARE_PLAFON_MS + CEAS_REZERVA_MS) - o singura regula.
-// (3) Plafonul din meta-publish (procesareExpirata): limita exacta, data lipsa / de necitit = peste plafon; mesajul pentru om.
+// (1) Corpul nou = corpul de azi + adaugiri exacte (variabile, inchiderea locala rand cu rand cu FOR UPDATE SKIP LOCKED, conditia extinsa,
+//     blocul apelului); liniile de azi VERBATIM; corpul de azi din revenire = exportul productiei (md5 independent, din dump); amprentele
+//     din migrare / revenire / proba de clona = cele calculate din fisiere.
+// (2) O singura regula: pragurile SQL = constantele din meta-publish/acces.ts (INCERCARE_BLOCATA_MS, CLIP_VERIFICARE_DEASA_MS,
+//     CLIP_VERIFICARE_RARA_MS, INCERCARE_INCHIDERE_MS), selectia din index.ts si pragul din ecran (Marketing.jsx) le folosesc pe aceleasi.
+// (3) clipVechi (ritmul rar / mesajul "de peste o zi"): limita exacta, data lipsa / de necitit = vechi.
 // (4) Forma fisierelor pentru runner (fara CR / BOM / BEGIN / COMMIT, garda cu marcajul exact, ASCII) si perimetrul (doar ceasul; fara
-//     secrete, fara apeluri reale in proba de clona).
-// Comportamentul pe BD: supabase/tests/pglite/20270318a_marketing_cron_local.mjs (87 verificari: stiva 20270315a, lotul mare, refuz / coada picata, mutanti) +
-// proba de clona.
+//     secrete, fara apeluri reale in proba de clona; scriptul de concurenta doar pe schema lui de proba).
+// Comportamentul pe BD: supabase/tests/pglite/20270318a_marketing_cron_local.mjs + proba de clona + proba de concurenta (doua sesiuni).
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { CEAS_REZERVA_MS, INCERCARE_BLOCATA_MS, mesajPlafonClip, PROCESARE_PLAFON_MS, procesareExpirata } from '../functions/meta-publish/acces.ts'
+import { CLIP_VERIFICARE_DEASA_MS, CLIP_VERIFICARE_RARA_MS, clipVechi, INCERCARE_BLOCATA_MS, INCERCARE_INCHIDERE_MS } from '../functions/meta-publish/acces.ts'
 
 const brut = p => readFileSync(new URL('../../' + p, import.meta.url), 'utf8')
 const NL = String.fromCharCode(10), CR = String.fromCharCode(13)
@@ -19,6 +19,7 @@ const fara = t => t.split(CR).join('')
 const MIG = brut('supabase/migrations/20270318a_marketing_cron_clipuri.sql')
 const REV = brut('supabase/revenire/20270318a_marketing_cron_clipuri_ROLLBACK.sql')
 const CLONA = brut('supabase/tests/20270318a_marketing_cron_clipuri_clona.sql')
+const CONCURENTA = brut('supabase/tests/20270318a_marketing_cron_clipuri_concurenta.sh')
 const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
 const CREATE = 'CREATE OR REPLACE FUNCTION public.marketing_cron_tick() RETURNS void'
 const corp = t => {
@@ -32,6 +33,7 @@ const VECHI = corp(REV), NOU = corp(MIG)
 // exportul productiei (dump-ul clonei 176, pg_dump): sursa independenta de fisierele acestui PR
 const MD5_EXPORT = '0554897d02c068007c5a7783b5765004'
 const LINIA_VECHE = "  IF NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'aprobata' AND programat_la IS NOT NULL AND programat_la <= now()) THEN RETURN; END IF;"
+const EXPIRAT = "status = 'in_publicare' AND publicare_inceput_la <= now() - interval '25 hours'"
 const faraComentarii = t => t.split(NL).filter(l => !/^\s*--/.test(l)).join(NL)
 
 describe('20270318a: corpul ceasului', () => {
@@ -61,32 +63,33 @@ describe('20270318a: corpul ceasului', () => {
     expect(apel).toBe('  BEGIN' + NL + APEL + '  EXCEPTION WHEN OTHERS THEN' + NL + '    IF v_inchise = 0 THEN RAISE; END IF;' + NL
       + "    RAISE WARNING '20270318a marketing_cron_tick: apelul nu a putut fi pus in coada (%); cele % inchideri locale raman', SQLSTATE, v_inchise;" + NL
       + '  END;' + NL + 'END ')
-    // (b) inchiderea locala: rand cu rand (ordinea id), fiecare in blocul lui; un refuz e numarat si raportat, nu anuleaza lotul
-    const COND_EXPIRAT = "status IN ('in_procesare', 'in_publicare') AND publicare_inceput_la <= now() - interval '25 hours'"
-    expect(upd.startsWith(['  FOR v_r IN SELECT id FROM public.marketing_postari', `              WHERE ${COND_EXPIRAT} ORDER BY id LOOP`, '    BEGIN',
-      '      UPDATE public.marketing_postari', "         SET status = 'de_verificat', updated_at = now(),", '             eroare = CASE WHEN status = '].join(NL))).toBe(true)
-    expect(upd.endsWith([`       WHERE id = v_r.id AND ${COND_EXPIRAT};`, '      IF FOUND THEN v_inchise := v_inchise + 1; END IF;',
+    // (b) inchiderea locala: DOAR incercarile 'in_publicare' de 25 h+, rand cu rand (ordinea id), FOR UPDATE SKIP LOCKED (un rand blocat de
+    //     alta tranzactie e sarit, nu asteptat), fiecare in blocul lui; un refuz e numarat si raportat, nu anuleaza lotul
+    expect(upd.startsWith(['  FOR v_r IN SELECT id FROM public.marketing_postari', `              WHERE ${EXPIRAT} ORDER BY id FOR UPDATE SKIP LOCKED LOOP`, '    BEGIN',
+      '      UPDATE public.marketing_postari', "         SET status = 'de_verificat', updated_at = now(),", "             eroare = 'Publicarea s-a intrerupt"].join(NL))).toBe(true)
+    expect(upd.endsWith([`       WHERE id = v_r.id AND ${EXPIRAT};`, '      IF FOUND THEN v_inchise := v_inchise + 1; END IF;',
       '    EXCEPTION WHEN OTHERS THEN', '      v_refuzate := v_refuzate + 1;', "      IF v_refuzate <= 20 THEN v_ids := v_ids || ' ' || v_r.id; END IF;", '    END;', '  END LOOP;',
       '  IF v_refuzate > 0 THEN',
       "    RAISE WARNING '20270318a marketing_cron_tick: % incercari expirate NU au putut fi date omului (id:%), % inchise', v_refuzate, v_ids, v_inchise;",
       '  END IF;', ''].join(NL))).toBe(true)
     const faraTexte = upd.replace(/'[^']*'/g, "''")
-    expect(faraTexte.match(/\bUPDATE\b/g)).toHaveLength(1)
+    expect(faraTexte.match(/\bUPDATE\b/g)).toHaveLength(2)   // FOR UPDATE SKIP LOCKED + UPDATE-ul
+    expect(faraTexte.match(/FOR UPDATE SKIP LOCKED/g)).toHaveLength(1); expect(faraTexte).not.toMatch(/FOR UPDATE(?! SKIP LOCKED)|NOWAIT|FOR SHARE/)
     expect(faraTexte.match(/\bRAISE\b/g)).toHaveLength(1); expect(faraTexte).not.toMatch(/RAISE\s+(EXCEPTION|NOTICE)|SQLERRM/)
     expect(upd).not.toMatch(/\b(fb_\w+|publicare_incercare|publicat_\w+|aprobat_\w+|programat_\w+)\s*=/)
+    expect(upd).not.toMatch(/in_procesare/)   // clipurile NU se inchid (r2 P1-01)
     // prefixul de azi (pana la conditie) ramane la inceputul conditiei noi
     expect(cond.startsWith(LINIA_VECHE.replace(' THEN RETURN; END IF;', NL))).toBe(true)
-    // mesajele pentru om: nu se retrimite, ce are de facut; fara AI / unelte
-    const mesaje = [...upd.matchAll(/THEN '([^']+)'|ELSE '([^']+)' END/g)].map(m => m[1] || m[2])
-    expect(mesaje).toHaveLength(2)
-    for (const m of mesaje) {
-      expect(m).toMatch(/NU se retrimite/); expect(m).toContain('"Verifica acum"'); expect(m).toContain('"Nu a aparut pe pagina"')
-      expect(m).not.toMatch(/\b(AI|Claude|Rocky|cron|edge)\b/)
-    }
-    // 2. conditia de azi (fara iesire), aceeasi iesire, exact cele doua conditii noi
+    // mesajul pentru om: nu se retrimite, ce are de facut; fara AI / unelte
+    const mesaje = [...upd.matchAll(/eroare = '([^']+)'/g)].map(m => m[1])
+    expect(mesaje).toHaveLength(1)
+    expect(mesaje[0]).toMatch(/NU se retrimite/); expect(mesaje[0]).toContain('"Verifica acum"'); expect(mesaje[0]).toContain('"Nu a aparut pe pagina"')
+    expect(mesaje[0]).not.toMatch(/\b(AI|Claude|Rocky|cron|edge)\b/)
+    // 2. conditia de azi (fara iesire), aceeasi iesire, exact cele doua conditii noi (clipuri: prima zi SAU ultima verificare veche)
     expect(cond.endsWith(' THEN RETURN; END IF;')).toBe(true)
     expect(cond.match(/AND NOT EXISTS/g)).toHaveLength(2)
-    expect(cond).toContain("AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_procesare' AND publicare_inceput_la > now() - interval '25 hours')")
+    expect(cond).toContain("AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_procesare'" + NL
+      + "                       AND (publicare_inceput_la > now() - interval '24 hours' OR updated_at < now() - interval '6 hours'))")
     expect(cond).toContain("AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_publicare' AND publicare_inceput_la < now() - interval '15 minutes'")
     expect(cond).toContain("AND publicare_inceput_la > now() - interval '25 hours') THEN RETURN; END IF;")
     // nimic altceva: nicio alta scriere, niciun alt apel, niciun RAISE (secretul nu ajunge in mesaje)
@@ -100,6 +103,9 @@ describe('20270318a: corpul ceasului', () => {
     expect(c(REV, 'c_nou')).toEqual([`c_nou CONSTANT text := '${md5(NOU)}'`])
     expect(c(REV, 'c_vechi')).toEqual([`c_vechi CONSTANT text := '${md5(VECHI)}'`])
     expect(c(CLONA, 'c_nou')).toEqual([`c_nou CONSTANT text := '${md5(NOU)}'`])
+    // scriptul de concurenta ia amprenta din proba de clona (o singura sursa), nu o repeta
+    expect(CONCURENTA).toContain("c_nou CONSTANT text := '")
+    expect(fara(CONCURENTA)).not.toMatch(/[0-9a-f]{32}/)
   })
   it('antetul functiei repeta exact atributele de azi (DEFINER, search_path) in migrare si revenire', () => {
     for (const t of [MIG, REV]) {
@@ -109,44 +115,57 @@ describe('20270318a: corpul ceasului', () => {
   })
 })
 
-describe('20270318a: o singura regula (SQL = meta-publish/acces.ts)', () => {
-  it('pragul in_publicare = INCERCARE_BLOCATA_MS; plafonul = PROCESARE_PLAFON_MS + CEAS_REZERVA_MS', () => {
+describe('20270318a: o singura regula (SQL = meta-publish/acces.ts = index.ts = ecran)', () => {
+  it('pragurile din corp, in ordine: inchiderea (25 h, selectie + UPDATE), clipurile (24 h des, 6 h rar), incercarile (15 min .. 25 h)', () => {
     expect(INCERCARE_BLOCATA_MS).toBe(15 * 60 * 1000)
-    expect(PROCESARE_PLAFON_MS + CEAS_REZERVA_MS).toBe(25 * 3600 * 1000)
+    expect(CLIP_VERIFICARE_DEASA_MS).toBe(24 * 3600 * 1000)
+    expect(CLIP_VERIFICARE_RARA_MS).toBe(6 * 3600 * 1000)
+    expect(INCERCARE_INCHIDERE_MS).toBe(25 * 3600 * 1000)
     const cod = faraComentarii(NOU)
     const intervale = [...cod.matchAll(/interval '(\d+) (minutes|hours)'/g)].map(m => +m[1] * (m[2] === 'hours' ? 3600e3 : 60e3))
-    // inchiderea locala (25 h), apoi conditiile ceasului (in_procesare 25 h; in_publicare 15 min .. 25 h)
-    const P = PROCESARE_PLAFON_MS + CEAS_REZERVA_MS
-    expect(intervale).toEqual([P, P, P, INCERCARE_BLOCATA_MS, P])   // selectia + UPDATE-ul inchiderii, apoi conditiile ceasului
+    expect(intervale).toEqual([INCERCARE_INCHIDERE_MS, INCERCARE_INCHIDERE_MS, CLIP_VERIFICARE_DEASA_MS, CLIP_VERIFICARE_RARA_MS, INCERCARE_BLOCATA_MS, INCERCARE_INCHIDERE_MS])
     // inchiderea (<=) si ceasul (>) se completeaza exact: la orice ora o incercare e fie inchisa, fie inca urmarita
     expect(cod).toContain("publicare_inceput_la <= now() - interval '25 hours';")
-    // rezerva lasa cel putin 3 tick-uri de 10 minute intre trecerea la om si oprirea ceasului
-    expect(CEAS_REZERVA_MS).toBeGreaterThanOrEqual(3 * 10 * 60 * 1000)
+    expect(cod).toContain("AND publicare_inceput_la > now() - interval '25 hours') THEN RETURN; END IF;")
+    // o incercare e dusa la om de functie (15 min) cu mult inaintea inchiderii locale (25 h); verificarea rara e mai deasa decat prima zi
+    expect(INCERCARE_INCHIDERE_MS).toBeGreaterThan(INCERCARE_BLOCATA_MS + 3 * 10 * 60 * 1000)
+    expect(CLIP_VERIFICARE_RARA_MS).toBeLessThan(CLIP_VERIFICARE_DEASA_MS)
   })
-  it('meta-publish citeste in_publicare cu .lt (strict), ca SQL-ul (<)', () => {
+  it('meta-publish selecteaza exact randurile ceasului: aceleasi constante, aceleasi comparatii stricte (.gt / .lt)', () => {
     const idx = fara(brut('supabase/functions/meta-publish/index.ts'))
-    expect(idx).toContain(".eq('status', 'in_publicare').lt('publicare_inceput_la', limita)")
-    expect(idx).toContain('const limita = new Date(Date.now() - INCERCARE_BLOCATA_MS).toISOString();')
+    expect(idx).toContain('const limita = new Date(acumMs - INCERCARE_BLOCATA_MS).toISOString();')
+    expect(idx).toContain('const limitaInchidere = new Date(acumMs - INCERCARE_INCHIDERE_MS).toISOString();')
+    expect(idx).toContain('const limitaDeasa = new Date(acumMs - CLIP_VERIFICARE_DEASA_MS).toISOString();')
+    expect(idx).toContain('const limitaRara = new Date(acumMs - CLIP_VERIFICARE_RARA_MS).toISOString();')
+    expect(idx).toContain(".eq('status', 'in_procesare')" + NL + '          .or(`publicare_inceput_la.gt.${limitaDeasa},updated_at.lt.${limitaRara}`)')
+    expect(idx).toContain(".eq('status', 'in_publicare').lt('publicare_inceput_la', limita).gt('publicare_inceput_la', limitaInchidere)")
+    // niciun plafon care sa duca un clip "in prelucrare" la om (r2 P1-01): starea de_verificat se scrie doar pentru in_publicare
+    //   (cele doua treceri la om: raspunsul neclar din publicaPost si incercarea 'in_publicare' blocata > 15 min)
+    expect([...idx.matchAll(/status: 'de_verificat'/g)].length).toBe(2)
+    expect(idx).toContain("cas('in_publicare', { status: 'de_verificat'")
+    expect(idx).not.toMatch(/cas\('in_procesare', \{ status: 'de_verificat'|casClip\(\{ status: 'de_verificat'/)
+    // ritmul rar / mesajul "de peste o zi" din acelasi prag
+    expect(idx).toContain('clipVechi(ps.publicare_inceput_la, Date.now())')
+  })
+  it('ecranul foloseste acelasi prag (24 h) pentru „de peste o zi” si nu ofera „Nu a aparut” cand codul clipului e cunoscut', () => {
+    const ui = fara(brut('src/Marketing.jsx'))
+    expect(ui).toContain(`const CLIP_VERIFICARE_DEASA_MS = ${CLIP_VERIFICARE_DEASA_MS}`)
+    expect(ui).toContain('acumMs - t > CLIP_VERIFICARE_DEASA_MS')
+    expect(ui).toContain("p.status === 'de_verificat' && poateAproba && !p.fb_video_id && <button")
   })
 })
 
-describe('20270318a: plafonul din meta-publish', () => {
+describe('20270318a: clipVechi (ritmul rar si mesajul "de peste o zi")', () => {
   const t0 = Date.parse('2026-12-26T10:00:00+00:00')
   it('limita exacta: la 24 h fix nu, la 24 h + 1 ms da', () => {
-    expect(procesareExpirata('2026-12-26T10:00:00+00:00', t0 + PROCESARE_PLAFON_MS)).toBe(false)
-    expect(procesareExpirata('2026-12-26T10:00:00+00:00', t0 + PROCESARE_PLAFON_MS + 1)).toBe(true)
-    expect(procesareExpirata('2026-12-26T10:00:00+00:00', t0 + 3600e3)).toBe(false)
-    expect(procesareExpirata('2026-12-26T12:00:00+02:00', t0 + PROCESARE_PLAFON_MS + 1)).toBe(true)
+    expect(clipVechi('2026-12-26T10:00:00+00:00', t0 + CLIP_VERIFICARE_DEASA_MS)).toBe(false)
+    expect(clipVechi('2026-12-26T10:00:00+00:00', t0 + CLIP_VERIFICARE_DEASA_MS + 1)).toBe(true)
+    expect(clipVechi('2026-12-26T10:00:00+00:00', t0 + 3600e3)).toBe(false)
+    expect(clipVechi('2026-12-26T12:00:00+02:00', t0 + CLIP_VERIFICARE_DEASA_MS + 1)).toBe(true)
   })
-  it('data lipsa / de necitit / alt tip = peste plafon (decide omul)', () => {
-    for (const v of [null, undefined, '', 'nu-e-data', 12345, {}, []]) expect(procesareExpirata(v, t0)).toBe(true)
-    expect(procesareExpirata('2026-12-26T10:00:00+00:00', Number.NaN)).toBe(true)
-  })
-  it('mesajul pentru om: spune ca NU se retrimite si ce are de facut; fara AI / nume de unelte', () => {
-    const m = mesajPlafonClip('Facebook încă îl prelucrează')
-    expect(m).toContain('după 24 de ore'); expect(m).toContain('NU se retrimite'); expect(m).toContain('„Verifică acum”')
-    expect(m).toContain('„Nu a apărut pe pagină”'); expect(m).toContain('Facebook încă îl prelucrează')
-    expect(m).not.toMatch(/\b(AI|Claude|Rocky|cron|edge)\b/)
+  it('data lipsa / de necitit / alt tip = vechi (necunoscut nu inseamna proaspat)', () => {
+    for (const v of [null, undefined, '', 'nu-e-data', 12345, {}, []]) expect(clipVechi(v, t0)).toBe(true)
+    expect(clipVechi('2026-12-26T10:00:00+00:00', Number.NaN)).toBe(true)
   })
 })
 
@@ -184,5 +203,20 @@ describe('20270318a: forma pentru runner si perimetrul', () => {
     expect(cod.split('FROM vault.').length - 1).toBe(1)
     expect(cod).toContain("c_secret CONSTANT text := 'SELECT decrypted_secret INTO s FROM vault.decrypted_secrets WHERE name = ''MARKETING_CRON_SECRET'' LIMIT 1;';")
     expect(cod).toContain("replace(replace(replace(v_corp, c_tabel, 'pg_temp.mk318_postari'), c_secret, 's := ''secret-proba'';'), c_http, 'PERFORM pg_temp.mk318_apel(')")
+    expect(cod).toContain("position('ORDER BY id FOR UPDATE SKIP LOCKED LOOP' IN v_corp)")
+  })
+  it('proba de concurenta: doua sesiuni, doar schema ei de proba (stearsa la final), fara functia reala, fara secret, LF', () => {
+    expect(CONCURENTA.includes(CR)).toBe(false)
+    expect(CONCURENTA.startsWith('#!/usr/bin/env bash')).toBe(true)
+    expect(CONCURENTA).toContain('set -euo pipefail'); expect(CONCURENTA).toContain('trap curata EXIT INT TERM')
+    expect(CONCURENTA).toContain('DROP SCHEMA IF EXISTS mk318_proba CASCADE')
+    expect(CONCURENTA).not.toMatch(/SELECT public\.marketing_cron_tick|PERFORM public\.marketing_cron_tick/)
+    expect(CONCURENTA.split('FROM vault.').length - 1).toBe(1)   // doar textul cautat in corp
+    expect(CONCURENTA).not.toMatch(/net\.http_post\(\s*url/)   // apelul real nu e scris nicaieri
+    expect(CONCURENTA).toContain("'FOR UPDATE SKIP LOCKED'")   // mutantul fara SKIP LOCKED trebuie sa astepte (55P03 / 57014)
+    expect(CONCURENTA).toContain('55P03'); expect(CONCURENTA).toContain('57014')
+    expect(CONCURENTA).toContain('PROBA_CONCURENTA_GATA')
+    // nu scrie in tabela reala
+    expect(CONCURENTA).not.toMatch(/(INSERT INTO|UPDATE|DELETE FROM)\s+public\.marketing_postari/)
   })
 })
