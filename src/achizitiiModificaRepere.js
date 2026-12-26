@@ -37,3 +37,21 @@ export function planModificareRepere(linii, patchMap) {
   }
   return { eroare: '', actualizari }
 }
+
+/**
+ * Scrierea planului, linie cu linie, cu CAS pe cantitatea văzută la deschidere (L01/L03): 0 rânduri = s-a schimbat între timp →
+ * oprire (nimic suprascris după acel punct). → { scrise, conflict, error }
+ */
+export async function scrieModificariRepere(supabase, actualizari) {
+  let scrise = 0
+  for (const a of actualizari || []) {
+    const { data, error } = await supabase.from('comenzi_furnizor_linii')
+      .update(a.patch)
+      .eq('id', a.id).eq('cantitate', a.cantitateVeche)
+      .select('id')
+    if (error) return { scrise, conflict: false, error }
+    if (!Array.isArray(data) || data.length !== 1) return { scrise, conflict: true, error: null }
+    scrise++
+  }
+  return { scrise, conflict: false, error: null }
+}

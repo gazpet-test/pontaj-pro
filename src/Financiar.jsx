@@ -1355,7 +1355,7 @@ function ContabilitateWMTab() {
 
       <div style={{ background: G.surface, border: `1px solid ${G.border}`, borderRadius: 12, overflow: 'hidden' }}>
         <table>
-          <thead><tr><th>Șantier / Proiect</th><th style={{ textAlign: 'right' }}>Venit</th><th style={{ textAlign: 'right' }}>Cheltuieli</th><th style={{ textAlign: 'right' }}>Rezultat</th><th style={{ textAlign: 'right' }}>Doc.</th></tr></thead>
+          <thead><tr><th>Șantier / Proiect</th><th style={{ textAlign: 'right' }}>Venit{etPartial}</th><th style={{ textAlign: 'right' }}>Cheltuieli{etPartial}</th><th style={{ textAlign: 'right' }}>Rezultat{etPartial}</th><th style={{ textAlign: 'right' }}>Doc.</th></tr></thead>
           <tbody>
             {sumeVizibile && sumar.map(r => {
               const rez = r.venit - r.chelt
