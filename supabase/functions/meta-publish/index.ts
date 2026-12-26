@@ -396,7 +396,7 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
       const c = cand.find((x) => x.id === fbId && x.legata_de == null);
       if (!c) {
         return json({ error: incompleta
-          ? 'Nu am găsit postarea aleasă în ce am putut citi de pe pagină (pagina are prea multe postări). Verifică din nou.'
+          ? 'Nu am găsit postarea aleasă în ce am putut citi de pe pagină (nu am putut citi toată pagina de Facebook). Verifică din nou.'
           : 'Postarea aleasă nu mai corespunde (alt text, altă oră sau e deja legată de altă postare). Verifică din nou.' }, 409);
       }
       const deCine = post.programat_de || post.aprobat_de || null;
@@ -578,7 +578,7 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
       if (stare === 'de_verificat') {
         const { lista: candidati, incompleta } = await cautaCandidati(ps, paginaId, PT);
         const liberi = candidati.filter((c) => c.legata_de == null);
-        const nota = incompleta ? ' Pagina are prea multe postări ca să le pot citi pe toate: uită-te și tu pe pagină.' : '';
+        const nota = incompleta ? ' Nu am putut citi toată pagina de Facebook: uită-te și tu pe pagină.' : '';
         return {
           ok: true, stare, candidati, incompleta, incercare: ps.publicare_incercare,
           mesaj: (liberi.length
@@ -625,7 +625,8 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
       const r = video
         ? await graph(`${paginaId}/videos?fields=id,description,permalink_url,created_time&limit=50${cursor}`, { tok: PT })
         : await graph(`${paginaId}/posts?fields=id,message,permalink_url,created_time&limit=50${cursor}`, { tok: PT });
-      const date = Array.isArray(r.data) ? r.data : [];
+      if (!Array.isArray(r?.data)) break;   // raspuns cu alta forma: cautarea ramane incompleta (spus omului)
+      const date = r.data;
       let celMaiVechi = Infinity;
       for (const x of date) {
         const t = dataGraph(x?.created_time);
@@ -635,10 +636,11 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
         if (!(Number.isFinite(t) && t >= deLa && t <= panaLa)) continue;
         if (!gasiti.some((g) => g.id === String(x.id))) gasiti.push({ id: String(x.id), video, permalink: linkComplet(x.permalink_url), t });
       }
+      // completa DOAR daca lista s-a terminat (fara `next`) sau a coborat sub inceputul ferestrei (Facebook da intai cele noi);
+      // o pagina goala CU continuare se sare (r3 Jakarinos P2); continuare fara cursor bun / care nu avanseaza = incompleta
+      if (celMaiVechi < deLa || !r?.paging?.next) { incompleta = false; break; }
       const urm = r?.paging?.cursors?.after;
-      // pagina s-a terminat (nimic dupa ea) sau a coborat sub inceputul ferestrei (Facebook da intai cele noi): cautarea e completa
-      if (!date.length || celMaiVechi < deLa || typeof urm !== 'string' || !r?.paging?.next) { incompleta = false; break; }
-      if (!/^[A-Za-z0-9_\-=%]{1,512}$/.test(urm) || urm === after) break;   // cursor ciudat sau care nu avanseaza: incompleta
+      if (typeof urm !== 'string' || !/^[A-Za-z0-9_\-=%]{1,512}$/.test(urm) || urm === after) break;
       after = urm;
     }
     if (!gasiti.length) return { lista: [], incompleta };

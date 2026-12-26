@@ -347,9 +347,50 @@ Deno.test('pagina cu prea multe postări în fereastră → căutarea e semnalat
   s.extern = facebook({ 'GET /v22.0/pg/posts': paginiFb(Array.from({ length: 30 }, () => altele(50, ora))) })
   const j = pregateste(s)
   const r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 10 }, bearer('tok-apr'))))
-  assert.equal(r.j.incompleta, true); assert.match(r.j.mesaj, /prea multe postări/); assert.equal(apeluri(j, 'GET /v22.0/pg/posts'), 20)
+  assert.equal(r.j.incompleta, true); assert.match(r.j.mesaj, /toată pagina/); assert.equal(apeluri(j, 'GET /v22.0/pg/posts'), 20)
   const rr = await corp(await h(cerere({ actiune: 'confirma', postare_id: 10, fb_id: '777_1', incercare: IB }, bearer('tok-apr'))))
-  assert.equal(rr.status, 409); assert.match(rr.j.error, /prea multe postări/); assert.equal(post(10).status, 'de_verificat')
+  assert.equal(rr.status, 409); assert.match(rr.j.error, /toată pagina/); assert.equal(post(10).status, 'de_verificat')
+})
+// r3 Jakarinos P2: completă DOAR la capătul listei sau sub fereastră; pagină goală cu continuare = se citește mai departe
+const deVerificat10 = () => { const s = baza(); Object.assign(s.tabele.marketing_postari[0], { status: 'de_verificat', publicare_incercare: IB, publicare_inceput_la: T0, eroare: 'neclar' }); return s }
+Deno.test('pagină goală cu continuare → căutarea merge mai departe și găsește candidatul de după ea', async () => {
+  const s = deVerificat10()
+  s.extern = facebook({ 'GET /v22.0/pg/posts': paginiFb([[], [], [{ id: '555_3', message: 'Text santier', created_time: oraGraph(T0, 60000), permalink_url: 'https://www.facebook.com/555/posts/3' }]]) })
+  const j = pregateste(s)
+  const r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 10 }, bearer('tok-apr'))))
+  assert.deepEqual(r.j.candidati.map((c: any) => c.id), ['555_3']); assert.equal(r.j.incompleta, false); assert.equal(apeluri(j, 'GET /v22.0/pg/posts'), 3)
+})
+Deno.test('continuare fără cursor / cursor care nu avansează / răspuns fără listă → căutare incompletă (spus omului), nu „negăsit” sigur', async () => {
+  const forme: Record<string, (u: URL) => Response> = {
+    'next fără cursor': () => ok({ data: [], paging: { next: 'https://graph.facebook.com/next' } }),
+    'cursor ciudat': () => ok({ data: [], paging: { next: 'https://graph.facebook.com/next', cursors: { after: 'a b' } } }),
+    'cursor care nu avansează': () => ok({ data: [], paging: { next: 'https://graph.facebook.com/next', cursors: { after: 'c0' } } }),
+    'fără listă': () => ok({ data: { id: '1' } }),
+    'listă lipsă': () => ok({}),
+  }
+  for (const [nume, f] of Object.entries(forme)) {
+    const s = deVerificat10(); s.extern = facebook({ 'GET /v22.0/pg/posts': f })
+    pregateste(s)
+    const r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 10 }, bearer('tok-apr'))))
+    assert.equal(r.j.incompleta, true, nume); assert.match(r.j.mesaj, /Nu am putut citi toată pagina/, nume); assert.equal(post(10).status, 'de_verificat', nume)
+  }
+})
+Deno.test('mutanți r3: pagina goală tratată ca sfârșit / continuarea fără cursor tratată ca sfârșit', async () => {
+  await cuSursaModificata(ENTRY, [['if (celMaiVechi < deLa || !r?.paging?.next) {', 'if (!date.length || celMaiVechi < deLa || !r?.paging?.next) {']], async (u) => {
+    const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
+    const s = deVerificat10()
+    s.extern = facebook({ 'GET /v22.0/pg/posts': paginiFb([[], [{ id: '555_3', message: 'Text santier', created_time: oraGraph(T0, 60000), permalink_url: 'https://www.facebook.com/555/posts/3' }]]) })
+    pregateste(s)
+    const r = await corp(await hm(cerere({ actiune: 'verifica', postare_id: 10 }, bearer('tok-apr'))))
+    assert.equal(r.j.candidati?.length ?? 0, 0, 'mutantul se oprește la pagina goală'); assert.equal(r.j.incompleta, false)
+  })
+  await cuSursaModificata(ENTRY, [["if (typeof urm !== 'string' || !/^[A-Za-z0-9_\\-=%]{1,512}$/.test(urm) || urm === after) break;", "if (typeof urm !== 'string' || !/^[A-Za-z0-9_\\-=%]{1,512}$/.test(urm) || urm === after) { incompleta = false; break; }"]], async (u) => {
+    const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
+    const s = deVerificat10(); s.extern = facebook({ 'GET /v22.0/pg/posts': () => ok({ data: [], paging: { next: 'https://graph.facebook.com/next' } }) })
+    pregateste(s)
+    const r = await corp(await hm(cerere({ actiune: 'verifica', postare_id: 10 }, bearer('tok-apr'))))
+    assert.equal(r.j.incompleta, false, 'mutantul declară completă o căutare oprită')
+  })
 })
 Deno.test('mutanți r2: confirmare fără verificarea încercării / căutare doar pe prima pagină', async () => {
   await cuSursaModificata(ENTRY, [["if (post.publicare_incercare !== incercareVazuta) return json(", "if (false) return json("], [".eq('publicare_incercare', incercareVazuta).select('id');", ".select('id');"]], async (u) => {
