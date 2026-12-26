@@ -5,8 +5,10 @@
 -- Ce dovedeste:
 --   A1. contorul seriei RAMAS IN URMA (ca azi: GAZ 407, ultima factura 438): numarul automat = max(nr) + 1, apoi + 2 (contorul adus la zi);
 --   A2. contorul INAINTE (peste max): numarul = contor + 1, ca pana acum;
---   A3. apelul se face ca utilizator logat (rol authenticated + JWT de owner), pe calea ecranelor; functia de dinainte (redenumita) nu mai
---       poate fi chemata direct de anon / authenticated / service_role;
+--   A3. apelul se face ca utilizator logat (rol authenticated + JWT de owner), pe calea ecranelor; drepturile functiei = cele de azi
+--       (authenticated + service_role, nu anon / PUBLIC);
+--   A4. utilizator fara drepturi: refuz ("Acces interzis", ca azi), contorul neschimbat;
+--   A5. o serie care NU e in contor: refuz clar (FACT_NR_SERIE), nu NULL; nimic scris; seria goala / NULL: refuz;
 --   B.  corpurile livrate (md5) si, daca pe clona exista o linie de comanda EUR gata de intrare in stoc, intrarea ei: pretul miscarii = NULL
 --       si motivul cu pretul in valuta; o linie RON, daca exista: pretul ramane al liniei. Lipsa unei astfel de linii = "NEACOPERIT" (nu esec).
 -- Iesirea: NOTICE "OK ..." / "NEACOPERIT ..." si, la final, "PROBA_20270319a_GATA"; orice abatere = EXCEPTION (ON_ERROR_STOP) si ROLLBACK.
@@ -20,8 +22,7 @@ SELECT set_config('proba.serie', :'serie', true);
 -- 0. preconditii: migrarea aplicata (corpurile livrate), owner pentru JWT, seria cu facturi
 DO $pre$
 BEGIN
-  IF to_regprocedure('public.fn_get_next_nr_factura_contor(text)') IS NULL
-     OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_get_next_nr_factura(text)')) IS DISTINCT FROM 'bc58d8d5a1ddccccb24259f95e74b7cd'
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_get_next_nr_factura(text)')) IS DISTINCT FROM '4b9afdb09975bb38c80ad143879c61d8'
      OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean)')) IS DISTINCT FROM 'e0a386ea68d351d0065f99433dda0df4' THEN
     RAISE EXCEPTION 'PROBA: 20270319a nu e aplicata pe clona (corpurile livrate lipsesc)';
   END IF;
@@ -31,13 +32,13 @@ BEGIN
   END IF;
   PERFORM set_config('proba.owner', (SELECT p.id::text FROM public.profiles p WHERE p.is_owner IS TRUE ORDER BY p.id LIMIT 1), true);
   IF coalesce(current_setting('proba.owner', true), '') = '' THEN RAISE EXCEPTION 'PROBA: niciun owner pe clona'; END IF;
-  -- A3: functia de dinainte nu mai are apelanti in afara proprietarului
-  IF has_function_privilege('anon', 'public.fn_get_next_nr_factura_contor(text)', 'EXECUTE')
-     OR has_function_privilege('authenticated', 'public.fn_get_next_nr_factura_contor(text)', 'EXECUTE')
-     OR has_function_privilege('service_role', 'public.fn_get_next_nr_factura_contor(text)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'PROBA: fn_get_next_nr_factura_contor inca poate fi chemata direct';
+  -- A3: drepturile functiei = cele de azi (ecranele o cheama ca authenticated); anon / PUBLIC nu
+  IF NOT has_function_privilege('authenticated', 'public.fn_get_next_nr_factura(text)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.fn_get_next_nr_factura(text)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.fn_get_next_nr_factura(text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'PROBA: drepturile pe fn_get_next_nr_factura nu sunt cele de azi';
   END IF;
-  RAISE NOTICE 'OK migrarea aplicata; functia de dinainte fara apelanti directi';
+  RAISE NOTICE 'OK migrarea aplicata; drepturile functiei de numerotare = cele de azi';
 END $pre$;
 
 -- A1. contorul ramas in urma: il coboram (in tranzactia anulata) la max - 5, ca situatia de azi
@@ -100,6 +101,36 @@ BEGIN
     RAISE EXCEPTION 'PROBA A4: contorul s-a schimbat dupa refuz';
   END IF;
 END $a4$;
+
+-- A5. o serie care nu e in contor: refuz clar (FACT_NR_SERIE), nu NULL; nimic scris in contor. Seria goala / NULL: refuz.
+DO $a5$
+DECLARE v_serie text := 'PROBA-' || substr(md5(random()::text), 1, 8); v_n integer; v_cnt bigint; v_rez text;
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.facturi_serii_counter WHERE serie = v_serie) THEN RAISE EXCEPTION 'PROBA A5: seria de proba exista deja'; END IF;
+  SELECT count(*) INTO v_cnt FROM public.facturi_serii_counter;
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    v_n := public.fn_get_next_nr_factura(v_serie);
+    v_rez := 'a intors ' || coalesce(v_n::text, 'NULL');
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'FACT_NR_SERIE:%' THEN RAISE EXCEPTION 'PROBA A5: refuz cu alt mesaj: % (%)', SQLERRM, SQLSTATE; END IF;
+    v_rez := NULL;
+  END;
+  RESET ROLE;
+  IF v_rez IS NOT NULL THEN RAISE EXCEPTION 'PROBA A5: seria necunoscuta nu a fost refuzata (%)', v_rez; END IF;
+  IF (SELECT count(*) FROM public.facturi_serii_counter) IS DISTINCT FROM v_cnt THEN RAISE EXCEPTION 'PROBA A5: contorul s-a schimbat'; END IF;
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    v_n := public.fn_get_next_nr_factura(NULL);
+    v_rez := 'a intors ' || coalesce(v_n::text, 'NULL');
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'FACT_NR_SERIE:%' THEN RAISE EXCEPTION 'PROBA A5: seria NULL refuzata cu alt mesaj: % (%)', SQLERRM, SQLSTATE; END IF;
+    v_rez := NULL;
+  END;
+  RESET ROLE;
+  IF v_rez IS NOT NULL THEN RAISE EXCEPTION 'PROBA A5: seria NULL nu a fost refuzata (%)', v_rez; END IF;
+  RAISE NOTICE 'OK A5 seria necunoscuta / NULL: refuz FACT_NR_SERIE, contorul neschimbat';
+END $a5$;
 
 -- B. intrarea in stoc: o linie EUR si (daca exista) o linie RON gata de intrare, cate 0.001 din cantitatea primita neintrata
 DO $b$

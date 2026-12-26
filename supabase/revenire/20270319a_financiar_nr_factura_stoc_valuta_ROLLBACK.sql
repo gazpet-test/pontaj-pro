@@ -1,6 +1,6 @@
 -- REVENIRE 20270319a_financiar_nr_factura_stoc_valuta. Versiunea 20270319100001. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard).
--- Pune la loc: (A) public.fn_get_next_nr_factura(text) = functia de dinainte (cea redenumita de 20270319a in fn_get_next_nr_factura_contor:
---   acelasi oid si corp, prin RENAME), cu drepturile pe care le are azi functia livrata (= copia celor de dinainte); functia livrata se sterge.
+-- Pune la loc: (A) public.fn_get_next_nr_factura(text) = corpul DE AZI, VERBATIM (fixture supabase/tests/fixtures/20270319a_fn_get_next_nr_factura_azi.sql,
+--   din productie 26.12.2026; md5 fara CR = a5bc9cce0f5b6658828ff4f82b82a373), prin CREATE OR REPLACE: acelasi oid, aceleasi drepturi.
 --   (B) public.fn_cf_intra_stoc = corpul din 20270110a, verbatim (CREATE OR REPLACE: acelasi oid, aceleasi drepturi).
 -- Refuza daca functiile NU sunt exact cele livrate de 20270319a (corp, DEFINER, proprietar, search_path, drepturi): o functie schimbata
 --   intre timp nu se rescrie orb. Datele NU se ating: contorul ramane cum l-a adus la zi functia livrata (un contor mai mare nu strica nimic;
@@ -23,49 +23,34 @@ SET LOCAL search_path = public, pg_temp;
 
 DO $pre$
 DECLARE
-  -- C_REV inceput (md5 pe prosrc fara CR ale corpurilor livrate de 20270319a)
-  c_numar CONSTANT text := 'bc58d8d5a1ddccccb24259f95e74b7cd';
+  -- C_REV inceput (md5 pe prosrc fara CR ale corpurilor livrate de 20270319a; scripts/financiar/20270319a_corpuri.mjs)
+  c_numar CONSTANT text := '4b9afdb09975bb38c80ad143879c61d8';
   c_stoc_nou CONSTANT text := 'e0a386ea68d351d0065f99433dda0df4';
-  -- C_REV_CONTOR: amprenta corpului de azi al fn_get_next_nr_factura, aceeasi ca in migrare (c_contor_azi): functia redenumita trebuie
-  -- sa fie EXACT corpul revizuit, altfel nu i se da numele si drepturile inapoi
-  c_contor_azi CONSTANT text := 'DE_COMPLETAT_DUPA_REVIZUIREA_DEFINITIEI';
   -- C_REV sfarsit
-  v_contor oid := to_regprocedure('public.fn_get_next_nr_factura_contor(text)');
+  c_acl_nr CONSTANT text[] := ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false', 'service_role|postgres|EXECUTE|false'];
+  c_acl_stoc CONSTANT text[] := ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false'];
   v_nr oid := to_regprocedure('public.fn_get_next_nr_factura(text)');
   v_stoc oid := to_regprocedure('public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean)');
-  v_benef text;
 BEGIN
-  IF v_contor IS NULL OR v_nr IS NULL OR v_stoc IS NULL THEN
+  IF v_nr IS NULL OR v_stoc IS NULL THEN
     RAISE EXCEPTION '20270319a revenire: functiile livrate de 20270319a lipsesc; nimic schimbat';
   END IF;
-  IF c_contor_azi !~ '^[0-9a-f]{32}$'
-     OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = v_contor) IS DISTINCT FROM c_contor_azi THEN
-    RAISE EXCEPTION '20270319a revenire: fn_get_next_nr_factura_contor nu are corpul de dinainte (amprenta revizuita); nimic schimbat';
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_get_next_nr_factura') <> 1 THEN
+    RAISE EXCEPTION '20270319a revenire: fn_get_next_nr_factura are mai multe forme; nimic schimbat';
   END IF;
+  -- A: exact functia livrata (corp, atribute, drepturi); altfel nu se rescrie
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_nr
-                   AND md5(replace(p.prosrc, chr(13), '')) = c_numar
+                   AND md5(replace(p.prosrc, chr(13), '')) = c_numar AND p.provolatile = 'v'
+                   AND p.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql')
                    AND p.prosecdef AND p.prokind = 'f' AND p.prorettype = 'integer'::regtype AND NOT p.proretset AND p.pronargs = 1
-                   AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp'])
-     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_contor
-                   AND p.prosecdef AND p.prokind = 'f' AND p.prorettype = 'integer'::regtype AND NOT p.proretset AND p.pronargs = 1
-                   AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp'])
-     OR (SELECT coalesce(string_agg(q.x, ',' ORDER BY q.x COLLATE "C"), '') FROM (
-        SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
-          FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-         WHERE p.oid = v_contor AND a.grantee IS DISTINCT FROM p.proowner) q) <> ''
-     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_get_next_nr_factura', 'fn_get_next_nr_factura_contor')) <> 2 THEN
-    RAISE EXCEPTION '20270319a revenire: functiile de numerotare nu sunt cele livrate de 20270319a; nimic schimbat';
+                   AND p.proargnames = ARRAY['p_serie'] AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp'])
+     OR (SELECT array_agg(q.x ORDER BY q.x COLLATE "C") FROM (
+        SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || pg_get_userbyid(a.grantor)
+               || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
+          FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = v_nr) q) IS DISTINCT FROM c_acl_nr THEN
+    RAISE EXCEPTION '20270319a revenire: fn_get_next_nr_factura nu e cea livrata de 20270319a (corp / atribute / drepturi); nimic schimbat';
   END IF;
-  v_benef := (SELECT coalesce(string_agg(q.x, ',' ORDER BY q.x COLLATE "C"), '') FROM (
-        SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
-          FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-         WHERE p.oid = v_nr AND a.grantee IS DISTINCT FROM p.proowner) q);
-  -- beneficiarii acceptati: doar PUBLIC / anon / authenticated / service_role, EXECUTE, fara drept de transmitere (altfel nu-i putem
-  -- copia fara SQL dinamic -> refuz, nimic schimbat)
-  IF EXISTS (SELECT 1 FROM unnest(string_to_array(nullif(v_benef, ''), ',')) b(x)
-              WHERE b.x NOT IN ('PUBLIC|EXECUTE|false', 'anon|EXECUTE|false', 'authenticated|EXECUTE|false', 'service_role|EXECUTE|false')) THEN
-    RAISE EXCEPTION '20270319a revenire: drepturile pe fn_get_next_nr_factura au alti beneficiari; nimic schimbat';
-  END IF;
+  -- B: exact functia livrata
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_stoc
                    AND md5(replace(p.prosrc, chr(13), '')) = c_stoc_nou AND p.prosecdef AND p.provolatile = 'v' AND p.prokind = 'f'
                    AND p.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql') AND p.prorettype = 'jsonb'::regtype
@@ -74,30 +59,31 @@ BEGIN
      OR (SELECT array_agg(q.x ORDER BY q.x COLLATE "C") FROM (
         SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || pg_get_userbyid(a.grantor)
                || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
-          FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = v_stoc) q) IS DISTINCT FROM ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false']::text[] THEN
+          FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = v_stoc) q) IS DISTINCT FROM c_acl_stoc THEN
     RAISE EXCEPTION '20270319a revenire: fn_cf_intra_stoc nu e cea livrata de 20270319a; nimic schimbat';
   END IF;
-  PERFORM set_config('gazpet.f319r_contor_oid', v_contor::text, true);
-  PERFORM set_config('gazpet.f319r_benef', v_benef, true);
+  PERFORM set_config('gazpet.f319r_nr_oid', v_nr::text, true);
   PERFORM set_config('gazpet.f319r_stoc_oid', v_stoc::text, true);
   PERFORM set_config('gazpet.f319r_alte', (SELECT 'f' || count(*) || ':' || coalesce(md5(string_agg(concat_ws(':', p.oid::regprocedure::text, md5(p.prosrc), p.prosecdef,
         coalesce(p.proconfig::text, '-'), coalesce(p.proacl::text, '-'), pg_get_userbyid(p.proowner), p.provolatile, p.prokind),
         ',' ORDER BY p.oid::regprocedure::text COLLATE "C")), '-')
-        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid NOT IN (v_contor, v_nr, v_stoc)), true);
+        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid NOT IN (v_nr, v_stoc)), true);
 END $pre$;
 
--- A: functia livrata iese, cea de dinainte isi ia numele inapoi, cu drepturile de azi ale functiei livrate (= cele de dinainte)
-DROP FUNCTION public.fn_get_next_nr_factura(text);
-ALTER FUNCTION public.fn_get_next_nr_factura_contor(text) RENAME TO fn_get_next_nr_factura;
-REVOKE ALL ON FUNCTION public.fn_get_next_nr_factura(text) FROM PUBLIC, anon, authenticated, service_role;
-DO $acl$
+-- A: corpul DE AZI, VERBATIM din fixture (md5 fara CR = a5bc9cce0f5b6658828ff4f82b82a373); acelasi oid si aceleasi drepturi (CREATE OR REPLACE)
+CREATE OR REPLACE FUNCTION public.fn_get_next_nr_factura(p_serie text) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+DECLARE v_nr INTEGER;
 BEGIN
-  -- copia EXACTA a drepturilor de dinainte (doar beneficiarii acceptati la verificarea de la inceput), fara SQL dinamic
-  IF position(',PUBLIC|EXECUTE|false,' in ',' || current_setting('gazpet.f319r_benef', true) || ',') > 0 THEN GRANT EXECUTE ON FUNCTION public.fn_get_next_nr_factura(text) TO PUBLIC; END IF;
-  IF position(',anon|EXECUTE|false,' in ',' || current_setting('gazpet.f319r_benef', true) || ',') > 0 THEN GRANT EXECUTE ON FUNCTION public.fn_get_next_nr_factura(text) TO anon; END IF;
-  IF position(',authenticated|EXECUTE|false,' in ',' || current_setting('gazpet.f319r_benef', true) || ',') > 0 THEN GRANT EXECUTE ON FUNCTION public.fn_get_next_nr_factura(text) TO authenticated; END IF;
-  IF position(',service_role|EXECUTE|false,' in ',' || current_setting('gazpet.f319r_benef', true) || ',') > 0 THEN GRANT EXECUTE ON FUNCTION public.fn_get_next_nr_factura(text) TO service_role; END IF;
-END $acl$;
+  IF NOT EXISTS (SELECT 1 FROM profiles WHERE id = auth.uid()
+    AND (is_owner = true OR role IN ('superadmin','admin_logistica','contabilitate'))) THEN
+    RAISE EXCEPTION 'Acces interzis';
+  END IF;
+  UPDATE facturi_serii_counter SET last_nr = last_nr + 1
+    WHERE serie = p_serie RETURNING last_nr INTO v_nr;
+  RETURN v_nr;
+END;
+$f$;
 
 -- B: corpul din 20270110a, verbatim (md5 fara CR = ff1eb257aab2118afe9a34dfd0250d67)
 CREATE OR REPLACE FUNCTION public.fn_cf_intra_stoc(p_cheie uuid, p_linie_id bigint, p_cantitate numeric, p_transfer_proiect boolean DEFAULT false) RETURNS jsonb
@@ -170,20 +156,24 @@ END $f$;
 
 DO $post$
 DECLARE
+  c_contor_azi CONSTANT text := 'a5bc9cce0f5b6658828ff4f82b82a373';
   c_stoc_vechi CONSTANT text := 'ff1eb257aab2118afe9a34dfd0250d67';
+  c_acl_nr CONSTANT text[] := ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false', 'service_role|postgres|EXECUTE|false'];
+  c_acl_stoc CONSTANT text[] := ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false'];
   v_nr oid := to_regprocedure('public.fn_get_next_nr_factura(text)');
   v_stoc oid := to_regprocedure('public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean)');
 BEGIN
-  IF v_nr IS NULL OR v_nr::text IS DISTINCT FROM current_setting('gazpet.f319r_contor_oid', true)
-     OR to_regprocedure('public.fn_get_next_nr_factura_contor(text)') IS NOT NULL
+  IF v_nr IS NULL OR v_nr::text IS DISTINCT FROM current_setting('gazpet.f319r_nr_oid', true)
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_nr
+                   AND md5(replace(p.prosrc, chr(13), '')) = c_contor_azi AND p.provolatile = 'v'
+                   AND p.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql')
                    AND p.prosecdef AND p.prokind = 'f' AND p.prorettype = 'integer'::regtype AND NOT p.proretset AND p.pronargs = 1
-                   AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp'])
-     OR (SELECT coalesce(string_agg(q.x, ',' ORDER BY q.x COLLATE "C"), '') FROM (
-        SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
-          FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-         WHERE p.oid = v_nr AND a.grantee IS DISTINCT FROM p.proowner) q) IS DISTINCT FROM current_setting('gazpet.f319r_benef', true) THEN
-    RAISE EXCEPTION '20270319a revenire: postconditia numerotarii (functia de dinainte, acelasi oid, aceleasi drepturi) nu e indeplinita';
+                   AND p.proargnames = ARRAY['p_serie'] AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp'])
+     OR (SELECT array_agg(q.x ORDER BY q.x COLLATE "C") FROM (
+        SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || pg_get_userbyid(a.grantor)
+               || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
+          FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = v_nr) q) IS DISTINCT FROM c_acl_nr THEN
+    RAISE EXCEPTION '20270319a revenire: postconditia numerotarii (corpul de azi, acelasi oid, aceleasi drepturi) nu e indeplinita';
   END IF;
   IF v_stoc IS NULL OR v_stoc::text IS DISTINCT FROM current_setting('gazpet.f319r_stoc_oid', true)
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_stoc
@@ -194,7 +184,7 @@ BEGIN
      OR (SELECT array_agg(q.x ORDER BY q.x COLLATE "C") FROM (
         SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || pg_get_userbyid(a.grantor)
                || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
-          FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = v_stoc) q) IS DISTINCT FROM ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false']::text[] THEN
+          FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = v_stoc) q) IS DISTINCT FROM c_acl_stoc THEN
     RAISE EXCEPTION '20270319a revenire: postconditia fn_cf_intra_stoc (corpul din 20270110a, acelasi oid, aceleasi drepturi) nu e indeplinita';
   END IF;
   IF (SELECT 'f' || count(*) || ':' || coalesce(md5(string_agg(concat_ws(':', p.oid::regprocedure::text, md5(p.prosrc), p.prosecdef,
@@ -206,8 +196,7 @@ BEGIN
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270319a_financiar_nr_factura_stoc_valuta_ROLLBACK:' || txid_current() THEN
     RAISE EXCEPTION '20270319a revenire: garda finala invalida';
   END IF;
-  PERFORM set_config('gazpet.f319r_contor_oid', '', true);
-  PERFORM set_config('gazpet.f319r_benef', '', true);
+  PERFORM set_config('gazpet.f319r_nr_oid', '', true);
   PERFORM set_config('gazpet.f319r_stoc_oid', '', true);
   PERFORM set_config('gazpet.f319r_alte', '', true);
 END $post$;

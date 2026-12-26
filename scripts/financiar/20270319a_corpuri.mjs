@@ -57,12 +57,31 @@ export function corpStocNou(vechi = corpStocVechi()) {
   return s
 }
 
-// corpul functiei noi de numerotare (exact textul dintre $f$ ... $f$ din migrare)
-export const corpNumarDin = fisier => corpDin(fisier, 'CREATE FUNCTION public.fn_get_next_nr_factura(p_serie text) RETURNS integer')
+// corpul functiei noi de numerotare (exact textul dintre $f$ ... $f$ din migrare / din revenire pentru corpul de azi)
+export const ANTET_NUMAR = 'CREATE OR REPLACE FUNCTION public.fn_get_next_nr_factura(p_serie text) RETURNS integer'
+export const corpNumarDin = fisier => corpDin(fisier, ANTET_NUMAR)
+
+// corpul DE AZI al fn_get_next_nr_factura: fixture-ul VERBATIM din productie (pg_get_functiondef, 26.12.2026), textul dintre
+// "AS $function$" si "$function$" (= prosrc). Revenirea il pune la loc exact (intre $f$ ... $f$).
+export const F_FIXTURE_CONTOR = 'supabase/tests/fixtures/20270319a_fn_get_next_nr_factura_azi.sql'
+export function definitieContorAzi() {
+  const t = readFileSync(resolve(RAD, F_FIXTURE_CONTOR), 'utf8')
+  if (t.includes('\r')) throw new Error('fixture-ul are CR')
+  const i = t.indexOf('CREATE OR REPLACE FUNCTION public.fn_get_next_nr_factura(p_serie text)')
+  const a = t.indexOf('AS $function$', i)
+  const b = t.indexOf('$function$', a + 'AS $function$'.length)
+  if (i < 0 || a < 0 || b < 0) throw new Error('fixture-ul nu are definitia asteptata')
+  return t.slice(i, b + '$function$'.length)
+}
+export function corpContorAzi() {
+  const d = definitieContorAzi()
+  return d.slice(d.indexOf('AS $function$') + 'AS $function$'.length, d.lastIndexOf('$function$'))
+}
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const v = corpStocVechi(), n = corpStocNou(v)
-  console.log('fn_cf_intra_stoc vechi', md5(v), v.length)
-  console.log('fn_cf_intra_stoc nou  ', md5(n), n.length)
-  try { const c = corpNumarDin('supabase/migrations/20270319a_financiar_nr_factura_stoc_valuta.sql'); console.log('fn_get_next_nr_factura nou', md5(c), c.length) } catch (e) { console.log('(migrarea inca nu exista)', e.message) }
+  const v = corpStocVechi(), n = corpStocNou(v), a = corpContorAzi()
+  console.log('fn_cf_intra_stoc vechi      ', md5(v), v.length)
+  console.log('fn_cf_intra_stoc nou        ', md5(n), n.length)
+  console.log('fn_get_next_nr_factura azi  ', md5(a), a.length, '(c_contor_azi)')
+  try { const c = corpNumarDin('supabase/migrations/20270319a_financiar_nr_factura_stoc_valuta.sql'); console.log('fn_get_next_nr_factura nou  ', md5(c), c.length, '(c_numar)') } catch (e) { console.log('(migrarea inca nu exista)', e.message) }
 }

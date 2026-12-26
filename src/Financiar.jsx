@@ -624,7 +624,10 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
       let nrFinal = form.nr
       const nrAuto = isNew && !nrFinal   // TKT-2026-0281: la coliziune pe (serie,nr) reîncercăm doar dacă numărul e automat
       if (nrAuto) {
-        const { data: nextNr } = await supabase.rpc('fn_get_next_nr_factura', { p_serie: form.serie })
+        // 20270319a: seria necunoscută / fără drept = refuz din bază (nu NULL): eroarea se arată, nu se salvează nr = NaN (L18)
+        const { data: nextNr, error: errNr } = await supabase.rpc('fn_get_next_nr_factura', { p_serie: form.serie })
+        if (errNr) throw errNr
+        if (!Number.isInteger(Number(nextNr))) throw new Error(`Nu s-a putut lua numărul următor pentru seria ${form.serie}.`)
         nrFinal = nextNr
       }
       // Client fără contract: salvează-l în listă la prima factură → auto-fill data viitoare
@@ -686,7 +689,8 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
         let res = await supabase.from('facturi_emise').insert(payload).select('id, updated_at').single()
         // TKT-2026-0281: alt coleg a emis între timp același număr → cu numerotare automată luăm următorul liber
         for (let i = 0; nrAuto && res.error?.code === '23505' && i < 3; i++) {
-          const { data: nou } = await supabase.rpc('fn_get_next_nr_factura', { p_serie: form.serie })
+          const { data: nou, error: errNou } = await supabase.rpc('fn_get_next_nr_factura', { p_serie: form.serie })
+          if (errNou) throw errNou
           nrFinal = nou; payload.nr = parseInt(nou)
           res = await supabase.from('facturi_emise').insert(payload).select('id, updated_at').single()
         }
