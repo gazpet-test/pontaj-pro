@@ -18,6 +18,7 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
+import { verificaSerii, rezultatInsert, bucatiPeComanda } from './receptieBucatiGarda.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', border:'#21262D', border2:'#30363D',
@@ -84,6 +85,13 @@ export default function ReceptieBucatiModal({
   const [saving, setSaving] = useState(false)
   const [toast, setToast] = useState(null)       // {kind, msg}
   const fileRef = useRef(null)
+  // a doua salvare a aceleiași recepții (audit 26.12): blocată din primul click (ref sincron), după succes și după un rezultat
+  // necunoscut (rețea / 5xx — poate s-a scris); la deschidere se arată ce e deja recepționat pe comandă
+  const inZbor = useRef(false)
+  const [salvat, setSalvat] = useState(false)
+  const [necunoscut, setNecunoscut] = useState(false)
+  const [existente, setExistente] = useState(null)   // null = necitit / eroare; [] = nimic pe comandă
+  const [existenteErr, setExistenteErr] = useState('')
 
   const tipuriMap = useMemo(() => Object.fromEntries(tipuri.map(t => [t.id, t])), [tipuri])
   const proiecteMap = useMemo(() => Object.fromEntries(proiecte.map(p => [p.id, p])), [proiecte])
@@ -128,7 +136,18 @@ export default function ReceptieBucatiModal({
       data_receptie: todayISO(), locatie_tip: 'sediu', fara_packing_list: false,
     })
     setLinii([]); setMtcPath(null); setOcrInfo(null)
+    setSalvat(false); setNecunoscut(false); setExistente(null); setExistenteErr('')
   }, [open, proiectId, defaultProvenienta])
+
+  // ce e deja recepționat pe comandă (avertisment vizibil înainte de a reintroduce același packing list)
+  useEffect(() => {
+    if (!open || !comandaFurnizorId) return
+    let alive = true
+    bucatiPeComanda(supabase, comandaFurnizorId)
+      .then(r => { if (alive) setExistente(r) })
+      .catch(e => { console.error(e); if (alive) setExistenteErr('Nu am putut citi bucățile deja recepționate pe comandă.') })
+    return () => { alive = false }
+  }, [open, comandaFurnizorId])
 
   // ── OCR packing list ──────────────────────────────────────────────
   const handleFilePick = () => fileRef.current?.click()
@@ -206,10 +225,18 @@ export default function ReceptieBucatiModal({
   }
 
   const handleSave = async () => {
+    if (inZbor.current || salvat || necunoscut) return
     const err = validare()
     if (err) { flash('err', err); return }
+    inZbor.current = true
     setSaving(true)
     try {
+      // seriile repetate în formular sau deja recepționate pe comandă = refuz; recitire proaspătă, nu lista de la deschidere
+      let deja = []
+      if (comandaFurnizorId) deja = await bucatiPeComanda(supabase, comandaFurnizorId)
+      const ser = verificaSerii(linii, deja)
+      if (ser.eroare) { flash('err', ser.eroare); return }
+      if (deja.length && !window.confirm(`Pe această comandă sunt deja ${deja.length} bucăți recepționate.\nSalvezi încă ${linii.length} rânduri (o recepție NOUĂ, nu aceeași)?`)) return
       const { data: { user } } = await supabase.auth.getUser()
       const proj = proiecteMap[Number(pid)]
       const locatie_site_id = head.locatie_tip === 'proiect' ? (proj?.site_id ?? null) : null
@@ -249,8 +276,15 @@ export default function ReceptieBucatiModal({
         }
       })
 
-      const { error } = await supabase.from('magazie_bucati').insert(rows)
-      if (error) throw error
+      const rezIns = await supabase.from('magazie_bucati').insert(rows)
+      const stareIns = rezultatInsert(rezIns)
+      if (stareIns === 'necunoscut') {
+        setNecunoscut(true)
+        flash('err', 'Nu știu dacă recepția s-a salvat (conexiune / server). NU o reintroduce: închide și redeschide recepția comenzii — vei vedea bucățile deja salvate.')
+        return
+      }
+      if (stareIns === 'esec') throw rezIns.error
+      setSalvat(true)
 
       // Dacă recepția vine dintr-o comandă furnizor și am un packing list uploadat,
       // îl atașăm și pe comandă (câmp comenzi_furnizor.packing_list_path).
@@ -269,11 +303,13 @@ export default function ReceptieBucatiModal({
       console.error(e)
       flash('err', 'Salvare eșuată: ' + (e?.message || 'eroare necunoscută'))
     } finally {
+      inZbor.current = false
       setSaving(false)
     }
   }
 
   if (!open) return null
+  const blocat = saving || salvat || necunoscut || linii.length === 0
 
   const totalBuc = linii.reduce((s, l) => s + (toNum(l.cantitate) || 0), 0)
   const provColor = PROV_META[head.provenienta]?.color || G.muted
@@ -301,6 +337,12 @@ export default function ReceptieBucatiModal({
           <button onClick={onClose} style={{ ...S.btnS, padding:'7px 12px' }}>✕</button>
         </div>
 
+        {/* ce e deja recepționat pe comandă: avertisment înainte de a reintroduce același packing list (audit 26.12) */}
+        {comandaFurnizorId && (existenteErr || existente?.length > 0) && (
+          <div style={{ margin:'12px 20px 0', padding:'10px 12px', borderRadius:10, border:`1px solid ${G.orange}66`, background:G.orange + '14', color:G.orange, fontSize:13, fontWeight:600 }}>
+            {existenteErr || `⚠️ Pe această comandă sunt deja ${existente.length} bucăți recepționate (ultima la ${String(existente[existente.length - 1].created_at || '').slice(0, 10)}). Nu reintroduce același packing list: seriile existente sunt refuzate la salvare.`}
+          </div>
+        )}
         {loading ? (
           <div style={{ padding:40, textAlign:'center', color:G.muted }}>Se încarcă…</div>
         ) : (
@@ -439,12 +481,12 @@ export default function ReceptieBucatiModal({
               </div>
               <div style={{ flex:1 }} />
               <button onClick={onClose} style={S.btnS}>Anulează</button>
-              <button onClick={handleSave} disabled={saving || linii.length === 0} style={{
+              <button onClick={handleSave} disabled={blocat} style={{
                 ...S.btnP, background: head.provenienta === 'beneficiar' ? G.blue : G.green,
                 color: head.provenienta === 'beneficiar' ? '#04121F' : '#06210F',
-                opacity: (saving || linii.length === 0) ? 0.55 : 1,
-                cursor: (saving || linii.length === 0) ? 'not-allowed' : 'pointer',
-              }}>{saving ? 'Se salvează…' : `✓ Recepționează ${linii.length} rânduri`}</button>
+                opacity: blocat ? 0.55 : 1,
+                cursor: blocat ? 'not-allowed' : 'pointer',
+              }}>{saving ? 'Se salvează…' : salvat ? '✓ Salvat' : necunoscut ? 'Redeschide recepția' : `✓ Recepționează ${linii.length} rânduri`}</button>
             </div>
 
             {toast && (
