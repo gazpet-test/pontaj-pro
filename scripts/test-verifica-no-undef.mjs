@@ -85,6 +85,21 @@ test('inventar gol -> cod 1', () => {
   assert.match(r.stderr, /inventar gol/)
 })
 
+test('folderul configurat e gol, dar un folder PĂRINTE are „eslint” -> cod 2 (nu se încarcă altă copie)', () => {
+  const d = folder('parinte-tinta', { 'a.js': 'export const a = () => nedeclarat\n' })
+  // un „eslint” + „globals” false în node_modules al părintelui: dacă ar fi încărcate, n-ar raporta nimic (cod 0)
+  folder('parinte', {
+    'node_modules/eslint/package.json': JSON.stringify({ name: 'eslint', version: '0.0.0', type: 'module', main: 'index.js' }),
+    'node_modules/eslint/index.js': 'export class Linter { verify() { return [] } }\n',
+    'node_modules/globals/package.json': JSON.stringify({ name: 'globals', version: '0.0.0', type: 'module', main: 'index.js' }),
+    'node_modules/globals/index.js': 'export default { browser: {}, es2025: {}, node: {} }\n',
+    'gol/.pastreaza': '',
+  })
+  const r = ruleaza(d, { REDARI_ESLINT_DIR: path.join(BAZA, 'parinte', 'gol') })
+  assert.equal(r.status, 2, r.stdout + r.stderr)
+  assert.match(r.stderr, /LIPSEȘTE eslint/)
+})
+
 test('unealta lipsă -> cod 2, explicit', () => {
   const d = folder('fara-unealta', { 'a.js': 'export const a = 1\n' })
   const gol = path.join(BAZA, 'eslint-gol'); fs.mkdirSync(gol, { recursive: true })

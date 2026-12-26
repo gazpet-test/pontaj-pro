@@ -94,6 +94,39 @@ async function reconciliazaAtribuiri(client, tichete, catre, esecuri) {
   }
 }
 
+/**
+ * Responsabilul tichetelor acestui flux, apoi atribuirea. Un tichet fără responsabil (profilul lui nu a fost găsit la creare) NU e „plecat la
+ * el”: se raportează, iar reluarea caută din nou responsabilul și îl completează DOAR dacă tichetul e tot „deschis” și fără responsabil
+ * (actualizare condiționată; altfel l-a preluat cineva între timp și nu se atinge). tichete = [{ id, resp, status, eticheta }];
+ * cautaDest() = id-ul profilului responsabil (null = negăsit; excepție = citire eșuată).
+ */
+async function asiguraResponsabili(client, tichete, cautaDest, catre, contId, esecuri) {
+  for (const t of tichete) {
+    if (t.id == null || t.resp || t.status !== 'deschis') continue
+    let dest
+    try { dest = await cautaDest() } catch (e) {
+      esecuri.push({ text: `atribuirea către ${catre} pentru ${t.eticheta} (responsabilul nu s-a putut citi; e deschis fără responsabil)`, cert: true })
+      continue
+    }
+    if (!dest) {
+      esecuri.push({ text: `atribuirea către ${catre} pentru ${t.eticheta} (contul lui nu a fost găsit; e deschis fără responsabil)`, cert: true })
+      continue
+    }
+    try {
+      const acum = new Date().toISOString()
+      const rand = await pas(client.from('tichete')
+        .update({ persoana_responsabila: dest, status: 'atribuit', atribuit_de: contId, data_atribuire: acum })
+        .eq('id', t.id).eq('status', 'deschis').is('persoana_responsabila', null).select('id'))
+      if (Array.isArray(rand) && rand.length === 1) { t.resp = dest; t.status = 'atribuit'; continue }
+      // 0 rânduri: preluat de altcineva între timp (bine, nu se suprascrie) sau nu e voie — se recitește ca să știm
+      const r = await citeste(client.from('tichete').select('persoana_responsabila, status').eq('id', t.id).maybeSingle())
+      if (r && (r.persoana_responsabila || r.status !== 'deschis')) { t.resp = r.persoana_responsabila || null; t.status = r.status; continue }
+      esecuri.push({ text: `atribuirea către ${catre} pentru ${t.eticheta} (e deschis fără responsabil)`, cert: true })
+    } catch (e) { esecuri.push({ text: `atribuirea către ${catre} pentru ${t.eticheta}`, cert: cert(e) }) }
+  }
+  await reconciliazaAtribuiri(client, tichete, catre, esecuri)
+}
+
 async function utilajeDefecte(client, ctx, defecte, contId, info, esecuri) {
   const ids = defecte.map(u => u.active_id)
   const lista = defecte.map(numeUtilaj).join(', ')
@@ -112,18 +145,22 @@ async function utilajeDefecte(client, ctx, defecte, contId, info, esecuri) {
   // active_id (text) → { id, resp, avarie } al tichetului deschis (existent sau creat acum). Doar tichetele de avarie (create de acest flux)
   // primesc atribuirea reconciliată și legătura cu problema de parc; un alt tichet deschis pe utilaj doar oprește dublura, nu e modificat
   const tichetPeActiv = {}
+  // mecanicul: căutat o singură dată pe încercare, doar dacă trebuie (tichet nou sau tichet al fluxului rămas fără responsabil)
+  let mitP = null
+  const cautaMit = () => (mitP ||= citeste(client.from('profiles').select('id').ilike('name', '%mitrache%').limit(1).maybeSingle()).then(r => r?.id || null))
   try {
     const deschise = await citeste(client.from('tichete')
-      .select('id, entitate_id, subcategorie, persoana_responsabila').eq('departament', 'logistica').eq('entitate_tip', 'activ')
+      .select('id, entitate_id, subcategorie, status, persoana_responsabila').eq('departament', 'logistica').eq('entitate_tip', 'activ')
       .in('entitate_id', ids).in('status', STARI_TICHET_DESCHIS).order('id', { ascending: false }))
     for (const t of (deschise || [])) {
       const avarie = t.subcategorie === 'avarie_utilaj'
-      if (!(k(t.entitate_id) in tichetPeActiv)) tichetPeActiv[k(t.entitate_id)] = { id: t.id, resp: avarie ? t.persoana_responsabila : null, avarie }
+      if (!(k(t.entitate_id) in tichetPeActiv)) tichetPeActiv[k(t.entitate_id)] = { id: t.id, resp: t.persoana_responsabila || null, status: t.status, avarie }
     }
     const deDeschis = defecte.filter(u => !(k(u.active_id) in tichetPeActiv))
     let create = 0
     if (deDeschis.length) {
-      const mit = await citeste(client.from('profiles').select('id').ilike('name', '%mitrache%').limit(1).maybeSingle())
+      const mitId = await cautaMit()
+      const mit = mitId ? { id: mitId } : null
       const ultim = await citeste(client.from('tichete').select('numar_tichet').order('id', { ascending: false }).limit(1).maybeSingle())
       let nrCrt = numarUrmator(ultim)
       for (const u of deDeschis) {
@@ -145,16 +182,21 @@ async function utilajeDefecte(client, ctx, defecte, contId, info, esecuri) {
           }).select('id').single())
           if (t?.id == null) throw new EsecPas({ error: { message: 'tichet fără id' } }, false)
           create += 1
-          tichetPeActiv[k(u.active_id)] = { id: t.id, resp: mit?.id || null, avarie: true }
+          tichetPeActiv[k(u.active_id)] = { id: t.id, resp: mit?.id || null, status: mit?.id ? 'atribuit' : 'deschis', avarie: true }
         } catch (e) {
           esecuri.push({ text: `tichetul către ${MECANIC} pentru ${numeUtilaj(u)}`, cert: cert(e) })
         }
       }
       if (create) info.push(`🎫 ${create} tichet${create > 1 ? 'e' : ''} deschis${create > 1 ? 'e' : ''} la Logistică pt. utilaje defecte.`)
     }
-    // atribuirea la mecanic: și pentru tichetele create data trecută, a căror atribuire a eșuat
-    await reconciliazaAtribuiri(client, defecte.filter(u => k(u.active_id) in tichetPeActiv)
-      .map(u => ({ ...tichetPeActiv[k(u.active_id)], eticheta: numeUtilaj(u) })), MECANIC, esecuri)
+    // responsabilul + atribuirea la mecanic, DOAR pe tichetele de avarie ale utilajelor (și pentru cele create data trecută, rămase fără
+    // responsabil sau fără atribuire); obiectele din tichetPeActiv se actualizează pe loc (problema de parc folosește apoi același tichet)
+    await asiguraResponsabili(client, defecte.map(u => {
+      const t = tichetPeActiv[k(u.active_id)]
+      if (!t?.avarie) return null
+      t.eticheta = `tichetul pentru ${numeUtilaj(u)}`
+      return t
+    }).filter(Boolean), cautaMit, MECANIC, contId, esecuri)
   } catch (e) {
     // o citire de dinainte (tichete deschise / mecanic / ultimul număr) a picat: niciun tichet nou nu s-a încercat
     esecuri.push({ text: `tichetele către ${MECANIC} pentru ${lista}`, cert: true })
@@ -222,6 +264,8 @@ async function aprovizionareAchizitii(client, ctx, aprov, contId, info, esecuri)
   if (ctx.raportId == null) { esecuri.push({ text: ce, cert: true }); return }
   const numeSite = ctx.numeSite || ''
   const descr = `Cerere de aprovizionare din raportul zilnic ${ctx.dataRaport}${numeSite ? ' — șantier ' + numeSite : ''} (${ctx.autor || '?'}):\n\n${aprov}`
+  let kosP = null
+  const cautaKos = () => (kosP ||= citeste(client.from('profiles').select('id').ilike('name', '%kostas%').limit(1).maybeSingle()).then(r => r?.id || null))
   let tExist
   try {
     // un singur tichet pe raport: cel mai nou legat de raport (dedup pe server, la fiecare încercare)
@@ -234,14 +278,14 @@ async function aprovizionareAchizitii(client, ctx, aprov, contId, info, esecuri)
   if (tExist) {
     try {
       const rand = await pas(client.from('tichete').update({ descriere: descr }).eq('id', tExist.id).select('id'))
-      if (Array.isArray(rand) && rand.length === 1) info.push('🛒 Cererea de aprovizionare a fost actualizată la Kostas.')
+      if (Array.isArray(rand) && rand.length === 1) info.push(`🛒 Cererea de aprovizionare a fost actualizată${tExist.persoana_responsabila ? ' la Kostas' : ''}.`)
       else esecuri.push({ text: `actualizarea cererii de aprovizionare la ${ACHIZITII}`, cert: true })   // răspuns fără rând = neactualizat
     } catch (e) { esecuri.push({ text: `actualizarea cererii de aprovizionare la ${ACHIZITII}`, cert: cert(e) }) }
-    tichet = { id: tExist.id, resp: tExist.persoana_responsabila || null }
+    tichet = { id: tExist.id, resp: tExist.persoana_responsabila || null, status: tExist.status }
   } else {
     let kos, ultim
     try {
-      kos = await citeste(client.from('profiles').select('id').ilike('name', '%kostas%').limit(1).maybeSingle())
+      kos = { id: await cautaKos() }
       ultim = await citeste(client.from('tichete').select('numar_tichet').order('id', { ascending: false }).limit(1).maybeSingle())
     } catch (e) { esecuri.push({ text: ce, cert: true }); return }
     try {
@@ -259,12 +303,13 @@ async function aprovizionareAchizitii(client, ctx, aprov, contId, info, esecuri)
         data_atribuire: kos?.id ? new Date().toISOString() : null,
       }).select('id').single())
       if (t?.id == null) throw new EsecPas({ error: { message: 'tichet fără id' } }, false)
-      info.push('🛒 Cererea de aprovizionare a plecat la Kostas (Achiziții).')
-      tichet = { id: t.id, resp: kos?.id || null }
+      // „a plecat la Kostas” doar dacă tichetul e chiar al lui; fără responsabil e doar deschis la Comercial (și se raportează mai jos)
+      info.push(kos?.id ? '🛒 Cererea de aprovizionare a plecat la Kostas (Achiziții).' : '🛒 Cererea de aprovizionare a fost deschisă la Comercial.')
+      tichet = { id: t.id, resp: kos?.id || null, status: kos?.id ? 'atribuit' : 'deschis' }
     } catch (e) { esecuri.push({ text: ce, cert: cert(e) }); return }
   }
-  // atribuirea la Achiziții: și pentru cererea creată data trecută, a cărei atribuire a eșuat
-  await reconciliazaAtribuiri(client, [{ ...tichet, eticheta: 'cererea de aprovizionare' }], ACHIZITII, esecuri)
+  // responsabilul + atribuirea la Achiziții: și pentru cererea creată data trecută, rămasă fără responsabil sau fără atribuire
+  await asiguraResponsabili(client, [{ ...tichet, eticheta: 'cererea de aprovizionare' }], cautaKos, ACHIZITII, contId, esecuri)
 }
 
 /**

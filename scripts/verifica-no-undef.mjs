@@ -24,13 +24,16 @@ export const NEVERIFICATE = {
   'src/process_carte_service_ai_index.ts': 'TypeScript: copia unei funcții edge (Deno), nu intră în aplicație; nu e verificat aici',
 }
 
+// rezolvarea Node urcă și în folderele părinte (node_modules de mai sus): se acceptă DOAR pachetul din <bază>/node_modules/<nume>, altfel
+// s-ar putea încărca altă copie / altă versiune decât cea fixată
 async function incarca(nume) {
-  const dir = process.env.REDARI_ESLINT_DIR
-  const surse = dir ? [path.join(dir, 'package.json')] : [path.join(RADACINA, 'package.json')]
-  for (const s of surse) {
-    try { return await import(pathToFileURL(createRequire(s).resolve(nume)).href) } catch { /* următoarea sursă */ }
-  }
-  console.error(`LIPSEȘTE ${nume}: rulați cu REDARI_ESLINT_DIR=<folder> după „npm install --prefix <folder> eslint globals” (nu e dependență a proiectului).`)
+  const baza = path.resolve(process.env.REDARI_ESLINT_DIR || RADACINA)
+  const asteptat = path.join(baza, 'node_modules', nume) + path.sep
+  try {
+    const rez = createRequire(path.join(baza, 'package.json')).resolve(nume)
+    if (path.resolve(rez).toLowerCase().startsWith(asteptat.toLowerCase())) return await import(pathToFileURL(rez).href)
+  } catch { /* lipsește */ }
+  console.error(`LIPSEȘTE ${nume} în ${path.join(baza, 'node_modules')}: rulați cu REDARI_ESLINT_DIR=<folder> după „npm install --prefix <folder> eslint globals” (nu e dependență a proiectului).`)
   process.exit(2)
 }
 

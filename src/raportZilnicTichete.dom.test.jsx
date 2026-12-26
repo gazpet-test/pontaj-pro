@@ -44,13 +44,13 @@ const ERR_403 = { error: { message: 'new row violates row-level security policy'
  * baza falsă: raport = rândul raportului deja salvat pe azi (re-editare) sau null (raport nou); alimentari = utilajele văzute pe șantier;
  * tichete / probleme / jurnal = rândurile existente; erori = { 'tabel:op': [ {error,status} | null, ... ] }; pierde = { 'tabel:op': n }
  */
-function bd({ raport = null, alimentari = [ALIM], tichete = [], probleme = [], jurnal = [], erori = {}, pierde = {}, amanari = {}, active = [{ id: 7, stare: 'Functional' }] } = {}) {
+function bd({ raport = null, alimentari = [ALIM], tichete = [], probleme = [], jurnal = [], erori = {}, pierde = {}, amanari = {}, active = [{ id: 7, stare: 'Functional' }], asignati = [], faraResponsabili = false } = {}) {
   const t = {
-    profiles: [{ id: UID, name: 'TEST MP', role: 'manager', is_owner: false }, { id: MIT, name: 'MITRACHE TEST' }, { id: KOS, name: 'KOSTAS TEST' }],
+    profiles: [{ id: UID, name: 'TEST MP', role: 'manager', is_owner: false }, ...(faraResponsabili ? [] : [{ id: MIT, name: 'MITRACHE TEST' }, { id: KOS, name: 'KOSTAS TEST' }])],
     profile_sites: [{ profile_id: UID, site_id: 1, sites: { id: 1, name: 'Lucrare test' } }],
     sites: [{ id: 1, proiect_id: null, name: 'Lucrare test', adresa: null, active: true }],
     v_active_santier_recent: alimentari, logistica_active: active.map(x => ({ ...x })),
-    tichete: tichete.map(x => ({ ...x })), tichete_asignati: [], logistica_probleme: probleme.map(x => ({ ...x })),
+    tichete: tichete.map(x => ({ ...x })), tichete_asignati: asignati.map(x => ({ ...x })), logistica_probleme: probleme.map(x => ({ ...x })),
     logistica_probleme_jurnal: jurnal.map(x => ({ ...x })),
   }
   let urm = 5000
@@ -264,10 +264,11 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare', () => {
       utilaje_snapshot: [{ active_id: 7, cod: 'EX01', nume: 'Excavator', tip: 'Utilaj', stare: 'nefunctional', motiv: 'furtun spart' }], poze: [] }
     ref.bd = bd({ raport, alimentari: [],
       tichete: [
-        { id: 900, numar_tichet: 'TKT-2026-0900', departament: 'logistica', subcategorie: 'avarie_utilaj', entitate_tip: 'activ', entitate_id: 7, status: 'atribuit' },
-        { id: 901, numar_tichet: 'TKT-2026-0901', departament: 'comercial', subcategorie: 'aprovizionare_santier', entitate_tip: 'raport_aprovizionare', entitate_id: RAPORT_ID, status: 'atribuit', descriere: 'vechi' },
+        { id: 900, numar_tichet: 'TKT-2026-0900', departament: 'logistica', subcategorie: 'avarie_utilaj', entitate_tip: 'activ', entitate_id: 7, status: 'atribuit', persoana_responsabila: MIT },
+        { id: 901, numar_tichet: 'TKT-2026-0901', departament: 'comercial', subcategorie: 'aprovizionare_santier', entitate_tip: 'raport_aprovizionare', entitate_id: RAPORT_ID, status: 'atribuit', descriere: 'vechi', persoana_responsabila: KOS },
       ],
-      probleme: [{ id: 300, activ_id: 7, status: 'deschisa' }] })
+      probleme: [{ id: 300, activ_id: 7, status: 'deschisa', tichet_id: 900 }],
+      asignati: [{ id: 1, tichet_id: 900, profile_id: MIT }, { id: 2, tichet_id: 901, profile_id: KOS }] })
     for (const runda of [1, 2]) {
       const m = await deschideRaport()
       expect(m.text()).toContain('Actualizează raportul')
@@ -282,6 +283,34 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare', () => {
     expect(ref.bd.st.t.tichete.find(x => x.id === 901).descriere).toContain('electrozi 80 kg')
     expect(ref.bd.st.t.logistica_probleme).toHaveLength(1)
     expect(ref.bd.st.t.logistica_probleme_jurnal).toEqual([expect.objectContaining({ problema_id: 300, data: AZI, created_by: UID })])
+  })
+
+  // Jakarinos r2 P1: contul mecanicului / al lui Kostas negăsit → mesajul NU spune că a plecat la el; reluarea, după ce contul apare,
+  // completează responsabilul + atribuirea pe tichetele deja deschise, fără tichete noi
+  it('responsabilii negăsiți → „NU au plecat … contul lui nu a fost găsit”; contul apare → reluarea îi atribuie tichetele existente', async () => {
+    ref.bd = bd({ faraResponsabili: true })
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    await scrieAprov(m, 'nisip 10 mc')
+    await trimite(m)
+    expect(tichete('avarie_utilaj')).toEqual([expect.objectContaining({ status: 'deschis', persoana_responsabila: null })])
+    expect(tichete('aprovizionare_santier')).toEqual([expect.objectContaining({ status: 'deschis', persoana_responsabila: null })])
+    expect(m.text()).not.toContain('a plecat la Kostas')
+    expect(m.text()).toContain('deschisă la Comercial')
+    expect(m.text()).toMatch(/NU au plecat: .*atribuirea către mecanic \(Mitrache\) pentru tichetul pentru EX01 \(contul lui nu a fost găsit/)
+    expect(m.text()).toMatch(/atribuirea către Kostas \(Achiziții\) pentru cererea de aprovizionare \(contul lui nu a fost găsit/)
+    ref.bd.st.t.profiles.push({ id: MIT, name: 'MITRACHE TEST' }, { id: KOS, name: 'KOSTAS TEST' })
+    await m.apasa(m.buton('Reîncearcă tichetele'))
+    await m.pana(() => !m.text().includes('Se trimite'))
+    expect(ref.bd.st.t.tichete).toHaveLength(2)
+    expect(tichete('avarie_utilaj')[0]).toMatchObject({ status: 'atribuit', persoana_responsabila: MIT, atribuit_de: UID })
+    expect(tichete('aprovizionare_santier')[0]).toMatchObject({ status: 'atribuit', persoana_responsabila: KOS, atribuit_de: UID })
+    expect(ref.bd.st.t.tichete_asignati).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tichet_id: tichete('avarie_utilaj')[0].id, profile_id: MIT }),
+      expect.objectContaining({ tichet_id: tichete('aprovizionare_santier')[0].id, profile_id: KOS })]))
+    expect(ref.bd.st.t.tichete_asignati).toHaveLength(2)
+    expect(m.text()).toContain('Gata: tichetele raportului sunt trimise')
+    expect(m.text()).not.toContain('NU au plecat')
   })
 
   it('fără sesiune la trimitere → nimic scris în tichete, mesajul spune că n-au plecat', async () => {
