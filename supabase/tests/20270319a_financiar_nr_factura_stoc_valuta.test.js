@@ -124,6 +124,19 @@ describe('20270319a: numerotarea facturilor', () => {
     expect(postRev).toContain("v_nr::text IS DISTINCT FROM current_setting('gazpet.f319r_nr_oid', true)")
     expect(postRev).toContain('IS DISTINCT FROM c_acl_nr')
   })
+  it('atributele din afara corpului (argumente + valori implicite, tip intors, STRICT, PARALLEL, LEAKPROOF, COST, ROWS) sunt cerute exact, in preflight si postconditii, la migrare si la revenire', () => {
+    const ATR = "concat_ws('|', pg_get_function_arguments(p.oid), pg_get_function_result(p.oid), p.proisstrict, p.proparallel, p.proleakproof, p.procost, p.prorows)"
+    for (const t of [MIG, REV]) {
+      expect(t.match(/c_atr_nr CONSTANT text := 'p_serie text\|integer\|f\|u\|f\|100\|0';/g)).toHaveLength(2)
+      expect(t.match(/c_atr_stoc CONSTANT text := 'p_cheie uuid, p_linie_id bigint, p_cantitate numeric, p_transfer_proiect boolean DEFAULT false\|jsonb\|f\|u\|f\|100\|0';/g)).toHaveLength(2)
+      expect(t.split(`${ATR} = c_atr_nr)`)).toHaveLength(3)
+      expect(t.split(`${ATR} = c_atr_stoc)`)).toHaveLength(3)
+      // amprenta "restul functiilor" tine cont si de STRICT / PARALLEL / argumente
+      expect(t.match(/p\.prokind, p\.proisstrict, p\.proparallel,\n\s*pg_get_function_arguments\(p\.oid\)\)/g)).toHaveLength(2)
+    }
+    // definitiile livrate (ambele functii, in migrare si in revenire) au exact antetul de azi: fara STRICT / PARALLEL / LEAKPROOF / COST
+    for (const t of [MIG, REV]) expect(t.match(/^LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS \$f\$$/gm)).toHaveLength(2)
+  })
   it('corpul nou: lacatul seriei inaintea oricarei citiri / scrieri; poarta de rol IDENTICA cu cea de azi; greatest(contor, max) + 1; seria necunoscuta = refuz', () => {
     const iGol = corp.indexOf("IF p_serie IS NULL OR btrim(p_serie) = '' THEN")
     const iLacat = corp.indexOf("PERFORM pg_advisory_xact_lock(hashtextextended('fn_get_next_nr_factura:' || p_serie, 0));")
@@ -156,6 +169,10 @@ describe('20270319a: numerotarea facturilor', () => {
     expect(fin).toContain("const { data: nextNr, error: errNr } = await supabase.rpc('fn_get_next_nr_factura', { p_serie: form.serie })\n        if (errNr) throw errNr")
     expect(fin).toContain("const { data: nou, error: errNou } = await supabase.rpc('fn_get_next_nr_factura', { p_serie: form.serie })\n          if (errNou) throw errNou")
     expect(fin).not.toMatch(/const \{ data: \w+ \} = await supabase\.rpc\('fn_get_next_nr_factura'/)
+    // garda numerica fara coercitie: null (functia veche, serie lipsa) nu trece drept numar; la fel in bucla de reincercare
+    expect(fin).toContain('if (!Number.isInteger(nextNr) || nextNr <= 0) throw new Error(')
+    expect(fin).toContain('if (!Number.isInteger(nou) || nou <= 0) throw new Error(')
+    expect(fin).not.toMatch(/Number\.isInteger\(Number\(/)
     expect(sl).toContain("const { data: nrFinal, error: errNr } = await supabase.rpc('fn_get_next_nr_factura', { p_serie: serie })\n      if (errNr) throw errNr")
   })
 })
@@ -180,6 +197,8 @@ describe('20270319a: forma pentru runner', () => {
     }
     expect(CLONA).toMatch(/^ROLLBACK;\s*$/m)
     expect(CLONA).toContain("IF SQLERRM NOT LIKE 'FACT_NR_SERIE:%' THEN")
+    // A4 accepta DOAR refuzul portii de rol; alta eroare se propaga
+    expect(CLONA).toContain("IF SQLSTATE <> 'P0001' OR SQLERRM <> 'Acces interzis' THEN RAISE; END IF;")
     expect(faraComentarii(PREV)).not.toMatch(/\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|CREATE|DROP|GRANT|REVOKE|COPY)\b/i)
     expect(PREV).toMatch(/BEGIN (TRANSACTION )?READ ONLY|SET TRANSACTION READ ONLY|default_transaction_read_only/i)
   })

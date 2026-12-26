@@ -50,6 +50,10 @@ DECLARE
   -- drepturile de azi, exacte: beneficiar|cine a dat|drept|transmisibil (ordine COLLATE "C")
   c_acl_nr CONSTANT text[] := ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false', 'service_role|postgres|EXECUTE|false'];
   c_acl_stoc CONSTANT text[] := ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false'];
+  -- atributele care NU sunt in prosrc si pe care CREATE OR REPLACE le rescrie (argumentele cu valorile implicite, tipul intors, STRICT,
+  -- PARALLEL, LEAKPROOF, COST, ROWS): exact cele de azi, altfel o schimbare facuta intre timp ar fi suprascrisa in tacere
+  c_atr_nr CONSTANT text := 'p_serie text|integer|f|u|f|100|0';
+  c_atr_stoc CONSTANT text := 'p_cheie uuid, p_linie_id bigint, p_cantitate numeric, p_transfer_proiect boolean DEFAULT false|jsonb|f|u|f|100|0';
   v_nr oid := to_regprocedure('public.fn_get_next_nr_factura(text)');
   v_stoc oid := to_regprocedure('public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean)');
 BEGIN
@@ -65,8 +69,9 @@ BEGIN
                    AND p.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql') AND p.provolatile = 'v'
                    AND p.prosecdef AND p.prokind = 'f' AND p.prorettype = 'integer'::regtype AND NOT p.proretset AND p.pronargs = 1
                    AND p.proargnames = ARRAY['p_serie'] AND pg_get_userbyid(p.proowner) = 'postgres'
-                   AND p.proconfig = ARRAY['search_path=public, pg_temp']) THEN
-    RAISE EXCEPTION '20270319a: fn_get_next_nr_factura nu e in forma revizuita (corp / plpgsql / DEFINER / integer / p_serie / proprietar / search_path) - nimic schimbat';
+                   AND p.proconfig = ARRAY['search_path=public, pg_temp']
+                   AND concat_ws('|', pg_get_function_arguments(p.oid), pg_get_function_result(p.oid), p.proisstrict, p.proparallel, p.proleakproof, p.procost, p.prorows) = c_atr_nr) THEN
+    RAISE EXCEPTION '20270319a: fn_get_next_nr_factura nu e in forma revizuita (corp / plpgsql / DEFINER / integer / p_serie / proprietar / search_path / STRICT / PARALLEL / argumente) - nimic schimbat';
   END IF;
   IF (SELECT array_agg(q.x ORDER BY q.x COLLATE "C") FROM (
         SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || pg_get_userbyid(a.grantor)
@@ -80,8 +85,9 @@ BEGIN
                    AND md5(replace(p.prosrc, chr(13), '')) = c_stoc_vechi AND p.prosecdef AND p.provolatile = 'v' AND p.prokind = 'f'
                    AND p.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql') AND p.prorettype = 'jsonb'::regtype
                    AND NOT p.proretset AND p.pronargs = 4 AND pg_get_userbyid(p.proowner) = 'postgres'
-                   AND p.proconfig = ARRAY['search_path=public, pg_temp']) THEN
-    RAISE EXCEPTION '20270319a: fn_cf_intra_stoc nu e in forma din 20270110a (corp / DEFINER / proprietar / search_path) - nimic schimbat';
+                   AND p.proconfig = ARRAY['search_path=public, pg_temp']
+                   AND concat_ws('|', pg_get_function_arguments(p.oid), pg_get_function_result(p.oid), p.proisstrict, p.proparallel, p.proleakproof, p.procost, p.prorows) = c_atr_stoc) THEN
+    RAISE EXCEPTION '20270319a: fn_cf_intra_stoc nu e in forma din 20270110a (corp / DEFINER / proprietar / search_path / STRICT / PARALLEL / argumente cu valorile implicite) - nimic schimbat';
   END IF;
   IF (SELECT array_agg(q.x ORDER BY q.x COLLATE "C") FROM (
         SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || pg_get_userbyid(a.grantor)
@@ -124,8 +130,8 @@ BEGIN
   PERFORM set_config('gazpet.f319_nr_oid', v_nr::text, true);
   PERFORM set_config('gazpet.f319_stoc_oid', v_stoc::text, true);
   PERFORM set_config('gazpet.f319_alte', (SELECT 'f' || count(*) || ':' || coalesce(md5(string_agg(concat_ws(':', p.oid::regprocedure::text, md5(p.prosrc), p.prosecdef,
-        coalesce(p.proconfig::text, '-'), coalesce(p.proacl::text, '-'), pg_get_userbyid(p.proowner), p.provolatile, p.prokind),
-        ',' ORDER BY p.oid::regprocedure::text COLLATE "C")), '-')
+        coalesce(p.proconfig::text, '-'), coalesce(p.proacl::text, '-'), pg_get_userbyid(p.proowner), p.provolatile, p.prokind, p.proisstrict, p.proparallel,
+        pg_get_function_arguments(p.oid)), ',' ORDER BY p.oid::regprocedure::text COLLATE "C")), '-')
         FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid NOT IN (v_nr, v_stoc)), true);
 END $pre$;
 
@@ -250,6 +256,8 @@ DECLARE
   -- C_POST sfarsit
   c_acl_nr CONSTANT text[] := ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false', 'service_role|postgres|EXECUTE|false'];
   c_acl_stoc CONSTANT text[] := ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false'];
+  c_atr_nr CONSTANT text := 'p_serie text|integer|f|u|f|100|0';
+  c_atr_stoc CONSTANT text := 'p_cheie uuid, p_linie_id bigint, p_cantitate numeric, p_transfer_proiect boolean DEFAULT false|jsonb|f|u|f|100|0';
   v_nr oid := to_regprocedure('public.fn_get_next_nr_factura(text)');
   v_stoc oid := to_regprocedure('public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean)');
 BEGIN
@@ -259,7 +267,8 @@ BEGIN
                    AND md5(replace(p.prosrc, chr(13), '')) = c_numar AND p.provolatile = 'v'
                    AND p.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql')
                    AND p.prosecdef AND p.prokind = 'f' AND p.prorettype = 'integer'::regtype AND NOT p.proretset AND p.pronargs = 1
-                   AND p.proargnames = ARRAY['p_serie'] AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp']) THEN
+                   AND p.proargnames = ARRAY['p_serie'] AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp']
+                   AND concat_ws('|', pg_get_function_arguments(p.oid), pg_get_function_result(p.oid), p.proisstrict, p.proparallel, p.proleakproof, p.procost, p.prorows) = c_atr_nr) THEN
     RAISE EXCEPTION '20270319a post: fn_get_next_nr_factura nu are corpul / atributele livrate sau a fost recreata';
   END IF;
   IF (SELECT array_agg(q.x ORDER BY q.x COLLATE "C") FROM (
@@ -275,7 +284,8 @@ BEGIN
                    AND md5(replace(p.prosrc, chr(13), '')) = c_stoc_nou AND p.prosecdef AND p.provolatile = 'v' AND p.prokind = 'f'
                    AND p.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql') AND p.prorettype = 'jsonb'::regtype
                    AND NOT p.proretset AND p.pronargs = 4 AND pg_get_userbyid(p.proowner) = 'postgres'
-                   AND p.proconfig = ARRAY['search_path=public, pg_temp']) THEN
+                   AND p.proconfig = ARRAY['search_path=public, pg_temp']
+                   AND concat_ws('|', pg_get_function_arguments(p.oid), pg_get_function_result(p.oid), p.proisstrict, p.proparallel, p.proleakproof, p.procost, p.prorows) = c_atr_stoc) THEN
     RAISE EXCEPTION '20270319a post: fn_cf_intra_stoc nu are corpul / atributele livrate sau a fost recreata';
   END IF;
   IF (SELECT array_agg(q.x ORDER BY q.x COLLATE "C") FROM (
@@ -287,8 +297,8 @@ BEGIN
   END IF;
   -- restul functiilor din public: neschimbate
   IF (SELECT 'f' || count(*) || ':' || coalesce(md5(string_agg(concat_ws(':', p.oid::regprocedure::text, md5(p.prosrc), p.prosecdef,
-        coalesce(p.proconfig::text, '-'), coalesce(p.proacl::text, '-'), pg_get_userbyid(p.proowner), p.provolatile, p.prokind),
-        ',' ORDER BY p.oid::regprocedure::text COLLATE "C")), '-')
+        coalesce(p.proconfig::text, '-'), coalesce(p.proacl::text, '-'), pg_get_userbyid(p.proowner), p.provolatile, p.prokind, p.proisstrict, p.proparallel,
+        pg_get_function_arguments(p.oid)), ',' ORDER BY p.oid::regprocedure::text COLLATE "C")), '-')
         FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid NOT IN (v_nr, v_stoc)) IS DISTINCT FROM current_setting('gazpet.f319_alte', true) THEN
     RAISE EXCEPTION '20270319a post: alte functii din public s-au schimbat';
   END IF;

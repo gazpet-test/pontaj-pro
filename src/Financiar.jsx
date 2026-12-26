@@ -627,7 +627,8 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
         // 20270319a: seria necunoscută / fără drept = refuz din bază (nu NULL): eroarea se arată, nu se salvează nr = NaN (L18)
         const { data: nextNr, error: errNr } = await supabase.rpc('fn_get_next_nr_factura', { p_serie: form.serie })
         if (errNr) throw errNr
-        if (!Number.isInteger(Number(nextNr))) throw new Error(`Nu s-a putut lua numărul următor pentru seria ${form.serie}.`)
+        // fără coerciție: null (funcția veche, serie lipsă) sau text nu trec drept număr
+        if (!Number.isInteger(nextNr) || nextNr <= 0) throw new Error(`Nu s-a putut lua numărul următor pentru seria ${form.serie}.`)
         nrFinal = nextNr
       }
       // Client fără contract: salvează-l în listă la prima factură → auto-fill data viitoare
@@ -691,7 +692,8 @@ export function FacturaModal({ item, proiectDefault, slDefault, grupDefault, ben
         for (let i = 0; nrAuto && res.error?.code === '23505' && i < 3; i++) {
           const { data: nou, error: errNou } = await supabase.rpc('fn_get_next_nr_factura', { p_serie: form.serie })
           if (errNou) throw errNou
-          nrFinal = nou; payload.nr = parseInt(nou)
+          if (!Number.isInteger(nou) || nou <= 0) throw new Error(`Nu s-a putut lua numărul următor pentru seria ${form.serie}.`)
+          nrFinal = nou; payload.nr = nou
           res = await supabase.from('facturi_emise').insert(payload).select('id, updated_at').single()
         }
         if (res.error?.code === '23505') throw new Error(`Numărul ${form.serie}-${payload.nr} este deja folosit de altă factură. Lasă câmpul „Nr." gol ca să primești automat următorul număr liber.`)

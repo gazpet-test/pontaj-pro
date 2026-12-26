@@ -7,7 +7,7 @@
 --   A2. contorul INAINTE (peste max): numarul = contor + 1, ca pana acum;
 --   A3. apelul se face ca utilizator logat (rol authenticated + JWT de owner), pe calea ecranelor; drepturile functiei = cele de azi
 --       (authenticated + service_role, nu anon / PUBLIC);
---   A4. utilizator fara drepturi: refuz ("Acces interzis", ca azi), contorul neschimbat;
+--   A4. utilizator fara drepturi: refuz EXACT al portii de rol (P0001 "Acces interzis", ca azi; alta eroare se propaga), contorul neschimbat;
 --   A5. o serie care NU e in contor: refuz clar (FACT_NR_SERIE), nu NULL; nimic scris; seria goala / NULL: refuz;
 --   B.  corpurile livrate (md5) si, daca pe clona exista o linie de comanda EUR gata de intrare in stoc, intrarea ei: pretul miscarii = NULL
 --       si motivul cu pretul in valuta; o linie RON, daca exista: pretul ramane al liniei. Lipsa unei astfel de linii = "NEACOPERIT" (nu esec).
@@ -91,7 +91,10 @@ BEGIN
     PERFORM public.fn_get_next_nr_factura(current_setting('proba.serie'));
     v_ok := true;
   EXCEPTION WHEN OTHERS THEN
-    RAISE NOTICE 'OK A4 refuz pentru utilizator fara drepturi (%)', SQLSTATE;
+    -- doar refuzul portii de rol dovedeste ceva (RAISE EXCEPTION fara ERRCODE = P0001, mesajul de azi); orice alta eroare
+    -- (lock_timeout, eroare interna) se propaga, nu trece drept "OK"
+    IF SQLSTATE <> 'P0001' OR SQLERRM <> 'Acces interzis' THEN RAISE; END IF;
+    RAISE NOTICE 'OK A4 refuz pentru utilizator fara drepturi (% %)', SQLSTATE, SQLERRM;
   END;
   RESET ROLE;
   PERFORM set_config('request.jwt.claim.sub', current_setting('proba.owner'), true);

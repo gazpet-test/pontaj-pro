@@ -102,12 +102,16 @@ const numar = (db, serie, sub = OWN, rol = 'authenticated') =>
 const contor = async (db, serie) => (await db.query(`SELECT last_nr FROM public.facturi_serii_counter WHERE serie = '${serie}'`)).rows[0]?.last_nr ?? null
 const contorRanduri = async db => (await db.query('SELECT count(*)::int AS c FROM public.facturi_serii_counter')).rows[0].c
 const setContor = (db, serie, n) => db.exec(`UPDATE public.facturi_serii_counter SET last_nr = ${n} WHERE serie = '${serie}'`)
+// atr = atributele din afara corpului pe care CREATE OR REPLACE le rescrie (argumente + valori implicite, tipul intors, STRICT, PARALLEL, LEAKPROOF, COST, ROWS)
 const functie = async (db, sig = 'public.fn_get_next_nr_factura(text)') => (await db.query(`SELECT p.oid::text AS oid, md5(replace(p.prosrc, chr(13), '')) AS m, p.prosecdef AS d,
   p.proconfig::text AS cfg, pg_get_userbyid(p.proowner) AS owner,
+  concat_ws('|', pg_get_function_arguments(p.oid), pg_get_function_result(p.oid), p.proisstrict, p.proparallel, p.proleakproof, p.procost, p.prorows) AS atr,
   (SELECT array_agg(x ORDER BY x COLLATE "C") FROM (SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type AS x
      FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a) q) AS acl
   FROM pg_proc p WHERE p.oid = to_regprocedure('${sig}')`)).rows[0]
 const ACL_NR = ['authenticated|EXECUTE', 'postgres|EXECUTE', 'service_role|EXECUTE'], ACL_STOC = ['authenticated|EXECUTE', 'postgres|EXECUTE']
+const ATR_NR = 'p_serie text|integer|f|u|f|100|0', ATR_STOC = 'p_cheie uuid, p_linie_id bigint, p_cantitate numeric, p_transfer_proiect boolean DEFAULT false|jsonb|f|u|f|100|0'
+const SIG_STOC = 'public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean)'
 // intrarea in stoc ca achizitii, pe linia comenzii date; intoarce miscarea scrisa
 async function intraStoc(db, numarComanda, cant = 1) {
   const l = (await db.query(`SELECT l.id FROM public.comenzi_furnizor_linii l JOIN public.comenzi_furnizor c ON c.id = l.comanda_furnizor_id WHERE c.numar_comanda = '${numarComanda}'`)).rows[0].id
@@ -134,8 +138,8 @@ console.log('t0 runner + preflight (refuzuri fara nicio schimbare)')
   ok(MIG.includes(`'${MD5_STOC_NOU}'`) && REV.includes(`'${MD5_STOC_NOU}'`), 'constanta c_stoc_nou = md5 al corpului nou al intrarii in stoc')
   const db = await baza()
   const f0 = await functie(db), s0 = await functie(db, 'public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean)')
-  ok(f0.m === MD5_AZI && f0.d && f0.owner === 'postgres' && egal(f0.acl, ACL_NR), 'catalogul probei: fn_get_next_nr_factura = corpul de azi, DEFINER, postgres, ACL {postgres, authenticated, service_role}')
-  ok(s0.m === 'ff1eb257aab2118afe9a34dfd0250d67' && egal(s0.acl, ACL_STOC), 'catalogul probei: fn_cf_intra_stoc = corpul 20270110a, ACL {postgres, authenticated}')
+  ok(f0.m === MD5_AZI && f0.d && f0.owner === 'postgres' && egal(f0.acl, ACL_NR) && f0.atr === ATR_NR, `catalogul probei: fn_get_next_nr_factura = corpul de azi, DEFINER, postgres, ACL {postgres, authenticated, service_role}, atributele de azi (${f0.atr})`)
+  ok(s0.m === 'ff1eb257aab2118afe9a34dfd0250d67' && egal(s0.acl, ACL_STOC) && s0.atr === ATR_STOC, `catalogul probei: fn_cf_intra_stoc = corpul 20270110a, ACL {postgres, authenticated}, atributele de azi (${s0.atr})`)
   ok(!(await runner(db, 'alt_nume', MIG)).ok, 'fara marcajul corect = refuz (garda)')
   ok(egal(await functie(db), f0), '... nimic schimbat')
   const REFUZURI = [
@@ -143,6 +147,11 @@ console.log('t0 runner + preflight (refuzuri fara nicio schimbare)')
     ['numerotarea cu un drept in plus (anon)', 'GRANT EXECUTE ON FUNCTION public.fn_get_next_nr_factura(text) TO anon', /drepturile pe fn_get_next_nr_factura nu sunt cele de azi/],
     ['numerotarea fara service_role', 'REVOKE EXECUTE ON FUNCTION public.fn_get_next_nr_factura(text) FROM service_role', /drepturile pe fn_get_next_nr_factura nu sunt cele de azi/],
     ['numerotarea INVOKER', 'ALTER FUNCTION public.fn_get_next_nr_factura(text) SECURITY INVOKER', /nu e in forma revizuita/],
+    // atribute din AFARA corpului (prosrc identic): CREATE OR REPLACE le-ar suprascrie in tacere, deci preflight-ul le cere exact pe cele de azi
+    ['numerotarea STRICT (corp identic)', 'ALTER FUNCTION public.fn_get_next_nr_factura(text) STRICT', /nu e in forma revizuita/],
+    ['numerotarea PARALLEL SAFE (corp identic)', 'ALTER FUNCTION public.fn_get_next_nr_factura(text) PARALLEL SAFE', /nu e in forma revizuita/],
+    ['intrarea in stoc cu valoarea implicita schimbata (DEFAULT true, corp identic)', INTRA_STOC_110.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION').replace('p_transfer_proiect boolean DEFAULT false', 'p_transfer_proiect boolean DEFAULT true'), /fn_cf_intra_stoc nu e in forma din 20270110a/],
+    ['intrarea in stoc STRICT (corp identic)', `ALTER FUNCTION ${SIG_STOC} STRICT`, /fn_cf_intra_stoc nu e in forma din 20270110a/],
     ['fara unicitate pe (serie, nr)', 'ALTER TABLE public.facturi_emise DROP CONSTRAINT facturi_emise_serie_nr_key', /facturi_emise nu are unicitate valida/],
     ['intrarea in stoc cu alt corp', INTRA_STOC_110.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION').replace("'Predare în stoc '", "'Predare in stoc '"), /fn_cf_intra_stoc nu e in forma din 20270110a/],
     ['intrarea in stoc cu drept pentru service_role', 'GRANT EXECUTE ON FUNCTION public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean) TO service_role', /drepturile pe fn_cf_intra_stoc nu sunt cele din 20270110a/],
@@ -150,9 +159,9 @@ console.log('t0 runner + preflight (refuzuri fara nicio schimbare)')
   ]
   for (const [nume, sql, re] of REFUZURI) {
     const d = await baza(); await d.exec(sql)
-    const inainte = await functie(d)
+    const inainte = [await functie(d), await functie(d, SIG_STOC)]
     const r = await aplica(d)
-    ok(!r.ok && re.test(r.err) && egal(await functie(d), inainte), `${nume}: refuz, nimic schimbat (${(r.err || 'TRECE').slice(0, 90)})`)
+    ok(!r.ok && re.test(r.err) && egal([await functie(d), await functie(d, SIG_STOC)], inainte), `${nume}: refuz, nimic schimbat (${(r.err || 'TRECE').slice(0, 90)})`)
   }
   const d2 = await baza()
   ok((await aplica(d2)).ok, 'aplicare prin runner')
@@ -173,7 +182,7 @@ const db = await baza()
   const f0 = await functie(db)
   ok((await aplica(db)).ok, 'migrarea aplicata')
   const f1 = await functie(db)
-  ok(f1.oid === f0.oid && f1.m === MD5_NOU && f1.d && f1.cfg === f0.cfg && egal(f1.acl, ACL_NR), 'acelasi oid, corpul livrat, DEFINER / search_path / drepturile neschimbate')
+  ok(f1.oid === f0.oid && f1.m === MD5_NOU && f1.d && f1.cfg === f0.cfg && egal(f1.acl, ACL_NR) && f1.atr === ATR_NR, 'acelasi oid, corpul livrat, DEFINER / search_path / drepturile / atributele (STRICT, PARALLEL, argumente) neschimbate')
   const n1 = await numar(db, 'GAZ'), n2 = await numar(db, 'GAZ')
   ok(n1.rows?.[0].n === 439 && n2.rows?.[0].n === 440 && await contor(db, 'GAZ') === 440, `contor in urma (407) / ultima factura 438 -> 439, apoi 440; contorul adus la zi (${n1.err || n1.rows[0].n}, ${n2.err || n2.rows[0].n})`)
   const ins = await caRol(db, 'authenticated', OWN, "INSERT INTO public.facturi_emise (serie, nr, beneficiar_nume, valoare_neta, tva, total) VALUES ('GAZ', 439, 'X', 1, 0, 1) RETURNING id")
@@ -227,7 +236,7 @@ console.log('t2 intrarea in stoc: pretul in valuta nu mai intra ca lei')
   ok(!gol.err && gol.pret === null && gol.motiv === 'Predare în stoc CMD_GOL - pret 12.5 moneda necunoscuta / buc, fara curs: cost necunoscut in lei',
     `moneda goala: pret NULL, "moneda necunoscuta" in motiv (${gol.err || gol.motiv})`)
   const s1 = await functie(m, 'public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean)')
-  ok(s1.m === MD5_STOC_NOU && egal(s1.acl, ACL_STOC), 'fn_cf_intra_stoc: corpul livrat, drepturile neschimbate')
+  ok(s1.m === MD5_STOC_NOU && egal(s1.acl, ACL_STOC) && s1.atr === ATR_STOC, 'fn_cf_intra_stoc: corpul livrat, drepturile si atributele (valoarea implicita p_transfer_proiect = false) neschimbate')
 }
 
 console.log('t3 revenirea: corpul de azi la loc (verbatim), refuzuri la deriva')
@@ -239,8 +248,8 @@ console.log('t3 revenirea: corpul de azi la loc (verbatim), refuzuri la deriva')
   const r = await revino(d)
   ok(r.ok, `revenire (${r.err || 'ok'})`)
   const f1 = await functie(d), s1 = await functie(d, 'public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean)')
-  ok(egal(f1, f0) && f1.m === MD5_AZI, 'fn_get_next_nr_factura = EXACT starea de dinainte (oid, corpul de azi, DEFINER, search_path, drepturi)')
-  ok(egal(s1, s0), 'fn_cf_intra_stoc = EXACT starea de dinainte')
+  ok(egal(f1, f0) && f1.m === MD5_AZI && f1.atr === ATR_NR, 'fn_get_next_nr_factura = EXACT starea de dinainte (oid, corpul de azi, DEFINER, search_path, drepturi, STRICT / PARALLEL / argumente)')
+  ok(egal(s1, s0) && s1.atr === ATR_STOC, 'fn_cf_intra_stoc = EXACT starea de dinainte (inclusiv valoarea implicita a argumentului)')
   ok(await contor(d, 'GAZ') === 439, 'datele nu se ating: contorul ramane cum l-a adus la zi functia livrata')
   const n = await numar(d, 'GAZ')
   ok(n.rows?.[0].n === 440, 'martor: corpul de azi merge din nou pe contor (439 -> 440)')
@@ -252,7 +261,12 @@ console.log('t3 revenirea: corpul de azi la loc (verbatim), refuzuri la deriva')
     ['numerotarea INVOKER', 'ALTER FUNCTION public.fn_get_next_nr_factura(text) SECURITY INVOKER'],
     ['corpul numerotarii schimbat dupa aplicare', MIG.slice(MIG.indexOf(ANTET_NUMAR), MIG.indexOf('-- --- B. Intrarea')).replace("'Acces interzis'", "'Acces interzis!'")],
     ['corpul intrarii in stoc schimbat dupa aplicare', MIG.slice(MIG.indexOf(ANTET_STOC.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')), MIG.indexOf('-- --- Postconditii')).replace('fara curs: cost necunoscut in lei', 'fara curs')],
-    ['drept in plus pe intrarea in stoc', 'GRANT EXECUTE ON FUNCTION public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean) TO service_role']
+    ['drept in plus pe intrarea in stoc', 'GRANT EXECUTE ON FUNCTION public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean) TO service_role'],
+    // schimbari de contract fara schimbarea corpului: revenirea NU le suprascrie (review r2)
+    ['numerotarea facuta STRICT dupa aplicare', 'ALTER FUNCTION public.fn_get_next_nr_factura(text) STRICT'],
+    ['numerotarea facuta PARALLEL SAFE dupa aplicare', 'ALTER FUNCTION public.fn_get_next_nr_factura(text) PARALLEL SAFE'],
+    ['valoarea implicita p_transfer_proiect schimbata dupa aplicare (corp identic)', MIG.slice(MIG.indexOf(ANTET_STOC.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')), MIG.indexOf('-- --- Postconditii')).replace('p_transfer_proiect boolean DEFAULT false', 'p_transfer_proiect boolean DEFAULT true')],
+    ['intrarea in stoc facuta STRICT dupa aplicare', `ALTER FUNCTION ${SIG_STOC} STRICT`]
   ]
   for (const [nume, sql] of DERIVE) {
     const x = await baza(); await aplica(x); await x.exec(sql)
@@ -279,11 +293,16 @@ const MUTANTI = [
   ['fara marcajul din motiv', s => s.replace("'Predare în stoc ' || v_cf.numar_comanda || v_marcaj,", "'Predare în stoc ' || v_cf.numar_comanda,")],
   ['drept in plus dat de migrare (anon)', s => s.replace('-- --- B. Intrarea', 'GRANT EXECUTE ON FUNCTION public.fn_get_next_nr_factura(text) TO anon;\n-- --- B. Intrarea')]
 ]
-const reamprenteaza = t => {
-  const corpN = t.slice(t.indexOf(ANTET_NUMAR), t.indexOf('-- --- B. Intrarea'))
-  const corpS = t.slice(t.indexOf(ANTET_STOC.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')), t.indexOf('-- --- Postconditii'))
+// amprentele corpurilor dintr-o migrare (mutanta); reamprenteaza(t, sursa) le scrie in textul t (migrarea insasi sau proba pe clona)
+const amprente = sursa => {
+  const corpN = sursa.slice(sursa.indexOf(ANTET_NUMAR), sursa.indexOf('-- --- B. Intrarea'))
+  const corpS = sursa.slice(sursa.indexOf(ANTET_STOC.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')), sursa.indexOf('-- --- Postconditii'))
   const bN = corpN.slice(corpN.indexOf('AS $f$') + 6, corpN.indexOf('$f$;')), bS = corpS.slice(corpS.indexOf('AS $f$') + 6, corpS.indexOf('$f$;'))
-  return t.split(`'${MD5_NOU}'`).join(`'${md5(bN)}'`).split(`'${MD5_STOC_NOU}'`).join(`'${md5(bS)}'`)
+  return { n: md5(bN), s: md5(bS) }
+}
+const reamprenteaza = (t, sursa = t) => {
+  const { n, s } = amprente(sursa)
+  return t.split(`'${MD5_NOU}'`).join(`'${n}'`).split(`'${MD5_STOC_NOU}'`).join(`'${s}'`)
 }
 async function scenariiPrind(t) {
   const d = await baza()
@@ -316,9 +335,9 @@ console.log('t5 proba pe clona (supabase/tests) rulata aici, dupa aplicare; muta
   const BRUT = readFileSync(join(ROOT, `supabase/tests/${NUME}_clona.sql`))
   ok(!BRUT.includes(13) && BRUT.every(o => o < 128), 'scriptul de clona: ASCII (fara BOM), fara CR')
   const text = CLONA.replace(/^\\set .*$/m, '').replace(":'serie'", "'GAZ'")
-  const ruleaza = async d => {
+  const ruleaza = async (d, txt = text) => {
     const note = []
-    try { await d.exec(text, { onNotice: n => note.push(n.message) }); return { note } }
+    try { await d.exec(txt, { onNotice: n => note.push(n.message) }); return { note } }
     catch (e) { await d.exec('ROLLBACK').catch(() => {}); return { err: e.message, note } }
   }
   const poza = async d => (await d.query(`SELECT jsonb_build_object('c', (SELECT jsonb_agg(to_jsonb(x) ORDER BY x.serie) FROM public.facturi_serii_counter x),
@@ -332,11 +351,23 @@ console.log('t5 proba pe clona (supabase/tests) rulata aici, dupa aplicare; muta
   ok(egal(await poza(d), p0), 'clona: ROLLBACK, nicio urma (contor, facturi, miscari, linii)')
   const c = await baza()
   ok(/nu e aplicata/.test((await ruleaza(c)).err || ''), 'clona fara migrare = oprire cu mesaj clar')
-  for (const nume of ['contor + 1 fara max (comportamentul de azi)', 'seria necunoscuta nu mai e refuzata (NULL)', 'fara poarta de rol', 'EUR trece pretul ca lei']) {
-    const x = await baza(); const ax = await aplica(x, reamprenteaza(MUTANTI.find(m => m[0] === nume)[1](MIG)))
-    const rx = ax.ok ? await ruleaza(x) : { err: 'aplicare refuzata' }
-    ok(ax.ok && !gata(rx), `clona prinde mutantul ${nume} (${(rx.err || '').slice(0, 80)})`)
+  ok(/OK A4 refuz pentru utilizator fara drepturi \(P0001 Acces interzis\)/.test(r.note.join('\n')), 'clona A4: refuzul e EXACT cel al portii de rol (P0001 "Acces interzis"), nu orice exceptie')
+  // mutantii: proba primeste amprentele MUTANTULUI (altfel ar cadea la "nu e aplicata", fara sa dovedeasca nimic) si trebuie sa pice pe
+  // scenariul COMPORTAMENTAL al mutantului, nu pe o preconditie (review r2)
+  const PRINDE = [['contor + 1 fara max (comportamentul de azi)', /^PROBA A1: contor in urma/], ['seria necunoscuta nu mai e refuzata (NULL)', /^PROBA A5: seria necunoscuta nu a fost refuzata/],
+    ['fara poarta de rol', /^PROBA A4: utilizatorul fara drepturi a primit un numar/], ['EUR trece pretul ca lei', /^PROBA B EUR: miscarea are pret/]]
+  for (const [nume, re] of PRINDE) {
+    const tm = reamprenteaza(MUTANTI.find(m => m[0] === nume)[1](MIG))
+    const x = await baza(); const ax = await aplica(x, tm)
+    const rx = ax.ok ? await ruleaza(x, reamprenteaza(text, tm)) : { err: 'aplicare refuzata' }
+    ok(ax.ok && !!rx.err && !/nu e aplicata/.test(rx.err) && re.test(rx.err), `clona prinde mutantul ${nume} pe scenariul lui (${(rx.err || 'TRECE').slice(0, 80)})`)
   }
+  // martor: cu amprentele adaptate, o migrare NEmutanta trece proba (adaptarea in sine nu produce esecul)
+  { const x = await baza(); await aplica(x); ok(gata(await ruleaza(x, reamprenteaza(text, MIG))), 'martor: proba cu amprentele recalculate din migrarea nemodificata trece') }
+  // A4 la proba: o eroare care nu e refuzul portii (lock_timeout simulat prin alta exceptie) NU trece drept OK
+  { const x = await baza(); await aplica(x)
+    const rx = await ruleaza(x, text.replace("PERFORM public.fn_get_next_nr_factura(current_setting('proba.serie'));\n    v_ok := true;", "RAISE EXCEPTION 'lock timeout simulat' USING ERRCODE = '55P03';"))
+    ok(!!rx.err && /lock timeout simulat/.test(rx.err) && !rx.note.some(n => /^OK A4/.test(n)), `clona A4: alta eroare decat refuzul portii se propaga, nu e "OK" (${(rx.err || 'TRECE').slice(0, 60)})`) }
 }
 
 console.log('t6 previzualizarea (doar citire) ruleaza si listeaza miscarile vechi in valuta')
