@@ -15,8 +15,9 @@
 --       - contul se gaseste DOAR prin emailul rezervarii (email_calculat; niciun cont = PT404, mai multe = refuz), are app_metadata EXACT
 --         tip_cont 'teren' / employee_id / provisioning_id ale rezervarii (siruri JSON, ca in edge), nu e suspendat si nu s-a logat niciodata;
 --       - clasificarea e exact cea scrisa de ramura ERP (conturi_tip 'neaprobat', sursa 'cont_nou_e1_1b', clasificat_de NULL);
---       - profilul e 'in_asteptare', fara fisa, fara owner, cu emailul contului; fara user_module_access, fara jurnal de inchidere, fara
---         cont teren si fara alta rezervare legata de el.
+--       - profilul e 'in_asteptare', fara fisa, fara owner, fara niciun drept can_* si fara marcaj tip_cont, cu emailul contului; fara
+--         user_module_access (serializat cu acordarile: SHARE pe tabela), fara jurnal de inchidere, fara sesiuni / tokenuri de
+--         reimprospatare, fara cont teren si fara alta rezervare legata de el.
 --     Rezultatul = EXACT starea scrisa de ramura teren din handle_new_user (20261119a): conturi_tip 'teren' / 'provisioning_e1_1b' /
 --     clasificat_de = cine a rezervat; conturi_teren 'in_creare' cu provisioning_id; profil 'teren' legat de fisa, cu numele din fisa;
 --     rezervarea 'creat'. Apoi edge-ul cheama fn_portal_cont_finalizeaza (NESCHIMBATA). Jurnalele de audit pastreaza trecerea (UPDATE).
@@ -24,13 +25,16 @@
 --     ('leaga amprenta:'), ACL-ul ei exact {postgres, service_role} ('leaga functie:'), corpul portii co ('leaga amprenta:'), poarta insasi
 --     INVOKER, EXECUTE doar postgres. Portile E1 / 1b / F1 / F1c / ERP / Probe / poze / co NU se modifica (functia noua nu e executabila de
 --     teren / anon, deci nu intra in niciuna). Postconditia: poarta leaga dupa = poarta co dinainte, poarta co si poarta 1b neschimbate.
--- NU face: nicio schimbare pe handle_new_user, fn_portal_cont_finalizeaza, hook, tabele, politici, drepturi pe tabele, user_module_access;
+-- NU face: nicio schimbare pe handle_new_user, fn_portal_cont_finalizeaza, hook, tabele, politici, drepturi pe tabele, user_module_access
+--   (pe care doar il blocheaza SHARE in timpul legarii);
 --   nicio scriere de date la aplicare; niciun mail / mesaj.
 -- Identitate (L08): exceptia de server, identica cu fn_portal_cont_finalizeaza: rolul SQL real service_role (nu claim / GUC / parametru).
 -- Ordinea lock-urilor (L06), aceeasi cu ramura teren din handle_new_user si cu fn_portal_cont_finalizeaza, cu contul Auth intre rezervare si
 --   clasificare (ca fn_cont_aproba_erp: auth.users inaintea conturi_tip / profiles): employees -> portal_provisioning -> auth.users ->
---   conturi_tip -> conturi_teren -> profiles. GoTrue nu are trigger-e pe UPDATE auth.users; crearea unui cont nou blocheaza doar randul nou
---   (invizibil pana la COMMIT), deci nu exista ordine inversa.
+--   conturi_tip -> user_module_access (SHARE, tabela) -> profiles. GoTrue nu are trigger-e pe UPDATE auth.users; crearea unui cont nou
+--   blocheaza doar randul nou (invizibil pana la COMMIT), deci nu exista ordine inversa. O acordare de modul ia ROW EXCLUSIVE pe
+--   user_module_access, apoi (FK) KEY SHARE pe profil: aceeasi ordine (modulele inaintea profilului), fara ciclu.
+--   SHARE pe user_module_access tine cateva milisecunde (cat legarea) si opreste doar scrierile de module; citirile nu.
 -- Fisa de securitate a-e: (a) nu citeste continut extern (doar randurile rezervarii si ale contului Auth creat de edge); (b) scrie conturi_tip /
 --   conturi_teren / profiles / portal_provisioning pentru UN cont, doar in forma de mai sus; nu trimite nimic, nu atinge bani / drepturi pe
 --   module (contul teren nu primeste user_module_access); (c) DEFINER postgres, necesar (tabelele nu au drepturi client); (d) doar
@@ -61,6 +65,9 @@ DO $stare$ BEGIN
   IF to_regclass('public.portal_provisioning') IS NULL OR to_regclass('public.conturi_tip') IS NULL OR to_regclass('public.conturi_teren') IS NULL
      OR to_regclass('public.profiles') IS NULL OR to_regclass('public.user_module_access') IS NULL OR to_regclass('public.employees') IS NULL
      OR to_regclass('public.conturi_inchideri_jurnal') IS NULL
+     OR to_regclass('auth.sessions') IS NULL OR to_regclass('auth.refresh_tokens') IS NULL
+     OR NOT has_table_privilege('postgres', 'auth.users', 'SELECT') OR NOT has_table_privilege('postgres', 'auth.users', 'UPDATE')
+     OR NOT has_table_privilege('postgres', 'auth.sessions', 'SELECT') OR NOT has_table_privilege('postgres', 'auth.refresh_tokens', 'SELECT')
      OR to_regprocedure('public.handle_new_user()') IS NULL OR to_regprocedure('public.fn_portal_cont_finalizeaza(uuid)') IS NULL
      OR to_regprocedure('public.fn_portal_angajat_eligibil(integer)') IS NULL OR to_regprocedure('public.fn_portal_porti_lipsa_co()') IS NULL
      OR to_regprocedure('public.fn_portal_porti_lipsa_1b()') IS NULL OR NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'teren') THEN
@@ -110,7 +117,7 @@ BEGIN
     RAISE EXCEPTION 'PORTAL_ACCESS_DENIED' USING ERRCODE = '42501';
   END IF;
   IF p_provisioning_id IS NULL THEN RAISE EXCEPTION 'PORTAL_INVALID_REQUEST' USING ERRCODE = 'PT400'; END IF;
-  -- Ordine (L06): employees -> portal_provisioning -> auth.users -> conturi_tip -> conturi_teren -> profiles
+  -- Ordine (L06): employees -> portal_provisioning -> auth.users -> conturi_tip -> user_module_access (SHARE) -> profiles
   -- (ramura teren din handle_new_user / fn_portal_cont_finalizeaza; contul Auth inaintea clasificarii, ca fn_cont_aproba_erp).
   SELECT pp.employee_id INTO v_emp FROM public.portal_provisioning pp WHERE pp.provisioning_id = p_provisioning_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'PORTAL_LINK_REFUSED: rezervare' USING ERRCODE = 'PT409'; END IF;
@@ -148,9 +155,20 @@ BEGIN
      OR EXISTS (SELECT 1 FROM public.conturi_teren ct WHERE ct.auth_user_id = u.id) THEN
     RAISE EXCEPTION 'PORTAL_LINK_REFUSED: clasificare' USING ERRCODE = 'PT409';
   END IF;
-  SELECT pf.id, pf.email, pf.role, pf.employee_id, pf.is_owner INTO p FROM public.profiles pf WHERE pf.id = u.id FOR UPDATE;
+  -- r2 (L01): drepturile pe module se serializeaza cu legarea. SHARE pe user_module_access INAINTEA profilului (aceeasi ordine ca o
+  -- acordare: INSERT in user_module_access, apoi verificarea FK pe profil): o acordare in curs = asteptam COMMIT-ul ei si verificarea
+  -- de mai jos (instructiune noua, fotografie noua) o vede; o acordare pornita dupa = asteapta COMMIT-ul legarii. Un modul acordat DUPA
+  -- legare lasa contul fara acces: fn_portal_cont_finalizeaza refuza (conturi_teren ramane 'in_creare') si hook-ul nu emite token.
+  LOCK TABLE public.user_module_access IN SHARE MODE;
+  SELECT pf.id, pf.email, pf.role, pf.employee_id, pf.is_owner, to_jsonb(pf) AS j INTO p FROM public.profiles pf WHERE pf.id = u.id FOR UPDATE;
   IF NOT FOUND OR p.role IS DISTINCT FROM 'in_asteptare' OR p.employee_id IS NOT NULL OR p.is_owner IS TRUE
      OR p.email IS DISTINCT FROM u.email::text
+     -- r2: niciun drept special (can_*) si niciun marcaj de cont pe profil: ramura ERP le lasa implicite, ca si ramura teren
+     OR EXISTS (SELECT 1 FROM jsonb_each(p.j) f WHERE f.key LIKE 'can\_%' AND f.value IS DISTINCT FROM 'false'::jsonb AND f.value IS DISTINCT FROM 'null'::jsonb)
+     OR p.j ->> 'tip_cont' IS NOT NULL
+     -- r2: nicio sesiune / token de reimprospatare (pe langa last_sign_in_at)
+     OR EXISTS (SELECT 1 FROM auth.sessions s WHERE s.user_id = u.id)
+     OR EXISTS (SELECT 1 FROM auth.refresh_tokens rt WHERE rt.user_id = u.id::text)
      OR EXISTS (SELECT 1 FROM public.user_module_access a WHERE a.profile_id = u.id)
      OR EXISTS (SELECT 1 FROM public.conturi_inchideri_jurnal j WHERE j.profile_id = u.id)
      OR EXISTS (SELECT 1 FROM public.portal_provisioning z WHERE z.auth_user_id = u.id) THEN
@@ -186,7 +204,7 @@ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $fn$
 DECLARE
   v text[]; v_acl text[];
   -- C_AMPRENTE_LEAGA inceput
-  c_leaga CONSTANT text := '4bfe75b8f9b9fb36ff302ca83742d0bf';
+  c_leaga CONSTANT text := 'fed36e024a2a3255fe3fc03368405ad4';
   c_poarta_co CONSTANT text := '5db1ded15816e99b947a5bbb91eb67bf';
   -- C_AMPRENTE_LEAGA sfarsit
 BEGIN
@@ -231,7 +249,7 @@ REVOKE ALL ON FUNCTION public.fn_portal_porti_lipsa_leaga() FROM PUBLIC, anon, a
 -- --- 4. Postconditii ----------------------------------------------------------------------------------------------------------
 DO $post$
 DECLARE v_dupa text[];
-  c_leaga CONSTANT text := '4bfe75b8f9b9fb36ff302ca83742d0bf';
+  c_leaga CONSTANT text := 'fed36e024a2a3255fe3fc03368405ad4';
 BEGIN
   IF (SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || pg_get_userbyid(p.proowner) || '|'
                  || coalesce(p.proconfig::text, '') || '|' || p.provolatile::text)

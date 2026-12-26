@@ -31,6 +31,9 @@ const M29C = citeste('supabase/migrations/20260929c_conturi_legare_automata.sql'
 const M30J = citeste('supabase/migrations/20260930j_sec_f2_profiles_uid_null.sql')
 const M09C = citeste('supabase/migrations/20270309c_pontaj_co_autogen_b.sql')
 const AUDIT_18A = felie(M18, 'CREATE FUNCTION public.fn_conturi_tip_audit', 'CREATE FUNCTION public.fn_teren_eligibil')
+// hook-ul de token si eligibilitatea teren, VERBATIM din 18a (cine primeste token dupa legare / cu modul acordat)
+const TEREN_ELIG = felie(M18, 'CREATE FUNCTION public.fn_teren_eligibil', 'CREATE FUNCTION public.fn_portal_uid()')
+const HOOK = felie(M18, 'CREATE FUNCTION public.fn_auth_token_hook', '-- Lista celor 21')
 const AUDIT_19A = felie(M19, 'CREATE FUNCTION public.fn_portal_provisioning_audit', 'CREATE TRIGGER portal_provisioning_audit')
 const ELIGIBIL = felie(M19, 'CREATE FUNCTION public.fn_portal_angajat_eligibil', 'DO $elig_manifest$')
 const PREG_FIN = felie(M19, 'CREATE FUNCTION public.fn_portal_cont_pregateste', 'CREATE FUNCTION public.fn_cont_aproba_erp')
@@ -62,7 +65,11 @@ GRANT EXECUTE ON FUNCTION auth.uid() TO PUBLIC;
 CREATE TABLE auth.users (id uuid PRIMARY KEY, email varchar(255), raw_app_meta_data jsonb, raw_user_meta_data jsonb, created_at timestamptz DEFAULT now(),
   last_sign_in_at timestamptz, banned_until timestamptz, email_confirmed_at timestamptz, instance_id uuid, aud varchar(255), role varchar(255), updated_at timestamptz);
 ALTER TABLE auth.users OWNER TO supabase_auth_admin;
-GRANT SELECT, UPDATE ON auth.users TO postgres;
+CREATE UNIQUE INDEX users_email_partial_key ON auth.users (email);
+CREATE TABLE auth.sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE, created_at timestamptz DEFAULT now());
+CREATE TABLE auth.refresh_tokens (id bigserial PRIMARY KEY, token varchar(255), user_id varchar(255), revoked boolean, session_id uuid);
+ALTER TABLE auth.sessions OWNER TO supabase_auth_admin; ALTER TABLE auth.refresh_tokens OWNER TO supabase_auth_admin;
+GRANT SELECT, UPDATE ON auth.users TO postgres; GRANT SELECT ON auth.sessions, auth.refresh_tokens TO postgres;
 CREATE TABLE public.employees (id integer PRIMARY KEY, name text NOT NULL, active boolean DEFAULT true, termination_date date);
 CREATE TABLE public.profiles (id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE, email text, name text, role text,
   is_owner boolean NOT NULL DEFAULT false, employee_id bigint REFERENCES public.employees(id), department text, tip_cont text,
@@ -107,6 +114,10 @@ ${AUDIT_19A}
 CREATE TRIGGER portal_provisioning_audit AFTER INSERT OR UPDATE OR DELETE ON public.portal_provisioning FOR EACH ROW EXECUTE FUNCTION public.fn_portal_provisioning_audit();
 CREATE TRIGGER portal_conturi_teren_audit AFTER INSERT OR UPDATE OR DELETE ON public.conturi_teren FOR EACH ROW EXECUTE FUNCTION public.fn_portal_provisioning_audit();
 CREATE TRIGGER portal_provisioning_jurnal_imuabil BEFORE UPDATE OR DELETE OR TRUNCATE ON public.portal_provisioning_jurnal FOR EACH STATEMENT EXECUTE FUNCTION public.fn_conturi_jurnal_imuabil();
+${TEREN_ELIG}
+${HOOK}
+GRANT SELECT ON public.conturi_tip TO supabase_auth_admin;
+CREATE POLICY conturi_tip_hook ON public.conturi_tip FOR SELECT TO supabase_auth_admin USING (auth_user_id IS NOT NULL);
 ${ELIGIBIL}
 ${PREG_FIN}
 ${APROBA}
@@ -176,6 +187,12 @@ async function caRol(db, rol, sql, sub = HR) {
   await db.exec(`SET SESSION AUTHORIZATION authenticator; SET ROLE ${rol}; SELECT set_config('request.jwt.claims', '{"role":"${rol}","sub":"${sub}"}', false);`)
   try { return { rows: (await db.query(sql)).rows } } catch (e) { return { err: e.message, code: e.code } }
   finally { await db.exec(`RESET ROLE; SET SESSION AUTHORIZATION postgres; SELECT set_config('request.jwt.claims', '', false);`) }
+}
+// hook-ul de token REAL, apelat ca GoTrue (sesiunea supabase_auth_admin), pe un eveniment cu rolul cerut de client
+async function hook(db, id = CONT) {
+  await db.exec('SET SESSION AUTHORIZATION supabase_auth_admin')
+  try { return (await db.query(`SELECT public.fn_auth_token_hook(jsonb_build_object('user_id', '${id}', 'claims', jsonb_build_object('role', 'authenticated', 'sub', '${id}'))) AS h`)).rows[0].h }
+  finally { await db.exec('SET SESSION AUTHORIZATION postgres') }
 }
 const leaga = (db, pid = CHEIE) => caServiciu(db, `SELECT public.fn_portal_cont_leaga('${pid}') AS r`)
 const finalizeaza = (db, pid = CHEIE) => caServiciu(db, `SELECT public.fn_portal_cont_finalizeaza('${pid}') AS r`)
@@ -283,6 +300,20 @@ let STARE_CORECTA
   ok(l3.rows?.[0].r.stare === 'finalizat' && egal(await poza(db), p2), 'legare dupa finalizare = idempotent (finalizat), nimic scris')
   const ap = await caRol(db, 'authenticated', `SELECT public.fn_cont_aproba_erp('${CONT}', 'hr')`)
   ok(/PORTAL_TARGET_CLASSIFIED/.test(ap.err || ''), 'contul legat nu mai poate fi aprobat ca ERP')
+  ok((await hook(db)).claims?.role === 'teren', 'hook-ul REAL (18a) dupa finalizare: token cu rolul teren (niciodata authenticated)')
+}
+
+console.log('t2b modul acordat DUPA legare (fereastra pe care SHARE nu o poate inchide): fara niciun acces')
+{
+  const d = await baza(); await aplica(d); await rezerva(d); await gotrue(d, { meta: metaOk() })
+  ok((await hook(d)).error?.http_code === 403, 'inainte de legare (neaprobat): hook-ul nu emite token')
+  ok((await leaga(d)).rows?.[0].r.stare === 'creat', 'legare')
+  ok((await hook(d)).error?.http_code === 403, 'legat, nefinalizat (in_creare): hook-ul nu emite token')
+  await d.exec(`INSERT INTO public.user_module_access(profile_id, module) VALUES ('${CONT}', 'hr')`)
+  ok(/PORTAL_FINALIZE_INVALID/.test((await finalizeaza(d)).err || ''), 'modul acordat intre legare si finalizare: finalizarea refuza')
+  ok((await hook(d)).error?.http_code === 403, '... si hook-ul nu emite niciun token (contul ramane fara acces pana se scoate modulul)')
+  const r2 = await leaga(d)
+  ok(r2.rows?.[0].r.stare === 'creat', 'reluarea: legarea raspunde idempotent creat; edge-ul vede finalizarea refuzata (503, nimic dat)')
 }
 
 console.log('t3 refuzuri fara urme (mutanti de date)')
@@ -300,6 +331,10 @@ const CAZURI = [
   ['cont cu module', async d => { await gotrue(d, { meta: metaOk() }); await d.exec(`INSERT INTO public.user_module_access(profile_id, module) VALUES ('${CONT}', 'hr')`) }, 'PT409'],
   ['profil owner', async d => { await gotrue(d, { meta: metaOk() }); await d.exec(`ALTER TABLE public.profiles DISABLE TRIGGER USER; UPDATE public.profiles SET is_owner = true WHERE id = '${CONT}'; ALTER TABLE public.profiles ENABLE TRIGGER USER`) }, 'PT409'],
   ['profil cu alt rol', async d => { await gotrue(d, { meta: metaOk() }); await d.exec(`ALTER TABLE public.profiles DISABLE TRIGGER USER; UPDATE public.profiles SET role = 'hr' WHERE id = '${CONT}'; ALTER TABLE public.profiles ENABLE TRIGGER USER`) }, 'PT409'],
+  ['profil cu drept de salarii (can_*)', async d => { await gotrue(d, { meta: metaOk() }); await d.exec(`ALTER TABLE public.profiles DISABLE TRIGGER USER; UPDATE public.profiles SET can_access_salarii = true WHERE id = '${CONT}'; ALTER TABLE public.profiles ENABLE TRIGGER USER`) }, 'PT409'],
+  ['profil marcat tip_cont', async d => { await gotrue(d, { meta: metaOk() }); await d.exec(`ALTER TABLE public.profiles DISABLE TRIGGER USER; UPDATE public.profiles SET tip_cont = 'test' WHERE id = '${CONT}'; ALTER TABLE public.profiles ENABLE TRIGGER USER`) }, 'PT409'],
+  ['cont cu sesiune', async d => { await gotrue(d, { meta: metaOk() }); await d.exec(`INSERT INTO auth.sessions(id, user_id) VALUES ('${u(700)}', '${CONT}')`) }, 'PT409'],
+  ['cont cu token de reimprospatare', async d => { await gotrue(d, { meta: metaOk() }); await d.exec(`INSERT INTO auth.refresh_tokens(token, user_id, revoked) VALUES ('x', '${CONT}', true)`) }, 'PT409'],
   ['cont suspendat', async d => { await gotrue(d, { meta: metaOk() }); await d.exec(`UPDATE auth.users SET banned_until = now() + interval '1 day' WHERE id = '${CONT}'`) }, 'PT409'],
   ['cont deja logat', async d => { await gotrue(d, { meta: metaOk() }); await d.exec(`UPDATE auth.users SET last_sign_in_at = now() WHERE id = '${CONT}'`) }, 'PT409'],
   ['cont inchis (jurnal de inchidere)', async d => { await gotrue(d, { meta: metaOk() }); await d.exec(`INSERT INTO public.conturi_inchideri_jurnal(profile_id) VALUES ('${CONT}')`) }, 'PT409'],
@@ -375,6 +410,8 @@ const MUTANTI = [
   ['fara verificarea logarii', s => s.replace('OR u.last_sign_in_at IS NOT NULL', '')],
   ['fara verificarea sursei', s => s.replace("OR t.sursa IS DISTINCT FROM 'cont_nou_e1_1b' OR t.clasificat_de IS NOT NULL", '').replace("AND sursa = 'cont_nou_e1_1b' AND clasificat_de IS NULL;", ';')],
   ['fara verificarea modulelor', s => s.replace('OR EXISTS (SELECT 1 FROM public.user_module_access a WHERE a.profile_id = u.id)\n     OR EXISTS (SELECT 1 FROM public.conturi_inchideri_jurnal', 'OR EXISTS (SELECT 1 FROM public.conturi_inchideri_jurnal')],
+  ['fara verificarea sesiunilor', s => s.replace('OR EXISTS (SELECT 1 FROM auth.sessions s WHERE s.user_id = u.id)\n     OR EXISTS (SELECT 1 FROM auth.refresh_tokens rt WHERE rt.user_id = u.id::text)', '')],
+  ['fara verificarea drepturilor can_*', s => s.replace("OR EXISTS (SELECT 1 FROM jsonb_each(p.j) f WHERE f.key LIKE 'can\\_%' AND f.value IS DISTINCT FROM 'false'::jsonb AND f.value IS DISTINCT FROM 'null'::jsonb)", '')],
   ['fara verificarea jurnalului de inchidere', s => s.replace('OR EXISTS (SELECT 1 FROM public.conturi_inchideri_jurnal j WHERE j.profile_id = u.id)', '')],
   ['cautare cu prima potrivire (LIMIT 1)', s => s.replace('IF cardinality(v_ids) <> 1 THEN', 'IF false THEN')],
   ['fara eligibilitatea fisei', s => s.replace('IF public.fn_portal_angajat_eligibil(v_emp) IS NOT TRUE\n     OR EXISTS', 'IF EXISTS')],

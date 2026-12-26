@@ -20,9 +20,9 @@ DO $garda$ BEGIN
   -- amprentele livrate (scripts/portal/leaga_amprente.mjs le recalculeaza din migrare; proba PGlite le compara cu catalogul)
   IF (SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || pg_get_userbyid(p.proowner) || '|'
                  || coalesce(p.proconfig::text, '') || '|' || p.provolatile::text)
-        FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_portal_cont_leaga(uuid)')) IS DISTINCT FROM '4bfe75b8f9b9fb36ff302ca83742d0bf'
+        FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_portal_cont_leaga(uuid)')) IS DISTINCT FROM 'fed36e024a2a3255fe3fc03368405ad4'
      OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_portal_porti_lipsa_leaga()')
-                      AND md5(replace(p.prosrc, chr(13), '')) = '35b2d0bc4ae5c60ed0133b12d07f4c58' AND NOT p.prosecdef
+                      AND md5(replace(p.prosrc, chr(13), '')) = '378200ddaefba0c2979b78fdcf25b112' AND NOT p.prosecdef
                       AND p.provolatile = 's' AND pg_get_userbyid(p.proowner) = 'postgres' AND p.proconfig = ARRAY['search_path=public, pg_temp'])
      -- ACL EXACT: beneficiar | cine a acordat | drept | transmisibil (aceeasi forma ca in poarta)
      OR (SELECT array_agg(q.x ORDER BY q.x COLLATE "C") FROM (
