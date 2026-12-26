@@ -7,6 +7,10 @@ on:
     paths:
       - 'src/AppMobilManageri.jsx'
       - 'src/raportZilnicTichete*'
+      - 'src/raportZilnicEcran*'
+      - 'src/raportCiorna*'
+      - 'src/pontajRandTelefon*'
+      - 'src/QrUtilajPage*'
       - 'src/raportUtilaje.js'
       - 'src/mobilPorti*'
       - 'src/appMobilPortalErp*'
@@ -35,7 +39,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: jsdom pentru testele de ecran (în afara proiectului)
         run: npm install --prefix "$RUNNER_TEMP/jsdom" --no-audit --no-fund --ignore-scripts jsdom@24.1.3
-      - name: teste /m (raport zilnic + porțile lansatorului + portalul ERP)
-        run: npx vitest run src/raportZilnicTichete src/mobilPorti src/appMobilPortalErp src/raportUtilaje
+      - name: teste /m (raport zilnic + porțile lansatorului + portalul ERP + ecranele de teren)
+        run: npx vitest run src/raportZilnicTichete src/raportZilnicEcran src/raportCiorna src/pontajRandTelefon src/QrUtilajPage src/mobilPorti src/appMobilPortalErp src/raportUtilaje
         env:
           REDARI_JSDOM_DIR: ${{ runner.temp }}/jsdom
