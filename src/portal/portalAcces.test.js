@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { trateaza, hmacSursa, textSms, raspunsActivare, furnizorNoop, REFUZ, DURATA_MINIMA_MS } from '../../supabase/functions/_shared/portalAcces.mjs'
-import { trateazaCreare } from '../../supabase/functions/_shared/portalContCreare.mjs'
+import { parolaAruncata, trateazaCreare } from '../../supabase/functions/_shared/portalContCreare.mjs'
 
 const ROOT = join(__dirname, '..', '..')
 const citeste = f => readFileSync(join(ROOT, f), 'utf8').replace(/\r/g, '')
@@ -148,7 +148,7 @@ describe('portal-cont-creeaza: poarta de rol in cod si reconcilierea pe provisio
     expect(await r.json()).toEqual({ ok: true, stare: 'finalizat', auth_user_id: 'U' })
     const c = f.ap.find(x => x[0] === 'create')[1]
     expect(c).toMatchObject({ email: 'a.b@teren.gazpet.ro', email_confirm: true, app_metadata: { tip_cont: 'teren', employee_id: '9', provisioning_id: PID } })
-    expect(c.password).toMatch(/^[0-9a-f]{64}$/)
+    expect(c.password).toMatch(/^Aa1[0-9a-f]{64}$/)
     expect(f.ap.find(x => x[0] === 's')).toEqual(['s', 'fn_portal_cont_finalizeaza', { p_provisioning_id: PID }])
   })
   it('creare cu timeout, dar contul a aparut (creat) -> continua, fara a doua creare', async () => {
@@ -188,5 +188,15 @@ describe('static: sursele edge', () => {
       expect(MIG).toMatch(new RegExp(`GRANT EXECUTE ON FUNCTION[^;]*public\\.${f}\\([^;]*TO service_role;`))
     }
     expect(MIG).toMatch(/GRANT EXECUTE ON FUNCTION[^;]*public\.fn_portal_cont_creare_drept\(uuid\)\s*TO authenticated;/)
+  })
+})
+
+describe('parola aruncată trece regulile Auth de pe producție (literă mică + mare + cifră)', () => {
+  it('și cu octeți zero: 67 de caractere, sub limita bcrypt de 72', () => {
+    for (const v of [0, 0x11, 0xff]) {
+      const p = parolaAruncata({ getRandomValues: b => b.fill(v) })
+      expect(p).toMatch(/[a-z]/); expect(p).toMatch(/[A-Z]/); expect(p).toMatch(/[0-9]/); expect(p).toHaveLength(67)
+    }
+    expect(parolaAruncata()).not.toBe(parolaAruncata())
   })
 })
