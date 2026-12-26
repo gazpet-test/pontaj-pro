@@ -22,12 +22,12 @@ describe('planModificareRepere — după emitere cantitatea doar scade', () => {
     expect(r.actualizari).toEqual([])
   })
 
-  it('scăderea și 0 (sau gol) trec, cu CAS pe cantitatea și observațiile văzute la deschidere', () => {
+  it('scăderea și 0 (sau gol) trec, cu CAS pe cantitatea, observațiile și recepția văzute la deschidere', () => {
     const r = planModificareRepere(baza, { 11: { cantitate: '4', observatii: ' livrează doar 4 ' }, 12: { cantitate: '' } })
     expect(r.eroare).toBe('')
     expect(r.actualizari).toEqual([
-      { id: 11, cantitateVeche: 10, observatiiVechi: null, patch: { cantitate: 4, observatii: 'livrează doar 4' } },
-      { id: 12, cantitateVeche: 2.5, observatiiVechi: 'alb', patch: { cantitate: 0, observatii: null } },
+      { id: 11, cantitateVeche: 10, observatiiVechi: null, primitaVeche: null, intrataVeche: 0, patch: { cantitate: 4, observatii: 'livrează doar 4' } },
+      { id: 12, cantitateVeche: 2.5, observatiiVechi: 'alb', primitaVeche: null, intrataVeche: 0, patch: { cantitate: 0, observatii: null } },
     ])
   })
 
@@ -54,7 +54,7 @@ describe('planModificareRepere — după emitere cantitatea doar scade', () => {
     expect(r.eroare).toMatch(/s-au primit deja 4/)
     expect(r.eroare).toMatch(/Retur/)
     expect(planModificareRepere(primit, { 11: { cantitate: '3' } }).eroare).toMatch(/primit/)
-    expect(planModificareRepere(primit, { 11: { cantitate: '4' } })).toEqual({ eroare: '', actualizari: [{ id: 11, cantitateVeche: 10, observatiiVechi: null, patch: { cantitate: 4, observatii: null } }] })
+    expect(planModificareRepere(primit, { 11: { cantitate: '4' } })).toEqual({ eroare: '', actualizari: [{ id: 11, cantitateVeche: 10, observatiiVechi: null, primitaVeche: 4, intrataVeche: 0, patch: { cantitate: 4, observatii: null } }] })
     // primita 0 (reper anulat de furnizor): 0 rămâne permis
     expect(planModificareRepere([{ ...baza[0], cantitate_primita: 0 }], { 11: { cantitate: '0' } }).eroare).toBe('')
   })
@@ -66,20 +66,31 @@ describe('planModificareRepere — după emitere cantitatea doar scade', () => {
     expect(planModificareRepere(baza, { 11: { cantitate: '1.234' } }).eroare).toBe('')
   })
 
+  // review 26.12 r4 (P2): 1.001 * 1000 = 1000.9999999999999 în virgulă mobilă → cantități legitime cu 3 zecimale erau refuzate
+  it('3 zecimale legitime (1,001 / 1,003 / 2,007 / 8,008) trec; 1,0005 e refuzată; observațiile pe o linie cu 3 zecimale se pot salva', () => {
+    for (const t of ['1.001', '1,003', '2.007', '8.008', '0.001', '9.999']) expect(planModificareRepere(baza, { 11: { cantitate: t } }).eroare, t).toBe('')
+    expect(planModificareRepere(baza, { 11: { cantitate: '1.0005' } }).eroare).toMatch(/3 zecimale/)
+    const r = planModificareRepere([{ ...baza[0], cantitate: 1.001 }], { 11: { cantitate: '1.001', observatii: 'notă' } })
+    expect(r.eroare).toBe('')
+    expect(r.actualizari[0].patch).toEqual({ cantitate: 1.001, observatii: 'notă' })
+  })
+
   it('instantaneul ia doar câmpurile de care depind planul și CAS-ul', () => {
     expect(instantaneuReper({ id: 1, denumire: 'X', cantitate: 5, observatii: undefined, pret_unitar: 9, cantitate_primita: 2, cantitate_intrata_stoc: 1, um: 'buc' }))
       .toEqual({ id: 1, denumire: 'X', cantitate: 5, observatii: null, cantitate_primita: 2, cantitate_intrata_stoc: 1 })
   })
 
-  // client fals: rândul din bază are cantitate + observații; UPDATE-ul cu .eq('cantitate', veche) + .eq/.is('observatii', vechi) atinge
-  // 0 rânduri dacă oricare s-a schimbat; DELETE-ul la fel, pe cantitate
+  // client fals: rândul din bază are cantitate + observații + recepția; UPDATE-ul cu .eq('cantitate', veche) + .eq/.is pe observații,
+  // cantitate_primita, cantitate_intrata_stoc atinge 0 rânduri dacă oricare s-a schimbat; DELETE-ul la fel. Rândurile din „bază” au
+  // coloanele reale (primita NULL = nicio recepție, intrată 0), ca în producție; .eq(c, undefined) nu potrivește nimic (ca PostgREST).
+  const rs = o => ({ cantitate_primita: null, cantitate_intrata_stoc: 0, ...o })
   function clientLinii(baza) {
     const scrieri = [], stergeri = []
     return {
       scrieri, stergeri,
       from: () => {
         const st = { patch: null, eq: {}, isNull: {}, del: false }
-        const potriveste = x => Object.entries(st.eq).every(([c, v]) => x[c] === v) && Object.keys(st.isNull).every(c => x[c] == null)
+        const potriveste = x => Object.entries(st.eq).every(([c, v]) => v !== undefined && x[c] === v) && Object.keys(st.isNull).every(c => x[c] == null)
         const q = {
           update: p => { st.patch = p; return q },
           delete: () => { st.del = true; return q },
@@ -98,7 +109,7 @@ describe('planModificareRepere — după emitere cantitatea doar scade', () => {
   }
 
   it('CAS cu 0 rânduri: cantitatea schimbată între timp în bază NU se suprascrie, scrierea se oprește', async () => {
-    const bazaServer = [{ id: 11, cantitate: 10, observatii: null }, { id: 12, cantitate: 2, observatii: 'alb' }]   // altcineva a pus 2 pe reperul 12 după deschidere (văzut: 2,5)
+    const bazaServer = [rs({ id: 11, cantitate: 10, observatii: null }), rs({ id: 12, cantitate: 2, observatii: 'alb' })]   // altcineva a pus 2 pe reperul 12 după deschidere (văzut: 2,5)
     const plan = planModificareRepere(baza, { 12: { cantitate: '1', observatii: 'alb' }, 11: { cantitate: '9' } })
     const c = clientLinii(bazaServer)
     const r = await scrieModificariRepere(c, plan.actualizari)
@@ -109,25 +120,43 @@ describe('planModificareRepere — după emitere cantitatea doar scade', () => {
 
   // review 26.12 (P2): A schimbă specificația „alb” → „negru”, B reduce cantitatea și ar rescrie „alb” peste „negru”
   it('CAS și pe observații: specificația schimbată între timp de un coleg nu e rescrisă', async () => {
-    const bazaServer = [{ id: 12, cantitate: 2.5, observatii: 'negru' }]   // A a salvat „negru”; B a deschis când era „alb”
+    const bazaServer = [rs({ id: 12, cantitate: 2.5, observatii: 'negru' })]   // A a salvat „negru”; B a deschis când era „alb”
     const plan = planModificareRepere(baza, { 12: { cantitate: '2', observatii: 'alb' } })
     const r = await scrieModificariRepere(clientLinii(bazaServer), plan.actualizari)
     expect(r).toEqual({ scrise: 0, conflict: true, error: null })
-    expect(bazaServer[0]).toEqual({ id: 12, cantitate: 2.5, observatii: 'negru' })
+    expect(bazaServer[0]).toEqual(rs({ id: 12, cantitate: 2.5, observatii: 'negru' }))
   })
 
   it('observații NULL la deschidere → CAS cu IS NULL (nu .eq(null), care n-ar potrivi nimic)', async () => {
-    const bazaServer = [{ id: 11, cantitate: 10, observatii: null }]
+    const bazaServer = [rs({ id: 11, cantitate: 10, observatii: null })]
     const plan = planModificareRepere(baza, { 11: { cantitate: '4', observatii: 'doar 4' } })
     expect(await scrieModificariRepere(clientLinii(bazaServer), plan.actualizari)).toEqual({ scrise: 1, conflict: false, error: null })
-    expect(bazaServer[0]).toEqual({ id: 11, cantitate: 4, observatii: 'doar 4' })
+    expect(bazaServer[0]).toEqual(rs({ id: 11, cantitate: 4, observatii: 'doar 4' }))
   })
 
   it('fără schimbări între timp: toate liniile se scriu', async () => {
-    const bazaServer = [{ id: 11, cantitate: 10, observatii: null }, { id: 12, cantitate: 2.5, observatii: 'alb' }]
+    const bazaServer = [rs({ id: 11, cantitate: 10, observatii: null }), rs({ id: 12, cantitate: 2.5, observatii: 'alb' })]
     const plan = planModificareRepere(baza, { 11: { cantitate: '4' }, 12: { cantitate: '0' } })
     expect(await scrieModificariRepere(clientLinii(bazaServer), plan.actualizari)).toEqual({ scrise: 2, conflict: false, error: null })
     expect(bazaServer.map(x => x.cantitate)).toEqual([4, 0])
+  })
+
+  // review 26.12 r4 (P1): deschis cu primita NULL, un coleg recepționează 4, omul salvează 0 → comandat 0 cu 4 primite (UPDATE-ul trecea)
+  it('recepția făcută între deschidere și salvare = conflict (CAS și pe cantitate_primita / cantitate_intrata_stoc), rândul rămâne', async () => {
+    const bazaServer = [rs({ id: 11, cantitate: 10, observatii: null, cantitate_primita: 4 })]
+    const plan = planModificareRepere(baza, { 11: { cantitate: '0' } })   // planul nu știe de recepție (instantaneul: primita NULL)
+    expect(plan.eroare).toBe('')
+    expect(await scrieModificariRepere(clientLinii(bazaServer), plan.actualizari)).toEqual({ scrise: 0, conflict: true, error: null })
+    expect(bazaServer[0]).toEqual(rs({ id: 11, cantitate: 10, observatii: null, cantitate_primita: 4 }))
+    // la fel dacă marfa a intrat în stoc între timp
+    const b2 = [rs({ id: 11, cantitate: 10, observatii: null, cantitate_intrata_stoc: 2 })]
+    expect(await scrieModificariRepere(clientLinii(b2), plan.actualizari)).toEqual({ scrise: 0, conflict: true, error: null })
+    expect(b2[0].cantitate).toBe(10)
+    // recepția văzută la deschidere (primita 4) e potrivită cu .eq, nu cu IS NULL
+    const b3 = [rs({ id: 11, cantitate: 10, observatii: null, cantitate_primita: 4 })]
+    const plan3 = planModificareRepere([{ ...baza[0], cantitate_primita: 4 }], { 11: { cantitate: '4' } })
+    expect(await scrieModificariRepere(clientLinii(b3), plan3.actualizari)).toEqual({ scrise: 1, conflict: false, error: null })
+    expect(b3[0].cantitate).toBe(4)
   })
 
   // review 26.12 (P2): ștergerea verifica doar id-ul și raporta succes și la 0 rânduri
@@ -136,13 +165,16 @@ describe('planModificareRepere — după emitere cantitatea doar scade', () => {
     expect(motivNestergere({ denumire: 'X', cantitate_primita: 4, cantitate_intrata_stoc: 1 })).toMatch(/1 intrate în stoc/)
     expect(motivNestergere({ denumire: 'X', cantitate_primita: 0, cantitate_intrata_stoc: 0 })).toBe('')
     expect(motivNestergere({ denumire: 'X' })).toBe('')
-    const bazaServer = [{ id: 11, cantitate: 10, observatii: null }, { id: 12, cantitate: 2, observatii: null }]
+    const bazaServer = [rs({ id: 11, cantitate: 10, observatii: null }), rs({ id: 12, cantitate: 2, observatii: null }), rs({ id: 13, cantitate: 5, cantitate_primita: 1 })]
     const c = clientLinii(bazaServer)
-    expect(await stergeReper(c, { id: 12, denumire: 'R', cantitate: 2.5 })).toEqual({ conflict: true })   // văzut 2,5, în bază 2
-    expect(bazaServer).toHaveLength(2)
-    expect(await stergeReper(c, { id: 11, denumire: 'T', cantitate: 10 })).toEqual({ sters: true })
+    expect(await stergeReper(c, { id: 12, denumire: 'R', cantitate: 2.5, cantitate_primita: null, cantitate_intrata_stoc: 0 })).toEqual({ conflict: true })   // văzut 2,5, în bază 2
+    expect(bazaServer).toHaveLength(3)
+    // r4 (P1): recepție făcută între afișare și click (văzut: nimic primit; în bază: 1 primit) → conflict, rândul rămâne
+    expect(await stergeReper(c, { id: 13, denumire: 'P', cantitate: 5, cantitate_primita: null, cantitate_intrata_stoc: 0 })).toEqual({ conflict: true })
+    expect(bazaServer).toHaveLength(3)
+    expect(await stergeReper(c, { id: 11, denumire: 'T', cantitate: 10, cantitate_primita: null, cantitate_intrata_stoc: 0 })).toEqual({ sters: true })
     expect(c.stergeri).toEqual([11])
-    expect((await stergeReper(c, { id: 11, denumire: 'T', cantitate: 10, cantitate_primita: 3 })).eroare).toMatch(/primite/)
+    expect((await stergeReper(c, { id: 13, denumire: 'P', cantitate: 5, cantitate_primita: 1 })).eroare).toMatch(/primite/)
   })
 
   it('ecranul folosește planul, scrierea cu CAS, instantaneul complet și ștergerea cu CAS', () => {

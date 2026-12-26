@@ -8,7 +8,16 @@
 import { normalizeazaNumar } from './eipIntrareLogica.js'
 
 const fmt = n => String(n).replace('.', ',')
-const areCelMult3Zecimale = n => Math.round(n * 1000) === n * 1000
+// pe reprezentarea zecimală, nu pe înmulțire în virgulă mobilă (1.001 * 1000 = 1000.9999999999999 ar fi refuzat 1,001)
+const areCelMult3Zecimale = n => Number(n.toFixed(3)) === n
+
+// CAS pe TOATE câmpurile din care s-a luat decizia (L01/L03): cantitatea, observațiile ȘI recepția (primită / intrată în stoc) văzute la
+// deschidere. O recepție făcută de un coleg între deschidere și salvare schimbă decizia (comandat 0 cu 4 primite) → 0 rânduri, nu scriere.
+const cuCasReceptie = (q, l) => {
+  q = l.cantitate_primita == null ? q.is('cantitate_primita', null) : q.eq('cantitate_primita', l.cantitate_primita)
+  q = l.cantitate_intrata_stoc == null ? q.is('cantitate_intrata_stoc', null) : q.eq('cantitate_intrata_stoc', l.cantitate_intrata_stoc)
+  return q
+}
 
 /** Instantaneul unei linii, luat la deschiderea formularului (doar câmpurile de care depind planul și CAS-ul). */
 export const instantaneuReper = l => ({
@@ -50,20 +59,25 @@ export function planModificareRepere(linii, patchMap) {
     const obs = p?.observatii?.trim() || null
     if (nou === vechi && obs === (l.observatii?.trim() || null)) continue
     // DOAR aceste două câmpuri: prețul, denumirea, UM-ul nu pleacă niciodată din acest formular
-    actualizari.push({ id: l.id, cantitateVeche: l.cantitate, observatiiVechi: l.observatii ?? null, patch: { cantitate: nou, observatii: obs } })
+    actualizari.push({
+      id: l.id, cantitateVeche: l.cantitate, observatiiVechi: l.observatii ?? null,
+      primitaVeche: l.cantitate_primita ?? null, intrataVeche: l.cantitate_intrata_stoc ?? null,
+      patch: { cantitate: nou, observatii: obs },
+    })
   }
   return { eroare: '', actualizari }
 }
 
 /**
- * Scrierea planului, linie cu linie, cu CAS pe cantitatea ȘI observațiile văzute la deschidere (L01/L03): 0 rânduri = s-a schimbat
- * între timp → oprire (nimic suprascris după acel punct). → { scrise, conflict, error }
+ * Scrierea planului, linie cu linie, cu CAS pe cantitatea, observațiile ȘI recepția văzute la deschidere (L01/L03): 0 rânduri = s-a
+ * schimbat între timp → oprire (nimic suprascris după acel punct). → { scrise, conflict, error }
  */
 export async function scrieModificariRepere(supabase, actualizari) {
   let scrise = 0
   for (const a of actualizari || []) {
     let q = supabase.from('comenzi_furnizor_linii').update(a.patch).eq('id', a.id).eq('cantitate', a.cantitateVeche)
     q = a.observatiiVechi == null ? q.is('observatii', null) : q.eq('observatii', a.observatiiVechi)
+    q = cuCasReceptie(q, { cantitate_primita: a.primitaVeche, cantitate_intrata_stoc: a.intrataVeche })
     const { data, error } = await q.select('id')
     if (error) return { scrise, conflict: false, error }
     if (!Array.isArray(data) || data.length !== 1) return { scrise, conflict: true, error: null }
@@ -74,7 +88,8 @@ export async function scrieModificariRepere(supabase, actualizari) {
 
 /**
  * Ștergerea unui reper (furnizorul a anulat livrarea): refuzată dacă s-a primit / a intrat ceva în stoc pe el (marfa nu dispare cu rândul);
- * altfel DELETE cu CAS pe cantitatea văzută. → { eroare } | { sters: true } | { conflict: true } | { error }
+ * altfel DELETE cu CAS pe cantitatea ȘI recepția văzute (o recepție făcută între timp = conflict, rândul rămâne).
+ * → { eroare } | { sters: true } | { conflict: true } | { error }
  */
 export function motivNestergere(l) {
   if (Number(l.cantitate_intrata_stoc) > 0) return `„${l.denumire}”: are ${fmt(Number(l.cantitate_intrata_stoc))} intrate în stoc; nu se șterge. Pentru marfă folosește „↩️ Retur”.`
@@ -84,7 +99,8 @@ export function motivNestergere(l) {
 export async function stergeReper(supabase, l) {
   const refuz = motivNestergere(l)
   if (refuz) return { eroare: refuz }
-  const { data, error } = await supabase.from('comenzi_furnizor_linii').delete().eq('id', l.id).eq('cantitate', l.cantitate).select('id')
+  const q = cuCasReceptie(supabase.from('comenzi_furnizor_linii').delete().eq('id', l.id).eq('cantitate', l.cantitate), l)
+  const { data, error } = await q.select('id')
   if (error) return { error }
   if (!Array.isArray(data) || data.length !== 1) return { conflict: true }
   return { sters: true }
