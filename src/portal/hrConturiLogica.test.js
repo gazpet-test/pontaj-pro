@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   toateConturile, stareCont, actiuni, filtreaza, valideazaMotiv, mesaj, rezultat, rezultatEdge, cheieCreare, stergeCheieCreare, CHEIE_CREARE, areCheieCreare,
-  adresaActivare, expiraText, RPC_CONTURI, CREARE_ACTIVA, etichetaTelefon
+  adresaActivare, expiraText, RPC_CONTURI, etichetaTelefon, clasificaSonda, stareCreare, corpEroare, SONDA_CREARE, MOTIVE_CREARE
 } from './hrConturiLogica.js'
 
 const ROOT = join(__dirname, '..', '..')
@@ -27,16 +27,18 @@ describe('starea contului si actiunile', () => {
     expect(stareCont(rand({ cont_stare: 'revocat' }))).toBe('revocat')
     expect(stareCont(rand({ provisioning_stare: 'rezervat' }))).toBe('in_creare')
   })
-  it('crearea ramane oprita pana la publicarea edge-ului', () => {
-    expect(CREARE_ACTIVA).toBe(false)
+  it('crearea e oprita fara verificarea edge-ului (implicit) si pornita doar cu sonda activa', () => {
     expect(actiuni(rand({ propunere_id: 3 })).creeaza).toBe(false)
+    expect(actiuni(rand({ propunere_id: 3 }), false, true).creeaza).toBe(true)
   })
   it('„In creare” cu cheia locala = se poate CONTINUA aceeasi creare (nu dispare butonul); fara cheie = nu (rezervarea altcuiva)', () => {
     const r = rand({ provisioning_stare: 'rezervat' })
     expect(stareCont(r)).toBe('in_creare')
     expect(actiuni(r, true).continua).toBe(true)
     expect(actiuni(r, false).continua).toBe(false)
-    expect(actiuni(r, true).creeaza).toBe(CREARE_ACTIVA)
+    expect(actiuni(r, true).creeaza).toBe(false)
+    expect(actiuni(r, true, true).creeaza).toBe(true)
+    expect(actiuni(r, false, true).creeaza).toBe(false)
   })
   it('codurile doar pe cont activ si eligibil; telefonul confirmabil doar daca exista in fisa', () => {
     expect(actiuni(rand()).codHartie).toBe(false)

@@ -5,14 +5,15 @@
 //   • confirmarea numărului față în față (HR tastează numărul văzut; se confirmă doar dacă e cel din fișă) — calea B (SMS) doar pentru
 //     numere confirmate; • codul de activare pe hârtie (7 zile) / QR (10 min), afișat O SINGURĂ DATĂ; • revocarea unui dispozitiv;
 //   • resetarea accesului (PIN uitat / telefon pierdut); • respingerea unei propuneri (cu motiv).
-// „Creează cont” (fluxul existent fn_portal_cont_pregateste + edge-ul portal-cont-creeaza) rămâne DEZACTIVAT până la publicarea edge-ului
-// (CREARE_ACTIVA = false): nimic nu se rezervă până atunci. Niciun mesaj nu pleacă de aici.
+// „Creează cont” (fluxul existent fn_portal_cont_pregateste + edge-ul portal-cont-creeaza) e activ DOAR când edge-ul e publicat și pornit:
+// starea reală se verifică cu o sondă (stareCreare, nu rezervă nimic) la deschidere și din nou înaintea fiecărei rezervări. Oprit / necunoscut
+// = buton dezactivat, cu motivul scris. Niciun mesaj nu pleacă de aici.
 // ═══════════════════════════════════════════════════════════════════════════
 import { useCallback, useEffect, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import { supabase } from './lib/supabase.js'
 import { toateConturile, stareCont, STARI_CONT, FILTRE, filtreaza, actiuni, TELEFON, etichetaTelefon, valideazaMotiv, mesaj, rezultat,
-  adresaActivare, expiraText, CREARE_ACTIVA, cheieCreare, stergeCheieCreare, rezultatEdge, areCheieCreare } from './portal/hrConturiLogica.js'
+  adresaActivare, expiraText, cheieCreare, stergeCheieCreare, rezultatEdge, areCheieCreare, stareCreare, MOTIVE_CREARE } from './portal/hrConturiLogica.js'
 
 const G = {
   surface:'#161B22', card:'#1C2128', card2:'#21262D', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', border:'#30363D',
@@ -28,7 +29,7 @@ const apel = async (p) => { try { return await p } catch (e) { return { data: nu
 const fmt = iso => (iso ? new Date(iso).toLocaleString('ro-RO', { timeZone: 'Europe/Bucharest', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—')
 
 // client / stocare: injectabile pentru testul de ecran (src/HrConturiPortal.dom.test.jsx); implicit clientul aplicației și localStorage.
-export default function HrConturiPortal({ showToast, client = supabase, stocare = null, creareActiva = CREARE_ACTIVA }) {
+export default function HrConturiPortal({ showToast, client = supabase, stocare = null }) {
   // localStorage poate arunca (mod privat / origine opaca): fara depozit = fara cheie = crearea nu porneste (nimic trimis)
   const depozit = () => { if (stocare) return stocare; try { return window.localStorage } catch { return null } }
   const [filtru, setFiltru] = useState('de_lucru')
@@ -56,6 +57,19 @@ export default function HrConturiPortal({ showToast, client = supabase, stocare 
   }, [])
   useEffect(() => { incarca() }, [incarca])
 
+  // Starea funcției de creare (sonda nu rezervă nimic). L24: doar ultimul răspuns, doar cu ecranul montat.
+  const [creare, setCreare] = useState('verificare')
+  const genCreare = useRef(0)
+  const verificaCreare = useCallback(async () => {
+    const g = ++genCreare.current
+    setCreare('verificare')
+    const st = await stareCreare(client)
+    if (viuRef.current && g === genCreare.current) setCreare(st)
+    return st
+  }, [client])
+  useEffect(() => { verificaCreare() }, [verificaCreare])
+  const creareActiva = creare === 'activ'
+
   // O acțiune: un singur apel în zbor; rezultatul clasificat (ok / conflict / refuz / necunoscut), apoi lista se reîncarcă mereu (L01 / L05).
   const actioneaza = async (cheie, promisiune, okText) => {
     if (busy) return null
@@ -71,14 +85,18 @@ export default function HrConturiPortal({ showToast, client = supabase, stocare 
     return rz === 'ok' ? res.data : null
   }
 
-  // Crearea (CREARE_ACTIVA): cheia per fișă păstrată ÎNAINTE de apel; fluxul existent rezervă (JWT HR; aceeași cheie = aceeași rezervare),
+  // Crearea (doar cu sonda 'activ', reverificată aici): cheia per fișă păstrată ÎNAINTE de apel; fluxul existent rezervă (JWT HR; aceeași cheie = aceeași rezervare),
   // edge-ul creează și finalizează pe provisioning_id. Cheia se șterge DOAR când contul există (finalizat aici, sau văzut de server la încărcarea
   // listei): un refuz al unei reîncercări (sesiune expirată, drept retras) nu dovedește că rezervarea anterioară nu există (Jakarinos r2 P1).
   const creeaza = async (r) => {
     if (!creareActiva || busy) return
-    const cheie = cheieCreare(depozit(), r.employee_id)
-    if (!cheie) { showToast?.('Browserul nu poate păstra cheia cererii; nu s-a trimis nimic.', 'error'); return }
     setBusy(`cre-${r.employee_id}`)
+    // Sonda din nou, ÎNAINTEA rezervării: comutatorul poate fi oprit între timp; oprit / necunoscut = nimic rezervat, nicio cheie nouă.
+    const st = await verificaCreare()
+    if (!viuRef.current) return
+    if (st !== 'activ') { setBusy(null); showToast?.(`${MOTIVE_CREARE[st] || MOTIVE_CREARE.necunoscut} Nu s-a rezervat nimic.`, 'warning'); return }
+    const cheie = cheieCreare(depozit(), r.employee_id)
+    if (!cheie) { setBusy(null); showToast?.('Browserul nu poate păstra cheia cererii; nu s-a trimis nimic.', 'error'); return }
     const p = await apel(client.rpc('fn_portal_cont_pregateste', { p_employee_id: r.employee_id, p_cheie: cheie }))
     if (!viuRef.current) return
     const rp = rezultat(p)
@@ -142,7 +160,10 @@ export default function HrConturiPortal({ showToast, client = supabase, stocare 
       <div style={{ background:G.card, border:`1px solid ${G.border}`, borderRadius:10, padding:12, color:G.muted, fontSize:12.5, lineHeight:1.5 }}>
         Conturile de portal ale angajaților (concediu și observații de pe telefon). Activarea se face cu un cod: prin SMS doar pentru numerele
         confirmate aici, față în față; altfel cu un cod pe hârtie sau QR dat de HR. Codul se afișează o singură dată — dă-l doar angajatului.
-        {!creareActiva && <div style={{ marginTop:6, color:G.yellow }}>Crearea conturilor noi se pornește după aprobare; până atunci lista arată propunerile.</div>}
+        {!creareActiva && <div role="status" style={{ marginTop:6, color:G.yellow, display:'flex', gap:8, alignItems:'center', flexWrap:'wrap' }}>
+          <span style={{ flex:'1 1 220px' }}>{MOTIVE_CREARE[creare] || MOTIVE_CREARE.necunoscut}</span>
+          {creare !== 'verificare' && <button onClick={verificaCreare} disabled={!!busy} style={S.btnS}>Verifică din nou</button>}
+        </div>}
       </div>
       <div style={{ display:'flex', gap:6, flexWrap:'wrap', alignItems:'center' }}>
         {Object.entries(FILTRE).map(([k, f]) => (
@@ -176,7 +197,7 @@ export default function HrConturiPortal({ showToast, client = supabase, stocare 
               </div>
             ))}
             <div style={{ display:'flex', gap:6, flexWrap:'wrap' }}>
-              {(s === 'propus' || s === 'fara_cont' || a.continua) && <button disabled={!a.creeaza || !!busy} onClick={() => creeaza(r)} title={creareActiva ? '' : 'Se activează după aprobare'}
+              {(s === 'propus' || s === 'fara_cont' || a.continua) && <button disabled={!a.creeaza || !!busy} onClick={() => creeaza(r)} title={creareActiva ? '' : (MOTIVE_CREARE[creare] || MOTIVE_CREARE.necunoscut)}
                 style={{ ...S.btnP, opacity: a.creeaza ? 1 : 0.45, cursor: a.creeaza ? 'pointer' : 'not-allowed' }}>{a.continua ? 'Continuă crearea' : 'Creează cont'}</button>}
               {a.rezolva && <button disabled={!!busy} onClick={() => actioneaza('rez-' + r.employee_id, client.rpc('fn_portal_propunere_inchide', { p_id: r.propunere_id,
                 p_stare: 'rezolvat', p_motiv: null, p_versiune_asteptata: r.propunere_versiune }), 'Propunerea a fost închisă (cont creat).')} style={S.btnS}>Marchează rezolvat</button>}

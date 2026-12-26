@@ -6,9 +6,40 @@
 export const RPC_CONTURI = ['fn_portal_conturi_lista', 'fn_portal_activare_emite', 'fn_portal_telefon_confirma', 'fn_portal_dispozitiv_revoca',
   'fn_portal_acces_reseteaza', 'fn_portal_propunere_inchide', 'fn_portal_cont_pregateste']
 
-// Crearea conturilor cere edge-ul portal-cont-creeaza (NEPUBLICAT până la „da”). Cât timp e false, butonul „Creează” e dezactivat și nimic
-// nu se rezervă (o rezervare fără edge ar rămâne blocată și ar apărea la reconciliere).
-export const CREARE_ACTIVA = false
+// Crearea conturilor cere edge-ul portal-cont-creeaza PUBLICAT și PORNIT (comutatorul PORTAL_CONT_CREARE_ACTIV). Starea reală se verifică
+// cu o cerere-sondă FĂRĂ provisioning_id, care nu rezervă și nu citește nimic din bază: edge-ul răspunde înaintea oricărei citiri —
+// comutator oprit = 503 { eroare: 'inactiv' }; pornit = 400 { eroare: 'cerere' } (sonda nu are provisioning_id); nepublicat = 404.
+// Orice altceva (rețea, sesiune expirată, 5xx, 2xx neașteptat) = necunoscut. Doar 'activ' permite crearea; sonda se repetă înaintea
+// fiecărei rezervări (fn_portal_cont_pregateste), ca o rezervare să nu rămână blocată când edge-ul e oprit.
+export const SONDA_CREARE = Object.freeze({ sonda: true })
+export const STARI_CREARE = ['verificare', 'activ', 'oprit', 'nepublicat', 'necunoscut']
+export const MOTIVE_CREARE = {
+  verificare: 'Se verifică dacă se pot crea conturi…',
+  oprit: 'Crearea conturilor noi e oprită: se pornește după aprobare.',
+  nepublicat: 'Crearea conturilor noi nu e încă instalată: se pornește după aprobare.',
+  necunoscut: 'Nu s-a putut verifica dacă se pot crea conturi (rețea sau sesiune). Apasă „Verifică din nou”.'
+}
+// Corpul răspunsului de eroare: la supabase.functions.invoke, error.context = Response-ul (necitit). Citire tolerantă: fără corp = null.
+export async function corpEroare(ctx) {
+  try {
+    if (ctx && typeof ctx.clone === 'function') return await ctx.clone().json()
+    if (ctx && typeof ctx.json === 'function') return await ctx.json()
+  } catch { /* corp ilizibil = necunoscut */ }
+  return null
+}
+export function clasificaSonda(res, corp) {
+  if (!res || !res.error) return 'necunoscut'
+  const st = Number(res.error?.context?.status)
+  if (st === 503 && corp?.ok === false && corp?.eroare === 'inactiv') return 'oprit'
+  if (st === 400 && corp?.ok === false && corp?.eroare === 'cerere') return 'activ'
+  if (st === 404) return 'nepublicat'
+  return 'necunoscut'
+}
+export async function stareCreare(client) {
+  let res
+  try { res = await client.functions.invoke('portal-cont-creeaza', { body: SONDA_CREARE }) } catch { return 'necunoscut' }
+  return clasificaSonda(res, await corpEroare(res?.error?.context))
+}
 
 export const PAGINA = 200
 export const MAX_PAGINI = 50
@@ -75,7 +106,8 @@ export const filtreaza = (randuri, f) => (FILTRE[f]?.stari
 
 // Ce acțiuni are o fișă (aceleași condiții ca serverul; serverul decide oricum). areCheie = browserul acesta are cheia unei creări
 // începute pentru fișă (rezervarea proprie): „În creare” se poate CONTINUA cu aceeași cheie (aceeași rezervare), nu doar începe.
-export function actiuni(r, areCheie = false, creareActiva = CREARE_ACTIVA) {
+// creareActiva = sonda a răspuns 'activ' (implicit NU: fără verificare nu se creează nimic).
+export function actiuni(r, areCheie = false, creareActiva = false) {
   const s = stareCont(r)
   const contActiv = r?.cont_stare === 'activ' && r?.eligibil
   return {

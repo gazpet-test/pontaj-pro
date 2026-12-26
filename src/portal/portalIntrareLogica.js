@@ -15,7 +15,7 @@ export const VERIFICARE_SESIUNE_MS = 60 * 1000                 // cât de des se
 export const PRAG_INCERCARI = 5                                 // după atâtea refuzuri la rând: mesajul „prea multe încercări” (serverul blochează 30 min)
 export const TIMEOUT_EDGE_MS = 20000
 // Calea B (cod prin SMS): furnizorul e NO-OP și comutatorul din BD e oprit (portal_setari.sms_activare = false) => butonul NU apare
-// până la „da”-ul separat (ca CREARE_ACTIVA din ecranul HR). Pilotul folosește doar calea C (cod de la HR pe hârtie / QR).
+// până la „da”-ul separat. Pilotul folosește doar calea C (cod de la HR pe hârtie / QR).
 export const SMS_ACTIV = false
 
 const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

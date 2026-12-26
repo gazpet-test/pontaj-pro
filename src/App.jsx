@@ -33,6 +33,8 @@ import AdministrativPage from './Administrativ.jsx'
 import Tichete from './Tichete.jsx'
 import Consumabile from './Consumabile.jsx'
 import TabSemnaturi, { ModalSemnaturaMea } from './TabSemnaturi.jsx'
+import AdminConturiNeaprobate, { useConturiNeaprobate } from './AdminConturiNeaprobate.jsx'
+import { textNumar as textNumarNeaprobate, MESAJ_DE_APROBAT, ETICHETA_TAB as TAB_NEAPROBATE } from './conturiNeaprobateLogica.js'
 import ChatbotWidget from './ChatbotWidget.jsx'
 import BugReportButton from './BugReportButton.jsx'
 import TichetModulButton from './TichetModulButton.jsx'
@@ -6658,6 +6660,9 @@ function AdminPage() {
   const [inchideri,setInchideri]=useState([])
   const [stareConturi,setStareConturi]=useState([])   // fn_cont_stare_angajati: owner = toate conturile, HR = cele legate
   const [legare,setLegare]=useState(false)
+  // Conturi ERP care nu se pot loga până le aprobă owner-ul (fn_conturi_neaprobate; doar owner — ceilalți nu cer nimic)
+  const neaprobate = useConturiNeaprobate(supabase, isSuperAdmin)
+  const idNeaprobate = new Set(neaprobate.lista.stare === 'ok' ? neaprobate.lista.randuri.map(r => r.auth_user_id) : [])
 
   const [calYear,setCalYear]=useState(new Date().getFullYear())
   // Date Identificare Firmă (din logistica_setari) — folosite pentru aviz, contracte HR, contracte comercial
@@ -6949,7 +6954,7 @@ function AdminPage() {
     const {data:au,error:ae}=await supabase.auth.signUp({email:nEmail,password:nPwd})
     if(ae){
       // D1-B: cu „Allow new users to sign up” = OFF, conturile se creează din Supabase Dashboard → Auth → Add user
-      showToast(/signup|sign up|not allowed/i.test(ae.message)?'Înscrierea publică e oprită: creează contul din Supabase Dashboard → Auth → Add user, apoi „🔗 Leagă automat”':ae.message,'error')
+      showToast(/signup|sign up|not allowed/i.test(ae.message)?`Înscrierea publică e oprită: creează contul din Supabase Dashboard → Auth → Add user, apoi „🔗 Leagă automat”. ${MESAJ_DE_APROBAT}`:ae.message,'error')
       setCreating(false);return
     }
     if(au.user){
@@ -6960,8 +6965,9 @@ function AdminPage() {
       // cu „🔗 Leagă automat” (candidatul unic) sau o alege din Edit → Fișă angajat.
       const {data:pr}=await supabase.from('profiles').select('employee_id').eq('id',au.user.id).maybeSingle()
       const emp=pr?.employee_id?employees.find(e=>e.id===pr.employee_id):null
-      showToast(pr?.employee_id?`✓ ${nName} · Legat de ${emp?.name||'fișa #'+pr.employee_id}`:`✓ ${nName} · Confirmă legarea de fișă: „🔗 Leagă automat conturile nelegate” (sau Edit → Fișă angajat)`,pr?.employee_id?'success':'warn')
-      setNEmail('');setNName('');setNPwd('');loadAll()
+      // Contul nou e „neaprobat”: logarea e refuzată până îl aprobă owner-ul (Conturi de aprobat) — spus de fiecare dată
+      showToast(`${pr?.employee_id?`✓ ${nName} · Legat de ${emp?.name||'fișa #'+pr.employee_id}`:`✓ ${nName} · Confirmă legarea de fișă: „🔗 Leagă automat conturile nelegate” (sau Edit → Fișă angajat)`} · ${MESAJ_DE_APROBAT}`,'warn')
+      setNEmail('');setNName('');setNPwd('');loadAll();neaprobate.reincarca()
     }
     setCreating(false)
   }
@@ -7150,6 +7156,7 @@ function AdminPage() {
   const allTabs = [
     ['sites',     '🏗️ Șantiere'],
     ['managers',  '👤 Manageri'],
+    ['conturi_noi', TAB_NEAPROBATE + textNumarNeaprobate(neaprobate.lista)],  // doar owner (nu e în tabsNonOwner)
     ['employees', '👥 Angajați'],
     ['calendar',  '📅 Calendar'],
     ['semnaturi', '🖋️ Semnături'],
@@ -7936,6 +7943,12 @@ function AdminPage() {
       {tab==='managers'&&(
         <div className="adm-grid" style={{display:'grid',gridTemplateColumns:'1fr 340px',gap:18}}>
           <div style={{minWidth:0}}>
+          {isSuperAdmin&&idNeaprobate.size>0&&(
+            <div role="status" style={{...S.card,padding:'10px 14px',marginBottom:10,borderColor:G.yellow,display:'flex',gap:10,alignItems:'center',flexWrap:'wrap'}}>
+              <span style={{fontSize:12.5,color:G.yellow,flex:'1 1 220px'}}>⏳ {idNeaprobate.size===1?'Un cont nou nu se poate loga':`${idNeaprobate.size} conturi noi nu se pot loga`} până nu {idNeaprobate.size===1?'îl aprobi':'le aprobi'}.</span>
+              <button onClick={()=>setTab('conturi_noi')} style={{...S.btnS,fontSize:12}}>Deschide lista</button>
+            </div>
+          )}
           {isSuperAdmin&&(
             <div style={{display:'flex',justifyContent:'flex-end',marginBottom:10}}>
               <button onClick={legaAutomat} disabled={legare} style={{...S.btnS,fontSize:12,opacity:legare?.6:1}}>{legare?'Se verifică…':'🔗 Leagă automat conturile nelegate'}</button>
@@ -7946,7 +7959,7 @@ function AdminPage() {
               <table className="adm-cards"><thead><tr style={{background:G.bg}}><th>Nume</th><th>Email</th><th>Rol</th><th>Șantier / Departament</th><th>Fișă angajat</th><th>Stare</th><th></th></tr></thead>
               <tbody>{managers.map(m=>(
                 <tr key={m.id}><td style={{fontWeight:600}}>{m.name||<span style={{color:G.red}}>— fără nume —</span>}</td>
-                <td style={{color:G.muted,fontSize:12}}>{m.email}</td>
+                <td style={{color:G.muted,fontSize:12}}>{m.email}{idNeaprobate.has(m.id)&&<div><button onClick={()=>setTab('conturi_noi')} style={{background:'none',border:0,padding:0,color:G.yellow,fontSize:11,fontWeight:600,cursor:'pointer'}}>⏳ neaprobat — nu se poate loga</button></div>}</td>
                 <td><RoleBadge role={m.role}/></td>
                 <td style={{fontSize:11}}>
                   <div style={{color:G.purple}}>{(m.site_ids||[]).length>0?m.site_ids.map(id=>sites.find(s=>s.id===id)?.name).filter(Boolean).join(', '):''}</div>
@@ -8014,6 +8027,9 @@ function AdminPage() {
         </div>
       )}
 
+      {tab==='conturi_noi'&&isSuperAdmin&&(
+        <AdminConturiNeaprobate client={supabase} showToast={showToast} lista={neaprobate.lista} reincarca={neaprobate.reincarca} onAprobat={loadAll}/>
+      )}
       {tab==='employees'&&(
         <div className="adm-grid" style={{display:'grid',gridTemplateColumns:'1fr 300px',gap:18}}>
           <div>
