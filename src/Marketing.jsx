@@ -564,7 +564,7 @@ export default function Marketing() {
                   {laFacebook && <div style={{ color:G.orange, fontSize:12.5, marginTop:8, lineHeight:1.4 }}>{
                     p.status === 'in_publicare' ? 'Se trimite la Facebook. Dacă rămâne așa mai mult de 15 minute, apasă „Verifică acum”.'
                     : p.status === 'in_procesare' ? 'Clipul a ajuns la Facebook, care îl pregătește pentru pagină (de obicei câteva minute). Se verifică singur; poți apăsa și „Verifică acum”.'
-                    : 'Facebook nu a dat un răspuns clar. Postarea NU se retrimite singură. Apasă „Verifică acum” ca să vezi dacă a apărut pe pagină.'}</div>}
+                    : (p.eroare || 'Facebook nu a dat un răspuns clar. Postarea NU se retrimite singură. Apasă „Verifică acum” ca să vezi dacă a apărut pe pagină.')}</div>}
                   {libera && !areMedia && <div style={{ color:G.orange, fontSize:12, marginTop:6 }}>Postarea nu are încă poze sau clip.</div>}
                   {p.text_distribuire && <div style={{ fontSize:12, marginTop:8, padding:'6px 9px', background:G.surface, borderRadius:6, color:G.muted }}><b style={{ color:G.text }}>Text pentru distribuirea de pe profilul vechi:</b> {p.text_distribuire}</div>}
                   {p.status === 'aprobata' && p.programat_la && <div style={{ fontSize:12.5, marginTop:8, color:G.purple, fontWeight:700 }}>⏰ Programată: pleacă singură {fmtDT(p.programat_la)} (programat de {numeProfil(p.programat_de)})</div>}

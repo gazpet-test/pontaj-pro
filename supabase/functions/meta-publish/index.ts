@@ -17,14 +17,16 @@
 //
 // Publicare o singura data (20270315a): dupa ce cererea finala a plecat spre Facebook, doar un refuz DETERMINIST (acces.ts
 // raspunsSigurRefuzat) duce postarea in 'eroare' (se poate reaproba). Orice alt raspuns = 'de_verificat': NU se retrimite; omul verifica
-// pagina si alege postarea gasita sau "Nu a aparut" (= eroare, din ecran). Un clip acceptat de Facebook sta in 'in_procesare' pana e gata.
+// pagina si alege postarea gasita sau "Nu a aparut" (= eroare, din ecran). Un clip acceptat de Facebook sta in 'in_procesare' pana e gata,
+// dar cel mult 24 h de la inceputul incercarii (acces.ts PROCESARE_PLAFON_MS, 20270318a): apoi trece in 'de_verificat' (omul), fara retrimitere.
+// Ceasul din baza (marketing_cron_tick, 20270318a) cheama publica_programate si pentru clipurile / incercarile intrerupte, nu doar la scadente.
 //
 // Autentificare: JWT-ul userului (verify_jwt). Pentru `publica` / `verifica` userul trebuie sa fie owner sau in marketing_aprobatori
 // (si editor). Baza (20270315a) decide si ea: clientul nu poate scrie starile / campurile de publicare. Tokenul Meta vine din Vault prin
 // RPC marketing_meta_token() (doar service_role). Erorile de business se scriu in postare, nu se arunca (regula edge fn).
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { mesajRefuz, textRaspuns } from '../_shared/haiku55.ts';
-import { CANDIDATI_PAGINI_MAX, decideActiune, editabila, ID_GRAPH, INCERCARE_BLOCATA_MS, poateAproba as poateAprobaDrept, raspunsSigurRefuzat, STARI_EDITABILE, type Drepturi } from './acces.ts';
+import { CANDIDATI_PAGINI_MAX, decideActiune, editabila, ID_GRAPH, INCERCARE_BLOCATA_MS, mesajPlafonClip, poateAproba as poateAprobaDrept, procesareExpirata, raspunsSigurRefuzat, STARI_EDITABILE, type Drepturi } from './acces.ts';
 import { MODEL_SONNET } from '../_shared/modele.mjs'
 
 const GRAPH = 'https://graph.facebook.com/v22.0';
@@ -406,6 +408,10 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
         const s = await stareClip(c.id, PT);
         stare = s.gata ? 'publicata' : s.eroare ? 'de_verificat' : 'in_procesare';
         if (stare === 'de_verificat') return json({ error: `Clipul găsit are o eroare la Facebook (${s.eroare}); nu l-am legat.` }, 409);
+        // 20270318a: peste plafon, un clip tot nepregatit nu se mai intoarce in verificarea automata (ar ajunge iar la om la primul tick)
+        if (stare === 'in_procesare' && procesareExpirata(post.publicare_inceput_la, Date.now())) {
+          return json({ error: 'Clipul găsit e tot în prelucrare la Facebook după 24 de ore; nu l-am legat. Verifică din nou mai târziu sau, dacă nu apare pe pagină, apasă „Nu a apărut pe pagină”.' }, 409);
+        }
         patch = { fb_video_id: c.id, fb_post_id: c.id, fb_permalink: s.permalink || c.permalink };
       } else {
         patch = { fb_post_id: c.id, fb_video_id: null, fb_permalink: c.permalink };
@@ -572,6 +578,8 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
           const motiv = `Facebook nu a putut prelucra clipul: ${s.eroare}. Clipul nu a apărut; postarea se poate aproba din nou.`;
           return (await cas('in_procesare', { status: 'eroare', eroare: motiv })) ? { ok: false, stare: 'eroare', error: motiv } : conflict;
         }
+        // 20270318a: peste plafon (24 h de la inceputul incercarii) clipul iese din verificarea automata -> omul (fara retrimitere)
+        if (procesareExpirata(ps.publicare_inceput_la, Date.now())) return await laOmDupaPlafon('Facebook încă îl prelucrează');
         await cas('in_procesare', {});   // doar updated_at: la urmatorul tick vin intai celelalte
         return { ok: true, stare, mesaj: 'Facebook încă prelucrează clipul. Apare pe pagină când e gata (de obicei câteva minute).' };
       }
@@ -589,8 +597,17 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
       return { ok: true, stare, mesaj: 'Nu e nimic de verificat.' };
     } catch (e) {
       // verificarea nu schimba starea la eroare (se poate repeta); clipul trece la coada rotatiei
+      // 20270318a: exceptie = clipul peste plafon, a carui stare tot nu se poate citi -> omul (altfel ceasul l-ar chema la nesfarsit)
+      if (stare === 'in_procesare' && procesareExpirata(ps.publicare_inceput_la, Date.now())) {
+        return await laOmDupaPlafon(`starea lui nu a putut fi citită: ${(e as Error)?.message || e}`);
+      }
       if (stare === 'in_procesare') await cas('in_procesare', {});
       return { ok: false, stare, error: `Verificarea nu a mers acum: ${(e as Error)?.message || e}` };
+    }
+    // trecerea in_procesare -> de_verificat, conditionata de stare + incercare (CAS); fb_video_id ramane (e clipul NOSTRU, intors de Facebook)
+    async function laOmDupaPlafon(motiv: string) {
+      const mesaj = mesajPlafonClip(motiv);
+      return (await cas('in_procesare', { status: 'de_verificat', eroare: mesaj })) ? { ok: false, stare: 'de_verificat', error: mesaj } : conflict;
     }
   }
 

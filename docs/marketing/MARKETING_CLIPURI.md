@@ -68,6 +68,15 @@ Valoarea curentă nu a putut fi citită din sesiunea de cod: de verificat la apl
 6. Baza are index unic pe `fb_post_id` și pe `fb_video_id`: o postare / un clip de pe pagină se leagă de cel mult un rând.
 7. Cron-ul verifică întâi clipurile verificate cel mai demult (o verificare fără rezultat mută `updated_at`), deci niciun clip nu
    rămâne ignorat; o eroare de citire se raportează (nu „nimic de verificat”).
+8. **Ceasul din bază (20270318a)**: `marketing_cron_tick()` (la 10 minute) cheamă `meta-publish {publica_programate}` când există
+   o postare aprobată scadentă **sau** un clip `in_procesare` **sau** o încercare `in_publicare` mai veche de 15 minute — ultimele
+   două doar în primele 25 de ore de la începutul încercării. Înainte pornea doar pentru postările aprobate scadente, așa că un clip
+   rămânea „în prelucrare” până la primul „Verifică acum” (postarea 10, 26.12.2026: 2 ore).
+9. **Plafonul de 24 de ore** (`PROCESARE_PLAFON_MS` în `meta-publish/acces.ts`): un clip care după 24 de ore tot nu e gata la
+   Facebook (sau a cărui stare nu se poate citi) trece în `de_verificat`, cu mesajul pe postare („…verificarea automată s-a oprit,
+   clipul NU se retrimite…”), afișat în ecran. Ora de rezervă (25 h în ceas) lasă ceasului câteva rulări ca să prindă trecerea; după
+   ea, ceasul nu mai pornește pentru postarea respectivă, chiar dacă funcția ar fi stricată. Un clip găsit pe pagină, dar tot
+   nepregătit după 24 de ore, nu se poate „lega” (ar reintra în verificarea automată); clipul gata se leagă normal.
 
 ## Facebook (Graph v22.0) — de confirmat în documentația Meta
 
@@ -104,7 +113,11 @@ Testele folosesc doar un Facebook simulat (`supabase/functions/meta-publish/p1_c
   revenire → reaplicare și mutanți (`supabase/tests/pglite/20270315a_marketing_local.mjs`); pe clonă:
   `supabase/tests/20270315a_marketing_clona.sh` (îl rulează coordonatoarea).
 - Funcția: `supabase/functions/meta-publish/p1_*_test.ts` (reușită, refuz, timp depășit, 5xx, dublu-click, cron + buton,
-  aprobator retras, clip, postare liberă, statistici, mutanți).
+  aprobator retras, clip, postare liberă, statistici, mutanți; plafonul de 24 h, 20270318a).
+- Ceasul (20270318a): `supabase/tests/20270318a_marketing_cron_clipuri.test.js` (corp verbatim, amprente, paritatea pragurilor cu
+  `acces.ts`), `supabase/tests/pglite/20270318a_marketing_cron_local.mjs` (funcția de azi vs cea nouă pe aceeași matrice de cazuri,
+  revenire, refuzuri, mutanți; `net.http_post` simulat), pe clonă `supabase/tests/20270318a_marketing_cron_clipuri_clona.sql`
+  (NU cheamă funcția reală: copie temporară a corpului instalat, fără apel HTTP și fără secretul real; o rulează coordonatoarea).
 
 ## Rămâne de probat cu un om de față (după aplicare)
 

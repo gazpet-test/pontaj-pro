@@ -308,7 +308,7 @@ domObligatoriu('Marketing › ecran (postări libere, clip, publicare o singură
 
   it('de verificat: „Verifică acum” arată ce e pe pagină; „Da, asta e” trimite încercarea văzută; „Nu a apărut” trece în eroare', async () => {
     const I = 'bbbbbbbb-0000-4000-8000-000000000001'
-    const p = pL({ status: 'de_verificat', poze: ['20/0f0e0d0c-0b0a-4908-8706-050403020100.jpg'], eroare: 'neclar', publicare_incercare: I })
+    const p = pL({ status: 'de_verificat', poze: ['20/0f0e0d0c-0b0a-4908-8706-050403020100.jpg'], eroare: 'Facebook nu a dat un răspuns clar. Postarea NU se retrimite singură: verifică pagina.', publicare_incercare: I })
     const m = await deschide({ postari: [p], invoke: {
       verifica: () => ({ data: { ok: true, stare: 'de_verificat', incercare: I, incompleta: false, mesaj: 'Am găsit pe pagină o postare cu același text.',
         candidati: [{ id: '555_1', video: false, permalink: 'https://www.facebook.com/555/posts/1', la: T0, legata_de: null }, { id: '555_2', video: false, permalink: 'https://www.facebook.com/555/posts/2', la: T0, legata_de: 10 }] }, error: null }),
@@ -324,6 +324,16 @@ domObligatoriu('Marketing › ecran (postări libere, clip, publicare o singură
     expect(B.invocari.find((b) => b.actiune === 'confirma')).toEqual({ actiune: 'confirma', postare_id: 20, fb_id: '555_1', incercare: I })
     await m.apasa(m.buton('Nu a apărut pe pagină'))
     await m.pana(() => scrieriPostari('update').some((s) => s.payload.status === 'eroare'))
+  })
+
+  // 20270318a: mesajul scris de server pe postare (ex. clipul oprit după 24 h) se vede la „de verificat”; fără mesaj, textul general
+  it('de verificat: mesajul serverului (clip oprit după 24 h) se vede; fără mesaj rămâne textul general', async () => {
+    const msg = 'Clipul a fost trimis la Facebook, dar după 24 de ore tot nu e gata (Facebook încă îl prelucrează). Verificarea automată s-a oprit și clipul NU se retrimite singur.'
+    let m = await deschide({ postari: [pL({ status: 'de_verificat', clip: '20/a.mp4', eroare: msg })] })
+    expect(m.text()).toContain('după 24 de ore tot nu e gata'); expect(m.text()).not.toContain('Eroare: Clipul')
+    expect(m.butoane().filter((x) => x.textContent.includes('Nu a apărut pe pagină')).length).toBe(1)
+    m = await deschide({ postari: [pL({ status: 'de_verificat', poze: ['20/a.jpg'], eroare: null })] })
+    expect(m.text()).toContain('Facebook nu a dat un răspuns clar. Postarea NU se retrimite singură.')
   })
 
   it('căutare incompletă pe pagină → avertisment clar că lipsa din listă nu dovedește că nu a apărut', async () => {

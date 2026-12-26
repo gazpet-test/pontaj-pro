@@ -58,5 +58,22 @@ export const ID_GRAPH = /^[0-9]{1,30}(_[0-9]{1,30})?$/
 // O încercare rămasă „in_publicare” mai mult de atât (funcția oprită la jumătate) trece în „de_verificat” la prima verificare.
 export const INCERCARE_BLOCATA_MS = 15 * 60 * 1000
 
+// 20270318a: plafonul verificării automate a unui clip. Un clip care, la atâta timp de la începutul încercării, tot nu e gata la Facebook
+// (sau a cărui stare nu se poate citi) iese din verificarea automată și trece la om („de_verificat”, mesajul de mai jos); NU se retrimite.
+// Ceasul din bază (marketing_cron_tick, migrarea 20270318a) cheamă funcția pentru clipuri / încercări întrerupte doar până la
+// PLAFON + CEAS_REZERVA_MS de la începutul încercării, ca o trecere ratată să nu-l țină treaz la nesfârșit; testul de paritate
+// supabase/tests/20270318a_marketing_cron_clipuri.test.js leagă valorile de aici de intervalele din SQL.
+export const PROCESARE_PLAFON_MS = 24 * 3600 * 1000
+export const CEAS_REZERVA_MS = 3600 * 1000
+// A trecut plafonul? Data lipsă / de necitit = DA (L18: necunoscut nu înseamnă „încă e timp”; decide omul).
+export function procesareExpirata(inceputLa: unknown, acumMs: number): boolean {
+  const t = typeof inceputLa === 'string' ? Date.parse(inceputLa) : NaN
+  return !Number.isFinite(t) || !Number.isFinite(acumMs) || acumMs - t > PROCESARE_PLAFON_MS
+}
+export function mesajPlafonClip(motiv: string): string {
+  return `Clipul a fost trimis la Facebook, dar după 24 de ore tot nu e gata (${motiv}). Verificarea automată s-a oprit și clipul NU se retrimite singur. ` +
+    'Uită-te pe pagina de Facebook: dacă a apărut, apasă „Verifică acum” și alege-l; dacă nu a apărut, apasă „Nu a apărut pe pagină” și o poți aproba din nou.'
+}
+
 // Cautarea candidatilor (raspuns neclar): cel mult atatea pagini de cate 50; peste = cautare semnalata incompleta
 export const CANDIDATI_PAGINI_MAX = 20
