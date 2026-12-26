@@ -582,7 +582,7 @@ function RaportZilnic({ profile, sites, onBack }) {
           // pentru tichetele automate: care avarii sunt declarate ACUM (✓ → ✕ la această salvare), nu doar re-trimise din raportul salvat
           tichete: {
             utilaje: utilaje.map(u => ({ active_id: u.active_id ?? null, cod: u.cod, inmatriculare: u.inmatriculare || null, nume: u.nume, stare: u.stare, motiv: u.motiv || null,
-              declarat: u.stare === 'nefunctional' && u.stareInitiala !== 'nefunctional' })),
+              declarat: u.stare === 'nefunctional' && (u.stareInitiala !== 'nefunctional' || u.declaratAcum === true) })),
           },
           // proiect cu activități: liniile se înlocuiesc; altfel nu se ating (null)
           linii: proiectId && deSalvat ? deSalvat.linii : null,
@@ -745,8 +745,9 @@ function RaportZilnic({ profile, sites, onBack }) {
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginTop: 8, alignItems: 'center' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                     <span style={{ fontSize: 11, color: G.muted }}>Funcțional:</span>
-                    <button onClick={() => setUtil(i, { stare: 'functional', motiv: '' })} style={stareBtn(u.stare === 'functional', G.green)}>✓</button>
-                    <button onClick={() => setUtil(i, { stare: 'nefunctional' })} style={stareBtn(u.stare === 'nefunctional', G.red)}>✕</button>
+                    <button onClick={() => setUtil(i, { stare: 'functional', motiv: '', declaratAcum: false })} style={stareBtn(u.stare === 'functional', G.green)}>✓</button>
+                    {/* apăsat de om = avarie declarată ACUM (și pe un utilaj deja ✕: „alt defect” după o reparație — review r2 P1-3) */}
+                    <button onClick={() => setUtil(i, { stare: 'nefunctional', declaratAcum: true })} style={stareBtn(u.stare === 'nefunctional', G.red)}>✕</button>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                     <span style={{ fontSize: 11, color: G.muted }}>Alimentat azi:</span>
@@ -763,6 +764,9 @@ function RaportZilnic({ profile, sites, onBack }) {
                 {u.stare === 'nefunctional' && (
                   <input placeholder="Ce problemă are?" value={u.motiv} onChange={e => setUtil(i, { motiv: e.target.value })}
                     style={{ ...inputStyle, padding: '8px 10px', fontSize: 14, marginTop: 8 }} />
+                )}
+                {u.stare === 'nefunctional' && u.stareInitiala === 'nefunctional' && !u.declaratAcum && (
+                  <div style={{ marginTop: 6, fontSize: 11, color: G.muted }}>ℹ️ Avaria e deja raportată (din raportul salvat / Logistica). Altă defecțiune nouă? Apasă ✕ din nou.</div>
                 )}
               </div>
             )})}

@@ -90,32 +90,40 @@ export async function trimiteTicheteRaport(client, ctx) {
       if (!error) contId = data?.session?.user?.id || null
     } catch { contId = null }
     if (!contId) {
-      if (defecte.length) esecuri.push({ text: `tichetele către ${MECANIC} pentru ${defecte.map(numeUtilaj).join(', ')} (nu ești conectat)`, cert: true })
-      if (aprov) esecuri.push({ text: `cererea de aprovizionare către ${ACHIZITII} (nu ești conectat)`, cert: true })
+      // la reluare nu știm ce a apucat să plece data trecută: neconfirmat, nu „NU au plecat” (review r2 P2)
+      if (defecte.length) esecuri.push({ text: `tichetele către ${MECANIC} pentru ${defecte.map(numeUtilaj).join(', ')} (nu ești conectat)`, cert: op.certCitire })
+      if (aprov) esecuri.push({ text: `cererea de aprovizionare către ${ACHIZITII} (nu ești conectat)`, cert: op.certCitire })
       return { info, esecuri }
     }
-    // raportul de pe server e tot cel al ACESTEI salvări? O salvare mai nouă (alt telefon, sau același după o re-editare) își trimite singură
-    // tichetele: o reluare veche nu scrie peste ele (Astra 26.12: aprovizionarea de 80 kg suprascrisă cu cea de 50 kg la reîncercare).
-    // Se compară conținutul care decide tichetele (aprovizionarea, avariile), nu versiunea: rezumatul / alte rubrici o pot crește fără să
-    // schimbe nimic de aici.
+    // Tichetele urmează raportul SALVAT ACUM pe server, nu intenția acestui telefon: o salvare mai nouă (alt telefon, sau același după o
+    // re-editare) poate avea altă aprovizionare / alte avarii (Astra 26.12: aprovizionarea de 80 kg suprascrisă cu cea de 50 kg la
+    // reîncercare), iar dacă tichetele ei n-au apucat să plece, le completează reluarea de aici (review r2 P2: „Gata” fără tichetele lui B).
+    // Avariile luate de pe server păstrează „declarat acum” doar dacă sunt aceleași (utilaj + motiv) cu cele din această salvare.
     if (ctx.raportId != null) {
       let rand
       try {
-        rand = await op.citeste(client.from('rapoarte_zilnice').select('id, aprovizionare, utilaje_snapshot').eq('id', ctx.raportId).maybeSingle())
+        rand = await op.citeste(client.from('rapoarte_zilnice').select('id, aprovizionare, utilaje_snapshot, sef_santier').eq('id', ctx.raportId).maybeSingle())
       } catch (e) {
         if (defecte.length) esecuri.push({ text: `tichetele către ${MECANIC} pentru ${defecte.map(numeUtilaj).join(', ')} (raportul salvat nu s-a putut reciti)`, cert: cert(e) })
         if (aprov) esecuri.push({ text: `cererea de aprovizionare către ${ACHIZITII} (raportul salvat nu s-a putut reciti)`, cert: cert(e) })
         return { info, esecuri }
       }
       if (!rand) {
-        if (defecte.length) esecuri.push({ text: `tichetele către ${MECANIC} pentru ${defecte.map(numeUtilaj).join(', ')} (raportul salvat nu mai e găsit)`, cert: true })
-        if (aprov) esecuri.push({ text: `cererea de aprovizionare către ${ACHIZITII} (raportul salvat nu mai e găsit)`, cert: true })
+        if (defecte.length) esecuri.push({ text: `tichetele către ${MECANIC} pentru ${defecte.map(numeUtilaj).join(', ')} (raportul salvat nu mai e găsit)`, cert: op.certCitire })
+        if (aprov) esecuri.push({ text: `cererea de aprovizionare către ${ACHIZITII} (raportul salvat nu mai e găsit)`, cert: op.certCitire })
         return { info, esecuri }
       }
-      const vechi = []
-      if (aprov && text(rand.aprovizionare) !== aprov) { vechi.push('cererea de aprovizionare'); aprov = '' }
-      if (defecte.length && avariiDin(rand.utilaje_snapshot) !== avariiDin(defecte)) { vechi.push('tichetele utilajelor'); defecte = [] }
-      if (vechi.length) info.push(`ℹ️ Raportul a fost salvat din nou între timp: ${vechi.join(' și ')} urmează ultima salvare, nu pe aceasta.`)
+      const aprovServer = text(rand.aprovizionare)
+      const declaratDeAici = new Set(defecte.filter(u => u.declarat).map(u => `${k(u.active_id)}|${text(u.motiv)}`))
+      const defecteServer = (Array.isArray(rand.utilaje_snapshot) ? rand.utilaje_snapshot : [])
+        .filter(u => u && u.active_id != null && u.stare === 'nefunctional')
+        .map(u => ({ active_id: u.active_id, cod: u.cod || '', inmatriculare: u.inmatriculare || '', nume: u.nume || '', stare: 'nefunctional', motiv: u.motiv || null,
+          declarat: declaratDeAici.has(`${k(u.active_id)}|${text(u.motiv)}`) }))
+      if (aprovServer !== aprov || avariiDin(defecteServer) !== avariiDin(defecte)) {
+        info.push('ℹ️ Raportul a fost salvat din nou între timp (alt telefon sau altă salvare): tichetele urmează ultima salvare.')
+      }
+      aprov = aprovServer; defecte = defecteServer
+      op.autor = rand.sef_santier || ctx.autor || null
     }
     if (defecte.length) await utilajeDefecte(op, defecte, contId)
     if (aprov) await aprovizionareAchizitii(op, aprov, contId)
@@ -185,61 +193,80 @@ async function asiguraResponsabili(op, tichete, cautaDest, catre, contId) {
   await reconciliazaAtribuiri(op, tichete, catre)
 }
 
+/** începutul zilei raportului (text YYYY-MM-DD) în Europe/Bucharest, în ms (ora de vară / iarnă aleasă prin verificare) */
+function inceputZiBucuresti(zi) {
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  for (const decalaj of ['+02:00', '+03:00']) {
+    const t = Date.parse(`${zi}T00:00:00${decalaj}`)
+    if (!Number.isFinite(t)) continue
+    const s = fmt.format(new Date(t))            // ex. „2026-12-27, 00:00” dacă decalajul e cel al zilei
+    if (s.startsWith(zi) && /00:00$/.test(s)) return t
+  }
+  return Date.parse(`${zi}T00:00:00Z`)
+}
+
 /**
- * Utilajele reparate între timp (nu se mai trimit): pentru avariile NEdeclarate acum (re-editarea unui raport în care erau deja nefuncționale)
- * dovada e Logistica (starea ≠ Nefunctional; Logistica e sursa de adevăr, decizia din 04.08.2026) SAU un tichet de avarie închis după ziua
- * raportului; la RELUARE, pentru cele declarate la salvare, dovada e un tichet de avarie închis după momentul salvării (starea din Logistica
- * singură nu spune nimic: putea să nu fi fost scrisă la prima încercare). Avariile declarate acum, la prima încercare, nu se verifică.
- * → { rezolvate: Set(active_id), stareLogistica: { active_id: stare }, neverificate: [utilaje] (citirea a picat: nu se ating) }
+ * Triajul avariilor înaintea oricărei scrieri (review r2 P1-1 / P1-2):
+ *  - declarată acum (✓ → ✕ la această salvare), prima încercare → TRIMITE (stare + tichet + problemă);
+ *  - declarată acum, la RELUARE → un tichet de avarie închis după momentul salvării = rezolvată între timp (nu se atinge); altfel TRIMITE
+ *    (starea din Logistica singură nu spune nimic: putea să nu fi fost scrisă la prima încercare);
+ *  - re-trimisă (era deja nefuncțională în raportul salvat / pre-completată din Logistica): Logistica „Nefunctional” = avaria STĂ →
+ *    COMPLETEAZĂ (dedup pe tichet / problemă, fără scrierea stării; un tichet vechi închis nu o ascunde); Logistica altfel (Funcțional, în
+ *    service, fără rând) → după tichetele de avarie ale utilajului de la începutul zilei raportului încoace: unul deschis → COMPLETEAZĂ;
+ *    doar închise → rezolvată (nu se atinge); niciunul → avaria n-a fost înregistrată niciodată (prima trimitere a picat) → TRIMITE.
+ * Citirea de triaj picată → utilajele de verificat nu se ating și se spune.
+ * → { trimite: [u], completeaza: [u], rezolvate: [u], neverificate: [u] }
  */
-async function utilajeReparate(op, defecte) {
+async function triajUtilaje(op, defecte) {
   const { client, ctx } = op
-  // pragul pentru avariile re-trimise dintr-un raport vechi: ziua raportului (cu o zi de toleranță pentru fus / ore); la reluare: salvarea
-  const pragZi = Date.parse(`${ctx.dataRaport}T00:00:00Z`) - 86400000
+  const pragZi = inceputZiBucuresti(ctx.dataRaport)
   const pragReluare = ctx.reluare && ctx.salvatLa ? Date.parse(ctx.salvatLa) : NaN
-  const deVerificat = defecte.map(u => {
-    const prag = u.declarat ? (Number.isFinite(pragReluare) ? pragReluare : null) : (Number.isFinite(pragZi) ? pragZi : null)
-    return prag == null ? null : { u, prag, dinLogistica: !u.declarat }
-  }).filter(Boolean)
-  const rezolvate = new Set(), stareLogistica = {}
-  if (!deVerificat.length) return { rezolvate, stareLogistica, neverificate: [] }
+  const r = { trimite: [], completeaza: [], rezolvate: [], neverificate: [] }
+  const reTrimise = defecte.filter(u => !u.declarat)
+  const declarateReluare = defecte.filter(u => u.declarat && Number.isFinite(pragReluare))
+  for (const u of defecte) if (u.declarat && !Number.isFinite(pragReluare)) r.trimite.push(u)
+  const deVerificat = [...reTrimise, ...declarateReluare]
+  if (!deVerificat.length) return r
   try {
-    const idsLog = deVerificat.filter(x => x.dinLogistica).map(x => x.u.active_id)
-    if (idsLog.length) {
-      const st = await op.citeste(client.from('logistica_active').select('id, stare').in('id', idsLog))
-      for (const r of (st || [])) stareLogistica[k(r.id)] = r.stare
+    const stareLogistica = {}
+    if (reTrimise.length) {
+      const st = await op.citeste(client.from('logistica_active').select('id, stare').in('id', reTrimise.map(u => u.active_id)))
+      for (const x of (st || [])) stareLogistica[k(x.id)] = x.stare
     }
-    const inchise = await op.citeste(client.from('tichete')
+    const tichete = await op.citeste(client.from('tichete')
       .select('entitate_id, status, data_rezolvare, data_inchidere, data_deschidere, created_at')
       .eq('departament', 'logistica').eq('entitate_tip', 'activ').eq('subcategorie', 'avarie_utilaj')
-      .in('entitate_id', deVerificat.map(x => x.u.active_id)).in('status', STARI_TICHET_INCHIS))
-    for (const { u, prag, dinLogistica } of deVerificat) {
-      const stare = stareLogistica[k(u.active_id)]
-      const reparatInLogistica = dinLogistica && stare != null && stare !== 'Nefunctional'
-      const tichetInchisDupa = (inchise || []).some(t => k(t.entitate_id) === k(u.active_id) && (momentInchidere(t) ?? -Infinity) >= prag)
-      if (reparatInLogistica || tichetInchisDupa) rezolvate.add(k(u.active_id))
+      .in('entitate_id', deVerificat.map(u => u.active_id)))
+    const ale = u => (tichete || []).filter(t => k(t.entitate_id) === k(u.active_id))
+    const inchisDupa = (u, prag) => ale(u).some(t => STARI_TICHET_INCHIS.includes(t.status) && (momentInchidere(t) ?? -Infinity) >= prag)
+    for (const u of declarateReluare) (inchisDupa(u, pragReluare) ? r.rezolvate : r.trimite).push(u)
+    for (const u of reTrimise) {
+      if (stareLogistica[k(u.active_id)] === 'Nefunctional') { r.completeaza.push(u); continue }
+      if (ale(u).some(t => STARI_TICHET_DESCHIS.includes(t.status))) { r.completeaza.push(u); continue }
+      ;(inchisDupa(u, pragZi) ? r.rezolvate : r.trimite).push(u)
     }
-    return { rezolvate, stareLogistica, neverificate: [] }
+    return r
   } catch (e) {
     // fără verificare nu redeclarăm nimic: utilajele de verificat rămân neatinse și se spune
-    op.esecuri.push({ text: `verificarea reparațiilor între timp pentru ${deVerificat.map(x => numeUtilaj(x.u)).join(', ')} (tichetele lor nu s-au trimis)`, cert: cert(e) })
-    return { rezolvate, stareLogistica, neverificate: deVerificat.map(x => x.u) }
+    op.esecuri.push({ text: `verificarea reparațiilor între timp pentru ${deVerificat.map(numeUtilaj).join(', ')} (tichetele lor nu s-au trimis)`, cert: cert(e) })
+    r.neverificate = deVerificat
+    return r
   }
 }
 
 async function utilajeDefecte(op, defecteToate, contId) {
   const { client, ctx, info, esecuri } = op
   const numeSite = ctx.numeSite || ''
-  // 0) reparate între timp → nu se mai trimit (și se spune); citire picată → nu se ating
-  const { rezolvate, stareLogistica, neverificate } = await utilajeReparate(op, defecteToate)
-  if (rezolvate.size) info.push(`🔧 ${defecteToate.filter(u => rezolvate.has(k(u.active_id))).map(numeUtilaj).join(', ')}: reparat între timp (Logistica / tichet închis) — nu se redeschide tichet.`)
-  const defecte = defecteToate.filter(u => !rezolvate.has(k(u.active_id)) && !neverificate.includes(u))
+  // 0) triajul: ce se trimite, ce se completează doar, ce e rezolvat între timp (se spune), ce nu s-a putut verifica (nu se atinge)
+  const triaj = await triajUtilaje(op, defecteToate)
+  if (triaj.rezolvate.length) info.push(`🔧 ${triaj.rezolvate.map(numeUtilaj).join(', ')}: reparat sau în service între timp (Logistica / tichet de avarie închis) — nu se redeschide tichet.`)
+  const defecte = defecteToate.filter(u => triaj.trimite.includes(u) || triaj.completeaza.includes(u))
   if (!defecte.length) return
   const ids = defecte.map(u => u.active_id)
   const lista = defecte.map(numeUtilaj).join(', ')
-  // 1) starea în Logistica (Logistica e sursa de adevăr pentru stare): fiecare utilaj trebuie confirmat de rândul întors;
-  //    o avarie re-trimisă dintr-un raport vechi, cu utilajul deja „Nefunctional” în Logistica, nu mai are ce scrie
-  const deScris = defecte.filter(u => stareLogistica[k(u.active_id)] !== 'Nefunctional')
+  // 1) starea în Logistica (Logistica e sursa de adevăr pentru stare): fiecare utilaj trebuie confirmat de rândul întors; doar pentru
+  //    avariile TRIMISE acum (o avarie re-trimisă, deja înregistrată, nu rescrie starea pe care mecanicul o stăpânește)
+  const deScris = triaj.trimite
   if (deScris.length) {
     try {
       const rand = await op.pas(client.from('logistica_active').update({ stare: 'Nefunctional' }).in('id', deScris.map(u => u.active_id)).select('id'))
@@ -374,7 +401,10 @@ async function aprovizionareAchizitii(op, aprov, contId) {
   const ce = `cererea de aprovizionare către ${ACHIZITII}`
   if (ctx.raportId == null) { esecuri.push({ text: ce, cert: true }); return }
   const numeSite = ctx.numeSite || ''
-  const descr = `Cerere de aprovizionare din raportul zilnic ${ctx.dataRaport}${numeSite ? ' — șantier ' + numeSite : ''} (${ctx.autor || '?'}):\n\n${aprov}`
+  const descr = `Cerere de aprovizionare din raportul zilnic ${ctx.dataRaport}${numeSite ? ' — șantier ' + numeSite : ''} (${op.autor ?? ctx.autor ?? '?'}):\n\n${aprov}`
+  // ce s-a cerut = textul de după antet; antetul (autorul, șantierul) nu face parte din necesar (review r2 P1-4: alt manager, același necesar ≠ cerere nouă)
+  const necesarDin = d => { const s = String(d ?? ''); const i = s.indexOf('\n\n'); return text(i >= 0 ? s.slice(i + 2) : s) }
+  const acelasiNecesar = t => necesarDin(t?.descriere) === aprov
   let kosP = null
   const cautaKos = () => (kosP ||= op.citeste(client.from('profiles').select('id').ilike('name', '%kostas%').limit(1).maybeSingle()).then(r => r?.id || null))
   let tExist
@@ -388,13 +418,13 @@ async function aprovizionareAchizitii(op, aprov, contId) {
   // nouă nu e acoperită → cerere nouă (o cerere închisă nu se modifică)
   const inchisa = t => t && STARI_TICHET_INCHIS.includes(t.status)
   if (inchisa(tExist)) {
-    if (text(tExist.descriere) === text(descr)) return
+    if (acelasiNecesar(tExist)) { info.push('🛒 Cererea de aprovizionare a raportului e deja închisă la Achiziții (același necesar).'); return }
     info.push('🛒 Cererea anterioară a raportului era închisă la Achiziții: se deschide una nouă cu textul actual.')
     tExist = null
   }
   let tichet = null
   if (tExist) {
-    if (text(tExist.descriere) === text(descr)) {
+    if (acelasiNecesar(tExist)) {
       info.push('🛒 Cererea de aprovizionare e deja la Achiziții, neschimbată.')
       tichet = { id: tExist.id, resp: tExist.persoana_responsabila || null, status: tExist.status }
     } else {
@@ -408,7 +438,7 @@ async function aprovizionareAchizitii(op, aprov, contId) {
           // 0 rânduri: închisă între timp (→ ca mai sus: cerere nouă dacă textul diferă) sau nu e voie (sigur neactualizată)
           const acum = await op.citeste(client.from('tichete').select('status, descriere').eq('id', tExist.id).maybeSingle())
           if (inchisa(acum)) {
-            if (text(acum.descriere) === text(descr)) return
+            if (acelasiNecesar(acum)) { info.push('🛒 Cererea de aprovizionare a raportului a fost închisă la Achiziții între timp (același necesar).'); return }
             info.push('🛒 Cererea anterioară a raportului a fost închisă la Achiziții între timp: se deschide una nouă cu textul actual.')
           } else { esecuri.push({ text: `actualizarea cererii de aprovizionare la ${ACHIZITII}`, cert: true }); return }
         }
