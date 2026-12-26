@@ -57,3 +57,6 @@ export function raspunsSigurRefuzat(httpStatus: number, eroare: unknown): boolea
 export const ID_GRAPH = /^[0-9]{1,30}(_[0-9]{1,30})?$/
 // O încercare rămasă „in_publicare” mai mult de atât (funcția oprită la jumătate) trece în „de_verificat” la prima verificare.
 export const INCERCARE_BLOCATA_MS = 15 * 60 * 1000
+
+// Cautarea candidatilor (raspuns neclar): cel mult atatea pagini de cate 50; peste = cautare semnalata incompleta
+export const CANDIDATI_PAGINI_MAX = 20

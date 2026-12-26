@@ -59,7 +59,9 @@ Valoarea curentă nu a putut fi citită din sesiunea de cod: de verificat la apl
      tranzitoriu / necunoscut, limită de apeluri) → `de_verificat`: NU se retrimite. „Verifică acum” arată **candidații** de pe
      pagină (exact același text, apăruți în fereastra încercării: −2 min … +60 min), fiecare cu linkul și cu postarea din ERP de
      care e deja legat; nu leagă nimic singur. Omul deschide linkul și apasă „Da, asta e” (acțiunea `confirma`: candidatul se
-     caută din nou pe server și nu poate fi deja legat de alt rând) sau „Nu a apărut” (= `eroare`, apoi se poate aproba din nou).
+     caută din nou pe server și nu poate fi deja legat de alt rând; confirmarea poartă id-ul încercării văzute de om, iar dacă
+     între timp a pornit altă încercare = refuz) sau „Nu a apărut” (= `eroare`, apoi se poate aproba din nou). Căutarea citește
+     paginile de pe Facebook până sub fereastră (fără tăiere); peste 20 de pagini spune omului că n-a putut citi tot.
    - o încercare rămasă `in_publicare` peste 15 minute (funcția oprită la jumătate) trece în `de_verificat` la verificare.
 5. Fiecare scriere după rezervare e condiționată de id-ul încercării (o încercare veche nu poate suprascrie una nouă); rezervarea
    golește rezultatul unei încercări vechi (id-uri Facebook, link, statistici).
