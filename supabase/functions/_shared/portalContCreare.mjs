@@ -5,11 +5,12 @@
 //   2. ecranul cheamă acest edge cu JWT-ul HR și provisioning_id. POARTA DE ROL ÎN COD: rezervarea se citește prin
 //      fn_portal_cont_creare_drept cu JWT-ul apelantului (owner sau modulul hr, ACELAȘI utilizator care a rezervat) — altfel 403;
 //   3. stare 'rezervat' -> API-ul admin Auth creează utilizatorul FĂRĂ parolă cunoscută (una aleatoare, aruncată), cu app_metadata
-//      {tip_cont:'teren', employee_id, provisioning_id}; trigger-ul existent handle_new_user leagă contul ('creat');
+//      {tip_cont:'teren', employee_id, provisioning_id}; GoTrue le scrie DUPĂ INSERT, deci handle_new_user vede un cont ERP: legarea
+//      ('creat') o face fn_portal_cont_leaga (service_role, 20270317a), după orice rezultat al creării și la reluare;
 //      stare 'creat' -> fn_portal_cont_finalizeaza (service_role; contractul migrării 19a) -> 'finalizat'; 'finalizat' -> idempotent.
 //   4. rezultat ambiguu (timeout / 5xx) = NECUNOSCUT: se recitește starea cu ACELAȘI provisioning_id (niciodată căutare după alt email,
 //      niciodată creare oarbă); dacă tot nu e clar -> 503 'necunoscut' (ecranul reîncearcă același provisioning_id).
-// service_role: DOAR API-ul admin Auth + fn_portal_cont_finalizeaza (singurul rol permis de migrare). Comutator: PORTAL_CONT_CREARE_ACTIV = 'da'.
+// service_role: DOAR API-ul admin Auth + fn_portal_cont_leaga + fn_portal_cont_finalizeaza (singurul rol permis de migrări). Comutator: PORTAL_CONT_CREARE_ACTIV = 'da'.
 
 import { antetCors } from './portalAcces.mjs'
 
@@ -38,7 +39,8 @@ export async function trateazaCreare(req, deps) {
   if (!jwt) return r(401, { ok: false, eroare: 'neautentificat' })
   let corp
   try { corp = await req.json() } catch { return r(400, { ok: false, eroare: 'cerere' }) }
-  const pid = typeof corp?.provisioning_id === 'string' ? corp.provisioning_id : ''
+  // forma canonica (litere mici, ca uuid::text din baza): app_metadata.provisioning_id se compara ca sir cu rezervarea
+  const pid = typeof corp?.provisioning_id === 'string' ? corp.provisioning_id.toLowerCase() : ''
   if (!RE_UUID.test(pid)) return r(400, { ok: false, eroare: 'cerere' })
   const u = sbUtilizator(jwt)
   const citeste = async () => {
@@ -61,12 +63,22 @@ export async function trateazaCreare(req, deps) {
         app_metadata: { tip_cont: 'teren', employee_id: String(c.rez.employee_id), provisioning_id: pid }
       })
     } catch { creat = { error: { status: 0 } } }
-    // orice rezultat (si eroarea) se reconciliaza pe ACELASI provisioning_id: handle_new_user trece rezervarea in 'creat' in aceeasi tranzactie
+    // GoTrue insereaza contul FARA app_metadata si le scrie abia printr-un UPDATE ulterior: handle_new_user (AFTER INSERT) il vede ca ERP.
+    // Legarea o face fn_portal_cont_leaga (migrarea 20270317a), dupa ORICE rezultat al crearii (si la reluare, cand createUser raspunde ca
+    // emailul exista): contul se cauta DOAR prin rezervare (email_calculat), niciodata in lista de utilizatori; idempotent pe provisioning_id.
+    let leg
+    try { leg = await sb.rpc('fn_portal_cont_leaga', { p_provisioning_id: pid }) } catch { leg = { error: {} } }
+    // orice rezultat se reconciliaza pe ACELASI provisioning_id (sursa de adevar = rezervarea, nu raspunsurile de mai sus)
     c = await citeste()
     if (c.eroare) return r(503, { ok: false, eroare: 'necunoscut' })
     if (c.rez.stare === 'rezervat') {
+      const cod = leg?.error?.code
+      // contul exista, dar nu e al rezervarii (metadate / fisa / clasificare / profil): refuz cert al bazei, nimic scris
+      if (cod === 'PT409') return r(409, { ok: false, eroare: 'legare_refuzata' })
+      // niciun cont cu emailul rezervarii + creare refuzata cert (4xx) = refuz; orice altceva (timeout, 5xx, retea) = necunoscut (L05)
       const st = creat?.error?.status
-      return Number.isInteger(st) && st >= 400 && st < 500 ? r(409, { ok: false, eroare: 'creare_refuzata' }) : r(503, { ok: false, eroare: 'necunoscut' })
+      return cod === 'PT404' && Number.isInteger(st) && st >= 400 && st < 500
+        ? r(409, { ok: false, eroare: 'creare_refuzata' }) : r(503, { ok: false, eroare: 'necunoscut' })
     }
   }
   if (c.rez.stare === 'creat') {
