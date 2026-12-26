@@ -74,9 +74,17 @@ Valoarea curentă nu a putut fi citită din sesiunea de cod: de verificat la apl
    rămânea „în prelucrare” până la primul „Verifică acum” (postarea 10, 26.12.2026: 2 ore).
 9. **Plafonul de 24 de ore** (`PROCESARE_PLAFON_MS` în `meta-publish/acces.ts`): un clip care după 24 de ore tot nu e gata la
    Facebook (sau a cărui stare nu se poate citi) trece în `de_verificat`, cu mesajul pe postare („…verificarea automată s-a oprit,
-   clipul NU se retrimite…”), afișat în ecran. Ora de rezervă (25 h în ceas) lasă ceasului câteva rulări ca să prindă trecerea; după
-   ea, ceasul nu mai pornește pentru postarea respectivă, chiar dacă funcția ar fi stricată. Un clip găsit pe pagină, dar tot
-   nepregătit după 24 de ore, nu se poate „lega” (ar reintra în verificarea automată); clipul gata se leagă normal.
+   clipul NU se retrimite…”), afișat în ecran. Ora de rezervă (25 h în ceas) lasă ceasului câteva rulări ca să prindă trecerea.
+   Funcția verifică cel mult 20 de clipuri pe rulare, deci la 25 de ore **ceasul din bază închide singur, local** (fără niciun apel
+   la Facebook) tot ce a rămas `in_procesare` / `in_publicare`: trece în `de_verificat` cu mesajul pentru om, oricâte ar fi și chiar
+   dacă funcția e stricată. Dacă închiderea locală eșuează (o regulă nouă refuză rândul), ceasul nu se oprește (publicările
+   programate merg mai departe, eșecul rămâne în jurnalul bazei), iar plafonul de 25 h din condiție ține încercarea în afara
+   apelurilor. Un clip găsit pe pagină, dar tot nepregătit după 24 de ore, nu se poate „lega” (ar reintra în verificarea automată);
+   clipul gata se leagă normal.
+10. **„Verifică acum” pe un clip oprit la plafon**: clipul are codul primit de la Facebook la trimitere (`fb_video_id`), deci funcția
+   îl citește direct, nu doar prin căutarea după text (descrierea poate fi schimbată pe Facebook): gata → `publicata` (cu linkul);
+   eroare de prelucrare la Facebook → `eroare` (se poate reaproba); tot în prelucrare / necitibil → rămâne `de_verificat`, cu
+   motivul spus omului. Scrierea e condiționată de stare + încercare (o încercare nouă pornită între timp nu e atinsă).
 
 ## Facebook (Graph v22.0) — de confirmat în documentația Meta
 
@@ -97,7 +105,8 @@ Testele folosesc doar un Facebook simulat (`supabase/functions/meta-publish/p1_c
 - **(a) conținut extern citit**: indicațiile scrise de colegi (trimise la AI pentru textul propus), răspunsurile Graph; fișierele
   încărcate de colegi NU sunt citite (nici de AI): doar trimise la Facebook prin adresă semnată.
 - **(b) ce poate scrie / face**: rândurile `marketing_postari` (starea și câmpurile de publicare); publică pe pagina firmei;
-  fără bani, fără drepturi, fără mailuri.
+  fără bani, fără drepturi, fără mailuri. Ceasul din bază (20270318a) scrie doar trecerea încercărilor de peste 25 h în
+  `de_verificat` + mesajul (nu publică, nu retrimite, nu șterge).
 - **(c) identitate**: `meta-publish` folosește service_role pentru scrierile de server (stările de publicare, pe care clientul nu
   le poate scrie); dreptul utilizatorului se decide înainte (JWT + aceleași reguli ca baza), iar la publicare baza reverifică
   aprobatorul.
@@ -115,9 +124,11 @@ Testele folosesc doar un Facebook simulat (`supabase/functions/meta-publish/p1_c
 - Funcția: `supabase/functions/meta-publish/p1_*_test.ts` (reușită, refuz, timp depășit, 5xx, dublu-click, cron + buton,
   aprobator retras, clip, postare liberă, statistici, mutanți; plafonul de 24 h, 20270318a).
 - Ceasul (20270318a): `supabase/tests/20270318a_marketing_cron_clipuri.test.js` (corp verbatim, amprente, paritatea pragurilor cu
-  `acces.ts`), `supabase/tests/pglite/20270318a_marketing_cron_local.mjs` (funcția de azi vs cea nouă pe aceeași matrice de cazuri,
-  revenire, refuzuri, mutanți; `net.http_post` simulat), pe clonă `supabase/tests/20270318a_marketing_cron_clipuri_clona.sql`
-  (NU cheamă funcția reală: copie temporară a corpului instalat, fără apel HTTP și fără secretul real; o rulează coordonatoarea).
+  `acces.ts`), `supabase/tests/pglite/20270318a_marketing_cron_local.mjs` (peste stiva reală 20270315a — trigger, CHECK-uri;
+  funcția de azi vs cea nouă pe aceeași matrice de cazuri, și cu închiderea refuzată; lotul de 201 clipuri cu ceasul simulat până
+  la 26 h, funcția stricată / parțială; revenire, refuzuri, mutanți; `net.http_post` simulat), pe clonă
+  `supabase/tests/20270318a_marketing_cron_clipuri_clona.sql` (NU cheamă funcția reală: copie temporară a corpului instalat, fără
+  apel HTTP și fără secretul real, inclusiv un lot de 230 de încercări expirate; o rulează coordonatoarea).
 
 ## Rămâne de probat cu un om de față (după aplicare)
 

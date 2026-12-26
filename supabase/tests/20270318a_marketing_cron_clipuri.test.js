@@ -5,7 +5,8 @@
 // (3) Plafonul din meta-publish (procesareExpirata): limita exacta, data lipsa / de necitit = peste plafon; mesajul pentru om.
 // (4) Forma fisierelor pentru runner (fara CR / BOM / BEGIN / COMMIT, garda cu marcajul exact, ASCII) si perimetrul (doar ceasul; fara
 //     secrete, fara apeluri reale in proba de clona).
-// Comportamentul pe BD: supabase/tests/pglite/20270318a_marketing_cron_local.mjs (47 verificari, mutanti) + proba de clona.
+// Comportamentul pe BD: supabase/tests/pglite/20270318a_marketing_cron_local.mjs (76 verificari: stiva 20270315a, lotul mare, mutanti) +
+// proba de clona.
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -37,21 +38,39 @@ describe('20270318a: corpul ceasului', () => {
     expect(md5(VECHI)).toBe(MD5_EXPORT)
     expect(VECHI.split(LINIA_VECHE).length - 1).toBe(1)
   })
-  it('corpul nou = corpul de azi cu DOAR conditia de iesire extinsa (restul verbatim)', () => {
+  it('corpul nou = corpul de azi cu DOAR linia conditiei de iesire inlocuita (inchiderea locala + conditia extinsa; restul verbatim)', () => {
     const [inainte, dupa] = VECHI.split(LINIA_VECHE)
     expect(NOU.startsWith(inainte)).toBe(true)
     expect(NOU.endsWith(dupa)).toBe(true)
     const bloc = NOU.slice(inainte.length, NOU.length - dupa.length)
-    // blocul nou incepe cu conditia de azi (fara iesire), se termina cu aceeasi iesire si adauga exact cele doua conditii
-    expect(bloc.startsWith(LINIA_VECHE.replace(' THEN RETURN; END IF;', NL))).toBe(true)
-    expect(bloc.endsWith(' THEN RETURN; END IF;')).toBe(true)
     const cod = faraComentarii(bloc)
-    expect(cod.match(/AND NOT EXISTS/g)).toHaveLength(2)
-    expect(cod).toContain("AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_procesare' AND publicare_inceput_la > now() - interval '25 hours')")
-    expect(cod).toContain("AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_publicare' AND publicare_inceput_la < now() - interval '15 minutes'")
-    expect(cod).toContain("AND publicare_inceput_la > now() - interval '25 hours') THEN RETURN; END IF;")
-    // nimic altceva: nicio scriere, niciun alt apel, niciun RAISE (secretul nu ajunge in mesaje)
-    expect(cod).not.toMatch(/\b(INSERT|UPDATE|DELETE|RAISE|EXECUTE|PERFORM)\b/i)
+    // 1. inchiderea locala: UN singur UPDATE, inaintea conditiei, care atinge doar status / updated_at / eroare pe incercarile de peste 25 h
+    const [upd, cond] = cod.split(LINIA_VECHE.replace(' THEN RETURN; END IF;', NL))
+    expect(cond).toBeDefined()
+    // in blocul lui de exceptie: un esec nu opreste ceasul (doar WARNING, fara date / secret), conditia de mai jos ramane plasa
+    expect(upd.startsWith('  BEGIN' + NL + '    UPDATE public.marketing_postari' + NL + "       SET status = 'de_verificat', updated_at = now()," + NL + '           eroare = CASE WHEN status = ')).toBe(true)
+    expect(upd.endsWith("     WHERE status IN ('in_procesare', 'in_publicare') AND publicare_inceput_la <= now() - interval '25 hours';" + NL
+      + '  EXCEPTION WHEN OTHERS THEN' + NL + "    RAISE WARNING '20270318a marketing_cron_tick: inchiderea locala nu a mers (%: %)', SQLSTATE, SQLERRM;" + NL + '  END;' + NL)).toBe(true)
+    const faraTexte = upd.replace(/'[^']*'/g, "''")
+    expect(faraTexte.split(';').length - 1).toBe(3)   // UPDATE + RAISE + END (mesajele au ';' in text)
+    expect(faraTexte.match(/\bRAISE\b/g)).toHaveLength(1); expect(faraTexte).not.toMatch(/RAISE\s+(EXCEPTION|NOTICE)/)
+    expect(upd).not.toMatch(/\b(fb_\w+|publicare_incercare|publicat_\w+|aprobat_\w+|programat_\w+)\s*=/)
+    // mesajele pentru om: nu se retrimite, ce are de facut; fara AI / unelte
+    const mesaje = [...upd.matchAll(/THEN '([^']+)'|ELSE '([^']+)' END/g)].map(m => m[1] || m[2])
+    expect(mesaje).toHaveLength(2)
+    for (const m of mesaje) {
+      expect(m).toMatch(/NU se retrimite/); expect(m).toContain('"Verifica acum"'); expect(m).toContain('"Nu a aparut pe pagina"')
+      expect(m).not.toMatch(/\b(AI|Claude|Rocky|cron|edge)\b/)
+    }
+    // 2. conditia de azi (fara iesire), aceeasi iesire, exact cele doua conditii noi
+    expect(cond.endsWith(' THEN RETURN; END IF;')).toBe(true)
+    expect(cond.match(/AND NOT EXISTS/g)).toHaveLength(2)
+    expect(cond).toContain("AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_procesare' AND publicare_inceput_la > now() - interval '25 hours')")
+    expect(cond).toContain("AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_publicare' AND publicare_inceput_la < now() - interval '15 minutes'")
+    expect(cond).toContain("AND publicare_inceput_la > now() - interval '25 hours') THEN RETURN; END IF;")
+    // nimic altceva: nicio alta scriere, niciun alt apel, niciun RAISE (secretul nu ajunge in mesaje)
+    expect(cond).not.toMatch(/\b(INSERT|UPDATE|DELETE|RAISE|EXECUTE|PERFORM)\b/i)
+    expect(upd).not.toMatch(/\b(INSERT|DELETE|EXECUTE|PERFORM|vault|net\.)\b/i)
   })
   it('amprentele din migrare, revenire si proba de clona = cele calculate din corpuri', () => {
     const c = (t, nume) => { const m = fara(t).match(new RegExp(`${nume} CONSTANT text := '([0-9a-f]{32})'`, 'g')); return m }
@@ -75,7 +94,10 @@ describe('20270318a: o singura regula (SQL = meta-publish/acces.ts)', () => {
     expect(PROCESARE_PLAFON_MS + CEAS_REZERVA_MS).toBe(25 * 3600 * 1000)
     const cod = faraComentarii(NOU)
     const intervale = [...cod.matchAll(/interval '(\d+) (minutes|hours)'/g)].map(m => +m[1] * (m[2] === 'hours' ? 3600e3 : 60e3))
-    expect(intervale).toEqual([PROCESARE_PLAFON_MS + CEAS_REZERVA_MS, INCERCARE_BLOCATA_MS, PROCESARE_PLAFON_MS + CEAS_REZERVA_MS])
+    // inchiderea locala (25 h), apoi conditiile ceasului (in_procesare 25 h; in_publicare 15 min .. 25 h)
+    expect(intervale).toEqual([PROCESARE_PLAFON_MS + CEAS_REZERVA_MS, PROCESARE_PLAFON_MS + CEAS_REZERVA_MS, INCERCARE_BLOCATA_MS, PROCESARE_PLAFON_MS + CEAS_REZERVA_MS])
+    // inchiderea (<=) si ceasul (>) se completeaza exact: la orice ora o incercare e fie inchisa, fie inca urmarita
+    expect(cod).toContain("publicare_inceput_la <= now() - interval '25 hours';")
     // rezerva lasa cel putin 3 tick-uri de 10 minute intre trecerea la om si oprirea ceasului
     expect(CEAS_REZERVA_MS).toBeGreaterThanOrEqual(3 * 10 * 60 * 1000)
   })
@@ -123,7 +145,10 @@ describe('20270318a: forma pentru runner si perimetrul', () => {
     expect(MIG).toMatch(/^-- IZO_PORTI: /m)
     const cod = faraComentarii(MIG)
     expect(cod.match(/CREATE OR REPLACE FUNCTION public\./g)).toHaveLength(1)
-    expect(cod).not.toMatch(/\b(CREATE TABLE|ALTER TABLE|CREATE POLICY|CREATE TRIGGER|cron\.schedule|cron\.job|INSERT INTO|UPDATE public|DELETE FROM)\b/i)
+    // in afara corpului functiei (care ruleaza doar la tick-uri): nicio scriere de date, nicio schimbare de schema / cron
+    const faraCorp = faraComentarii(fara(MIG).replace(NOU, ''))
+    expect(faraCorp).not.toMatch(/\b(CREATE TABLE|ALTER TABLE|CREATE POLICY|CREATE TRIGGER|cron\.schedule|cron\.job|INSERT INTO|UPDATE public|DELETE FROM)\b/i)
+    expect(faraComentarii(NOU)).not.toMatch(/\b(CREATE|ALTER|DROP|GRANT|REVOKE|INSERT INTO|DELETE FROM|cron\.)\b/i)
   })
   it('proba de clona: tranzactie anulata, fara apelul real si fara citirea secretului real, ASCII, fara \\ir', () => {
     expect(CLONA.includes(CR)).toBe(false)

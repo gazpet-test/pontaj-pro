@@ -4,30 +4,38 @@
 --   imediat. Cauza: public.marketing_cron_tick() iesea daca nu exista nicio postare 'aprobata' cu programat_la trecut, deci meta-publish
 --   {actiune: publica_programate} - care verifica si clipurile 'in_procesare' si incercarile 'in_publicare' blocate - nu era chemat.
 -- Ce face (o tranzactie; o deschide runner-ul, fisierul nu are BEGIN / COMMIT): CREATE OR REPLACE public.marketing_cron_tick() cu O SINGURA
---   schimbare in corp - conditia de iesire (linia "IF NOT EXISTS ... THEN RETURN; END IF;"). Restul corpului e VERBATIM (verificat de
---   supabase/tests/20270318a_marketing_cron_clipuri.test.js: corpul nou = corpul de azi cu acea linie inlocuita). Functia porneste daca:
+--   schimbare in corp - linia conditiei de iesire ("IF NOT EXISTS ... THEN RETURN; END IF;") devine blocul de mai jos. Restul corpului e
+--   VERBATIM (verificat de supabase/tests/20270318a_marketing_cron_clipuri.test.js: corpul nou = corpul de azi cu acea linie inlocuita).
+--   1. Inchiderea LOCALA (fara niciun apel extern, la fiecare tick): orice postare 'in_procesare' / 'in_publicare' cu publicare_inceput_la
+--      mai vechi de 25 h trece in 'de_verificat' cu mesaj pentru om (fara retrimitere), oricate ar fi si chiar daca meta-publish e stricat
+--      sau verifica doar 20 / apel. Conditia pe stare in WHERE: un rezultat scris intre timp de meta-publish (publicata / eroare) ramane.
+--      Pasul are blocul lui de exceptie: daca esueaza (WARNING in jurnal), ceasul continua (publicarile programate nu se opresc), iar
+--      plafonul de 25 h din pasul 2 tine incercarea expirata in afara apelurilor.
+--   2. Ceasul porneste meta-publish daca:
 --     * exista o postare 'aprobata' cu programat_la <= now() (ca azi, conditia neschimbata), SAU
 --     * exista o postare 'in_procesare' cu publicare_inceput_la in ultimele 25 h, SAU
 --     * exista o postare 'in_publicare' cu publicare_inceput_la mai vechi de 15 min (= INCERCARE_BLOCATA_MS din meta-publish/acces.ts,
 --       acelasi prag ca filtrul .lt('publicare_inceput_la', limita) al functiei) si tot in ultimele 25 h.
 --   Plafonul de 25 h = PROCESARE_PLAFON_MS (24 h, meta-publish/acces.ts) + CEAS_REZERVA_MS (1 h). Dupa 24 h meta-publish trece clipul
---   nepregatit (sau necitibil) in 'de_verificat' cu mesaj pentru om (fara retrimitere); ora de rezerva lasa ceasului 6 tick-uri sa prinda
---   trecerea. Peste 25 h ceasul nu mai cheama functia pentru postarea respectiva, chiar daca meta-publish ar fi stricat: un clip blocat
---   definitiv nu mai porneste apeluri la nesfarsit (cel mult ~150 de apeluri / clip, apoi nimic). Testul de paritate leaga valorile.
+--   nepregatit (sau necitibil) in 'de_verificat' cu mesaj pentru om; ora de rezerva lasa ceasului 6 tick-uri sa prinda trecerea, iar ce
+--   ramane (lot mare, functie stricata) il inchide pasul 1. Dupa 25 h nicio postare nu mai porneste apeluri (cel mult ~150 / incercare).
+--   Testul de paritate leaga valorile.
 -- Drepturi / identitate: neschimbate. CREATE OR REPLACE pastreaza proprietarul (postgres), oid-ul si ACL-ul (EXECUTE doar postgres +
 --   service_role); antetul repeta exact SECURITY DEFINER + SET search_path TO 'public', 'pg_temp'. Verificate inainte si dupa.
 -- Secretul: corpul il citeste din Vault la rulare, ca azi (nicio valoare in repo, in migrare sau in mesaje).
--- NU face: nicio schimbare pe cron.job (acelasi job, aceeasi comanda), tabele, politici, trigger-e, alte functii; nicio scriere de date;
---   niciun apel HTTP la aplicare.
--- Fisa de securitate a-e (neschimbata ca forma): (a) nu citeste continut extern (doar starile postarilor); (b) cheama meta-publish
---   {publica_programate} - publicarea programata o aprobase deja un om, verificarea clipurilor nu trimite nimic; acum si cand exista clipuri /
---   incercari de verificat (cel mult la 10 min, cel mult 25 h / incercare); (c) DEFINER postgres, necesar pentru Vault; (d) doar pg_cron
---   (postgres) si service_role; (e) aprobarea + publicarea raman clic de om.
+-- NU face: nicio schimbare pe cron.job (acelasi job, aceeasi comanda), tabele, politici, trigger-e, alte functii; nicio scriere de date
+--   la aplicare (inchiderea locala ruleaza doar la tick-urile de dupa); niciun apel HTTP la aplicare.
+-- Fisa de securitate a-e: (a) nu citeste continut extern (doar starile postarilor); (b) cheama meta-publish {publica_programate} -
+--   publicarea programata o aprobase deja un om, verificarea clipurilor nu trimite nimic; acum si cand exista clipuri / incercari de
+--   verificat (cel mult la 10 min, cel mult 25 h / incercare); NOU: scrie in marketing_postari doar trecerea incercarilor de peste 25 h in
+--   'de_verificat' + mesajul (nu publica, nu retrimite, nu sterge; trigger-ul 20270315a o vede ca server); (c) DEFINER postgres, necesar
+--   pentru Vault; (d) doar pg_cron (postgres) si service_role; (e) aprobarea, publicarea si "nu a aparut" raman clic de om.
 -- Ordinea livrarii: independenta de functia meta-publish (fara ea, ceasul tot se opreste la 25 h; cu ea, clipul ajunge la om dupa 24 h).
 -- Revenire: supabase/revenire/20270318a_marketing_cron_clipuri_ROLLBACK.sql (pune la loc corpul de azi daca functia e exact cea livrata).
 -- IZO_PORTI: nu atinge niciun obiect amprentat de portile Izometrie (fara izo / executie_*, fara SQL dinamic, fara storage).
--- Ordinea lock-urilor (L06): niciun lock pe tabele; CREATE OR REPLACE ia doar randul functiei din pg_proc (un tick care ruleaza chiar
---   atunci termina cu corpul vechi; urmatorul il foloseste pe cel nou).
+-- Ordinea lock-urilor (L06): la aplicare niciun lock pe tabele; CREATE OR REPLACE ia doar randul functiei din pg_proc (un tick care
+--   ruleaza chiar atunci termina cu corpul vechi; urmatorul il foloseste pe cel nou). La rulare, inchiderea locala blocheaza doar randurile
+--   expirate (ROW EXCLUSIVE pe tabel, ca orice UPDATE); meta-publish si ecranul scriu cate un rand pe cerere, deci fara ciclu.
 DO $garda$ BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270318a_marketing_cron_clipuri:' || txid_current() THEN
@@ -69,12 +77,23 @@ BEGIN
      IS DISTINCT FROM ARRAY['postgres|postgres|EXECUTE|false', 'service_role|postgres|EXECUTE|false']::text[] THEN
     RAISE EXCEPTION '20270318a: drepturile pe marketing_cron_tick nu sunt cele de azi (postgres + service_role) - nimic schimbat';
   END IF;
-  -- coloanele citite de conditia noua (20270315a aplicata): status text, programat_la / publicare_inceput_la timestamptz
+  -- coloanele citite / scrise de corpul nou (20270315a aplicata): status / eroare text, programat_la / publicare_inceput_la / updated_at timestamptz
   IF (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY a.attname)
         FROM pg_attribute a WHERE a.attrelid = to_regclass('public.marketing_postari') AND NOT a.attisdropped
-         AND a.attname IN ('status', 'programat_la', 'publicare_inceput_la'))
-     IS DISTINCT FROM 'programat_la:timestamp with time zone,publicare_inceput_la:timestamp with time zone,status:text' THEN
+         AND a.attname IN ('status', 'programat_la', 'publicare_inceput_la', 'eroare', 'updated_at'))
+     IS DISTINCT FROM 'eroare:text,programat_la:timestamp with time zone,publicare_inceput_la:timestamp with time zone,status:text,updated_at:timestamp with time zone' THEN
     RAISE EXCEPTION '20270318a: marketing_postari nu are coloanele din 20270315a - nimic schimbat';
+  END IF;
+  -- starea tinta a inchiderii locale e permisa de CHECK-ul din 20270315a
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid = to_regclass('public.marketing_postari') AND c.contype = 'c'
+                   AND c.conname = 'marketing_postari_status_lista' AND pg_get_constraintdef(c.oid) LIKE '%''de_verificat''%') THEN
+    RAISE EXCEPTION '20270318a: marketing_postari nu permite starea de_verificat (20270315a) - nimic schimbat';
+  END IF;
+  -- inchiderea ruleaza ca proprietarul functiei (postgres, fara JWT): politicile "auth.uid() IS NOT NULL" nu trebuie sa-i ascunda randurile
+  -- (altfel UPDATE-ul ar atinge 0 randuri fara eroare) -> postgres e proprietarul tabelului sau are BYPASSRLS, iar RLS nu e FORCE
+  IF NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('public.marketing_postari') AND NOT c.relforcerowsecurity
+                   AND (pg_get_userbyid(c.relowner) = 'postgres' OR EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = 'postgres' AND r.rolbypassrls))) THEN
+    RAISE EXCEPTION '20270318a: postgres nu ar vedea toate randurile marketing_postari (RLS) - nimic schimbat';
   END IF;
   -- fotografia INAINTE: oid-ul si restul functiilor din public (postconditia: neschimbate)
   PERFORM set_config('gazpet.mk318_oid', v_oid::text, true);
@@ -91,10 +110,26 @@ CREATE OR REPLACE FUNCTION public.marketing_cron_tick() RETURNS void
     AS $$
 DECLARE s text;
 BEGIN
+  -- 20270318a: inchiderea LOCALA, fara niciun apel extern: o incercare ramasa 'in_procesare' / 'in_publicare' 25 h (PROCESARE_PLAFON_MS
+  -- 24 h + CEAS_REZERVA_MS 1 h din meta-publish) trece la om ('de_verificat', mesaj pe postare), oricate ar fi si chiar daca meta-publish
+  -- nu raspunde; NU se retrimite nimic. Conditia pe stare: un rezultat scris intre timp de meta-publish (publicata / eroare) ramane.
+  -- Lock-uri (L06): doar randurile expirate din marketing_postari; meta-publish si ecranul scriu cate un rand pe cerere (fara ciclu).
+  -- Un esec aici (ex. un rand refuzat de o regula noua) nu opreste ceasul: publicarile programate merg mai departe, iar plafonul de
+  -- 25 h din conditia de mai jos tine incercarile expirate in afara apelurilor; esecul ramane in jurnalul bazei (WARNING).
+  BEGIN
+    UPDATE public.marketing_postari
+       SET status = 'de_verificat', updated_at = now(),
+           eroare = CASE WHEN status = 'in_procesare'
+             THEN 'Clipul a fost trimis la Facebook, dar in 24 de ore nu s-a putut confirma ca e gata. Verificarea automata s-a oprit si clipul NU se retrimite singur. Uita-te pe pagina de Facebook: daca a aparut, apasa "Verifica acum"; daca nu a aparut, apasa "Nu a aparut pe pagina" si o poti aproba din nou.'
+             ELSE 'Publicarea s-a intrerupt fara raspuns si nu a putut fi verificata automat. Postarea NU se retrimite singura. Uita-te pe pagina de Facebook: daca a aparut, apasa "Verifica acum"; daca nu a aparut, apasa "Nu a aparut pe pagina" si o poti aproba din nou.' END
+     WHERE status IN ('in_procesare', 'in_publicare') AND publicare_inceput_la <= now() - interval '25 hours';
+  EXCEPTION WHEN OTHERS THEN
+    RAISE WARNING '20270318a marketing_cron_tick: inchiderea locala nu a mers (%: %)', SQLSTATE, SQLERRM;
+  END;
   IF NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'aprobata' AND programat_la IS NOT NULL AND programat_la <= now())
      -- 20270318a: si clipurile la Facebook ('in_procesare') si incercarile intrerupte ('in_publicare' mai vechi de 15 min = INCERCARE_BLOCATA_MS
      -- din meta-publish), doar in primele 25 h de la inceputul incercarii (PROCESARE_PLAFON_MS 24 h + CEAS_REZERVA_MS 1 h): dupa plafon
-     -- meta-publish le da omului ('de_verificat'); fara limita, o postare blocata ar chema functia la fiecare 10 min la nesfarsit
+     -- le inchide pasul de mai sus; limita ramane si aici, ca o incercare neinchisa (pasul a esuat) sa nu cheme functia la nesfarsit
      AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_procesare' AND publicare_inceput_la > now() - interval '25 hours')
      AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_publicare' AND publicare_inceput_la < now() - interval '15 minutes'
                        AND publicare_inceput_la > now() - interval '25 hours') THEN RETURN; END IF;
@@ -110,7 +145,7 @@ END $$;
 DO $post$
 DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR al corpului de mai sus)
-  c_nou CONSTANT text := '30e6cee8c2a9b4d6ca30fda2f524b0fe';
+  c_nou CONSTANT text := 'ebcd0a00385023dc3c93ba2dc9bc2d38';
   -- C_POST sfarsit
   v_oid oid := to_regprocedure('public.marketing_cron_tick()');
 BEGIN

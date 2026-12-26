@@ -661,6 +661,65 @@ Deno.test('plafon: „confirma” pe clipul găsit, tot în prelucrare după 24 
   const r2 = await corp(await h(cerere({ actiune: 'confirma', postare_id: 20, fb_id: '4004', incercare: IB }, bearer('tok-apr'))))
   assert.equal(r2.j.stare, 'publicata', JSON.stringify(r2.j)); assert.equal(post(20).status, 'publicata')
 })
+// r1 Jakarinos P2: clipul oprit la plafon (codul NOSTRU 4004 rămâne pe rând), descrierea schimbată apoi pe Facebook (nu mai e candidat)
+const clipPlafon = (stare4004: Raspuns, descriere = 'Text schimbat pe Facebook') => {
+  const s = inProcesare(PESTE_PLAFON)
+  Object.assign(s.tabele.marketing_postari[1], { fb_video_id: '4004', fb_post_id: '4004' })
+  s.extern = facebook({
+    'GET /v22.0/pg/videos': () => ok({ data: [{ id: '4004', description: descriere, created_time: oraGraph(PESTE_PLAFON, 5000), permalink_url: '/pg/videos/4004/' }] }),
+    'GET /v22.0/4004': stare4004,
+  })
+  return s
+}
+const inPrelucrare = () => ok({ status: { video_status: 'processing', publishing_phase: { status: 'not_started' } } })
+const gata4004 = () => ok({ status: { video_status: 'ready', publishing_phase: { status: 'complete' } }, permalink_url: '/pg/videos/4004/' })
+Deno.test('plafon → descriere modificată pe Facebook → clip gata → „Verifică acum” îl recuperează după codul lui (CAS pe stare + încercare)', async () => {
+  // 1. ceasul: tot în prelucrare după 24 h → la om
+  let faza: () => Response = inPrelucrare
+  const j = pregateste(clipPlafon(() => faza()))
+  await (await h(cerere({ actiune: 'publica_programate' }, CRON))).body?.cancel()
+  assert.equal(post(20).status, 'de_verificat'); assert.equal(post(20).fb_video_id, '4004')
+  // 2. clipul devine gata; descrierea de pe Facebook nu mai e cea din ERP (căutarea după text nu l-ar găsi)
+  faza = gata4004
+  const inainte = j.scrieri.length
+  const r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+  assert.equal(r.j.stare, 'publicata', JSON.stringify(r.j)); assert.equal(r.j.permalink, 'https://www.facebook.com/pg/videos/4004/')
+  const p = post(20)
+  assert.equal(p.status, 'publicata'); assert.equal(p.eroare, null); assert.equal(p.fb_video_id, '4004'); assert.equal(p.fb_permalink, 'https://www.facebook.com/pg/videos/4004/')
+  const w = j.scrieri.slice(inainte).filter((x) => x.tabel === 'marketing_postari')
+  assert.equal(w.length, 1)
+  assert.equal(new URL(w[0].url).searchParams.get('status'), 'eq.de_verificat'); assert.equal(new URL(w[0].url).searchParams.get('publicare_incercare'), `eq.${IB}`)
+  assert.equal(j.extern.filter((e) => e.metoda === 'POST').length, 0)
+})
+Deno.test('plafon, apoi „Verifică acum”: tot în prelucrare / necitibil → rămâne de_verificat (spus omului); eroare la Facebook → eroare', async () => {
+  const deVerif = (st: Raspuns) => { const s = clipPlafon(st); Object.assign(s.tabele.marketing_postari[1], { status: 'de_verificat', eroare: 'dupa plafon' }); return s }
+  let j = pregateste(deVerif(inPrelucrare))
+  let r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+  assert.equal(r.j.stare, 'de_verificat'); assert.match(r.j.mesaj, /încă în prelucrare/); assert.equal(post(20).status, 'de_verificat')
+  assert.equal(j.scrieri.filter((x) => x.tabel === 'marketing_postari').length, 0)
+  j = pregateste(deVerif(timeout))
+  r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+  assert.equal(r.j.stare, 'de_verificat', JSON.stringify(r.j)); assert.match(r.j.mesaj, /nu a putut fi citită/); assert.equal(post(20).status, 'de_verificat')
+  assert.equal(j.scrieri.filter((x) => x.tabel === 'marketing_postari').length, 0)
+  pregateste(deVerif(() => ok({ status: { video_status: 'error', processing_phase: { error: { message: 'codec' } } } })))
+  r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+  assert.equal(r.j.stare, 'eroare'); assert.equal(post(20).status, 'eroare'); assert.match(post(20).eroare, /codec/)
+  // o încercare nouă pornește chiar cât se citește starea clipului (după citirea rândului) → CAS-ul nu prinde rândul, nimic schimbat
+  pregateste(deVerif(() => { Object.assign(post(20), { status: 'in_publicare', publicare_incercare: IB2 }); return gata4004() }))
+  r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+  assert.match(r.j.error, /s-a schimbat între timp/, JSON.stringify(r.j))
+  assert.equal(post(20).status, 'in_publicare'); assert.equal(post(20).publicare_incercare, IB2); assert.equal(post(20).fb_permalink ?? null, null)
+})
+Deno.test('mutant 20270318a r2: fără citirea directă a clipului oprit la plafon → clipul gata, cu descrierea schimbată, nu se mai recuperează', async () => {
+  await cuSursaModificata(ENTRY, [["if (ps.fb_video_id != null && ID_GRAPH.test(String(ps.fb_video_id))) {", 'if (false) {']], async (u) => {
+    const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
+    const s = clipPlafon(gata4004)
+    Object.assign(s.tabele.marketing_postari[1], { status: 'de_verificat', eroare: 'dupa plafon' })
+    pregateste(s)
+    await (await hm(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr')))).body?.cancel()
+    assert.equal(post(20).status, 'de_verificat', 'mutantul nu mai recuperează clipul')
+  })
+})
 Deno.test('mutanți 20270318a: fără plafon (în prelucrare și la eroare de citire) / fără plafon la confirmare', async () => {
   await cuSursaModificata(ENTRY, [["if (procesareExpirata(ps.publicare_inceput_la, Date.now())) return await laOmDupaPlafon('Facebook încă îl prelucrează');", '']], async (u) => {
     const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })

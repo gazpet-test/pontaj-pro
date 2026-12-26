@@ -8,7 +8,8 @@
 //   publica  {postare_id, versiune?} → publica o singura data: rezervare atomica 'aprobata' -> 'in_publicare' (id de incercare),
 //                                 reverificari, apoi poze (published=false + /feed) sau clip (/videos cu file_url semnat)
 //   verifica {postare_id}       → clip in prelucrare / raspuns neclar / incercare intrerupta: citeste starea la Facebook (fara retrimitere);
-//                                 la 'de_verificat' intoarce CANDIDATII de pe pagina (acelasi text, in fereastra incercarii), fara sa-i lege
+//                                 la 'de_verificat' intoarce CANDIDATII de pe pagina (acelasi text, in fereastra incercarii), fara sa-i lege;
+//                                 clipul oprit la plafon (are fb_video_id-ul nostru) se citeste intai direct (gata -> publicata)
 //   confirma {postare_id, fb_id, incercare} → omul a ales candidatul care e postarea, pentru incercarea intoarsa de `verifica`
 //                                 (re-cautat pe server, nelegat de alt rand; alta incercare intre timp = 409) → publicata / in_procesare
 //   publica_programate          → (doar cron, antet x-marketing-secret din Vault) publica postarile aprobate cu programat_la <= now
@@ -584,9 +585,28 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
         return { ok: true, stare, mesaj: 'Facebook încă prelucrează clipul. Apare pe pagină când e gata (de obicei câteva minute).' };
       }
       if (stare === 'de_verificat') {
+        // 20270318a (r1 Jakarinos P2): clipul oprit la plafon are codul NOSTRU (fb_video_id, intors de Facebook la trimitere): il citim
+        // direct, nu doar prin candidati (descrierea poate fi schimbata pe Facebook). Scrierea e conditionata de stare + incercare (CAS).
+        let notaClip = '';
+        if (ps.fb_video_id != null && ID_GRAPH.test(String(ps.fb_video_id))) {
+          try {
+            const s = await stareClip(String(ps.fb_video_id), PT);
+            if (s.gata) {
+              return (await cas('de_verificat', { status: 'publicata', fb_permalink: s.permalink, eroare: null }))
+                ? { ok: true, stare: 'publicata', permalink: s.permalink, mesaj: 'Clipul e pe pagină.' } : conflict;
+            }
+            if (s.eroare) {
+              const motiv = `Facebook nu a putut prelucra clipul: ${s.eroare}. Clipul nu a apărut; postarea se poate aproba din nou.`;
+              return (await cas('de_verificat', { status: 'eroare', eroare: motiv })) ? { ok: false, stare: 'eroare', error: motiv } : conflict;
+            }
+            notaClip = ' Clipul trimis e încă în prelucrare la Facebook.';
+          } catch (e) {
+            notaClip = ` Starea clipului trimis nu a putut fi citită acum (${(e as Error)?.message || e}).`;
+          }
+        }
         const { lista: candidati, incompleta } = await cautaCandidati(ps, paginaId, PT);
         const liberi = candidati.filter((c) => c.legata_de == null);
-        const nota = incompleta ? ' Nu am putut citi toată pagina de Facebook: uită-te și tu pe pagină.' : '';
+        const nota = notaClip + (incompleta ? ' Nu am putut citi toată pagina de Facebook: uită-te și tu pe pagină.' : '');
         return {
           ok: true, stare, candidati, incompleta, incercare: ps.publicare_incercare,
           mesaj: (liberi.length

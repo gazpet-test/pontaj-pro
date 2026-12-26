@@ -3,9 +3,10 @@
 --   psql -X -v ON_ERROR_STOP=1 -f supabase/tests/20270318a_marketing_cron_clipuri_clona.sql
 -- NU cheama functia reala: corpul ei trimite o cerere HTTP la functia meta-publish de PRODUCTIE (adresa e scrisa in corp), deci pe clona
 --   ar porni publicari / verificari reale. Proba ia corpul INSTALAT (pg_proc, verificat pe md5), il copiaza intr-o functie temporara
---   (pg_temp) cu trei inlocuiri NUMARATE: tabela -> o tabela temporara cu aceleasi coloane (3 aparitii), citirea secretului -> o constanta
---   de proba (1 aparitie; secretul real nu se citeste), net.http_post -> un inregistrator (1 aparitie). Conditia de iesire ruleaza
---   neschimbata pe PostgreSQL-ul clonei, pe un tabel de cazuri scris independent (asteptarile NU vin din corp).
+--   (pg_temp) cu trei inlocuiri NUMARATE: tabela -> o tabela temporara cu aceleasi coloane (4 aparitii: inchiderea locala + 3 conditii),
+--   citirea secretului -> o constanta de proba (1 aparitie; secretul real nu se citeste), net.http_post -> un inregistrator (1 aparitie).
+--   Inchiderea locala si conditia de iesire ruleaza neschimbate pe PostgreSQL-ul clonei, pe un tabel de cazuri scris independent
+--   (asteptarile NU vin din corp), plus un lot de 200 de incercari expirate deodata (toate inchise intr-un tick, niciun apel).
 -- Tot ce scrie e in obiecte temporare, intr-o tranzactie ANULATA la final (ROLLBACK): clona ramane cum era; datele reale nu se citesc.
 -- Nu depinde de CRLF / BOM (doar ASCII, fara \ir; md5 pe prosrc fara CR).
 -- Iesirea: randuri "OK ..." si, la final, "PROBA_20270318a_GATA"; orice abatere = EXCEPTION (ON_ERROR_STOP) si ROLLBACK.
@@ -17,7 +18,7 @@ SET LOCAL statement_timeout = '60s';
 DO $proba$
 DECLARE
   -- C_CLONA inceput (acelasi md5 ca postconditia migrarii; scripts/marketing/ceas_amprente.mjs)
-  c_nou CONSTANT text := '30e6cee8c2a9b4d6ca30fda2f524b0fe';
+  c_nou CONSTANT text := 'ebcd0a00385023dc3c93ba2dc9bc2d38';
   -- C_CLONA sfarsit
   c_tabel CONSTANT text := 'public.marketing_postari';
   c_secret CONSTANT text := 'SELECT decrypted_secret INTO s FROM vault.decrypted_secrets WHERE name = ''MARKETING_CRON_SECRET'' LIMIT 1;';
@@ -43,53 +44,65 @@ BEGIN
   RAISE NOTICE 'OK corpul instalat = cel livrat (md5 %), DEFINER postgres, EXECUTE doar service_role', c_nou;
   IF (SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY a.attname)
         FROM pg_attribute a WHERE a.attrelid = 'public.marketing_postari'::regclass AND NOT a.attisdropped
-         AND a.attname IN ('status', 'programat_la', 'publicare_inceput_la'))
-     IS DISTINCT FROM 'programat_la:timestamp with time zone,publicare_inceput_la:timestamp with time zone,status:text' THEN
+         AND a.attname IN ('status', 'programat_la', 'publicare_inceput_la', 'eroare', 'updated_at'))
+     IS DISTINCT FROM 'eroare:text,programat_la:timestamp with time zone,publicare_inceput_la:timestamp with time zone,status:text,updated_at:timestamp with time zone' THEN
     RAISE EXCEPTION 'PROBA: coloanele marketing_postari difera';
   END IF;
 
   -- 1. copia corpului, cu inlocuirile numarate
   v_n := (length(v_corp) - length(replace(v_corp, c_tabel, ''))) / length(c_tabel);
-  IF v_n <> 3 THEN RAISE EXCEPTION 'PROBA: tabela apare de % ori in corp (asteptat 3)', v_n; END IF;
+  IF v_n <> 4 THEN RAISE EXCEPTION 'PROBA: tabela apare de % ori in corp (asteptat 4)', v_n; END IF;
   IF (length(v_corp) - length(replace(v_corp, c_secret, ''))) / length(c_secret) <> 1
      OR (length(v_corp) - length(replace(v_corp, c_http, ''))) / length(c_http) <> 1 THEN
     RAISE EXCEPTION 'PROBA: citirea secretului / apelul HTTP nu apar exact o data in corp';
   END IF;
-  CREATE TEMP TABLE mk318_postari (status text, programat_la timestamptz, publicare_inceput_la timestamptz) ON COMMIT DROP;
+  CREATE TEMP TABLE mk318_postari (id integer, status text, programat_la timestamptz, publicare_inceput_la timestamptz, eroare text,
+    updated_at timestamptz) ON COMMIT DROP;
   CREATE TEMP TABLE mk318_apeluri (url text, body jsonb, are_secret boolean, timeout_ms integer) ON COMMIT DROP;
   CREATE FUNCTION pg_temp.mk318_apel(url text, headers jsonb, body jsonb, timeout_milliseconds integer) RETURNS bigint
     LANGUAGE sql AS $f$ INSERT INTO pg_temp.mk318_apeluri VALUES (url, body, coalesce(headers ->> 'x-marketing-secret', '') = 'secret-proba', timeout_milliseconds) RETURNING 1::bigint $f$;
   v_corp := replace(replace(replace(v_corp, c_tabel, 'pg_temp.mk318_postari'), c_secret, 's := ''secret-proba'';'), c_http, 'PERFORM pg_temp.mk318_apel(');
   EXECUTE format('CREATE FUNCTION pg_temp.mk318_tick() RETURNS void LANGUAGE plpgsql AS %L', v_corp);
-  RAISE NOTICE 'OK copia corpului instalat (3 + 1 + 1 inlocuiri numarate), fara secretul real si fara apel HTTP real';
+  RAISE NOTICE 'OK copia corpului instalat (4 + 1 + 1 inlocuiri numarate), fara secretul real si fara apel HTTP real';
 
-  -- 2. cazurile (asteptarea scrisa aici, independent de corp): status, programat_la, publicare_inceput_la relative la now(), apeluri
+  -- 2. cazurile (asteptarea scrisa aici, independent de corp): status, programat_la, publicare_inceput_la relative la now(), apeluri,
+  --    starea de dupa tick (inchiderea locala: de_verificat + mesaj; altfel neschimbata)
   FOR c IN SELECT * FROM (VALUES
-      ('nimic',                               NULL::text,      NULL::interval, NULL::interval, 0),
-      ('aprobata scadenta',                   'aprobata',      interval '-1 minute', NULL, 1),
-      ('aprobata viitoare',                   'aprobata',      interval '1 hour', NULL, 0),
-      ('aprobata fara ora',                   'aprobata',      NULL, NULL, 0),
-      ('in_procesare proaspat',               'in_procesare',  NULL, interval '-1 minute', 1),
-      ('in_procesare 24h30',                  'in_procesare',  NULL, interval '-24 hours -30 minutes', 1),
-      ('in_procesare fix 25h (plafon)',       'in_procesare',  NULL, interval '-25 hours', 0),
-      ('in_procesare 26h',                    'in_procesare',  NULL, interval '-26 hours', 0),
-      ('in_publicare 5 min',                  'in_publicare',  NULL, interval '-5 minutes', 0),
-      ('in_publicare fix 15 min (prag)',      'in_publicare',  NULL, interval '-15 minutes', 0),
-      ('in_publicare 16 min',                 'in_publicare',  NULL, interval '-16 minutes', 1),
-      ('in_publicare 24h',                    'in_publicare',  NULL, interval '-24 hours', 1),
-      ('in_publicare 26h',                    'in_publicare',  NULL, interval '-26 hours', 0),
-      ('de_verificat proaspat',               'de_verificat',  NULL, interval '-1 minute', 0),
-      ('publicata',                           'publicata',     interval '-1 hour', interval '-1 hour', 0),
-      ('eroare',                              'eroare',        interval '-1 hour', interval '-1 hour', 0)
-    ) AS t(nume, status, programat, inceput, asteptat)
+      ('nimic',                               NULL::text,      NULL::interval, NULL::interval, 0, NULL::text),
+      ('aprobata scadenta',                   'aprobata',      interval '-1 minute', NULL, 1, 'aprobata'),
+      ('aprobata viitoare',                   'aprobata',      interval '1 hour', NULL, 0, 'aprobata'),
+      ('aprobata fara ora',                   'aprobata',      NULL, NULL, 0, 'aprobata'),
+      ('in_procesare proaspat',               'in_procesare',  NULL, interval '-1 minute', 1, 'in_procesare'),
+      ('in_procesare 24h30',                  'in_procesare',  NULL, interval '-24 hours -30 minutes', 1, 'in_procesare'),
+      ('in_procesare 25h - 1s',               'in_procesare',  NULL, interval '-24 hours -59 minutes -59 seconds', 1, 'in_procesare'),
+      ('in_procesare fix 25h (plafon)',       'in_procesare',  NULL, interval '-25 hours', 0, 'de_verificat'),
+      ('in_procesare 26h',                    'in_procesare',  NULL, interval '-26 hours', 0, 'de_verificat'),
+      ('in_procesare 30 de zile',             'in_procesare',  NULL, interval '-30 days', 0, 'de_verificat'),
+      ('in_publicare 5 min',                  'in_publicare',  NULL, interval '-5 minutes', 0, 'in_publicare'),
+      ('in_publicare fix 15 min (prag)',      'in_publicare',  NULL, interval '-15 minutes', 0, 'in_publicare'),
+      ('in_publicare 16 min',                 'in_publicare',  NULL, interval '-16 minutes', 1, 'in_publicare'),
+      ('in_publicare 24h',                    'in_publicare',  NULL, interval '-24 hours', 1, 'in_publicare'),
+      ('in_publicare fix 25h (plafon)',       'in_publicare',  NULL, interval '-25 hours', 0, 'de_verificat'),
+      ('in_publicare 26h',                    'in_publicare',  NULL, interval '-26 hours', 0, 'de_verificat'),
+      ('de_verificat proaspat',               'de_verificat',  NULL, interval '-1 minute', 0, 'de_verificat'),
+      ('de_verificat 26h (neatins)',          'de_verificat',  NULL, interval '-26 hours', 0, 'de_verificat'),
+      ('publicata 26h (neatinsa)',            'publicata',     interval '-26 hours', interval '-26 hours', 0, 'publicata'),
+      ('eroare 26h (neatinsa)',               'eroare',        interval '-26 hours', interval '-26 hours', 0, 'eroare')
+    ) AS t(nume, status, programat, inceput, asteptat, stare_dupa)
   LOOP
     TRUNCATE pg_temp.mk318_postari, pg_temp.mk318_apeluri;
     IF c.status IS NOT NULL THEN
-      INSERT INTO pg_temp.mk318_postari VALUES (c.status, now() + c.programat, now() + c.inceput);
+      INSERT INTO pg_temp.mk318_postari VALUES (1, c.status, now() + c.programat, now() + c.inceput, 'vechi', '2000-01-01');
     END IF;
     PERFORM pg_temp.mk318_tick();
     SELECT count(*) INTO v_n FROM pg_temp.mk318_apeluri;
     IF v_n <> c.asteptat THEN RAISE EXCEPTION 'PROBA: cazul "%" -> % apeluri (asteptat %)', c.nume, v_n, c.asteptat; END IF;
+    IF c.status IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_temp.mk318_postari p WHERE p.status = c.stare_dupa
+         AND CASE WHEN c.stare_dupa = 'de_verificat' AND c.status <> 'de_verificat'
+                  THEN p.eroare LIKE '%NU se retrimite%' AND p.updated_at = now()
+                  ELSE p.eroare = 'vechi' AND p.updated_at = '2000-01-01' END) THEN
+      RAISE EXCEPTION 'PROBA: cazul "%": starea de dupa tick nu e "%" (sau mesajul / updated_at)', c.nume, c.stare_dupa;
+    END IF;
     IF v_n = 1 THEN
       SELECT * INTO v_apel FROM pg_temp.mk318_apeluri;
       IF v_apel.url IS DISTINCT FROM 'https://dxczwkbciseqniprspcu.supabase.co/functions/v1/meta-publish'
@@ -97,8 +110,31 @@ BEGIN
         RAISE EXCEPTION 'PROBA: cazul "%": apelul nu are forma de azi', c.nume;
       END IF;
     END IF;
-    RAISE NOTICE 'OK % -> % apel(uri)', c.nume, v_n;
+    RAISE NOTICE 'OK % -> % apel(uri), stare %', c.nume, v_n, c.stare_dupa;
   END LOOP;
+
+  -- 3. lotul mare (r1 Jakarinos P1): 200 de clipuri + 30 de incercari intrerupte expirate deodata, plus un clip proaspat si o postare
+  --    publicata veche: un singur tick le inchide pe toate cele expirate (fara apel pentru ele), proaspatul tine ceasul pornit (1 apel)
+  TRUNCATE pg_temp.mk318_postari, pg_temp.mk318_apeluri;
+  INSERT INTO pg_temp.mk318_postari SELECT g, 'in_procesare', NULL, now() - interval '25 hours' - g * interval '1 second', 'vechi', '2000-01-01'
+    FROM generate_series(1, 200) g;
+  INSERT INTO pg_temp.mk318_postari SELECT 1000 + g, 'in_publicare', NULL, now() - interval '26 hours', 'vechi', '2000-01-01' FROM generate_series(1, 30) g;
+  INSERT INTO pg_temp.mk318_postari VALUES (2000, 'in_procesare', NULL, now() - interval '1 hour', 'vechi', '2000-01-01'),
+                                           (2001, 'publicata', now() - interval '40 hours', now() - interval '40 hours', 'vechi', '2000-01-01');
+  PERFORM pg_temp.mk318_tick();
+  IF (SELECT count(*) FROM pg_temp.mk318_postari WHERE status = 'de_verificat' AND eroare LIKE '%NU se retrimite%' AND updated_at = now()) <> 230
+     OR (SELECT count(*) FROM pg_temp.mk318_postari WHERE status IN ('in_procesare', 'in_publicare')) <> 1
+     OR NOT EXISTS (SELECT 1 FROM pg_temp.mk318_postari WHERE id = 2000 AND status = 'in_procesare' AND eroare = 'vechi')
+     OR NOT EXISTS (SELECT 1 FROM pg_temp.mk318_postari WHERE id = 2001 AND status = 'publicata' AND eroare = 'vechi')
+     OR (SELECT count(*) FROM pg_temp.mk318_apeluri) <> 1 THEN
+    RAISE EXCEPTION 'PROBA: lotul de 230 de incercari expirate nu s-a inchis intr-un tick (sau a atins alte randuri / apeluri)';
+  END IF;
+  -- fara clipul proaspat: tick-ul urmator nu mai cheama nimic
+  DELETE FROM pg_temp.mk318_postari WHERE id = 2000;
+  TRUNCATE pg_temp.mk318_apeluri;
+  PERFORM pg_temp.mk318_tick();
+  IF (SELECT count(*) FROM pg_temp.mk318_apeluri) <> 0 THEN RAISE EXCEPTION 'PROBA: dupa inchiderea lotului ceasul tot cheama functia'; END IF;
+  RAISE NOTICE 'OK lotul de 230 de incercari expirate: inchise intr-un tick, apoi niciun apel';
   RAISE NOTICE 'PROBA_20270318a_GATA';
 END $proba$;
 ROLLBACK;
