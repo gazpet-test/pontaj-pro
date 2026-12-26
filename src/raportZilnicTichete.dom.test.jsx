@@ -32,6 +32,9 @@ import AppMobilManageri from './AppMobilManageri.jsx'
 
 const UID = '00000000-0000-4000-8000-000000000700', MIT = '00000000-0000-4000-8000-000000000701', KOS = '00000000-0000-4000-8000-000000000702'
 const AZI = new Date().toISOString().slice(0, 10)
+const IERI = new Date(Date.now() - 86400000).toISOString().slice(0, 10)
+// descrierea tichetelor de avarie deschise din raportul zilnic începe așa (regulă de business: doar acestea sunt „ale raportului”)
+const MARCAJ = 'Raportat NEFUNCȚIONAL în raportul zilnic'
 const b64u = o => Buffer.from(JSON.stringify(o)).toString('base64url')
 const TOKEN = `${b64u({ alg: 'HS256' })}.${b64u({ sub: UID, role: 'authenticated' })}.semnatura-test`
 // utilajul de pe șantier (alimentat azi → apare în raportul nou), funcțional în Logistica
@@ -44,7 +47,7 @@ const ERR_403 = { error: { message: 'new row violates row-level security policy'
  * baza falsă: raport = rândul raportului deja salvat pe azi (re-editare) sau null (raport nou); alimentari = utilajele văzute pe șantier;
  * tichete / probleme / jurnal = rândurile existente; erori = { 'tabel:op': [ {error,status} | null, ... ] }; pierde = { 'tabel:op': n }
  */
-function bd({ raport = null, alimentari = [ALIM], tichete = [], probleme = [], jurnal = [], erori = {}, pierde = {}, amanari = {}, active = [{ id: 7, stare: 'Functional' }], asignati = [], faraResponsabili = false } = {}) {
+function bd({ raport = null, alimentari = [ALIM], tichete = [], probleme = [], jurnal = [], erori = {}, pierde = {}, amanari = {}, active = [{ id: 7, stare: 'Functional' }], asignati = [], faraResponsabili = false, meteo = [] } = {}) {
   const t = {
     profiles: [{ id: UID, name: 'TEST MP', role: 'manager', is_owner: false }, ...(faraResponsabili ? [] : [{ id: MIT, name: 'MITRACHE TEST' }, { id: KOS, name: 'KOSTAS TEST' }])],
     profile_sites: [{ profile_id: UID, site_id: 1, sites: { id: 1, name: 'Lucrare test' } }],
@@ -52,6 +55,9 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], probleme = [], j
     v_active_santier_recent: alimentari, logistica_active: active.map(x => ({ ...x })),
     tichete: tichete.map(x => ({ ...x })), tichete_asignati: asignati.map(x => ({ ...x })), logistica_probleme: probleme.map(x => ({ ...x })),
     logistica_probleme_jurnal: jurnal.map(x => ({ ...x })),
+    // rândul raportului salvat (pe ziua lui; implicit azi): RPC-ul de citire îl dă pe ziua cerută, RPC-ul de salvare scrie în el ca serverul
+    rapoarte_zilnice: raport ? [{ site_id: 1, data: AZI, versiune_salvare: 3, ...raport }] : [],
+    meteo_cache: meteo.map(x => ({ ...x })),
   }
   let urm = 5000
   const st = { t, cereri: [], salvari: [], faraSesiune: false, erori, pierde, amanari }
@@ -101,11 +107,16 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], probleme = [], j
       return q
     },
     rpc: async (fn, args) => {
-      if (fn === 'fn_raport_zilnic_citeste') return { data: { versiune: raport ? 3 : 0, linii: [], raport, distributie: [] }, error: null }
+      const rand = () => t.rapoarte_zilnice.find(r => String(r.site_id) === String(args.p_site) && r.data === args.p_data) || null
+      if (fn === 'fn_raport_zilnic_citeste') { const r = rand(); return { data: { versiune: r ? r.versiune_salvare : 0, linii: [], raport: r ? { ...r } : null, distributie: [] }, error: null } }
       if (fn === 'fn_raport_zilnic_salveaza') {
         st.salvari.push(args)
         const v = (args.p_versiune || 0) + 1
-        return { data: { ok: true, raport_id: raport?.id ?? RAPORT_ID, versiune: v, versiune_curenta: v, duplicat: false }, error: null }
+        // ca serverul (20261208a): câmpurile din antet se scriu, cele ABSENTE din antet rămân cum erau (ex. meteo), versiunea crește
+        let r = rand()
+        if (!r) { r = { id: RAPORT_ID, site_id: args.p_site, data: args.p_data, versiune_salvare: 0 }; t.rapoarte_zilnice.push(r) }
+        Object.assign(r, args.p_antet, { versiune_salvare: v })
+        return { data: { ok: true, raport_id: r.id, versiune: v, versiune_curenta: v, duplicat: false }, error: null }
       }
       return { data: false, error: null }
     },
@@ -128,6 +139,16 @@ const bifeazaDefect = async (m, motiv) => {
   await m.apasa(m.buton('✕'))
   await m.scrie(m.d.querySelector('input[placeholder="Ce problemă are?"]'), motiv)
 }
+// ziua raportului (TKT-0135: o zi anterioară, max 7 zile): se reîncarcă raportul acelei zile
+const alegeZiua = async (m, zi) => {
+  await m.scrie(m.d.querySelector('input[type="date"]'), zi)
+  await m.pana(() => /Trimite raportul|Actualizează raportul/.test(m.text()) && m.text().includes('zi anterioară'))
+}
+// raportul de ieri, salvat cu utilajul EX01 bifat nefuncțional (fără aprovizionare)
+const raportIeri = (extra = {}) => ({ id: RAPORT_ID, data: IERI, lucrari_efectuate: 'sapatura', aprovizionare: null, personal_snapshot: {}, poze: [],
+  utilaje_snapshot: [{ active_id: 7, cod: 'EX01', nume: 'Excavator', tip: 'Utilaj', stare: 'nefunctional', motiv: 'furtun spart' }], ...extra })
+const tichetAvarie = (extra = {}) => ({ id: 900, numar_tichet: 'TKT-2026-0900', departament: 'logistica', subcategorie: 'avarie_utilaj', entitate_tip: 'activ', entitate_id: 7,
+  status: 'atribuit', persoana_responsabila: MIT, descriere: `${MARCAJ} din ${IERI} — șantier Lucrare test.\n\nMotiv: furtun spart`, data_deschidere: new Date(Date.now() - 86400000).toISOString(), ...extra })
 
 afterEach(() => { curataTot(); ref.bd = null })
 
@@ -200,7 +221,8 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare', () => {
     await trimite(m)
     expect(tichete('avarie_utilaj')).toHaveLength(1)
     expect(ref.bd.st.t.tichete_asignati).toEqual([])
-    expect(m.text()).toMatch(/NU au plecat: atribuirea către mecanic \(Mitrache\)/)
+    // responsabilul vede tichetul și fără rândul din tichete_asignati: mesajul spune ce lipsește, nu „nu apare la el” (Astra 26.12 P2)
+    expect(m.text()).toMatch(/NU au plecat: înregistrarea atribuirii către mecanic \(Mitrache\) a tichetului pentru tichetul pentru EX01 \(tichetul e la el/)
     await m.apasa(m.buton('Reîncearcă tichetele'))
     await m.pana(() => !m.text().includes('Se trimite'))
     expect(tichete('avarie_utilaj')).toHaveLength(1)
@@ -213,7 +235,8 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare', () => {
     const m = await deschideRaport()
     await scrieAprov(m, 'teava PE 110 - 100 m')
     await trimite(m)
-    expect(m.text()).toMatch(/NU au plecat: atribuirea către Kostas \(Achiziții\)/)
+    expect(m.text()).toMatch(/NU au plecat: înregistrarea atribuirii către Kostas \(Achiziții\) a tichetului pentru cererea de aprovizionare/)
+    expect(m.text()).toContain('a plecat la Kostas')               // tichetul E la el (persoana_responsabila), doar lista de atribuiți lipsește
     await m.apasa(m.buton('Reîncearcă tichetele'))
     await m.pana(() => !m.text().includes('Se trimite'))
     expect(tichete('aprovizionare_santier')).toHaveLength(1)
@@ -262,9 +285,10 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare', () => {
   it('re-editarea raportului (de două ori în aceeași zi) → fără tichete duble: cererea de aprovizionare se actualizează, utilajul are deja tichet, nota din jurnal o singură dată', async () => {
     const raport = { id: RAPORT_ID, lucrari_efectuate: 'sapatura', aprovizionare: 'electrozi 50 kg', personal_snapshot: {},
       utilaje_snapshot: [{ active_id: 7, cod: 'EX01', nume: 'Excavator', tip: 'Utilaj', stare: 'nefunctional', motiv: 'furtun spart' }], poze: [] }
-    ref.bd = bd({ raport, alimentari: [],
+    // utilajul e tot defect (Logistica „Nefunctional”, tichetul deschis): avaria rămâne, fără dubluri
+    ref.bd = bd({ raport, alimentari: [], active: [{ id: 7, stare: 'Nefunctional' }],
       tichete: [
-        { id: 900, numar_tichet: 'TKT-2026-0900', departament: 'logistica', subcategorie: 'avarie_utilaj', entitate_tip: 'activ', entitate_id: 7, status: 'atribuit', persoana_responsabila: MIT },
+        tichetAvarie(),
         { id: 901, numar_tichet: 'TKT-2026-0901', departament: 'comercial', subcategorie: 'aprovizionare_santier', entitate_tip: 'raport_aprovizionare', entitate_id: RAPORT_ID, status: 'atribuit', descriere: 'vechi', persoana_responsabila: KOS },
       ],
       probleme: [{ id: 300, activ_id: 7, status: 'deschisa', tichet_id: 900 }],
@@ -275,7 +299,7 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare', () => {
       if (runda === 2) await scrieAprov(m, 'electrozi 80 kg')
       await trimite(m)
       expect(m.text(), `runda ${runda}`).not.toMatch(/NU au plecat|Neconfirmate/)
-      expect(m.text()).toContain('actualizată la Kostas')
+      expect(m.text()).toContain('actualizată la Achiziții')
       curataTot()
     }
     expect(ref.bd.st.salvari).toHaveLength(2)
@@ -342,4 +366,180 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare', () => {
     expect(m.text()).toContain('📋 Raport zilnic')                            // tot în raport, nu în meniu
     expect(m.text()).not.toContain('Gata')
   }, 15000)
+
+  // ── Runda 2 (audit teren 26.12.2026, „riscuri ratate”): re-editarea unui raport vechi și reluarea nu anulează o reparație făcută între timp ──
+  it('re-editarea raportului de ieri: utilajul reparat între timp (Logistica „Functional”, tichetul rezolvat) NU e trecut iar pe Nefuncțional și nu primește tichet / problemă nouă', async () => {
+    ref.bd = bd({ raport: raportIeri(), alimentari: [], active: [{ id: 7, stare: 'Functional' }],
+      tichete: [tichetAvarie({ status: 'rezolvat', data_rezolvare: new Date().toISOString() })],
+      probleme: [{ id: 300, activ_id: 7, status: 'rezolvata', tichet_id: 900 }] })
+    const m = await deschideRaport()
+    await alegeZiua(m, IERI)
+    expect(m.text()).toContain('Actualizează raportul')
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)                       // raportul s-a actualizat
+    expect(ref.bd.st.t.logistica_active[0].stare).toBe('Functional')   // nu e redeclarat defect
+    expect(ref.bd.st.t.tichete).toHaveLength(1)                      // niciun tichet nou
+    expect(ref.bd.st.t.logistica_probleme).toHaveLength(1)
+    expect(ref.bd.st.t.logistica_probleme_jurnal).toEqual([])
+    expect(m.text()).toContain('reparat între timp')
+    expect(m.text()).not.toMatch(/NU au plecat|Neconfirmate|tichet deschis/)
+  })
+
+  it('re-editarea raportului de ieri: avaria încă nerezolvată (Logistica „Nefunctional”, tichetul de atunci n-a plecat) → tichetul se deschide acum', async () => {
+    ref.bd = bd({ raport: raportIeri(), alimentari: [], active: [{ id: 7, stare: 'Nefunctional' }] })
+    const m = await deschideRaport()
+    await alegeZiua(m, IERI)
+    await trimite(m)
+    expect(tichete('avarie_utilaj')).toEqual([expect.objectContaining({ entitate_id: 7, persoana_responsabila: MIT, status: 'atribuit' })])
+    expect(ref.bd.st.t.logistica_probleme).toHaveLength(1)
+    expect(ref.bd.st.cereri).not.toContain('logistica_active:update')   // deja „Nefunctional”: nimic de scris în Logistică
+    expect(m.text()).toContain('1 tichet deschis la Logistică')
+    expect(m.text()).not.toMatch(/NU au plecat|Neconfirmate/)
+  })
+
+  it('re-editarea raportului de ieri: utilajul era ✓ în raportul salvat și e bifat ✕ ACUM → avarie nouă (tichet + Nefuncțional), chiar dacă are un tichet vechi închis', async () => {
+    ref.bd = bd({ raport: raportIeri({ utilaje_snapshot: [{ active_id: 7, cod: 'EX01', nume: 'Excavator', tip: 'Utilaj', stare: 'functional', motiv: null }] }),
+      alimentari: [], active: [{ id: 7, stare: 'Functional' }],
+      tichete: [tichetAvarie({ status: 'rezolvat', data_rezolvare: new Date().toISOString() })] })
+    const m = await deschideRaport()
+    await alegeZiua(m, IERI)
+    await bifeazaDefect(m, 's-a rupt lanțul')
+    await trimite(m)
+    expect(ref.bd.st.t.tichete).toHaveLength(2)
+    expect(tichete('avarie_utilaj').at(-1)).toMatchObject({ status: 'atribuit', persoana_responsabila: MIT })
+    expect(tichete('avarie_utilaj').at(-1).descriere).toContain('s-a rupt lanțul')
+    expect(ref.bd.st.t.logistica_active[0].stare).toBe('Nefunctional')
+    expect(m.text()).not.toMatch(/NU au plecat|Neconfirmate|reparat între timp/)
+  })
+
+  it('editarea raportului unei zile trecute NU șterge vremea salvată atunci (antetul nu trimite cheia meteo); raportul de azi o trimite din cache', async () => {
+    ref.bd = bd({ raport: raportIeri({ meteo: { temp: 3, sursa_la: 'ieri' }, utilaje_snapshot: [] }), alimentari: [],
+      meteo: [{ site_id: 1, curent: { temp: 9 }, alerte: [{ titlu: 'ceață' }], actualizat_la: 'acum' }] })
+    let m = await deschideRaport()
+    await alegeZiua(m, IERI)
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    expect('meteo' in ref.bd.st.salvari[0].p_antet).toBe(false)
+    expect(ref.bd.st.t.rapoarte_zilnice.find(r => r.data === IERI).meteo).toEqual({ temp: 3, sursa_la: 'ieri' })   // păstrat de server
+    curataTot()
+    m = await deschideRaport()                                        // raport nou, pe azi: vremea de acum intră în raport
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(2)
+    expect(ref.bd.st.salvari[1].p_antet.meteo).toMatchObject({ temp: 9, alerte: ['ceață'], sursa_la: 'acum' })
+  })
+
+  it('„Reîncearcă tichetele” după ce mecanicul a reparat utilajul între timp: nu îl trece iar pe Nefuncțional, nu redeschide tichet / problemă; completează doar cererea de aprovizionare', async () => {
+    ref.bd = bd({ erori: { 'tichete:insert': [null, ERR_403] } })     // tichetul utilajului pleacă, cererea de aprovizionare pică
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'pompa')
+    await scrieAprov(m, 'ulei hidraulic 20 l')
+    await trimite(m)
+    expect(tichete('avarie_utilaj')).toHaveLength(1)
+    expect(tichete('aprovizionare_santier')).toHaveLength(0)
+    expect(m.text()).toMatch(/NU au plecat: cererea de aprovizionare/)
+    // mecanicul repară: tichetul „reparat”, utilajul pus pe Functional în Logistica, problema rezolvată
+    const tk = tichete('avarie_utilaj')[0]
+    Object.assign(tk, { status: 'reparat', data_rezolvare: new Date(Date.now() + 2000).toISOString() })
+    ref.bd.st.t.logistica_active[0].stare = 'Functional'
+    ref.bd.st.t.logistica_probleme[0].status = 'rezolvata'
+    await m.apasa(m.buton('Reîncearcă tichetele'))
+    await m.pana(() => !m.text().includes('Se trimite'))
+    expect(tichete('avarie_utilaj')).toHaveLength(1)
+    expect(ref.bd.st.t.logistica_active[0].stare).toBe('Functional')
+    expect(ref.bd.st.t.logistica_probleme).toHaveLength(1)
+    expect(tichete('aprovizionare_santier')).toEqual([expect.objectContaining({ persoana_responsabila: KOS })])
+    expect(m.text()).toContain('reparat între timp')
+    expect(m.text()).toContain('Gata: tichetele raportului sunt trimise')
+  })
+
+  it('„Reîncearcă tichetele” după ce ALT telefon a salvat raportul cu altă aprovizionare → cererea mai nouă NU e suprascrisă cu cea veche', async () => {
+    ref.bd = bd({ alimentari: [], erori: { 'tichete_asignati:insert': [ERR_403] } })
+    const m = await deschideRaport()
+    await scrieAprov(m, 'electrozi 50 kg')
+    await trimite(m)
+    expect(m.text()).toMatch(/NU au plecat: .*atribuirii către Kostas/)
+    // celălalt telefon: raportul salvat din nou cu 80 kg, cererea actualizată de el
+    const raport = ref.bd.st.t.rapoarte_zilnice[0]
+    Object.assign(raport, { aprovizionare: 'electrozi 80 kg', versiune_salvare: raport.versiune_salvare + 1 })
+    tichete('aprovizionare_santier')[0].descriere = 'Cerere de aprovizionare (celălalt telefon):\n\nelectrozi 80 kg'
+    await m.apasa(m.buton('Reîncearcă tichetele'))
+    await m.pana(() => !m.text().includes('Se trimite'))
+    expect(tichete('aprovizionare_santier')).toHaveLength(1)
+    expect(tichete('aprovizionare_santier')[0].descriere).toContain('electrozi 80 kg')
+    expect(tichete('aprovizionare_santier')[0].descriere).not.toContain('50 kg')
+    expect(m.text()).toContain('urmează ultima salvare')
+    expect(m.text()).toContain('Gata: tichetele raportului sunt trimise')
+  })
+
+  // Astra 26.12 (confirmate pe cod): tichetul „în service” e deschis (nu se dublează); un tichet de alt fel nu oprește avaria;
+  // un tichet de avarie scris de mână nu e modificat; cererea închisă la Achiziții + text nou = cerere nouă
+  it('tichetul utilajului e „în service” → e tot deschis: fără tichet nou, doar nota în jurnalul problemei', async () => {
+    ref.bd = bd({ tichete: [tichetAvarie({ status: 'in_service' })], asignati: [{ id: 1, tichet_id: 900, profile_id: MIT }],
+      probleme: [{ id: 300, activ_id: 7, status: 'asteapta_service', tichet_id: 900 }] })
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'tot pompa')
+    await trimite(m)
+    expect(ref.bd.st.t.tichete).toHaveLength(1)
+    expect(ref.bd.st.t.logistica_probleme).toHaveLength(1)
+    expect(ref.bd.st.t.logistica_probleme_jurnal).toEqual([expect.objectContaining({ problema_id: 300, data: AZI })])
+    expect(m.text()).not.toMatch(/NU au plecat|Neconfirmate|tichet deschis/)
+  })
+
+  it('un tichet de alt fel (documente lipsă) deschis pe utilaj nu oprește tichetul de avarie', async () => {
+    ref.bd = bd({ tichete: [{ id: 900, numar_tichet: 'TKT-2026-0900', departament: 'logistica', subcategorie: 'documente_lipsa', entitate_tip: 'activ', entitate_id: 7, status: 'deschis', descriere: 'Lipsește ITP' }] })
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    await trimite(m)
+    expect(tichete('avarie_utilaj')).toEqual([expect.objectContaining({ entitate_id: 7, persoana_responsabila: MIT })])
+    expect(ref.bd.st.t.tichete.find(x => x.id === 900)).toMatchObject({ status: 'deschis', descriere: 'Lipsește ITP' })
+    expect(m.text()).not.toMatch(/NU au plecat|Neconfirmate/)
+  })
+
+  it('un tichet de avarie scris de mână, deschis, fără responsabil → oprește dublura, dar NU e atribuit / legat automat', async () => {
+    ref.bd = bd({ tichete: [tichetAvarie({ status: 'deschis', persoana_responsabila: null, descriere: 'Pompa pierde ulei — scris de mecanic' })] })
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'pompa')
+    await trimite(m)
+    expect(ref.bd.st.t.tichete).toHaveLength(1)
+    expect(ref.bd.st.t.tichete[0]).toMatchObject({ status: 'deschis', persoana_responsabila: null })
+    expect(ref.bd.st.t.tichete_asignati).toEqual([])
+    expect(ref.bd.st.t.logistica_probleme).toEqual([expect.objectContaining({ activ_id: 7, tichet_id: null })])
+    expect(m.text()).not.toMatch(/NU au plecat|Neconfirmate/)
+  })
+
+  it('cererea raportului închisă la Achiziții: același text → nimic; text schimbat la re-editare → cerere nouă (cea închisă nu se modifică)', async () => {
+    const raport = { id: RAPORT_ID, aprovizionare: 'electrozi 50 kg', personal_snapshot: {}, utilaje_snapshot: [], poze: [] }
+    ref.bd = bd({ raport, alimentari: [],
+      tichete: [{ id: 901, numar_tichet: 'TKT-2026-0901', departament: 'comercial', subcategorie: 'aprovizionare_santier', entitate_tip: 'raport_aprovizionare', entitate_id: RAPORT_ID, status: 'atribuit', descriere: 'vechi', persoana_responsabila: KOS }],
+      asignati: [{ id: 2, tichet_id: 901, profile_id: KOS }] })
+    let m = await deschideRaport(); await trimite(m)                   // runda 1: cererea deschisă primește textul raportului
+    expect(m.text()).toContain('actualizată la Achiziții')
+    curataTot()
+    ref.bd.st.t.tichete[0].status = 'rezolvat'                         // Kostas închide cererea
+    m = await deschideRaport(); await trimite(m)                       // runda 2: nimic schimbat → nimic de făcut
+    expect(ref.bd.st.t.tichete).toHaveLength(1)
+    expect(m.text()).not.toMatch(/NU au plecat|Neconfirmate|cerere nouă|una nouă/)
+    curataTot()
+    m = await deschideRaport(); await scrieAprov(m, 'electrozi 80 kg'); await trimite(m)   // runda 3: nevoie nouă după închidere
+    expect(tichete('aprovizionare_santier')).toHaveLength(2)
+    expect(ref.bd.st.t.tichete[0]).toMatchObject({ status: 'rezolvat' })                   // cea închisă, neatinsă
+    expect(ref.bd.st.t.tichete[0].descriere).not.toContain('80 kg')
+    expect(tichete('aprovizionare_santier')[1]).toMatchObject({ status: 'atribuit', persoana_responsabila: KOS })
+    expect(tichete('aprovizionare_santier')[1].descriere).toContain('electrozi 80 kg')
+    expect(m.text()).toContain('era închisă la Achiziții: se deschide una nouă')
+    expect(m.text()).not.toMatch(/NU au plecat|Neconfirmate/)
+  })
+
+  it('utilaj introdus manual (fără fișă în Logistică) bifat ✕ → mesajul spune că tichetul nu se deschide automat', async () => {
+    ref.bd = bd({ alimentari: [] })
+    const m = await deschideRaport()
+    await m.apasa(m.buton('Adaugă utilaj / mașină manual'))
+    await m.scrie(m.d.querySelector('input[placeholder="Nume utilaj / mașină"]'), 'Compresor închiriat')
+    await m.apasa(m.butoane().filter(b => b.textContent === '✕').at(-1))
+    await m.scrie(m.d.querySelector('input[placeholder="Ce problemă are?"]'), 'nu pornește')
+    await trimite(m)
+    expect(ref.bd.st.cereri.filter(c => c.startsWith('tichete'))).toEqual([])
+    expect(m.text()).toMatch(/Compresor închiriat: introdus manual, fără fișă în Logistică/)
+    expect(m.text()).not.toMatch(/NU au plecat|Neconfirmate/)
+  })
 })
