@@ -11,7 +11,7 @@ import { useState, useEffect, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
 import { aplicaRegulaAprobare, aplicaRegulaUnitate, citestePaginat, descrieSchimbari, referinteDinIstoric } from './ofertareCantitatiInvalidare.js'
 import { ruleazaExtragere, mesajExtragere, reluareDupa } from './ofertareExtragereCantitati.js'
-import { citesteToate, ordineCantitati, mesajCitireIncompleta } from './lib/citireCompleta.js'   // audit 26.12.2026 D3
+import { citesteToate, ordineCantitati, mesajCitireIncompleta, generatieNoua } from './lib/citireCompleta.js'   // audit 26.12.2026 D3
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card:'#1C2128', border:'#30363D', border2:'#21262D',
@@ -47,12 +47,15 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
     }
   }, [licitatii])
 
-  // generația încărcării: răspunsul unei licitații părăsite între timp nu suprascrie lista celei curente (review #1530 r1 P2)
+  // generația + identitatea încărcării (L24; review #1530 r1 P2 / r2 P2): răspunsul unei încărcări mai vechi sau al unei licitații părăsite
+  // nu suprascrie lista curentă; un load() pornit dintr-o închidere veche (salvare cu conflict pe licitația A după trecerea la B) nu face nimic
   const genLoad = useRef(0)
+  const licCurenta = useRef(licId); licCurenta.current = licId
   const load = async () => {
-    if (!licId) return
-    const g = ++genLoad.current
-    setCant(null); setNrClar(null)
+    const id = licId
+    if (!id || id !== licCurenta.current) return
+    const gen = generatieNoua(genLoad)
+    const actuala = () => gen() && id === licCurenta.current
     try {
       const [c, { count: nq, error: eClar }] = await Promise.all([
         // audit 26.12.2026 D3: citire COMPLETĂ pe pagini — plafonul PostgREST de 1000 nu ține cont de .limit(20000): Domnești are 1069
@@ -62,17 +65,18 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
         supabase.from('ofertare_clarificari').select('id', { count: 'exact', head: true }).eq('licitatie_id', licId),
       ])
       if (eClar) throw eClar
-      if (g !== genLoad.current) return
+      if (!actuala()) return
       // _orig = rândul cum e în BD (regula aprobării compară cu el; updated_at = garda de concurență)
       setCant(c.sort(ordineCantitati).map(x => ({ ...x, _orig: x }))); setNrClar(nq ?? 0)
     } catch (e) {   // L18: eroare ≠ listă goală — lista rămâne „se încarcă”, omul vede mesajul și reîncarcă
-      if (g !== genLoad.current) return
+      if (!actuala()) return
       setCant(null); setNrClar(null); showToast?.(mesajCitireIncompleta('Lista de cantități', e), 'error')
     }
   }
   // actualizările pe rânduri tolerează lista nulă (încărcare / eroare): nu aruncă și nu transformă „necunoscut” în „gol”
   const peRanduri = f => setCant(cs => cs && cs.map(f))
-  useEffect(() => { load() }, [licId])
+  // la schimbarea licitației lista veche dispare imediat („...”), apoi se încarcă cea nouă; o reîncărcare pe aceeași licitație nu golește lista
+  useEffect(() => { setCant(null); setNrClar(null); load() }, [licId])
 
   const lic = active.find(l => l.id === licId)
 

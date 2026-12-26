@@ -130,7 +130,8 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
         isDuplicate,
       }
     })
-    setRows(prev => [...prev, ...newRows])
+    // dublurile din același lot (același fișier ales de două ori) se văd din prima; față de BD se remarchează când lista completă ajunge
+    setRows(prev => marcheazaDubluri([...prev, ...newRows], existingDocs))
   }
   
   const handleDrop = (e) => {

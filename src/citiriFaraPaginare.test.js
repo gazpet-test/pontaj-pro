@@ -39,6 +39,8 @@ describe('citiri fără paginare pe tabelele mari (plafonul PostgREST de 1000 de
     // tabelul dintr-o variabilă nu e găsit deloc (RE_FROM cere literal) — garda e o plasă, nu o dovadă
     const text = "const t = 'pontaj_records'; const { data } = await supabase.from(t).select('*')"
     expect([...text.matchAll(/\.from\(\s*['"]([A-Za-z_][\w]*)['"]\s*\)/g)]).toHaveLength(0)
+    // .rpc(...) nu e un lanț .from → nu e clasificat (un RPC care întoarce mii de rânduri e tot plafonat la 1000)
+    expect([..."const { data } = await supabase.rpc('fn_pontaj_toate', { luna })".matchAll(/\.from\(\s*['"]([A-Za-z_][\w]*)['"]\s*\)/g)]).toHaveLength(0)
     // .in('id', ids) e „delimitat” indiferent de mărimea listei (peste 1000 de id-uri ar fi și ea plafonată — se trimite pe bucăți)
     expect(clasifica(".from('t').select('*').in('id', ids)", '')).toBe('delimitat')
   })

@@ -1,7 +1,7 @@
 // Ajutorul comun de citire completă (audit 26.12.2026 D1/D3/D5/D6/D8/D14): până la pagina goală, eroarea se aruncă, niciodată listă parțială tăcută.
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { citesteToate, citesteToateRange, ordinePontaj, ordineCantitati, mesajCitireIncompleta } from './citireCompleta.js'
+import { citesteToate, citesteToateRange, ordinePontaj, ordineCantitati, mesajCitireIncompleta, generatieNoua } from './citireCompleta.js'
 
 // client fals: un tabel cu `n` rânduri (id 1..n), servit cu plafonul `plafon` pe cerere (ca max-rows din PostgREST), indiferent de limit
 function clientFals(randuri, { plafon = 1000, eroareLaPagina = null } = {}) {
@@ -78,6 +78,48 @@ describe('D6 — buclele manuale din Pontaj au dispărut', () => {
   it('nicio buclă `if(!p||p.length===0)break` / `page.length < 1000` pe pontaj_records (o pagină picată = nimic salvat, cu mesaj)', () => {
     expect(app).not.toMatch(/if\s*\(\s*!p\s*\|\|\s*p\.length\s*===\s*0\s*\)\s*break/)
     expect(app).not.toMatch(/if \(!page \|\| page\.length === 0\) break/)
-    expect((app.match(/catch\s*\(e\)\s*\{\s*showToast\(mesajCitireIncompleta\('Pontajul/g) || []).length).toBe(6)   // plată, ordine, raport lunar, export diurne, BT, suplimente
+    expect((app.match(/catch\s*\(e\)\s*\{\s*(if\(!actuala\(\)\) return; )?showToast\(mesajCitireIncompleta\('Pontajul/g) || []).length).toBe(6)   // plată, ordine, raport lunar (cu generație), export diurne, BT, suplimente
+  })
+})
+
+describe('generația încărcării (L24; review #1530 r2 P1/P2): răspunsul vechi nu se aplică peste cel nou', () => {
+  // simulează ecranul: `aplica` e ce ar face loadReport după await (setData / eroare / setLoad(false))
+  const ecran = () => {
+    const ref = { current: 0 }, stare = { date: 'nimic', incarca: false, erori: [] }
+    const incarca = async (luna, promisiune) => {
+      stare.incarca = true; stare.date = []
+      const actuala = generatieNoua(ref)
+      try { const d = await promisiune; if (!actuala()) return; stare.date = d; stare.incarca = false }
+      catch (e) { if (!actuala()) return; stare.erori.push(`${luna}: ${e.message}`); stare.incarca = false }
+    }
+    return { stare, incarca }
+  }
+  const amanat = () => { let ok, nu; const p = new Promise((a, b) => { ok = a; nu = b }); return { p, ok, nu } }
+  it('A pornește, B pornește, B pică, A termină → raportul rămâne GOL cu eroarea lui B (codul din r1 lăsa datele lui A exportabile sub filtrele lui B)', async () => {
+    const { stare, incarca } = ecran()
+    const a = amanat(), b = amanat()
+    const pa = incarca('A', a.p), pb = incarca('B', b.p)
+    b.nu(new Error('timeout')); await pb
+    expect(stare).toMatchObject({ date: [], incarca: false, erori: ['B: timeout'] })
+    a.ok(['rânduri A']); await pa
+    expect(stare).toMatchObject({ date: [], incarca: false, erori: ['B: timeout'] })   // A nu mai scrie nimic
+  })
+  it('A pornește, B pornește, A pică, B termină → datele lui B, fără eroarea lui A și fără „se încarcă” blocat', async () => {
+    const { stare, incarca } = ecran()
+    const a = amanat(), b = amanat()
+    const pa = incarca('A', a.p), pb = incarca('B', b.p)
+    a.nu(new Error('x')); await pa
+    expect(stare).toMatchObject({ date: [], incarca: true, erori: [] })   // A e veche: nu raportează, nu oprește „se încarcă” al lui B
+    b.ok(['rânduri B']); await pb
+    expect(stare).toMatchObject({ date: ['rânduri B'], incarca: false, erori: [] })
+  })
+  it('ecranele folosesc garda după FIECARE await: Raport Lunar (App.jsx) și Cantități (licitația curentă + generația)', () => {
+    const app = readFileSync(new URL('../App.jsx', import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
+    expect(app).toMatch(/const actuala=generatieNoua\(genRaport\)/)
+    expect((app.match(/if\(!actuala\(\)\) return/g) || []).length).toBe(4)   // eroarea pontajului, pontajul citit, angajații, înainte de setData
+    const cant = readFileSync(new URL('../OfertareCantitati.jsx', import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
+    expect(cant).toMatch(/const licCurenta = useRef\(licId\); licCurenta\.current = licId\n\s*const load = async \(\) => \{\n\s*const id = licId\n\s*if \(!id \|\| id !== licCurenta\.current\) return\n\s*const gen = generatieNoua\(genLoad\)\n\s*const actuala = \(\) => gen\(\) && id === licCurenta\.current/)
+    expect((cant.match(/if \(!actuala\(\)\) return/g) || []).length).toBe(2)   // rezultat + eroare
+    expect(cant).toMatch(/useEffect\(\(\) => \{ setCant\(null\); setNrClar\(null\); load\(\) \}, \[licId\]\)/)
   })
 })

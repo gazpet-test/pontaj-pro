@@ -75,7 +75,7 @@ import { oreLucratoareAngajat, oreNormaPeZi, oreSuplimentare } from './pontajOre
 import { NORME_TOTAL_EXPORT, coloaneBrut, coloaneNet, antetTotaluriBrut, antetTotaluriNet, numaraNorme, totaluriBrutIntrare, totaluriNetIntrare } from './pontajExportColoane.js'
 import { NORME, NORME_LABELS, NORME_ORE, codNorma, optiuniSelectorNorma } from './pontajNorme.js'
 import { deducereLaDeschidere, deducerePentruSalvare } from './lib/salariiDeducere.js'
-import { citesteToate, ordinePontaj, mesajCitireIncompleta } from './lib/citireCompleta.js'   // audit 26.12.2026 D1/D6: citire completă sau eroare, niciodată listă tăiată
+import { citesteToate, ordinePontaj, mesajCitireIncompleta, generatieNoua } from './lib/citireCompleta.js'   // audit 26.12.2026 D1/D6: citire completă sau eroare, niciodată listă tăiată
 import { aziBucuresti } from './hrDeciziiUtil.js'
 import { inceputSaptamanii, zileLucratoareInapoi, absentiInZilele, contracteDeAlertat, textContracte, textZileContract, adunaZile } from './lib/alerteBirou.js'   // audit 26.12.2026 D2/D13
 
@@ -2301,6 +2301,7 @@ function ReportsPage() {
   const [month,setMonth]=useState(`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`)
   const [deptF,setDeptF]=useState('Toate'); const [siteF,setSiteF]=useState('Toate')
   const [sites,setSites]=useState([]); const [data,setData]=useState([]); const [detailed,setDetailed]=useState([])
+  const genRaport=useRef(0)   // generația încărcării raportului (L24): răspunsul unei încărcări vechi nu se mai aplică peste cea curentă
   const [load,setLoad]=useState(true); const [expD,setExpD]=useState(false); const [expS,setExpS]=useState(false); const [expBT,setExpBT]=useState(false)
   const [rSearch,setRSearch]=useState('')
   const [impPontajPrev,setImpPontajPrev]=useState(null); const [importingPontaj,setImportingPontaj]=useState(false)
@@ -4523,6 +4524,8 @@ function ReportsPage() {
     setLoad(true)
     // review #1530 r1 P1: raportul vechi se golește ÎNAINTE de citire — o citire picată / filtre schimbate nu lasă exportul Brut activ pe datele lunii trecute
     setData([]); setDetailed([])
+    // review r2 P1: două încărcări intercalate (A, apoi B; B pică; A termină) — doar generația CURENTĂ mai scrie rezultatul, eroarea sau „gata”
+    const actuala=generatieNoua(genRaport)
     const {y,m,from,to,days}=getRange()
     
     // 1. Fetch TOATE pontaj_records în perioada (paginat) — INVERSARE LOGICĂ
@@ -4532,7 +4535,8 @@ function ReportsPage() {
     // Audit 26.12.2026 D6: citire COMPLETĂ sau nimic — raportul nu se mai construiește dintr-un pontaj tăiat de o pagină picată
     let recs
     try { recs = (await citesteToate(() => supabase.from('pontaj_records').select('*').gte('date',from).lte('date',to))).sort(ordinePontaj) }
-    catch (e) { showToast(mesajCitireIncompleta('Pontajul lunii', e), 'error'); setLoad(false); return }
+    catch (e) { if(!actuala()) return; showToast(mesajCitireIncompleta('Pontajul lunii', e), 'error'); setLoad(false); return }
+    if(!actuala()) return
 
     // 2. Determină ID-uri distincte care au records în perioada (inclusiv inactivi)
     const recEmpIds = [...new Set(recs.map(r=>r.employee_id))].filter(Boolean)
@@ -4551,8 +4555,8 @@ function ReportsPage() {
     }
     if (deptF!=='Toate'&&isAdmin) eq=eq.eq('department',deptF)
     if (siteF!=='Toate'&&isAdmin) eq=eq.eq('site_id',siteF)
-    const {data:emps}=await eq; if(!emps){setLoad(false);return}
-    
+    const {data:emps}=await eq; if(!actuala()) return; if(!emps){setLoad(false);return}
+
     // 4. Filtrez records pe IDs din emps (pentru cazul când site/dept filter exclude unii)
     const empIdsSet = new Set(emps.map(e=>e.id))
     const filteredRecs = recs.filter(r => empIdsSet.has(r.employee_id))
@@ -4567,6 +4571,7 @@ function ReportsPage() {
       const norme={}; er.forEach(r=>{if(r.norma)norme[r.norma]=(norme[r.norma]||0)+1})
       return {...emp,workDays,totalMins,totalGross,lunchDays,diurnaDays,norme,avgMins:workDays>0?Math.round(totalMins/workDays):0,days,records:er}
     }).sort((a,b)=>a.name.localeCompare(b.name))
+    if(!actuala()) return
     setData(stats)
     setDetailed((filteredRecs||[]).map(r=>{const e=emps.find(x=>x.id===r.employee_id);return {...r,empName:e?.name||'?',empDept:e?.department||'',empPos:e?.position||'',empSite:e?.sites?.name||''}}).sort((a,b)=>a.date.localeCompare(b.date)||a.empName.localeCompare(b.empName)))
     setLoad(false)

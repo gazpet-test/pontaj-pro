@@ -47,7 +47,15 @@ export const ordinePontaj = (a, b) => cmpNr(a.employee_id, b.employee_id) || Str
 export const ordineCantitati = (a, b) => (a.ordine == null) - (b.ordine == null) || cmpNr(a.ordine, b.ordine) || cmpNr(a.id, b.id)
 
 /** Mesajul pentru om când o citire completă a picat: ce s-a întâmplat + ce să facă; fără listă parțială. */
-export const mesajCitireIncompleta = (ce, e) => `${ce} nu s-a putut citi complet (${e?.message || String(e)}). Nimic nu a fost calculat sau salvat — reîncearcă.`
+/**
+ * Generația unei încărcări (L24; review #1530 r2): `ref` = { current: număr } ținut de ecran (useRef). Fiecare apel pornește o generație nouă
+ * și întoarce `actuala()`, adevărat cât timp nicio altă încărcare n-a pornit după ea. Rezultatul unei încărcări vechi, terminată DUPĂ una
+ * mai nouă (reușită sau picată), nu se mai aplică: nici datele, nici eroarea, nici „gata de încărcat” — altfel raportul lunii A reapare
+ * peste luna B și exportul pleacă pe date greșite.
+ */
+export function generatieNoua(ref) { const g = ++ref.current; return () => ref.current === g }
+
+export const mesajCitireIncompleta =(ce, e) => `${ce} nu s-a putut citi complet (${e?.message || String(e)}). Nimic nu a fost calculat sau salvat — reîncearcă.`
 
 // ordinea de afișare a catalogului (CatalogDevizPanel), în client, ca .order('obiect_cod').order('deviz_cod').order('nr') de dinainte: text crescător
 // pe coduri (comparare pe caractere), NULL la sfârșit (ca în PostgreSQL), la egalitate id crescător (ordine stabilă)

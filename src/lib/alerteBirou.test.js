@@ -7,7 +7,7 @@ import {
   expirareEfectivaPolita, zilePolita, statusDocumentPersonal,
 } from './alerteBirou.js'
 import { alerteFlota, ultimulDocumentPeTip } from '../adminAlerte.js'
-import { marcheazaDubluri, MSG_DUBLURA } from './hrImportDubluri.js'
+import { marcheazaDubluri, MSG_DUBLURA, MSG_DUBLURA_LOT } from './hrImportDubluri.js'
 
 const sursa = cale => readFileSync(new URL(cale, import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
 
@@ -71,9 +71,13 @@ describe('D13 — contractele cu termen pe Panou', () => {
     expect(app).toMatch(/from\('calendar_days'\)\.select\('date,type'\)\.gte\('date', adunaZile\(azi, -60\)\)\.lt\('date', azi\)/)
     expect(app).toMatch(/zileLucratoareInapoi\(azi, 3, new Set\([^\n]*\), 60\)\n\s*if \(last3\.length < 3\) throw new Error/)
   })
-  it('Raport Lunar: raportul vechi se golește înaintea citirii — o citire picată nu lasă exportul activ pe luna trecută (review r1 P1)', () => {
+  it('Raport Lunar: raportul vechi se golește înaintea citirii și doar generația curentă mai scrie rezultatul (review r1 P1, r2 P1)', () => {
     const app = sursa('../App.jsx')
-    expect(app).toMatch(/const loadReport=async\(\)=>\{\n\s*setLoad\(true\)\n\s*\/\/[^\n]*\n\s*setData\(\[\]\); setDetailed\(\[\]\)\n/)
+    expect(app).toMatch(/const loadReport=async\(\)=>\{\n\s*setLoad\(true\)\n\s*\/\/[^\n]*\n\s*setData\(\[\]\); setDetailed\(\[\]\)\n\s*\/\/[^\n]*\n\s*const actuala=generatieNoua\(genRaport\)\n/)
+    // după fiecare await: eroarea pontajului, pontajul citit, angajații — toate verifică generația înainte să scrie ceva
+    expect(app).toMatch(/catch \(e\) \{ if\(!actuala\(\)\) return; showToast\(mesajCitireIncompleta\('Pontajul lunii', e\), 'error'\); setLoad\(false\); return \}\n\s*if\(!actuala\(\)\) return\n/)
+    expect(app).toMatch(/const \{data:emps\}=await eq; if\(!actuala\(\)\) return; if\(!emps\)\{setLoad\(false\);return\}/)
+    expect(app).toMatch(/if\(!actuala\(\)\) return\n\s*setData\(stats\)\n/)
   })
 })
 
@@ -90,8 +94,18 @@ describe('D8 — anti-dublura importului în masă se reverifică pe lista COMPL
     const rows = [rand(1, 9, 'ci.pdf', { action: 'skip', isDuplicate: true, errorMsg: MSG_DUBLURA }), rand(2, 9, 'x.pdf', { tipId: '', action: 'skip', isDuplicate: true, errorMsg: MSG_DUBLURA })]
     expect(marcheazaDubluri(rows, new Set(['7::ci.pdf'])).map(r => [r.action, r.isDuplicate, r.errorMsg])).toEqual([['ready', false, null], ['review', false, null]])
   })
-  it('ecranul remarchează la sosirea listei și încă o dată înaintea importului', () => {
+  it('același fișier de două ori în lot: primul rămâne, al doilea „skip”; după un rând importat din lot, geamănul lui e dublură „în BD” (review r2)', () => {
+    const rows = [rand(1, 7, 'ci.pdf'), rand(2, 7, 'ci.pdf'), rand(3, 7, 'Ci.pdf')]   // numele diferă prin majusculă = alt fișier (ca în BD)
+    const dupa = marcheazaDubluri(rows, new Set())
+    expect(dupa.map(r => [r.id, r.action, r.errorMsg])).toEqual([[1, 'ready', null], [2, 'skip', MSG_DUBLURA_LOT], [3, 'ready', null]])
+    const importat = [rand(1, 7, 'ci.pdf', { statusFinal: 'success' }), rand(2, 7, 'ci.pdf')]
+    expect(marcheazaDubluri(importat, new Set()).map(r => [r.id, r.action, r.errorMsg])).toEqual([[1, 'ready', null], [2, 'skip', MSG_DUBLURA]])
+    // dublura din lot dispare dacă primul rând e scos (angajat schimbat)
+    expect(marcheazaDubluri([rand(1, 9, 'ci.pdf'), dupa[1]], new Set()).map(r => r.action)).toEqual(['ready', 'ready'])
+  })
+  it('ecranul remarchează la alegerea fișierelor, la sosirea listei și încă o dată înaintea importului', () => {
     const m = sursa('../DocumenteBulkImportModal.jsx')
+    expect(m).toMatch(/setRows\(prev => marcheazaDubluri\(\[\.\.\.prev, \.\.\.newRows\], existingDocs\)\)/)
     expect(m).toMatch(/useEffect\(\(\) => \{ if \(existingDocs\) setRows\(prev => marcheazaDubluri\(prev, existingDocs\)\) \}, \[existingDocs\]\)/)
     expect(m).toMatch(/const verificate = marcheazaDubluri\(rows, existingDocs\)\n[^\n]*\n\s*const toImport = verificate\.filter\(/)
   })
