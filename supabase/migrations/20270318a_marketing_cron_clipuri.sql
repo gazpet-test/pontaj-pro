@@ -3,14 +3,18 @@
 --   Fapt (productie, 26.12.2026): postarea 10 (clip) a ramas 'in_procesare' 2 ore desi clipul era pe pagina; "Verifica acum" a rezolvat-o
 --   imediat. Cauza: public.marketing_cron_tick() iesea daca nu exista nicio postare 'aprobata' cu programat_la trecut, deci meta-publish
 --   {actiune: publica_programate} - care verifica si clipurile 'in_procesare' si incercarile 'in_publicare' blocate - nu era chemat.
--- Ce face (o tranzactie; o deschide runner-ul, fisierul nu are BEGIN / COMMIT): CREATE OR REPLACE public.marketing_cron_tick() cu O SINGURA
---   schimbare in corp - linia conditiei de iesire ("IF NOT EXISTS ... THEN RETURN; END IF;") devine blocul de mai jos. Restul corpului e
---   VERBATIM (verificat de supabase/tests/20270318a_marketing_cron_clipuri.test.js: corpul nou = corpul de azi cu acea linie inlocuita).
+-- Ce face (o tranzactie; o deschide runner-ul, fisierul nu are BEGIN / COMMIT): CREATE OR REPLACE public.marketing_cron_tick(). Liniile de
+--   azi raman VERBATIM; corpul nou = corpul de azi cu (a) variabile noi dupa "DECLARE s text;", (b) linia conditiei de iesire ("IF NOT EXISTS
+--   ... THEN RETURN; END IF;") inlocuita de inchiderea locala + conditia extinsa, (c) citirea secretului + apelul inchise intr-un bloc
+--   (verificat de supabase/tests/20270318a_marketing_cron_clipuri.test.js: scoaterea exacta a adaugirilor da corpul de azi).
 --   1. Inchiderea LOCALA (fara niciun apel extern, la fiecare tick): orice postare 'in_procesare' / 'in_publicare' cu publicare_inceput_la
 --      mai vechi de 25 h trece in 'de_verificat' cu mesaj pentru om (fara retrimitere), oricate ar fi si chiar daca meta-publish e stricat
---      sau verifica doar 20 / apel. Conditia pe stare in WHERE: un rezultat scris intre timp de meta-publish (publicata / eroare) ramane.
---      Pasul are blocul lui de exceptie: daca esueaza (WARNING in jurnal), ceasul continua (publicarile programate nu se opresc), iar
---      plafonul de 25 h din pasul 2 tine incercarea expirata in afara apelurilor.
+--      sau verifica doar 20 / apel. Conditia pe stare + varsta se reevalueaza pe rand: un rezultat scris intre timp de meta-publish
+--      (publicata / eroare) ramane. Fiecare rand in blocul lui de exceptie: un rand refuzat nu anuleaza restul lotului; refuzurile raman in
+--      jurnalul bazei (WARNING cu numarul si id-urile, la fiecare tick cat persista), iar plafonul de 25 h din pasul 2 le tine in afara
+--      apelurilor; publicarile programate nu se opresc.
+--   3. Apelul (secretul + coada pg_net) in blocul lui: o eroare SQL acolo nu anuleaza inchiderile facute in acelasi tick (WARNING); fara
+--      nicio inchidere eroarea merge mai departe ca azi (tick-ul pica, vizibil in jurnalul cron-ului).
 --   2. Ceasul porneste meta-publish daca:
 --     * exista o postare 'aprobata' cu programat_la <= now() (ca azi, conditia neschimbata), SAU
 --     * exista o postare 'in_procesare' cu publicare_inceput_la in ultimele 25 h, SAU
@@ -109,23 +113,37 @@ CREATE OR REPLACE FUNCTION public.marketing_cron_tick() RETURNS void
     SET search_path TO 'public', 'pg_temp'
     AS $$
 DECLARE s text;
+  -- 20270318a: inchiderea locala (cate s-au inchis / refuzat in acest tick, id-urile refuzate pentru jurnal)
+  v_r record;
+  v_inchise integer := 0;
+  v_refuzate integer := 0;
+  v_ids text := '';
 BEGIN
   -- 20270318a: inchiderea LOCALA, fara niciun apel extern: o incercare ramasa 'in_procesare' / 'in_publicare' 25 h (PROCESARE_PLAFON_MS
   -- 24 h + CEAS_REZERVA_MS 1 h din meta-publish) trece la om ('de_verificat', mesaj pe postare), oricate ar fi si chiar daca meta-publish
-  -- nu raspunde; NU se retrimite nimic. Conditia pe stare: un rezultat scris intre timp de meta-publish (publicata / eroare) ramane.
-  -- Lock-uri (L06): doar randurile expirate din marketing_postari; meta-publish si ecranul scriu cate un rand pe cerere (fara ciclu).
-  -- Un esec aici (ex. un rand refuzat de o regula noua) nu opreste ceasul: publicarile programate merg mai departe, iar plafonul de
-  -- 25 h din conditia de mai jos tine incercarile expirate in afara apelurilor; esecul ramane in jurnalul bazei (WARNING).
-  BEGIN
-    UPDATE public.marketing_postari
-       SET status = 'de_verificat', updated_at = now(),
-           eroare = CASE WHEN status = 'in_procesare'
-             THEN 'Clipul a fost trimis la Facebook, dar in 24 de ore nu s-a putut confirma ca e gata. Verificarea automata s-a oprit si clipul NU se retrimite singur. Uita-te pe pagina de Facebook: daca a aparut, apasa "Verifica acum"; daca nu a aparut, apasa "Nu a aparut pe pagina" si o poti aproba din nou.'
-             ELSE 'Publicarea s-a intrerupt fara raspuns si nu a putut fi verificata automat. Postarea NU se retrimite singura. Uita-te pe pagina de Facebook: daca a aparut, apasa "Verifica acum"; daca nu a aparut, apasa "Nu a aparut pe pagina" si o poti aproba din nou.' END
-     WHERE status IN ('in_procesare', 'in_publicare') AND publicare_inceput_la <= now() - interval '25 hours';
-  EXCEPTION WHEN OTHERS THEN
-    RAISE WARNING '20270318a marketing_cron_tick: inchiderea locala nu a mers (%: %)', SQLSTATE, SQLERRM;
-  END;
+  -- nu raspunde; NU se retrimite nimic. Conditia pe stare + varsta se reevalueaza pe rand: un rezultat scris intre timp de meta-publish
+  -- (publicata / eroare) ramane. Fiecare rand in blocul lui: un rand refuzat (ex. o regula noua) nu anuleaza restul lotului; refuzurile
+  -- raman in jurnalul bazei (WARNING cu id-urile, la fiecare tick cat persista), iar plafonul de 25 h din conditia de mai jos le tine in
+  -- afara apelurilor. Lock-uri (L06): cate un rand din marketing_postari, in ordinea id; meta-publish si ecranul scriu cate un rand pe
+  -- cerere (fara ciclu).
+  FOR v_r IN SELECT id FROM public.marketing_postari
+              WHERE status IN ('in_procesare', 'in_publicare') AND publicare_inceput_la <= now() - interval '25 hours' ORDER BY id LOOP
+    BEGIN
+      UPDATE public.marketing_postari
+         SET status = 'de_verificat', updated_at = now(),
+             eroare = CASE WHEN status = 'in_procesare'
+               THEN 'Clipul a fost trimis la Facebook, dar in 24 de ore nu s-a putut confirma ca e gata. Verificarea automata s-a oprit si clipul NU se retrimite singur. Uita-te pe pagina de Facebook: daca a aparut, apasa "Verifica acum"; daca nu a aparut, apasa "Nu a aparut pe pagina" si o poti aproba din nou.'
+               ELSE 'Publicarea s-a intrerupt fara raspuns si nu a putut fi verificata automat. Postarea NU se retrimite singura. Uita-te pe pagina de Facebook: daca a aparut, apasa "Verifica acum"; daca nu a aparut, apasa "Nu a aparut pe pagina" si o poti aproba din nou.' END
+       WHERE id = v_r.id AND status IN ('in_procesare', 'in_publicare') AND publicare_inceput_la <= now() - interval '25 hours';
+      IF FOUND THEN v_inchise := v_inchise + 1; END IF;
+    EXCEPTION WHEN OTHERS THEN
+      v_refuzate := v_refuzate + 1;
+      IF v_refuzate <= 20 THEN v_ids := v_ids || ' ' || v_r.id; END IF;
+    END;
+  END LOOP;
+  IF v_refuzate > 0 THEN
+    RAISE WARNING '20270318a marketing_cron_tick: % incercari expirate NU au putut fi date omului (id:%), % inchise', v_refuzate, v_ids, v_inchise;
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'aprobata' AND programat_la IS NOT NULL AND programat_la <= now())
      -- 20270318a: si clipurile la Facebook ('in_procesare') si incercarile intrerupte ('in_publicare' mai vechi de 15 min = INCERCARE_BLOCATA_MS
      -- din meta-publish), doar in primele 25 h de la inceputul incercarii (PROCESARE_PLAFON_MS 24 h + CEAS_REZERVA_MS 1 h): dupa plafon
@@ -133,19 +151,26 @@ BEGIN
      AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_procesare' AND publicare_inceput_la > now() - interval '25 hours')
      AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_publicare' AND publicare_inceput_la < now() - interval '15 minutes'
                        AND publicare_inceput_la > now() - interval '25 hours') THEN RETURN; END IF;
+  -- 20270318a: apelul (secretul + coada pg_net, liniile de azi neschimbate) in blocul lui: o eroare SQL aici nu mai anuleaza inchiderile
+  -- de mai sus; fara nicio inchidere in acest tick eroarea merge mai departe exact ca azi (tick-ul pica, vizibil in jurnalul cron-ului).
+  BEGIN
   SELECT decrypted_secret INTO s FROM vault.decrypted_secrets WHERE name = 'MARKETING_CRON_SECRET' LIMIT 1;
   PERFORM net.http_post(
     url := 'https://dxczwkbciseqniprspcu.supabase.co/functions/v1/meta-publish',
     headers := jsonb_build_object('Content-Type','application/json','x-marketing-secret', s),
     body := '{"actiune":"publica_programate"}'::jsonb,
     timeout_milliseconds := 120000);
+  EXCEPTION WHEN OTHERS THEN
+    IF v_inchise = 0 THEN RAISE; END IF;
+    RAISE WARNING '20270318a marketing_cron_tick: apelul nu a putut fi pus in coada (%); cele % inchideri locale raman', SQLSTATE, v_inchise;
+  END;
 END $$;
 
 -- --- Postconditii --------------------------------------------------------------------------------------------------------------------
 DO $post$
 DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR al corpului de mai sus)
-  c_nou CONSTANT text := 'ebcd0a00385023dc3c93ba2dc9bc2d38';
+  c_nou CONSTANT text := '538d0596a01f2b06d404d9bc9e8f0cd0';
   -- C_POST sfarsit
   v_oid oid := to_regprocedure('public.marketing_cron_tick()');
 BEGIN

@@ -21,6 +21,9 @@
 //       10 min (varsta creste cu 10 min / tick) pana la 26 h; meta-publish simulat stricat (nu raspunde) si partial (20 / apel, rotatie pe
 //       updated_at, plafon 24 h): toate ajung la om cel tarziu la tick-ul de 25 h, apoi niciun apel; codul clipului si incercarea raman;
 //       mutantul fara inchiderea locala lasa clipuri in_procesare fara ceas
+//   t7  recuperarea la esec, tick cu tick (tranzactia lui, ca pg_cron): (a) un rand refuzat de o regula -> restul lotului la om, publicarea
+//       programata pleaca, WARNING cu id-ul la fiecare tick; (b) coada pg_net pica -> inchiderile din acelasi tick raman scrise (WARNING),
+//       iar fara inchideri eroarea merge mai departe ca azi; 6 mutanti ai blocurilor de exceptie / relansarii prinsi
 // Iesire: linii "OK ..." / "NU ..." si la final "VERDICT ... esec=<n>"; cod 1 la orice esec.
 import { createHash } from 'node:crypto'
 import { citeste, bazaChat, caRunner } from './20270312a_chat_web_baza.mjs'
@@ -162,7 +165,7 @@ async function cazMatrice(db, c, coloana, rol, refuz, rau) {
       if (r.semn !== asteptat) rau.push(`${c[0]}: randuri ${r.semn} (asteptat ${asteptat})`)
       // inchiderea refuzata se vede in jurnal (WARNING), doar cand era ceva de inchis
       const deInchis = coloana === 4 && (Array.isArray(c[6]) ? c[6] : [c[6]]).some(Boolean)
-      const avert = r.note.some(x => /inchiderea locala nu a mers \(P0001: refuz de proba\)/.test(x))
+      const avert = r.note.some(x => /^20270318a marketing_cron_tick: [1-9][0-9]* incercari expirate NU au putut fi date omului \(id:( [0-9]+)+\), 0 inchise$/.test(x))
       if (refuz && avert !== deInchis) rau.push(`${c[0]}: WARNING ${avert} (asteptat ${deInchis})`)
     }
   }
@@ -176,7 +179,13 @@ async function fn(db) {
 }
 const refuza = async (f, re) => { try { await f(); return 'NU A REFUZAT' } catch (e) { return re.test(e.message) ? true : e.message } }
 const cuAmprenta = text => { const c = corpDin(text); return text.replace(/c_nou CONSTANT text := '[0-9a-f]{32}'/, `c_nou CONSTANT text := '${md5(c)}'`) }
-const muteaza = (text, din, in_) => { const k = text.split(din).length - 1; if (k !== 1) throw new Error(`mutant: "${din}" apare de ${k} ori`); return text.replace(din, in_) }
+const muteaza = (text, din, in_, aparitii = 1) => { const k = text.split(din).length - 1; if (k !== aparitii) throw new Error(`mutant: "${din}" apare de ${k} ori (asteptat ${aparitii})`); return text.split(din).join(in_) }
+// textele exacte din corp pe care le ating mutantii si probele (daca s-ar schimba, mutantii ies INVALID, nu trec pe tacute)
+const EXPIRAT = "status IN ('in_procesare', 'in_publicare') AND publicare_inceput_la <= now() - interval '25 hours'"
+const BLOC_EXC_RAND = "    EXCEPTION WHEN OTHERS THEN\n      v_refuzate := v_refuzate + 1;\n      IF v_refuzate <= 20 THEN v_ids := v_ids || ' ' || v_r.id; END IF;\n"
+const RAISE_REFUZ = "    RAISE WARNING '20270318a marketing_cron_tick: % incercari expirate NU au putut fi date omului (id:%), % inchise', v_refuzate, v_ids, v_inchise;"
+const RELANSARE = '    IF v_inchise = 0 THEN RAISE; END IF;\n'
+const BLOC_EXC_APEL = "  EXCEPTION WHEN OTHERS THEN\n" + RELANSARE + "    RAISE WARNING '20270318a marketing_cron_tick: apelul nu a putut fi pus in coada (%); cele % inchideri locale raman', SQLSTATE, v_inchise;\n"
 
 if (ruleaza('t1')) {
   const db = await baza()
@@ -262,24 +271,25 @@ if (ruleaza('t3')) {
     ['OR in loc de AND (orice clip)', "     AND NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_procesare'", "     OR NOT EXISTS (SELECT 1 FROM public.marketing_postari WHERE status = 'in_procesare'"],
     ['conditia aprobata slabita (fara ora)', "status = 'aprobata' AND programat_la IS NOT NULL AND programat_la <= now())\n     -- 20270318a", "status = 'aprobata')\n     -- 20270318a"],
     ['de_verificat in loc de in_procesare (ceas)', "status = 'in_procesare' AND publicare_inceput_la >", "status = 'de_verificat' AND publicare_inceput_la >"],
-    // inchiderea locala
-    ['fara inchiderea locala', "   WHERE status IN ('in_procesare', 'in_publicare') AND publicare_inceput_la <= now() - interval '25 hours';", "   WHERE false;"],
-    ['inchiderea strict (<)', "AND publicare_inceput_la <= now() - interval '25 hours';", "AND publicare_inceput_la < now() - interval '25 hours';"],
-    ['inchiderea la 24 h', "AND publicare_inceput_la <= now() - interval '25 hours';", "AND publicare_inceput_la <= now() - interval '24 hours';"],
-    ['inchiderea la 26 h', "AND publicare_inceput_la <= now() - interval '25 hours';", "AND publicare_inceput_la <= now() - interval '26 hours';"],
-    ['inchiderea fara filtrul de stare', "   WHERE status IN ('in_procesare', 'in_publicare') AND publicare_inceput_la", '   WHERE publicare_inceput_la'],
-    ['inchiderea doar pentru clipuri', "   WHERE status IN ('in_procesare', 'in_publicare') AND", "   WHERE status IN ('in_procesare') AND"],
-    ['inchiderea sterge codul clipului', "     SET status = 'de_verificat', updated_at = now(),", "     SET status = 'de_verificat', updated_at = now(), fb_video_id = NULL,"],
-    ['inchiderea fara updated_at', "     SET status = 'de_verificat', updated_at = now(),", "     SET status = 'de_verificat',"],
-    ['mesajele inversate', "         eroare = CASE WHEN status = 'in_procesare'", "         eroare = CASE WHEN status = 'in_publicare'"],
-    ['inchiderea in eroare (reaprobabila)', "     SET status = 'de_verificat', updated_at = now(),", "     SET status = 'eroare', updated_at = now(),"],
-    ['fara blocul de exceptie (un refuz opreste ceasul)', "  EXCEPTION WHEN OTHERS THEN\n    RAISE WARNING '20270318a marketing_cron_tick: inchiderea locala nu a mers (%: %)', SQLSTATE, SQLERRM;\n  END;", '  END;'],
-    ['exceptia inghitita fara WARNING', "    RAISE WARNING '20270318a marketing_cron_tick: inchiderea locala nu a mers (%: %)', SQLSTATE, SQLERRM;", '    NULL;'],
+    // inchiderea locala (selectia rand cu rand + UPDATE-ul pe rand); [nume, din, in, aparitii] - aparitii 2 = ambele locuri deodata
+    ['fara inchiderea locala', `              WHERE ${EXPIRAT} ORDER BY id LOOP`, '              WHERE false ORDER BY id LOOP'],
+    ['selectia strict (<)', `              WHERE ${EXPIRAT} ORDER BY id LOOP`, `              WHERE ${EXPIRAT.replace('<=', '<')} ORDER BY id LOOP`],
+    ['UPDATE-ul strict (<)', `       WHERE id = v_r.id AND ${EXPIRAT};`, `       WHERE id = v_r.id AND ${EXPIRAT.replace('<=', '<')};`],
+    ['inchiderea la 24 h', "publicare_inceput_la <= now() - interval '25 hours'", "publicare_inceput_la <= now() - interval '24 hours'", 2],
+    ['inchiderea la 26 h', "publicare_inceput_la <= now() - interval '25 hours'", "publicare_inceput_la <= now() - interval '26 hours'", 2],
+    ['inchiderea fara filtrul de stare', `${EXPIRAT}`, "publicare_inceput_la <= now() - interval '25 hours'", 2],
+    ['inchiderea doar pentru clipuri', `${EXPIRAT}`, EXPIRAT.replace(", 'in_publicare'", ''), 2],
+    ['inchiderea sterge codul clipului', "         SET status = 'de_verificat', updated_at = now(),", "         SET status = 'de_verificat', updated_at = now(), fb_video_id = NULL,"],
+    ['inchiderea fara updated_at', "         SET status = 'de_verificat', updated_at = now(),", "         SET status = 'de_verificat',"],
+    ['mesajele inversate', "             eroare = CASE WHEN status = 'in_procesare'", "             eroare = CASE WHEN status = 'in_publicare'"],
+    ['inchiderea in eroare (reaprobabila)', "         SET status = 'de_verificat', updated_at = now(),", "         SET status = 'eroare', updated_at = now(),"],
+    ['fara blocul de exceptie pe rand (un refuz opreste ceasul)', BLOC_EXC_RAND, ''],
+    ['refuzurile fara WARNING', RAISE_REFUZ, '    NULL;'],
   ]
-  for (const [nume, din, in_] of MUTANTI) {
+  for (const [nume, din, in_, aparitii] of MUTANTI) {
     const db = await baza()
     let text
-    try { text = cuAmprenta(muteaza(MIG, din, in_)) } catch (e) { ok(false, `t3 mutant "${nume}" INVALID: ${e.message}`); continue }
+    try { text = cuAmprenta(muteaza(MIG, din, in_, aparitii)) } catch (e) { ok(false, `t3 mutant "${nume}" INVALID: ${e.message}`); continue }
     try { await aplica(db, text) } catch (e) { ok(false, `t3 mutant "${nume}" INVALID (nu se aplica): ${e.message}`); continue }
     // prins de matricea obisnuita SAU de cea cu inchiderea refuzata (plasa din conditie)
     const rau = [...await matrice(db, 4, null), ...await matrice(db, 4, null, 'postgres', { refuz: true })]
@@ -303,7 +313,7 @@ if (ruleaza('t4')) {
   await aplica(db)
   r = await ruleazaClona(db)
   const okuri = r.note.filter(x => x.startsWith('OK '))
-  ok(r.eroare === null && r.note.includes('PROBA_20270318a_GATA') && okuri.length === 23, `t4 proba de clona trece dupa migrare (${okuri.length} OK)${r.eroare ? ' ' + r.eroare : ''}`)
+  ok(r.eroare === null && r.note.includes('PROBA_20270318a_GATA') && okuri.length === 25, `t4 proba de clona trece dupa migrare (${okuri.length} OK)${r.eroare ? ' ' + r.eroare : ''}`)
   const urme = (await db.query("SELECT (SELECT count(*)::int FROM net.apeluri) AS a, (SELECT count(*)::int FROM pg_class WHERE relname LIKE 'mk318%') AS t, (SELECT count(*)::int FROM public.marketing_postari) AS p")).rows[0]
   ok(urme.a === 0 && urme.t === 0 && urme.p === 0, 't4 proba nu a facut apeluri prin net.http_post, nu a scris in marketing_postari si nu a lasat obiecte')
   // mutantii probei: asteptarea unui caz / a lotului schimbata -> proba pica (tabelul de cazuri si lotul chiar sunt verificate)
@@ -311,6 +321,8 @@ if (ruleaza('t4')) {
     ['apelurile unui caz', "('in_procesare 26h',                    'in_procesare',  NULL, interval '-26 hours', 0, 'de_verificat')", "('in_procesare 26h',                    'in_procesare',  NULL, interval '-26 hours', 1, 'de_verificat')", /in_procesare 26h/],
     ['starea unui caz', "('in_publicare 26h',                    'in_publicare',  NULL, interval '-26 hours', 0, 'de_verificat')", "('in_publicare 26h',                    'in_publicare',  NULL, interval '-26 hours', 0, 'in_publicare')", /in_publicare 26h/],
     ['lotul', "updated_at = now()) <> 230", "updated_at = now()) <> 229", /lotul de 230/],
+    ['randul refuzat', "eroare LIKE '%NU se retrimite%') <> 49", "eroare LIKE '%NU se retrimite%') <> 50", /un rand refuzat a blocat lotul/],
+    ['coada picata', "eroare LIKE '%NU se retrimite%') <> 10", "eroare LIKE '%NU se retrimite%') <> 9", /coada picata a anulat/],
   ]) {
     const mut = fara.replace(din, in_)
     if (mut === fara) { ok(false, `t4 mutantul probei "${nume}" nu se aplica`); continue }
@@ -412,11 +424,85 @@ if (ruleaza('t6')) {
   {
     // mutantul fara inchiderea locala (cu amprenta recalculata): clipurile raman in_procesare peste 25 h, fara ceas (defectul P1)
     const db = await baza()
-    await aplica(db, cuAmprenta(muteaza(MIG, "   WHERE status IN ('in_procesare', 'in_publicare') AND publicare_inceput_la <= now() - interval '25 hours';", '   WHERE false;')))
+    await aplica(db, cuAmprenta(muteaza(MIG, `              WHERE ${EXPIRAT} ORDER BY id LOOP`, '              WHERE false ORDER BY id LOOP')))
     await pregatesteLot(db)
     const pasi = await simuleaza(db, 'partial')
     const ultim = pasi[pasi.length - 1]
     ok(ultim.ramase > 0 && ultim.apeluri === 0, `t6 mutant fara inchiderea locala: ${ultim.ramase} clipuri raman in prelucrare fara niciun apel (prins)`)
+  }
+}
+
+if (ruleaza('t7')) {
+  // r2 Jakarinos P1 (doua): (a) un rand refuzat nu anuleaza restul lotului; (b) o eroare SQL la secret / coada pg_net nu anuleaza
+  // inchiderile din acelasi tick. Fiecare tick = tranzactia lui (ca pg_cron); se verifica ce a RAMAS scris dupa el.
+  const tick = async db => {
+    const note = []; let eroare = null
+    await db.exec('RESET ROLE')
+    try { await db.exec('SELECT public.marketing_cron_tick()', { onNotice: x => note.push(x.message) }) } catch (e) { eroare = e }
+    return { note, eroare }
+  }
+  const stari = async db => (await db.query(`SELECT count(*) FILTER (WHERE status = 'de_verificat' AND eroare LIKE 'Clipul a fost trimis%')::int AS inchise,
+      string_agg(id::text, ',' ORDER BY id) FILTER (WHERE status = 'in_procesare') AS ramase, (SELECT count(*)::int FROM net.apeluri) AS apeluri
+    FROM public.marketing_postari`)).rows[0]
+  const lot = async (db, n) => {
+    await db.exec('RESET ROLE')
+    await db.exec(`INSERT INTO public.marketing_postari (id, site_id, status, publicare_inceput_la, publicare_incercare, fb_video_id)
+      SELECT g, 1, 'in_procesare', now() - interval '26 hours', gen_random_uuid(), (500000 + g)::text FROM generate_series(1, ${n}) g`)
+    await db.exec("INSERT INTO public.marketing_postari (id, site_id, status, programat_la) VALUES (9100, 1, 'aprobata', now() - interval '1 minute')")
+  }
+  // (a) id 7 refuzat de o regula de proba; restul lotului de 50 + publicarea programata
+  const probaRefuz = async db => {
+    const rau = []
+    await lot(db, 50)
+    await db.exec(`CREATE FUNCTION public.zz_refuz7() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'refuz de proba'; END $f$;
+      CREATE TRIGGER zz_refuz7 BEFORE UPDATE ON public.marketing_postari FOR EACH ROW WHEN (OLD.id = 7 AND NEW.status = 'de_verificat') EXECUTE FUNCTION public.zz_refuz7();`)
+    for (const pas of [1, 2]) {
+      await db.exec('DELETE FROM net.apeluri')
+      const t = await tick(db)
+      const s = await stari(db)
+      if (t.eroare) { rau.push(`tick ${pas} a picat: ${t.eroare.message}`); break }
+      if (s.inchise !== 49 || s.ramase !== '7' || s.apeluri !== 1) rau.push(`tick ${pas}: inchise ${s.inchise}, ramase ${s.ramase}, apeluri ${s.apeluri}`)
+      const asteptat = `20270318a marketing_cron_tick: 1 incercari expirate NU au putut fi date omului (id: 7), ${pas === 1 ? 49 : 0} inchise`
+      if (!t.note.includes(asteptat)) rau.push(`tick ${pas}: WARNING lipsa / altul (${t.note.join(' | ')})`)
+    }
+    return rau
+  }
+  // (b) coada pg_net pica (eroare SQL): cu 10 inchideri in tick -> raman scrise, tick-ul nu pica; tick-ul urmator (nimic de inchis) pica
+  const probaCoada = async db => {
+    const rau = []
+    await lot(db, 10)
+    await db.exec(`CREATE OR REPLACE FUNCTION net.http_post(url text, body jsonb DEFAULT '{}', params jsonb DEFAULT '{}', headers jsonb DEFAULT '{}', timeout_milliseconds integer DEFAULT 5000)
+      RETURNS bigint LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'coada pica (proba)' USING ERRCODE = '53100'; END $f$`)
+    let t = await tick(db)
+    let s = await stari(db)
+    if (t.eroare) rau.push(`tick 1 a picat (inchiderile pierdute): ${t.eroare.message}`)
+    if (s.inchise !== 10 || s.ramase != null) rau.push(`tick 1: inchise ${s.inchise}, ramase ${s.ramase}`)
+    if (!t.note.includes('20270318a marketing_cron_tick: apelul nu a putut fi pus in coada (53100); cele 10 inchideri locale raman')) rau.push(`tick 1: WARNING lipsa (${t.note.join(' | ')})`)
+    t = await tick(db)
+    if (!t.eroare || !/coada pica/.test(t.eroare.message)) rau.push(`tick 2 (nimic de inchis): eroarea cozii nu a mers mai departe (${t.eroare && t.eroare.message})`)
+    s = await stari(db)
+    if (s.inchise !== 10) rau.push(`tick 2: inchise ${s.inchise}`)
+    return rau
+  }
+  for (const [eticheta, proba] of [['(a) un rand refuzat', probaRefuz], ['(b) coada pg_net pica', probaCoada]]) {
+    const db = await baza(); await aplica(db)
+    const rau = await proba(db)
+    ok(rau.length === 0, `t7 ${eticheta}: ${rau.length ? rau.join('; ') : 'restul lotului la om, inchiderile raman scrise, semnal in jurnal'}`)
+  }
+  // mutantii (amprenta recalculata): fiecare trebuie prins de proba lui
+  for (const [nume, din, in_, proba] of [
+    ['fara blocul de exceptie pe rand', BLOC_EXC_RAND, '', probaRefuz],
+    ['refuzurile fara WARNING', RAISE_REFUZ, '    NULL;', probaRefuz],
+    ['UPDATE-ul pe tot lotul deodata (fara id-ul randului)', `       WHERE id = v_r.id AND ${EXPIRAT};`, `       WHERE ${EXPIRAT};`, probaRefuz],
+    ['apelul fara blocul de exceptie', BLOC_EXC_APEL, '', probaCoada],
+    ['exceptia apelului inghitita si fara inchideri', RELANSARE, '', probaCoada],
+    ['exceptia apelului relansata mereu', RELANSARE, '    RAISE;\n', probaCoada],
+  ]) {
+    const db = await baza()
+    let text
+    try { text = cuAmprenta(muteaza(MIG, din, in_)); await aplica(db, text) } catch (e) { ok(false, `t7 mutant "${nume}" INVALID: ${e.message}`); continue }
+    const rau = await proba(db)
+    ok(rau.length > 0, `t7 mutant "${nume}" prins: ${rau.slice(0, 1).join('')}`)
   }
 }
 

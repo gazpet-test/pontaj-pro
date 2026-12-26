@@ -7,7 +7,7 @@
 DO $garda$
 DECLARE
   -- C_REV inceput (md5 pe prosrc fara CR al corpului livrat de 20270318a)
-  c_nou CONSTANT text := 'ebcd0a00385023dc3c93ba2dc9bc2d38';
+  c_nou CONSTANT text := '538d0596a01f2b06d404d9bc9e8f0cd0';
   -- C_REV sfarsit
   v_oid oid := to_regprocedure('public.marketing_cron_tick()');
 BEGIN

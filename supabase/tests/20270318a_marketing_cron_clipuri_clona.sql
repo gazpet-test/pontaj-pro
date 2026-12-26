@@ -3,10 +3,13 @@
 --   psql -X -v ON_ERROR_STOP=1 -f supabase/tests/20270318a_marketing_cron_clipuri_clona.sql
 -- NU cheama functia reala: corpul ei trimite o cerere HTTP la functia meta-publish de PRODUCTIE (adresa e scrisa in corp), deci pe clona
 --   ar porni publicari / verificari reale. Proba ia corpul INSTALAT (pg_proc, verificat pe md5), il copiaza intr-o functie temporara
---   (pg_temp) cu trei inlocuiri NUMARATE: tabela -> o tabela temporara cu aceleasi coloane (4 aparitii: inchiderea locala + 3 conditii),
+--   (pg_temp) cu trei inlocuiri NUMARATE: tabela -> o tabela temporara cu aceleasi coloane (5 aparitii: selectia + UPDATE-ul inchiderii
+--   locale + 3 conditii),
 --   citirea secretului -> o constanta de proba (1 aparitie; secretul real nu se citeste), net.http_post -> un inregistrator (1 aparitie).
 --   Inchiderea locala si conditia de iesire ruleaza neschimbate pe PostgreSQL-ul clonei, pe un tabel de cazuri scris independent
---   (asteptarile NU vin din corp), plus un lot de 200 de incercari expirate deodata (toate inchise intr-un tick, niciun apel).
+--   (asteptarile NU vin din corp), plus un lot de 230 de incercari expirate deodata (toate inchise intr-un tick, niciun apel), un rand
+--   refuzat de o regula de proba (restul lotului tot la om) si o coada pg_net simulata care pica (inchiderile raman; fara inchideri
+--   eroarea merge mai departe ca azi).
 -- Tot ce scrie e in obiecte temporare, intr-o tranzactie ANULATA la final (ROLLBACK): clona ramane cum era; datele reale nu se citesc.
 -- Nu depinde de CRLF / BOM (doar ASCII, fara \ir; md5 pe prosrc fara CR).
 -- Iesirea: randuri "OK ..." si, la final, "PROBA_20270318a_GATA"; orice abatere = EXCEPTION (ON_ERROR_STOP) si ROLLBACK.
@@ -18,7 +21,7 @@ SET LOCAL statement_timeout = '60s';
 DO $proba$
 DECLARE
   -- C_CLONA inceput (acelasi md5 ca postconditia migrarii; scripts/marketing/ceas_amprente.mjs)
-  c_nou CONSTANT text := 'ebcd0a00385023dc3c93ba2dc9bc2d38';
+  c_nou CONSTANT text := '538d0596a01f2b06d404d9bc9e8f0cd0';
   -- C_CLONA sfarsit
   c_tabel CONSTANT text := 'public.marketing_postari';
   c_secret CONSTANT text := 'SELECT decrypted_secret INTO s FROM vault.decrypted_secrets WHERE name = ''MARKETING_CRON_SECRET'' LIMIT 1;';
@@ -51,7 +54,7 @@ BEGIN
 
   -- 1. copia corpului, cu inlocuirile numarate
   v_n := (length(v_corp) - length(replace(v_corp, c_tabel, ''))) / length(c_tabel);
-  IF v_n <> 4 THEN RAISE EXCEPTION 'PROBA: tabela apare de % ori in corp (asteptat 4)', v_n; END IF;
+  IF v_n <> 5 THEN RAISE EXCEPTION 'PROBA: tabela apare de % ori in corp (asteptat 5)', v_n; END IF;
   IF (length(v_corp) - length(replace(v_corp, c_secret, ''))) / length(c_secret) <> 1
      OR (length(v_corp) - length(replace(v_corp, c_http, ''))) / length(c_http) <> 1 THEN
     RAISE EXCEPTION 'PROBA: citirea secretului / apelul HTTP nu apar exact o data in corp';
@@ -59,11 +62,24 @@ BEGIN
   CREATE TEMP TABLE mk318_postari (id integer, status text, programat_la timestamptz, publicare_inceput_la timestamptz, eroare text,
     updated_at timestamptz) ON COMMIT DROP;
   CREATE TEMP TABLE mk318_apeluri (url text, body jsonb, are_secret boolean, timeout_ms integer) ON COMMIT DROP;
-  CREATE FUNCTION pg_temp.mk318_apel(url text, headers jsonb, body jsonb, timeout_milliseconds integer) RETURNS bigint
-    LANGUAGE sql AS $f$ INSERT INTO pg_temp.mk318_apeluri VALUES (url, body, coalesce(headers ->> 'x-marketing-secret', '') = 'secret-proba', timeout_milliseconds) RETURNING 1::bigint $f$;
+  -- comutatoarele probei: coada care pica (eroare SQL la punerea cererii) / un rand refuzat de o regula (trigger de proba)
+  CREATE TEMP TABLE mk318_cfg (apel_pica boolean NOT NULL, refuz_id integer) ON COMMIT DROP;
+  INSERT INTO pg_temp.mk318_cfg VALUES (false, NULL);
+  CREATE FUNCTION pg_temp.mk318_apel(url text, headers jsonb, body jsonb, timeout_milliseconds integer) RETURNS bigint LANGUAGE plpgsql AS $f$
+  BEGIN
+    IF (SELECT apel_pica FROM pg_temp.mk318_cfg) THEN RAISE EXCEPTION 'coada pica (proba)' USING ERRCODE = '53100'; END IF;
+    INSERT INTO pg_temp.mk318_apeluri VALUES (url, body, coalesce(headers ->> 'x-marketing-secret', '') = 'secret-proba', timeout_milliseconds);
+    RETURN 1;
+  END $f$;
+  CREATE FUNCTION pg_temp.mk318_refuz() RETURNS trigger LANGUAGE plpgsql AS $f$
+  BEGIN
+    IF NEW.id = (SELECT refuz_id FROM pg_temp.mk318_cfg) AND NEW.status = 'de_verificat' THEN RAISE EXCEPTION 'refuz de proba'; END IF;
+    RETURN NEW;
+  END $f$;
+  CREATE TRIGGER mk318_refuz BEFORE UPDATE ON pg_temp.mk318_postari FOR EACH ROW EXECUTE FUNCTION pg_temp.mk318_refuz();
   v_corp := replace(replace(replace(v_corp, c_tabel, 'pg_temp.mk318_postari'), c_secret, 's := ''secret-proba'';'), c_http, 'PERFORM pg_temp.mk318_apel(');
   EXECUTE format('CREATE FUNCTION pg_temp.mk318_tick() RETURNS void LANGUAGE plpgsql AS %L', v_corp);
-  RAISE NOTICE 'OK copia corpului instalat (4 + 1 + 1 inlocuiri numarate), fara secretul real si fara apel HTTP real';
+  RAISE NOTICE 'OK copia corpului instalat (5 + 1 + 1 inlocuiri numarate), fara secretul real si fara apel HTTP real';
 
   -- 2. cazurile (asteptarea scrisa aici, independent de corp): status, programat_la, publicare_inceput_la relative la now(), apeluri,
   --    starea de dupa tick (inchiderea locala: de_verificat + mesaj; altfel neschimbata)
@@ -135,6 +151,39 @@ BEGIN
   PERFORM pg_temp.mk318_tick();
   IF (SELECT count(*) FROM pg_temp.mk318_apeluri) <> 0 THEN RAISE EXCEPTION 'PROBA: dupa inchiderea lotului ceasul tot cheama functia'; END IF;
   RAISE NOTICE 'OK lotul de 230 de incercari expirate: inchise intr-un tick, apoi niciun apel';
+
+  -- 4. (r2 Jakarinos P1) un rand refuzat de o regula nu anuleaza restul lotului: 50 expirate, id 7 refuzat, + o postare scadenta
+  TRUNCATE pg_temp.mk318_postari, pg_temp.mk318_apeluri;
+  UPDATE pg_temp.mk318_cfg SET refuz_id = 7;
+  INSERT INTO pg_temp.mk318_postari SELECT g, 'in_procesare', NULL, now() - interval '26 hours', 'vechi', '2000-01-01' FROM generate_series(1, 50) g;
+  INSERT INTO pg_temp.mk318_postari VALUES (3000, 'aprobata', now() - interval '1 minute', NULL, 'vechi', '2000-01-01');
+  PERFORM pg_temp.mk318_tick();
+  IF (SELECT count(*) FROM pg_temp.mk318_postari WHERE status = 'de_verificat' AND eroare LIKE '%NU se retrimite%') <> 49
+     OR NOT EXISTS (SELECT 1 FROM pg_temp.mk318_postari WHERE id = 7 AND status = 'in_procesare' AND eroare = 'vechi')
+     OR (SELECT count(*) FROM pg_temp.mk318_apeluri) <> 1 THEN
+    RAISE EXCEPTION 'PROBA: un rand refuzat a blocat lotul (sau publicarea programata)';
+  END IF;
+  UPDATE pg_temp.mk318_cfg SET refuz_id = NULL;
+  RAISE NOTICE 'OK un rand refuzat: celelalte 49 la om, publicarea programata pleaca';
+
+  -- 5. (r2 Jakarinos P1) coada pg_net pica: (a) cu inchideri in acelasi tick -> raman, tick-ul nu pica; (b) fara inchideri -> eroarea
+  --    merge mai departe ca azi
+  TRUNCATE pg_temp.mk318_postari, pg_temp.mk318_apeluri;
+  UPDATE pg_temp.mk318_cfg SET apel_pica = true;
+  INSERT INTO pg_temp.mk318_postari SELECT g, 'in_procesare', NULL, now() - interval '26 hours', 'vechi', '2000-01-01' FROM generate_series(1, 10) g;
+  INSERT INTO pg_temp.mk318_postari VALUES (3000, 'aprobata', now() - interval '1 minute', NULL, 'vechi', '2000-01-01');
+  PERFORM pg_temp.mk318_tick();
+  IF (SELECT count(*) FROM pg_temp.mk318_postari WHERE status = 'de_verificat' AND eroare LIKE '%NU se retrimite%') <> 10 THEN
+    RAISE EXCEPTION 'PROBA: coada picata a anulat inchiderile locale';
+  END IF;
+  v_n := 0;
+  BEGIN
+    PERFORM pg_temp.mk318_tick();
+  EXCEPTION WHEN SQLSTATE '53100' THEN v_n := 1;
+  END;
+  IF v_n <> 1 THEN RAISE EXCEPTION 'PROBA: fara inchideri, eroarea cozii nu a mers mai departe'; END IF;
+  UPDATE pg_temp.mk318_cfg SET apel_pica = false;
+  RAISE NOTICE 'OK coada picata: inchiderile raman; fara inchideri eroarea merge mai departe';
   RAISE NOTICE 'PROBA_20270318a_GATA';
 END $proba$;
 ROLLBACK;

@@ -77,9 +77,11 @@ Valoarea curentă nu a putut fi citită din sesiunea de cod: de verificat la apl
    clipul NU se retrimite…”), afișat în ecran. Ora de rezervă (25 h în ceas) lasă ceasului câteva rulări ca să prindă trecerea.
    Funcția verifică cel mult 20 de clipuri pe rulare, deci la 25 de ore **ceasul din bază închide singur, local** (fără niciun apel
    la Facebook) tot ce a rămas `in_procesare` / `in_publicare`: trece în `de_verificat` cu mesajul pentru om, oricâte ar fi și chiar
-   dacă funcția e stricată. Dacă închiderea locală eșuează (o regulă nouă refuză rândul), ceasul nu se oprește (publicările
-   programate merg mai departe, eșecul rămâne în jurnalul bazei), iar plafonul de 25 h din condiție ține încercarea în afara
-   apelurilor. Un clip găsit pe pagină, dar tot nepregătit după 24 de ore, nu se poate „lega” (ar reintra în verificarea automată);
+   dacă funcția e stricată. Închiderea merge rând cu rând: dacă o regulă nouă refuză un rând, restul lotului ajunge tot la om,
+   publicările programate merg mai departe, rândul refuzat apare în jurnalul bazei (avertisment cu id-ul, la fiecare rulare cât
+   persistă), iar plafonul de 25 h din condiție îl ține în afara apelurilor. O eroare la citirea secretului sau la punerea cererii
+   în coadă nu mai anulează închiderile făcute în aceeași rulare; fără nicio închidere, eroarea se vede ca azi (rularea pică).
+   Un clip găsit pe pagină, dar tot nepregătit după 24 de ore, nu se poate „lega” (ar reintra în verificarea automată);
    clipul gata se leagă normal.
 10. **„Verifică acum” pe un clip oprit la plafon**: clipul are codul primit de la Facebook la trimitere (`fb_video_id`), deci funcția
    îl citește direct, nu doar prin căutarea după text (descrierea poate fi schimbată pe Facebook): gata → `publicata` (cu linkul);
@@ -126,9 +128,11 @@ Testele folosesc doar un Facebook simulat (`supabase/functions/meta-publish/p1_c
 - Ceasul (20270318a): `supabase/tests/20270318a_marketing_cron_clipuri.test.js` (corp verbatim, amprente, paritatea pragurilor cu
   `acces.ts`), `supabase/tests/pglite/20270318a_marketing_cron_local.mjs` (peste stiva reală 20270315a — trigger, CHECK-uri;
   funcția de azi vs cea nouă pe aceeași matrice de cazuri, și cu închiderea refuzată; lotul de 201 clipuri cu ceasul simulat până
-  la 26 h, funcția stricată / parțială; revenire, refuzuri, mutanți; `net.http_post` simulat), pe clonă
+  la 26 h, funcția stricată / parțială; un rând refuzat în lot și coada care pică, tick cu tick; revenire, refuzuri, mutanți;
+  `net.http_post` simulat), pe clonă
   `supabase/tests/20270318a_marketing_cron_clipuri_clona.sql` (NU cheamă funcția reală: copie temporară a corpului instalat, fără
-  apel HTTP și fără secretul real, inclusiv un lot de 230 de încercări expirate; o rulează coordonatoarea).
+  apel HTTP și fără secretul real, inclusiv un lot de 230 de încercări expirate, un rând refuzat și coada care pică; o rulează
+  coordonatoarea).
 
 ## Rămâne de probat cu un om de față (după aplicare)
 
