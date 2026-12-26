@@ -21,7 +21,8 @@ function json(status, corp, cors = {}) {
 }
 export function parolaAruncata(rnd = globalThis.crypto) {
   const b = new Uint8Array(32); rnd.getRandomValues(b)
-  return Array.from(b, x => x.toString(16).padStart(2, '0')).join('')
+  // prefixul fix acopera regulile Auth (litera mica + mare + cifra); 32 de octeti aleatori raman, 67 de caractere < 72 (bcrypt)
+  return 'Aa1' + Array.from(b, x => x.toString(16).padStart(2, '0')).join('')
 }
 
 /** deps = { sbUtilizator(jwt) -> client cu cheia anon + JWT-ul HR, sb (service_role), env } */
