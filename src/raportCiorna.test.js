@@ -1,6 +1,6 @@
 // Regulile ciornei raportului zilnic de pe telefon (src/raportCiorna.js), fără DOM: valorile așteptate sunt scrise de mână (L25).
 import { describe, it, expect } from 'vitest'
-import { cheiaCiorna, citesteCiorna, scrieCiorna, stergeCiorna, curataCiorneVechi, continutCiorna, egalCiorna, etichetaMoment, PREFIX_CIORNA } from './raportCiorna.js'
+import { cheiaCiorna, citesteCiorna, scrieCiorna, stergeCiorna, curataCiorneVechi, continutCiorna, egalCiorna, etichetaMoment, PREFIX_CIORNA, PREFIX_TRIMIS, MINUTE_TRIMIS, cheiaTrimis, scrieTrimis, citesteTrimis, stergeTrimis } from './raportCiorna.js'
 
 // localStorage fals: aceeași interfață (getItem / setItem / removeItem / key / length); `plin` = setItem aruncă (cota depășită)
 function storageFals({ plin = false } = {}) {
@@ -16,6 +16,25 @@ const BAZA = { lucrari: '', masini: '', probleme: '', subcontractori: '', aprovi
 const T0 = Date.parse('2026-12-26T16:42:00Z')   // 18:42 ora României (iarnă, UTC+2)
 
 describe('ciorna raportului zilnic (/m)', () => {
+  it('marcajul „trimis, neconfirmat”: pe cheia ciornei, cu id-ul trimiterii; expiră după 15 minute; se șterge doar de aceeași trimitere; curățat cu ciornele', () => {
+    const st = storageFals(), k = cheiaCiorna(UID, 7, '2026-12-26')
+    expect(cheiaTrimis(k)).toBe(`${PREFIX_TRIMIS}${UID}|7|2026-12-26`)
+    expect(citesteTrimis(st, k, T0)).toBeNull()
+    expect(scrieTrimis(st, k, 'cerere-1', { ...BAZA, lucrari: 'A' }, T0)).toBe(true)
+    expect(citesteTrimis(st, k, T0 + 60000)).toEqual({ la: T0, id: 'cerere-1', continut: continutCiorna({ ...BAZA, lucrari: 'A' }), expirat: false })
+    expect(citesteTrimis(st, k, T0 + MINUTE_TRIMIS * 60000 + 1).expirat).toBe(true)
+    expect(stergeTrimis(st, k, 'cerere-2')).toBe(false)                      // altă trimitere (mai nouă, din alt ecran) nu e atinsă
+    expect(citesteTrimis(st, k, T0)).not.toBeNull()
+    expect(stergeTrimis(st, k, 'cerere-1')).toBe(true)
+    expect(citesteTrimis(st, k, T0)).toBeNull()
+    st.setItem(cheiaTrimis(k), '{"la":1}')                                  // stricat → aruncat, nu pică
+    expect(citesteTrimis(st, k, T0)).toBeNull(); expect(st.length).toBe(0)
+    scrieTrimis(st, k, 'x', BAZA, T0 - 15 * 86400000)
+    expect(curataCiorneVechi(st, T0)).toBe(1)
+    expect(scrieTrimis(storageFals({ plin: true }), k, 'x', BAZA, T0)).toBe(false)
+    expect(scrieTrimis(null, k, 'x', BAZA, T0)).toBe(false); expect(citesteTrimis(null, k)).toBeNull(); expect(stergeTrimis(null, k)).toBe(false)
+  })
+
   it('cheia = cont + lucrare + zi (textul unei lucrări nu ajunge pe alta — T10)', () => {
     expect(cheiaCiorna(UID, 7, '2026-12-26')).toBe(`${PREFIX_CIORNA}${UID}|7|2026-12-26`)
     expect(cheiaCiorna(UID, 8, '2026-12-26')).not.toBe(cheiaCiorna(UID, 7, '2026-12-26'))

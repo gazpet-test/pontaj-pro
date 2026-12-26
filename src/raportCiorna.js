@@ -64,14 +64,50 @@ export function stergeCiorna(storage, cheie) {
   try { storage.removeItem(cheie); return true } catch { return false }
 }
 
-/** Șterge ciornele mai vechi de ZILE_PASTRARE (orice cont / lucrare); întoarce câte a șters. Erorile de storage = 0. */
+// ── Trimiterea în curs (review r2 P1): cât serverul nu a confirmat încă salvarea, ce s-a trimis stă pe telefon ca „trimis, neconfirmat”.
+// Dacă omul iese din ecran în acest timp și îl redeschide, formularul pornește din ce a trimis (nu din ce e încă pe server), iar baza față de
+// care se judecă ciorna e tot ce a trimis: revenirea la textul vechi rămâne o alegere a lui, păstrată. Marcajul dispare la confirmare / eroare
+// (atunci, fără ciornă, conținutul trimis redevine ciornă) sau, dacă nu mai vine niciun răspuns, după MINUTE_TRIMIS (tot ca ciornă).
+export const PREFIX_TRIMIS = 'rz_trimis|'
+export const MINUTE_TRIMIS = 15
+export const cheiaTrimis = cheieCiorna => PREFIX_TRIMIS + String(cheieCiorna).slice(PREFIX_CIORNA.length)
+
+export function scrieTrimis(storage, cheieCiorna, id, continut, la = Date.now()) {
+  if (!storage) return false
+  try { storage.setItem(cheiaTrimis(cheieCiorna), JSON.stringify({ la, id: String(id), continut: continutCiorna(continut) })); return true } catch { return false }
+}
+
+/** Marcajul trimiterii în curs: { la, id, continut, expirat } sau null (lipsă / stricat — cel stricat se șterge). */
+export function citesteTrimis(storage, cheieCiorna, acum = Date.now()) {
+  if (!storage) return null
+  const k = cheiaTrimis(cheieCiorna)
+  let brut = null
+  try { brut = storage.getItem(k) } catch { return null }
+  if (brut == null) return null
+  try {
+    const j = JSON.parse(brut)
+    if (!j || typeof j !== 'object' || !Number.isFinite(j.la) || typeof j.id !== 'string' || !j.continut || typeof j.continut !== 'object') throw new Error('formă')
+    return { la: j.la, id: j.id, continut: continutCiorna(j.continut), expirat: acum - j.la > MINUTE_TRIMIS * 60000 }
+  } catch { stergeTrimis(storage, cheieCiorna); return null }
+}
+
+/** Șterge marcajul; cu `id` dat, doar dacă e al aceleiași trimiteri (o trimitere mai nouă din alt ecran nu e atinsă). */
+export function stergeTrimis(storage, cheieCiorna, id = null) {
+  if (!storage) return false
+  try {
+    if (id != null) { const j = JSON.parse(storage.getItem(cheiaTrimis(cheieCiorna)) || 'null'); if (j && j.id !== String(id)) return false }
+    storage.removeItem(cheiaTrimis(cheieCiorna)); return true
+  } catch { return false }
+}
+
+/** Șterge ciornele și marcajele mai vechi de ZILE_PASTRARE (orice cont / lucrare); întoarce câte a șters. Erorile de storage = 0. */
 export function curataCiorneVechi(storage, acum = Date.now()) {
   if (!storage) return 0
   const deSters = []
   try {
     for (let i = 0; i < storage.length; i++) {
       const k = storage.key(i)
-      if (!k || !k.startsWith(PREFIX_CIORNA)) continue
+      if (!k || !(k.startsWith(PREFIX_CIORNA) || k.startsWith(PREFIX_TRIMIS))) continue
       let la = null
       try { la = JSON.parse(storage.getItem(k))?.la } catch { la = null }
       if (!Number.isFinite(la) || acum - la > ZILE_PASTRARE * 86400000) deSters.push(k)
