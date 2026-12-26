@@ -9,7 +9,10 @@
 #   C1: H a inceput o acordare de modul (INSERT user_module_access, necomis) -> legarea in S trebuie sa ASTEPTE (55P03 la lock_timeout),
 #       nu sa treaca de verificarea "fara module" si nici deadlock (40P01).
 #   C2: H a legat contul (necomis) -> o acordare de modul in S trebuie sa ASTEPTE (55P03).
+#   C1b / C2b: aceleasi intercalari cu acordarea pe ALT profil (fara legatura prin FK): asteptarea poate veni doar din SHARE pe
+#       user_module_access; C2b citeste si pg_locks (ShareLock tinut de sesiunea care leaga). Un mutant fara LOCK TABLE pica aici.
 #   C3: in aceeasi tranzactie, modulul acordat inaintea legarii = refuz PT409 (ce vede legarea dupa ce acordarea s-a comis).
+# Atinge (necomis): randuri user_module_access pe contul fisei 194 si pe primul alt profil fara module (ordonat dupa id); ambele anulate.
 # Iesire: "PROBA_CONCURENTA_GATA" si cod 0; orice abatere = cod 1.
 set -euo pipefail
 PSQL=(psql -X -q -v ON_ERROR_STOP=1)
@@ -35,7 +38,10 @@ UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 if [[ ! "$PID" =~ $UUID_RE || ! "$UID_" =~ $UUID_RE ]]; then
   echo "PROBA_CONCURENTA: clona nu are contul ramas al fisei 194 (clona de dupa 26.12.2026); nimic facut"; exit 2
 fi
-AMPRENTA="SELECT md5(coalesce((SELECT string_agg(to_jsonb(x)::text, ',' ORDER BY x.id) FROM public.user_module_access x WHERE x.profile_id = '$UID_'), '')
+ALT=$("${PSQL[@]}" -At -c "SELECT p.id FROM public.profiles p WHERE p.id <> '$UID_'
+  AND NOT EXISTS (SELECT 1 FROM public.user_module_access a WHERE a.profile_id = p.id) ORDER BY p.id LIMIT 1")
+[[ "$ALT" =~ $UUID_RE ]] || esec "nu exista alt profil pentru C1b / C2b"
+AMPRENTA="SELECT md5(coalesce((SELECT string_agg(to_jsonb(x)::text, ',' ORDER BY x.id) FROM public.user_module_access x WHERE x.profile_id IN ('$UID_', '$ALT')), '')
   || coalesce((SELECT to_jsonb(x)::text FROM public.conturi_tip x WHERE x.auth_user_id = '$UID_'), '')
   || coalesce((SELECT to_jsonb(x)::text FROM public.profiles x WHERE x.id = '$UID_'), '')
   || coalesce((SELECT to_jsonb(x)::text FROM public.conturi_teren x WHERE x.auth_user_id = '$UID_'), '')
@@ -52,6 +58,7 @@ pas_h() {
   local n=$1 sql=$2 l
   printf '%s\n\\warn PAS_%s :SQLSTATE\n' "$sql" "$n" >&"$HIN"
   while IFS= read -r -t 60 -u "$HOUT" l; do
+    printf '%s\n' "$l" >> "$TMP/h.err"
     case "$l" in "PAS_$n "*) REZ=${l#"PAS_$n "}; return 0 ;; esac
   done
   esec "sesiunea H nu a ajuns la pasul $n"
@@ -82,7 +89,29 @@ S=$(sesiune_s "INSERT INTO public.user_module_access(profile_id, module, access_
 echo "OK C2 legare in curs -> acordarea asteapta (55P03)"
 opreste_h 7
 
-# C3: modulul existent (vizibil) inaintea legarii = refuz
+# C1b / C2b (Jakarinos r2 P2): aceleasi intercalari, dar acordarea e pe ALT profil. Acolo FK-ul nu leaga cele doua sesiuni (alt rand
+# din profiles), deci asteptarea poate veni DOAR din SHARE pe user_module_access. Fara LOCK TABLE (mutantul), C1b si C2b ar da 00000.
+porneste_h
+pas_h 8 'BEGIN;'
+pas_h 9 "INSERT INTO public.user_module_access(profile_id, module, access_level) VALUES ('$ALT', 'hr', 'editor');"
+[ "$REZ" = 00000 ] || esec "C1b acordarea in H: $REZ"
+S=$(sesiune_s "SET LOCAL ROLE service_role; SELECT public.fn_portal_cont_leaga('$PID');")
+[ "$S" = 55P03 ] || esec "C1b: legarea trebuia sa astepte acordarea pe ALT profil (SHARE pe tabela), a dat $S"
+echo "OK C1b acordare pe alt profil in curs -> legarea asteapta (doar SHARE o poate opri)"
+opreste_h 10
+porneste_h
+pas_h 11 'BEGIN;'; pas_h 12 'SET LOCAL ROLE service_role;'
+pas_h 13 "SELECT public.fn_portal_cont_leaga('$PID');"; [ "$REZ" = 00000 ] || esec "C2b legarea in H: $REZ"
+pas_h 14 "SELECT count(*) FROM pg_locks l WHERE l.pid = pg_backend_pid() AND l.locktype = 'relation' AND l.relation = 'public.user_module_access'::regclass AND l.mode = 'ShareLock' AND l.granted \\gset blocare_"
+pas_h 15 "\\warn SHARE_TINUT :blocare_count"
+grep -q '^SHARE_TINUT 1$' "$TMP/h.err" || esec "C2b: sesiunea care leaga nu tine ShareLock pe user_module_access"
+S=$(sesiune_s "INSERT INTO public.user_module_access(profile_id, module, access_level) VALUES ('$ALT', 'hr', 'editor');")
+[ "$S" = 55P03 ] || esec "C2b: acordarea pe ALT profil trebuia sa astepte legarea (SHARE pe tabela), a dat $S"
+echo "OK C2b legare in curs tine ShareLock pe user_module_access (pg_locks); acordarea pe alt profil asteapta"
+opreste_h 16
+
+# C3: modulul existent (vizibil) inaintea legarii = refuz (in aceeasi tranzactie; vizibilitatea dupa COMMIT-ul altei sesiuni ar cere un
+# COMMIT pe clona, deci se sprijina pe C1: legarea asteapta COMMIT-ul, iar verificarea e o instructiune ulterioara, READ COMMITTED)
 S=$(sesiune_s "INSERT INTO public.user_module_access(profile_id, module, access_level) VALUES ('$UID_', 'hr', 'editor'); SET LOCAL ROLE service_role; SELECT public.fn_portal_cont_leaga('$PID');")
 [ "$S" = PT409 ] || esec "C3: modul vizibil inaintea legarii trebuia refuzat (PT409), a dat $S"
 echo "OK C3 modul vizibil -> legarea refuza (PT409)"
