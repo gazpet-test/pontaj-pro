@@ -171,7 +171,43 @@ domObligatoriu('Marketing › ecran (postări libere, clip, publicare o singură
     expect(u.payload.poze).toHaveLength(1); expect(u.payload.poze[0]).toMatch(/^101\/[0-9a-f-]{36}\.jpg$/); expect(u.payload.clip).toBe(null)
     const urc = [...B.urcari.values()][0]
     expect(urc.meta).toMatchObject({ bucketName: 'marketing-media', objectName: u.payload.poze[0], contentType: 'image/jpeg' })
+    expect(u.f).toEqual(expect.arrayContaining([['eq', 'id', 101], ['eq', 'status', 'ciorna'], ['eq', 'updated_at', T0]]))
     await m.pana(() => B.semnate.some((s) => s[0] === 'marketing-media'))
+    expect([...globalThis.localStorage.m.keys()].some((k) => k.startsWith('mk_urcare:'))).toBe(false)   // atașat → registrul curat
+  })
+
+  it('atașarea nu suprascrie o postare schimbată între timp; fișierul urcat rămâne și, ales din nou, nu se mai trimite', async () => {
+    let conflict = true
+    const m = await deschide({ postari: [pL()], conflictUpdate: (q) => (conflict && 'poze' in (q.payload || {}) ? { data: [], error: null } : null) })
+    await m.apasa(m.buton('Adaugă poze sau clip'))
+    await m.alegeFisier(intrare(m, 'Alege fișierele'), fisier(JPG, 'poza.jpg', 'image/jpeg'))
+    await m.apasa(m.buton('Urcă fișierul'))
+    await m.pana(() => m.text().includes('s-a schimbat între timp'))
+    expect(B.tabele.marketing_postari[0].poze).toEqual([])
+    expect([...globalThis.localStorage.m.values()].some((v) => JSON.parse(v).urcat === true)).toBe(true)
+    const patchInainte = B.patch.length
+    conflict = false
+    await m.apasa(m.buton('Adaugă poze sau clip'))
+    await m.alegeFisier(intrare(m, 'Alege fișierele'), fisier(JPG, 'poza.jpg', 'image/jpeg'))
+    await m.apasa(m.buton('Urcă fișierul'))
+    await m.pana(() => B.tabele.marketing_postari[0].poze.length === 1)
+    expect(B.patch.length).toBe(patchInainte)          // nimic trimis a doua oară
+    expect(B.urcari.size).toBe(1)
+  })
+
+  it('o alegere veche (verificare lentă) nu înlocuiește alegerea nouă', async () => {
+    const m = await deschide({ postari: [pL()] })
+    await m.apasa(m.buton('Adaugă poze sau clip'))
+    let elibereaza
+    const blocat = new Promise((r) => { elibereaza = r })
+    const real = fisier(mp4(), 'lent.mp4', 'video/mp4')
+    const lent = { name: 'lent.mp4', type: 'video/mp4', size: real.size, lastModified: 1, slice: (a, b) => ({ arrayBuffer: async () => { await blocat; return real.slice(a, b).arrayBuffer() } }) }
+    await m.alegeFisier(intrare(m, 'Alege fișierele'), lent)
+    await m.alegeFisier(intrare(m, 'Alege fișierele'), fisier(JPG, 'noua.jpg', 'image/jpeg'))
+    await m.pana(() => m.butoane().some((b) => b.textContent.includes('Urcă fișierul')))
+    elibereaza(); await m.asteapta(10)
+    expect(m.text()).not.toContain('Clip · 0:42')
+    expect(m.d.querySelectorAll('[aria-label="Poze sau clip"] img').length).toBe(1)
   })
 
   it('clip .mov → mesaj clar, nimic urcat; clip .mp4 → urcat și atașat cu durata', async () => {
@@ -259,6 +295,15 @@ domObligatoriu('Marketing › ecran (postări libere, clip, publicare o singură
     expect(B.invocari.find((b) => b.actiune === 'confirma')).toEqual({ actiune: 'confirma', postare_id: 20, fb_id: '555_1', incercare: I })
     await m.apasa(m.buton('Nu a apărut pe pagină'))
     await m.pana(() => scrieriPostari('update').some((s) => s.payload.status === 'eroare'))
+  })
+
+  it('căutare incompletă pe pagină → avertisment clar că lipsa din listă nu dovedește că nu a apărut', async () => {
+    const m = await deschide({ postari: [pL({ status: 'de_verificat', poze: ['20/a.jpg'] })], invoke: {
+      verifica: () => ({ data: { ok: true, stare: 'de_verificat', incercare: 'bbbbbbbb-0000-4000-8000-000000000001', incompleta: true, candidati: [], mesaj: 'Nu am găsit-o pe pagină.' }, error: null }),
+    } })
+    await m.apasa(m.buton('Verifică acum'))
+    await m.pana(() => m.text().includes('nu am putut citi toată pagina'))
+    expect(m.text()).toContain('NU înseamnă că nu a apărut')
   })
 
   it('celelalte scrieri ale ecranului rămân: textul, programarea, anularea programării, înapoi în ciornă, anulare, șantier postabil', async () => {

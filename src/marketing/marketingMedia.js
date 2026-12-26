@@ -201,22 +201,26 @@ export async function urcaReluabil(o) {
   const origine = new URL(baza).origin
   const capat = `${origine}/storage/v1/upload/resumable`
   const antete = (extra) => ({ authorization: `Bearer ${token}`, apikey, 'tus-resumable': '1.0.0', ...extra })
-  const cere = async (url, init) => {
-    if (semnal?.aborted) throw new UrcareOprita()
-    try { return await fetchF(url, { ...init, signal: semnal }) } catch (e) { if (semnal?.aborted) throw new UrcareOprita(); throw e }
-  }
-  // adresa urcării vine din răspuns: doar pe aceeași origine și sub capătul de urcare (tokenul nu pleacă în altă parte)
+  // adresa urcării (din răspuns sau din registrul local): doar pe aceeași origine și sub capătul de urcare; se verifică ÎNAINTEA
+  // oricărei cereri cu tokenul, iar redirecționările sunt refuzate (tokenul nu pleacă în altă parte)
   const adresaSigura = (loc) => {
-    const u = new URL(loc, capat)
-    if (u.origin !== origine || !u.pathname.startsWith('/storage/v1/upload/resumable/')) throw new Error('Răspuns neașteptat la urcare.')
+    let u
+    try { u = new URL(loc, capat) } catch { return null }
+    if (u.origin !== origine || !/^\/storage\/v1\/upload\/resumable\/[^/?#]+$/.test(u.pathname) || u.search || u.hash) return null
     return u.toString()
   }
+  const cere = async (url, init) => {
+    if (url !== capat && adresaSigura(url) !== url) throw new Error('Răspuns neașteptat la urcare.')
+    if (semnal?.aborted) throw new UrcareOprita()
+    try { return await fetchF(url, { ...init, signal: semnal, redirect: 'error' }) } catch (e) { if (semnal?.aborted) throw new UrcareOprita(); throw e }
+  }
   let reg = citesteUrcare(stocare, cheie)
+  if (reg && (adresaSigura(reg.url) !== reg.url || !reg.cale)) { uitaUrcare(stocare, cheie); reg = null }   // intrare străină: ignorată
   let url = null, offset = 0, cale = o.cale
-  if (reg && reg.cale) {
+  if (reg) {
     const h = await cere(reg.url, { method: 'HEAD', headers: antete({}) })
     if (h.ok) {
-      url = adresaSigura(reg.url); cale = reg.cale
+      url = reg.url; cale = reg.cale
       offset = Number(h.headers.get('upload-offset'))
       if (!Number.isInteger(offset) || offset < 0 || offset > fisier.size) throw new Error('Răspuns neașteptat la reluare.')
     } else if (h.status === 404 || h.status === 410) {
@@ -230,6 +234,7 @@ export async function urcaReluabil(o) {
     const r = await cere(capat, { method: 'POST', headers: antete({ 'upload-length': String(fisier.size), 'upload-metadata': meta, 'x-upsert': 'false' }) })
     if (r.status !== 201 || !r.headers.get('location')) throw new Error(await motivUrcare(r))
     url = adresaSigura(r.headers.get('location'))
+    if (!url) throw new Error('Răspuns neașteptat la urcare.')
     stocare.setItem(cheie, JSON.stringify({ url, cale, la: Date.now() }))
   }
   laProgres?.(offset, fisier.size)
@@ -251,7 +256,9 @@ export async function urcaReluabil(o) {
     }
     laProgres?.(offset, fisier.size)
   }
-  uitaUrcare(stocare, cheie)
+  // urcat, dar încă neatașat de postare: intrarea rămâne (marcată), ca o reluare a lotului să nu-l urce din nou;
+  // o șterge apelantul DUPĂ atașarea confirmată (uitaUrcare)
+  try { stocare.setItem(cheie, JSON.stringify({ url, cale, la: Date.now(), urcat: true })) } catch { /* indisponibil */ }
   return cale
 }
 async function motivUrcare(r) {

@@ -21,11 +21,13 @@ export default function PanouMedia({ postare, fisiereInitiale, porneste, ctxUrca
   useEffect(() => { viu.current = true; curataUrcariVechi(st); return () => { viu.current = false; ctrl.current?.abort(); el.current.forEach((x) => x.url && URL.revokeObjectURL?.(x.url)) } }, [])
   const seteaza = (lista) => { el.current = lista; if (viu.current) setElemente([...lista]) }
 
+  const generatie = useRef(0)   // fiecare alegere are numărul ei: rezultatul unei verificări depășite se ignoră
   const alege = async (lista) => {
+    const g = ++generatie.current
     setMesaj(null)
     el.current.forEach((x) => x.url && URL.revokeObjectURL?.(x.url))
     const r = await verificaFisiere(lista)
-    if (!viu.current) return null
+    if (!viu.current || g !== generatie.current) return null
     setAlegere(r)
     if (!r.ok) { seteaza([]); return null }
     const noi = []
@@ -40,6 +42,7 @@ export default function PanouMedia({ postare, fisiereInitiale, porneste, ctxUrca
 
   const urca = async () => {
     if (lucreaza || !el.current.length) return
+    const g = generatie.current
     setLucreaza(true); setMesaj(null)
     const c = new AbortController(); ctrl.current = c
     try {
@@ -59,9 +62,12 @@ export default function PanouMedia({ postare, fisiereInitiale, porneste, ctxUrca
           return
         }
       }
-      const tip = alegere?.tip || (el.current[0]?.ext === 'mp4' ? 'clip' : 'poze')
-      const patch = tip === 'clip' ? { clip: el.current[0].cale, clip_durata_sec: el.current[0].durataSec, poze: [] } : { poze: el.current.map((x) => x.cale), clip: null, clip_durata_sec: null }
+      if (g !== generatie.current) return   // între timp s-a ales altceva: nu atașăm lotul vechi
+      const lot = el.current
+      const tip = lot[0]?.ext === 'mp4' ? 'clip' : 'poze'
+      const patch = tip === 'clip' ? { clip: lot[0].cale, clip_durata_sec: lot[0].durataSec, poze: [] } : { poze: lot.map((x) => x.cale), clip: null, clip_durata_sec: null }
       const ok = await salveaza(patch)
+      if (ok) lot.forEach((x) => uitaUrcare(st, cheieUrcare(postare.id, x.fisier)))   // abia acum: fișierele sunt ale postării
       if (ok && viu.current) { setMesaj({ tip: 'ok', text: tip === 'clip' ? 'Clipul e atașat postării.' : 'Pozele sunt atașate postării.' }); laInchidere?.(true) }
     } catch (e) {
       if (viu.current) setMesaj({ tip: 'err', text: e?.message || 'Urcarea nu a mers.' })

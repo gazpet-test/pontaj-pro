@@ -107,7 +107,7 @@ function serverUrcare({ origine = 'https://proiect.supabase.co', locatie } = {})
   const fetch = async (url, init = {}) => {
     const u = new URL(url)
     const h = Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v]))
-    jurnal.push({ metoda: init.method, url: u.toString(), antete: h })
+    jurnal.push({ metoda: init.method, url: u.toString(), antete: h, redirect: init.redirect })
     if (init.signal?.aborted) throw new DOMException('oprit', 'AbortError')
     if (u.origin !== origine) throw new Error('cerere spre altă origine: ' + u.origin)
     if (h.authorization !== 'Bearer tok') return raspuns(401)
@@ -153,7 +153,28 @@ describe('urcarea care se poate opri și relua', () => {
     expect(identic(x.date, date)).toBe(true)
     expect(srv.jurnal.filter((j) => j.metoda === 'PATCH').length).toBe(3)
     expect(progres.map((p) => p[0])).toEqual([0, 6 * 1024 * 1024, 12 * 1024 * 1024, date.length])
-    expect(st.m.size).toBe(0)
+    // urcat, încă neatașat: intrarea rămâne marcată (o șterge ecranul după atașare)
+    expect(citesteUrcare(st, cheieUrcare(42, f))).toMatchObject({ cale: CALE, urcat: true })
+    expect(srv.jurnal.every((j) => j.redirect === 'error')).toBe(true)
+  })
+  it('lotul reluat: un fișier deja urcat (neatașat) nu se mai trimite — doar se confirmă poziția', async () => {
+    const srv = serverUrcare(); const st = stocareMemorie()
+    const f = fisier(continut(1000), 'a.jpg'); const cheie = cheieUrcare(42, f)
+    await urcaReluabil(baza(srv, st, { fisier: f, cale: CALE, cheie, contentType: 'image/jpeg' }))
+    const n = srv.jurnal.length
+    expect(await urcaReluabil(baza(srv, st, { fisier: fisier(continut(1000), 'a.jpg'), cale: CALE2, cheie, contentType: 'image/jpeg' }))).toBe(CALE)
+    expect(srv.jurnal.slice(n).map((j) => j.metoda)).toEqual(['HEAD'])
+    expect(srv.urcari.size).toBe(1)
+  })
+  it('adresă străină în registrul local → nicio cerere spre ea (nici HEAD), intrarea se ignoră și urcarea începe curat', async () => {
+    for (const strain of ['https://altundeva.test/storage/v1/upload/resumable/x', 'https://proiect.supabase.co/alt/drum', 'https://proiect.supabase.co/storage/v1/upload/resumable/x?u=1', 'nu e adresa']) {
+      const srv = serverUrcare(); const st = stocareMemorie()
+      const f = fisier(continut(100), 'c.mp4'); const cheie = cheieUrcare(42, f)
+      st.setItem(cheie, JSON.stringify({ url: strain, cale: CALE, la: Date.now() }))
+      expect(await urcaReluabil(baza(srv, st, { fisier: f, cale: CALE2, cheie }))).toBe(CALE2)
+      expect(srv.jurnal.map((j) => [j.metoda, new URL(j.url).pathname.split('/').slice(0, 5).join('/')])[0]).toEqual(['POST', '/storage/v1/upload/resumable'])
+      expect(srv.jurnal.every((j) => new URL(j.url).origin === 'https://proiect.supabase.co' && !j.url.includes('/alt/'))).toBe(true)
+    }
   })
   it('oprită după prima bucată → UrcareOprita, registrul rămâne; reluată (același fișier) continuă de unde a rămas, pe aceeași cale', async () => {
     const srv = serverUrcare(); const st = stocareMemorie()
@@ -170,7 +191,7 @@ describe('urcarea care se poate opri și relua', () => {
     expect(srv.urcari.size).toBe(1); expect(identic(srv.urcari.get('u1').date, date)).toBe(true)
     const patch = srv.jurnal.filter((j) => j.metoda === 'PATCH').map((j) => Number(j.antete['upload-offset']))
     expect(patch).toEqual([0, 6 * 1024 * 1024, 12 * 1024 * 1024])   // nimic urcat de două ori
-    expect(st.m.size).toBe(0)
+    expect(citesteUrcare(st, cheie)).toMatchObject({ cale: CALE, urcat: true })
   })
   it('urcare veche expirată (404 la reluare) → începe din nou, pe calea nouă', async () => {
     const srv = serverUrcare(); const st = stocareMemorie()

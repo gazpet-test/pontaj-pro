@@ -235,14 +235,19 @@ export default function Marketing() {
       if (e2 || data?.error) showToast('Postarea e creată, dar AI a dat eroare: ' + (await motivEroare(e2, data)), 'err')
     }
     const fisiere = nouL.fisiere || []
+    // versiunea de la care pornește atașarea (după textul AI, dacă a fost)
+    const { data: acum } = await supabase.from('marketing_postari').select('id, status, updated_at').eq('id', ins.id).maybeSingle()
     setBusy(null); setBusyDetaliu(null); setNouL(null); await load()
-    if (fisiere.length) setMedia({ id: ins.id, fisiere, porneste: true })
+    if (fisiere.length && acum) setMedia({ id: ins.id, fisiere, porneste: true, status: acum.status, versiune: acum.updated_at ?? null })
     showToast(fisiere.length ? 'Postarea e creată. Se urcă fișierele…' : 'Postarea e creată. Adaugă poze sau un clip, apoi Aprobă.')
   }
-  const salveazaMedia = async (id, patch) => {
-    const { data, error } = await supabase.from('marketing_postari').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', id).select('id')
+  // atașarea scrie doar pe postarea așa cum era când s-a deschis panoul (starea + versiunea); altfel nu suprascrie ce a schimbat altcineva
+  const salveazaMedia = async (m, patch) => {
+    let q = supabase.from('marketing_postari').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', m.id).eq('status', m.status)
+    q = m.versiune ? q.eq('updated_at', m.versiune) : q.is('updated_at', null)
+    const { data, error } = await q.select('id')
     if (error) { showToast('Fișierele s-au urcat, dar nu s-au putut atașa: ' + mesajBaza(error), 'err'); return false }
-    if (!data?.length) { showToast('Postarea nu mai poate primi fișiere (s-a schimbat între timp).', 'err'); return false }
+    if (!data?.length) { showToast('Postarea s-a schimbat între timp (poate altcineva i-a pus alte fișiere). Am reîncărcat-o: verific-o și, dacă vrei, alege din nou fișierele (cele urcate nu se mai trimit o dată).', 'err'); setMedia(null); await load(); return false }
     await load(); return true
   }
 
@@ -566,7 +571,7 @@ export default function Marketing() {
                       <ButonDictare disabled={!!busy} onText={t => setRescrie(r => r ? { ...r, ind: r.ind ? r.ind + ' ' + t : t } : r)} />
                       <button style={S.btnP} disabled={!!busy} onClick={() => { const ind = rescrie.ind; setRescrie(null); regenereaza(p, ind) }}>Rescrie</button>
                     </div>}
-                    {poateEdita && libera && (p.status === 'ciorna' || p.status === 'eroare') && !inEdit && <button style={S.btnS} onClick={() => setMedia(m => m?.id === p.id ? null : { id: p.id })}>📎 {areMedia ? 'Schimbă pozele / clipul' : 'Adaugă poze sau clip'}</button>}
+                    {poateEdita && libera && (p.status === 'ciorna' || p.status === 'eroare') && !inEdit && <button style={S.btnS} onClick={() => setMedia(m => m?.id === p.id ? null : { id: p.id, status: p.status, versiune: p.updated_at ?? null })}>📎 {areMedia ? 'Schimbă pozele / clipul' : 'Adaugă poze sau clip'}</button>}
                     {p.status === 'ciorna' && poateAproba && !inEdit && <button style={{ ...S.btnS, color:G.blue, borderColor:G.blue + '66', opacity: (p.text_postare || '').trim() && areMedia ? 1 : .45 }} disabled={!(p.text_postare || '').trim() || !areMedia} title={!areMedia ? 'Adaugă întâi poze sau un clip' : ''} onClick={() => aproba(p)}>✔ Aprobă</button>}
                     {p.status === 'aprobata' && poateAproba && <button style={{ ...S.btnP, background:G.green, color:'#0D1117', opacity: busy ? .6 : 1 }} disabled={!!busy} onClick={() => publica(p)}>{busy && String(busy).startsWith('Se publică') ? '⏳ Se publică…' : '📣 Publică pe Facebook'}</button>}
                     {poateAproba && p.status === 'aprobata' && !p.programat_la && <span style={{ display:'inline-flex', gap:6, alignItems:'center' }}>
@@ -584,11 +589,12 @@ export default function Marketing() {
                   </div>
                   {media?.id === p.id && libera && (p.status === 'ciorna' || p.status === 'eroare') && (
                     <PanouMedia key={p.id} postare={p} fisiereInitiale={media.fisiere} porneste={!!media.porneste} ctxUrcare={ctxUrcare}
-                      salveaza={patch => salveazaMedia(p.id, patch)} laInchidere={() => setMedia(null)} />
+                      salveaza={patch => salveazaMedia(media, patch)} laInchidere={() => setMedia(null)} />
                   )}
                   {verif?.id === p.id && p.status === 'de_verificat' && (
                     <div style={{ ...S.card, background:G.surface, padding:10, marginTop:10, display:'grid', gap:6, fontSize:12.5 }} aria-label="Ce am găsit pe pagină">
                       <div>{verif.mesaj}</div>
+                      {verif.incompleta && <div role="alert" style={{ color:G.orange, fontWeight:700 }}>Atenție: nu am putut citi toată pagina de Facebook. Dacă postarea nu e în listă, asta NU înseamnă că nu a apărut — uită-te pe pagină înainte să apeși „Nu a apărut”.</div>}
                       {verif.candidati.map(c => (
                         <div key={c.id} style={{ display:'flex', gap:8, alignItems:'center', flexWrap:'wrap', borderTop:`1px solid ${G.border2}`, paddingTop:6 }}>
                           {c.permalink ? <a href={c.permalink} target="_blank" rel="noreferrer" style={{ color:G.blue }}>Deschide pe Facebook ↗</a> : <span style={{ color:G.dim }}>(fără link)</span>}
