@@ -7,8 +7,8 @@
 --   * L14 (dupa lock): refuza daca exista postari libere, postari in starile noi (in_publicare / in_procesare / de_verificat), clipuri,
 --     id-uri video, incercari de publicare sau fisiere in bucket-ul marketing-media - date scrise dupa aplicare, pe care revenirea le-ar pierde;
 --   * scoate: politicile marketing_media* de pe storage.objects, bucket-ul (gol), trigger-ele, politicile noi, CHECK-urile si coloanele noi,
---     functiile fn_marketing_*; reface EXACT politicile si drepturile de dinainte (exportul productiei: "auth.uid() IS NOT NULL", anon cu
---     drepturi) - adica redeschide si gaura inchisa de migrare (revenirea = starea veche, cu riscul ei);
+--     functiile fn_marketing_*; reface EXACT politicile si drepturile de dinainte (din exportul productiei) - adica regulile de acces
+--     revin in ecran si in meta-publish (revenirea = starea veche);
 --   * POST: amprenta = cea de dinaintea migrarii (din comentariu), celelalte politici Storage neatinse; stampilele Izometrie calculate.
 -- Ordinea: functia meta-publish si ecranul se intorc INAINTEA revenirii (codul nou citeste coloanele noi).
 -- IZO_PORTI: ritualul complet (PRE verde, schimbarea, cele 5 stampile calculate, POST verde).

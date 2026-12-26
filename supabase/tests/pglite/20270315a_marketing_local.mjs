@@ -183,7 +183,7 @@ const fn = nume => {
 const inloc = (t, vechi, nou) => { const k = t.split(vechi).length - 1; if (k !== 1) throw new Error(`mutant: "${vechi.slice(0, 60)}" apare de ${k} ori`); return t.replace(vechi, () => nou) }
 const REG = () => fn('fn_marketing_postari_reguli')
 const MUTANTI = [
-  ['anon are SELECT pe postari (ca azi)', () => 'GRANT SELECT, INSERT ON public.marketing_postari TO anon; GRANT USAGE ON SEQUENCE public.marketing_postari_id_seq TO anon'],
+  ['anon cu SELECT / INSERT pe postari', () => 'GRANT SELECT, INSERT ON public.marketing_postari TO anon; GRANT USAGE ON SEQUENCE public.marketing_postari_id_seq TO anon'],
   ['citirea pentru orice autentificat (politica veche)', () => 'DROP POLICY marketing_postari_citire ON public.marketing_postari; CREATE POLICY marketing_postari_citire ON public.marketing_postari FOR SELECT TO authenticated USING (auth.uid() IS NOT NULL)'],
   ['scrierea pentru orice autentificat', () => 'DROP POLICY marketing_postari_modificare ON public.marketing_postari; CREATE POLICY marketing_postari_modificare ON public.marketing_postari FOR UPDATE TO authenticated USING (auth.uid() IS NOT NULL)'],
   ['clientii pot sterge postari', () => 'GRANT DELETE ON public.marketing_postari TO authenticated; CREATE POLICY d ON public.marketing_postari FOR DELETE TO authenticated USING (true)'],

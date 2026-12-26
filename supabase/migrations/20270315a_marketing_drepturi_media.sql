@@ -2,9 +2,8 @@
 -- 20270315a - Marketing: drepturile in baza de date + postari libere (fara santier) + clip video. Doc: docs/marketing/MARKETING_CLIPURI.md
 -- Ordinea livrarii: (1) aceasta migrare, (2) functia meta-publish (care citeste coloanele / starile noi), (3) ecranul (merge si fara 1-2:
 --   arata "indisponibil deocamdata" la postarea libera).
--- De ce: azi politicile marketing_postari / marketing_santiere sunt "auth.uid() IS NOT NULL" pe toate comenzile, iar anon are drepturi pe
---   tabele; cron-ul publica orice rand status='aprobata' cu programat_la trecut. Orice cont logat (si fara Marketing) putea scrie direct
---   o postare "aprobata" + programata. Dupa aceasta migrare BAZA decide (L07), pe toate caile (PostgREST direct, ecran, edge):
+-- De ce: regulile de acces ale modulului (azi in ecran si in meta-publish) se muta in baza. Dupa aceasta migrare BAZA decide (L07), pe
+--   toate caile (PostgREST direct, ecran, edge):
 --   * citire (postari, santiere, aprobatori, fisiere) = owner / intrare pe modulul 'marketing' (orice nivel) / marketing_aprobatori;
 --   * scriere ciorne = owner sau nivel editor / admin pe 'marketing' (acelasi predicat ca src/Marketing.jsx si meta-publish/acces.ts);
 --   * trecerea in 'aprobata' si programarea = (owner sau aprobator) SI drept de editare; aprobat_de / programat_de = auth.uid(), scrise de
