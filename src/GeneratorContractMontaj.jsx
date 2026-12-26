@@ -275,6 +275,9 @@ function TemplateForm({ tip, slug, contractMama, showToast, onClose, onSaved }) 
   }, [slug])
 
   const completeaza = () => {
+    // suma se verifică ÎNAINTE de pasul de editare: o eroare aflată abia la generare ar arunca corpul editat (review 26.12)
+    const val = citesteSumaRo(meta.valoare_lei)
+    if (val.eroare) { showToast?.('Valoare: ' + val.eroare, 'err'); return }
     let t = tpl.corp_text
     for (const [k, v] of Object.entries(campuri)) {
       if (v) t = t.split(`[${k}]`).join(v)

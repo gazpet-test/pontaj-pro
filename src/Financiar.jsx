@@ -1270,6 +1270,8 @@ function ContabilitateWMTab() {
   const [eroare, setEroare] = useState('')
   const [nrCitite, setNrCitite] = useState(null)   // null = luna nu e încă citită complet
   const gen = useRef(0)
+  const drillGen = useRef(0)                        // ultimul click pe un șantier (detaliile pot răspunde în altă ordine)
+  const [eroareDrill, setEroareDrill] = useState('')
   const fmtL = v => (Number(v) || 0).toLocaleString('ro-RO', { maximumFractionDigits: 0 })
 
   useEffect(() => { (async () => {
@@ -1282,7 +1284,7 @@ function ContabilitateWMTab() {
 
   useEffect(() => { if (lunaSel) { (async () => {
     const g = ++gen.current
-    setSumar([]); setNrCitite(null); setDrill(null); setEroare('')
+    setSumar([]); setNrCitite(null); setDrill(null); setEroare(''); setEroareDrill('')
     try {
       const linii = await liniiExpertToate(supabase, lunaSel)
       if (g !== gen.current) return
@@ -1293,15 +1295,18 @@ function ContabilitateWMTab() {
     }
   })() } }, [lunaSel])
 
+  // detaliul unui șantier: doar ultimul click contează (două șantiere deschise repede pot răspunde în ordine inversă), iar eroarea lui
+  // se arată lângă detaliu, fără să ascundă sumarul lunii și fără să lase detaliul precedent pe ecran (review 26.12)
   const deschideDrill = async (row) => {
-    const g = gen.current
+    const g = gen.current, dg = ++drillGen.current
+    setDrill(null); setEroareDrill('')
     let q = supabase.from('contab_expert_linii')
       .select('document_nr, document_data, partener, articol, gestiune, persoana_nume, venit, cheltuiala, cont')
       .eq('import_id', lunaSel).order('cheltuiala', { ascending: false }).order('id', { ascending: true }).limit(PLAFON_DETALIU + 1)
     q = row.cheie.startsWith('p') ? q.eq('proiect_id', Number(row.cheie.slice(1))) : q.eq('santier_text', row.cheie.slice(2))
     const { data, error } = await q
-    if (g !== gen.current) return
-    if (error) { setEroare('Nu am putut citi documentele șantierului: ' + error.message); return }
+    if (g !== gen.current || dg !== drillGen.current) return
+    if (error) { setEroareDrill(`Nu am putut citi documentele pentru „${row.nume}”: ${error.message}`); return }
     const toate = data || []
     setDrill({ ...row, linii: toate.slice(0, PLAFON_DETALIU), taiat: toate.length > PLAFON_DETALIU })
   }
@@ -1373,6 +1378,11 @@ function ContabilitateWMTab() {
         </table>
       </div>
 
+      {eroareDrill && (
+        <div style={{ marginTop: 16, background: G.red + '14', border: `1px solid ${G.red}66`, borderRadius: 10, padding: '9px 14px', fontSize: 13, fontWeight: 700, color: G.red }}>
+          ⛔ {eroareDrill}
+        </div>
+      )}
       {drill && (
         <div style={{ marginTop: 16 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>

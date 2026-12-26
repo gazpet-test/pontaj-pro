@@ -138,7 +138,7 @@ function AddCodModal({ onClose, onSaved, showToast }) {
 }
 
 // ─── Card cu detalii cod găsit + listă mașini compatibile ───────────────────
-function CodCard({ entry, expanded, onToggle, canEdit, onDelete }) {
+function CodCard({ entry, expanded, onToggle, canEdit, onDelete, istoricIndisponibil = false }) {
   const { cod, denumire, categorie, producator, observatii, masini, sursa } = entry
   const nrMasini = masini.length
   const nrUtilizari = masini.reduce((s, m) => s + m.utilizari.length, 0)
@@ -190,7 +190,9 @@ function CodCard({ entry, expanded, onToggle, canEdit, onDelete }) {
           </div>
           <div style={{display:'grid', gap:8}}>
             {masini.length === 0 && (
-              <div style={{fontSize:12, color:G.dim, fontStyle:'italic'}}>Nicio mașină în istoric — codul e doar în catalog.</div>
+              <div style={{fontSize:12, color: istoricIndisponibil ? G.red : G.dim, fontStyle:'italic'}}>
+                {istoricIndisponibil ? 'Istoricul montărilor nu s-a putut citi — lista mașinilor nu e disponibilă; reîncarcă pagina.' : 'Nicio mașină în istoric — codul e doar în catalog.'}
+              </div>
             )}
             {masini.map(m => (
               <div key={m.active_id} style={{
@@ -428,11 +430,12 @@ export default function PieseCatalogSection({ canEdit, showToast }) {
       )}
       {/* KPI Header */}
       <div style={{display:'flex', gap:12, marginBottom:14, flexWrap:'wrap'}}>
-        <KPIMic icon="🔑" label="Coduri în catalog" value={kpi.totCatalog} color={G.green}
-          sub={kpi.denumiriUnice > 0 ? `+${kpi.denumiriUnice} denumiri fără cod` : 'toate cu cod identificat'} />
-        <KPIMic icon="🔄" label="Total utilizări" value={kpi.totIstoric} color={G.blue}
-          sub={`pe ${kpi.masiniCuIstoric} mașini`} />
-        <KPIMic icon="🚛" label="Mașini cu istoric" value={kpi.masiniCuIstoric} color={G.purple} />
+        {/* la o citire picată indicatorii nu arată „0” drept adevăr: „—” și motivul */}
+        <KPIMic icon="🔑" label="Coduri în catalog" value={eroareIncarcare ? '—' : kpi.totCatalog} color={G.green}
+          sub={eroareIncarcare ? 'citire incompletă' : kpi.denumiriUnice > 0 ? `+${kpi.denumiriUnice} denumiri fără cod` : 'toate cu cod identificat'} />
+        <KPIMic icon="🔄" label="Total utilizări" value={eroareIncarcare ? '—' : kpi.totIstoric} color={G.blue}
+          sub={eroareIncarcare ? 'citire incompletă' : `pe ${kpi.masiniCuIstoric} mașini`} />
+        <KPIMic icon="🚛" label="Mașini cu istoric" value={eroareIncarcare ? '—' : kpi.masiniCuIstoric} color={G.purple} />
       </div>
 
       {/* Bară căutare + filtru + add */}
@@ -491,6 +494,7 @@ export default function PieseCatalogSection({ canEdit, showToast }) {
               onToggle={() => setExpandedId(expandedId === entry.id ? null : entry.id)}
               canEdit={canEdit}
               onDelete={() => deleteCod(entry.catalogId, entry.cod)}
+              istoricIndisponibil={!!eroareIncarcare}
             />
           ))}
         </div>

@@ -18,7 +18,7 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
-import { liniiPentruRpc, antetPentruRpc, mesajEroareBon } from './lib/bonLinii.js'
+import { liniiPentruRpc, antetPentruRpc, mesajEroareBon, liniiCuCostCitit } from './lib/bonLinii.js'
 import { citesteSumaRo, sumaSauNull } from './sumeRo.js'
 import jsPDF from 'jspdf'
 import html2canvas from 'html2canvas'
@@ -194,12 +194,15 @@ export default function ConsumuriBonuriTab({ proiectId = null, mode = 'executie'
       if (!l.denumire?.trim() && !l.tip_material_id) { flash('err', 'Fiecare linie are nevoie de denumire sau tip material.'); return }
       const c = toNum(l.cantitate); if (c == null || c <= 0) { flash('err', 'Cantitatea trebuie > 0 pe fiecare linie.'); return }
     }
+    // costul unitar scris românește (1.234,56) se citește cu cititorul comun și aici, nu doar la preluare (altfel ajungea 1,234 lei)
+    const cc = liniiCuCostCitit(m.linii, m.provenienta)
+    if (cc.eroare) { flash('err', cc.eroare); return }
     setBusy(true)
     try {
       // UN apel, o tranzacție: CAS pe versiune + antet + liniile (20261102b); gărzile registrului de țeavă rămân în vigoare
       const { data, error } = await supabase.rpc('fn_bon_salveaza', {
         p_bon_id: m.isNew ? null : m.id, p_versiune: m.isNew ? null : (m.updated_at || null),
-        p_antet: antetPentruRpc(m), p_linii: liniiPentruRpc(m.linii, m.provenienta, tipuriMap, toNum),
+        p_antet: antetPentruRpc(m), p_linii: liniiPentruRpc(cc.linii, m.provenienta, tipuriMap, toNum),
       })
       if (error) throw new Error(mesajEroareBon(error))
       flash('ok', `Bon ${data?.numar_bon || ''} ${m.isNew ? 'creat' : 'actualizat'} (${data?.linii ?? m.linii.length} linii)${data?.idempotent ? ' — era deja salvat' : ''}.`)

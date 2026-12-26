@@ -13,6 +13,7 @@ import { planFactura, costMediuDupaIntrare, actualizeazaStocCas, cautaMaterialeC
 import { dataAziBucuresti } from './magazieEipLogica.js'
 import { verificaFinalizare, esecSigur } from './productieLot.js'
 import { citesteSumaRo, sumaSauNull } from './sumeRo.js'
+import { valoareMiscare, laSchimbareTip } from './magazieProductieMiscare.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', border:'#21262D', border2:'#30363D',
@@ -673,8 +674,9 @@ function MiscareModal({ produs, sites, onClose, onSaved, onError }) {
   const save = async () => {
     const cant = Number(String(f.cantitate).replace(',', '.'))
     if (!cant || cant <= 0) return onError('Completează cantitatea')
-    const val = citesteSumaRo(f.valoare_lei)
-    if (val.eroare) return onError('Valoare: ' + val.eroare)
+    // valoarea doar la vânzare (singurul tip cu câmpul pe ecran); pe alt tip nu pleacă și nu blochează o valoare rămasă ascunsă
+    const val = valoareMiscare(f.tip, f.valoare_lei)
+    if (val.eroare) return onError(val.eroare)
     if (esteIesire && cant > Number(produs.stoc)) return onError(`Stoc insuficient (disponibil: ${fmt(produs.stoc)} buc)`)
     setBusy(true)
     const { data: { user } } = await supabase.auth.getUser()
@@ -683,7 +685,7 @@ function MiscareModal({ produs, sites, onClose, onSaved, onError }) {
       cantitate: esteIesire ? -cant : cant,
       site_id: f.site_id ? Number(f.site_id) : null,
       beneficiar: f.beneficiar.trim() || null,
-      valoare_lei: val.valoare || null,
+      valoare_lei: val.valoare,
       data: f.data, note: f.note.trim() || null, created_by: user?.id || null,
     })
     setBusy(false)
@@ -697,7 +699,7 @@ function MiscareModal({ produs, sites, onClose, onSaved, onError }) {
         <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:12 }}>
           <div style={{ gridColumn:'1/3' }}>
             <label style={S.label}>Tip mișcare</label>
-            <select value={f.tip} onChange={e => setF({ ...f, tip:e.target.value })} style={S.input}>
+            <select value={f.tip} onChange={e => setF(laSchimbareTip(f, e.target.value))} style={S.input}>
               {Object.entries(TIP_MISCARE).filter(([k]) => k !== 'intrare_productie').map(([k, v]) => <option key={k} value={k}>{v.emoji} {v.label}</option>)}
             </select>
           </div>

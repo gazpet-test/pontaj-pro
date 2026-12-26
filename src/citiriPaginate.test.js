@@ -102,11 +102,17 @@ describe('Comanda furnizor: moneda nu mai are valoare implicită', () => {
 })
 
 describe('Sumele românești: cele 3 ecrane folosesc cititorul comun', () => {
-  const fisiere = { 'MagazieProductie.jsx': 2, 'GeneratorContractMontaj.jsx': 2, 'ConsumuriBonuriTab.jsx': 1 }
+  // MagazieProductie: lotul citește cu citesteSumaRo / sumaSauNull, iar mișcarea prin valoareMiscare (același cititor, în modulul ei)
+  const fisiere = { 'MagazieProductie.jsx': 1, 'GeneratorContractMontaj.jsx': 2, 'ConsumuriBonuriTab.jsx': 1 }
   it.each(Object.keys(fisiere))('%s nu mai citește valorile cu replace(",", ".")', f => {
     const src = readFileSync(new URL('./' + f, import.meta.url), 'utf8')
     expect(src).not.toMatch(/(valoare_lei|retentie_pct)\)\.replace\(',', '\.'\)/)
     expect(src).not.toMatch(/parseFloat\(String\(l\.cost_unitar\)/)
     expect((src.match(/citesteSumaRo\(/g) || []).length).toBeGreaterThanOrEqual(fisiere[f])
+  })
+  it('MagazieProductie: mișcarea trece prin valoareMiscare, lotul prin sumaSauNull', () => {
+    const src = readFileSync(new URL('./MagazieProductie.jsx', import.meta.url), 'utf8')
+    expect(src).toMatch(/const val = valoareMiscare\(f\.tip, f\.valoare_lei\)/)
+    expect(src).toMatch(/sumaSauNull\(f\.valoare_lei\)/)
   })
 })

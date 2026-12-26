@@ -2,7 +2,25 @@
 // În aceeași tranzacție: CAS pe updated_at, antetul, liniile vechi șterse și cele noi inserate; retry-ul după un răspuns
 // pierdut întoarce același rezultat (fără dubluri). Aici doar construcția argumentelor și traducerea erorilor.
 
+import { citesteSumaRo } from '../sumeRo.js'
+
 const nn = s => (s == null ? null : (String(s).trim() || null))
+
+/**
+ * Costul unitar scris de om pe bonurile gazpet (1.234,56 · 12,5 · 1250): citit cu cititorul comun ÎNAINTE de a pleca spre server, la
+ * creare și la editare (audit 26.12: „1.234,56” ajungea 1,234 lei prin parseFloat). O linie ambiguă / invalidă oprește salvarea.
+ * → { eroare: '' | mesaj, linii } (costul ca număr sau null; pe bonurile beneficiar costul nu există)
+ */
+export function liniiCuCostCitit(linii, provenienta) {
+  if (provenienta !== 'gazpet') return { eroare: '', linii: (linii || []).map(l => ({ ...l, cost_unitar: null })) }
+  const out = []
+  for (const [i, l] of (linii || []).entries()) {
+    const c = citesteSumaRo(l.cost_unitar)
+    if (c.eroare) return { eroare: `Cost unitar, rândul ${i + 1} (${nn(l.denumire) || nn(l.serie) || 'fără denumire'}): ${c.eroare}`, linii: [] }
+    out.push({ ...l, cost_unitar: c.valoare })
+  }
+  return { eroare: '', linii: out }
+}
 
 /** Liniile pentru RPC (fără bon_id / valoare — le pune serverul). Costul doar pe bonurile gazpet. */
 export function liniiPentruRpc(linii, provenienta, tipuriMap, toNum) {
