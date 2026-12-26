@@ -91,8 +91,8 @@ GRANT EXECUTE ON FUNCTION pg_temp.ca(uuid, text), pg_temp.st(text), pg_temp.v(te
 
 -- --- conturi, santiere, aprobatori sintetici ------------------------------------------------------------------------------------------------
 INSERT INTO auth.users (id, email) SELECT pg_temp.u(i), 'c315a-' || i || '@example.invalid' FROM generate_series(1, 7) i;
-INSERT INTO public.profiles (id, email, name, is_owner)
-  SELECT pg_temp.u(i), 'c315a-' || i || '@example.invalid', 'TEST 315A ' || i, i = 1 FROM generate_series(1, 7) i
+INSERT INTO public.profiles (id, email, name, role, is_owner)  -- rolul explicit: implicitul coloanei nu trece de profiles_role_chk pe baza reala
+  SELECT pg_temp.u(i), 'c315a-' || i || '@example.invalid', 'TEST 315A ' || i, 'manager_santier', i = 1 FROM generate_series(1, 7) i
   ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email, name = EXCLUDED.name, is_owner = EXCLUDED.is_owner;
 DELETE FROM public.user_module_access WHERE profile_id IN (SELECT pg_temp.u(i) FROM generate_series(1, 7) i);
 INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES

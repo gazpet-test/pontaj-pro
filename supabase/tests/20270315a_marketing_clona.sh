@@ -58,6 +58,8 @@ log "pornire: RUN=$RUN, starea de pornire citita"
 curatare(){
   q -c "DELETE FROM public.marketing_postari WHERE site_id IN (SELECT id FROM public.sites WHERE name = 'TEST-MK-315A-$RUN');
         DELETE FROM public.marketing_santiere WHERE site_id IN (SELECT id FROM public.sites WHERE name = 'TEST-MK-315A-$RUN');
+        UPDATE public.sites SET proiect_id = NULL WHERE name = 'TEST-MK-315A-$RUN';
+        DELETE FROM public.executie_proiecte WHERE site_id IN (SELECT id FROM public.sites WHERE name = 'TEST-MK-315A-$RUN');
         DELETE FROM public.sites WHERE name = 'TEST-MK-315A-$RUN'" >>"$LOG" 2>&1 || log "curatare: fixture-ul nu s-a sters"
   if [ "$(aplicata)" = true ]; then
     [ "$(run "$R" "$VR")" = 0 ] || iesi 3 "CLONA NU E LA LOC: revenirea a picat (istoricul ramane)"
