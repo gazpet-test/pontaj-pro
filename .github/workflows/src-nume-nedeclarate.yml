@@ -8,6 +8,7 @@ on:
     paths:
       - 'src/**'
       - 'scripts/verifica-no-undef.mjs'
+      - 'scripts/test-verifica-no-undef.mjs'
       - '.github/workflows/src-nume-nedeclarate.yml'
   workflow_dispatch:
 
@@ -28,6 +29,10 @@ jobs:
           node-version: '24'
       - name: ESLint + globals (în afara proiectului, versiuni fixe)
         run: npm install --prefix "$RUNNER_TEMP/eslint" --no-audit --no-fund --ignore-scripts eslint@10.17.0 globals@17.15.1
+      - name: probele verificării (prinde / nu prinde, unealtă lipsă, fișiere neverificabile)
+        run: node --test scripts/test-verifica-no-undef.mjs
+        env:
+          REDARI_ESLINT_DIR: ${{ runner.temp }}/eslint
       - name: nume nedeclarate în src/
         run: node scripts/verifica-no-undef.mjs
         env:

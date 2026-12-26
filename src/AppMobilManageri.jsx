@@ -296,7 +296,10 @@ function RaportZilnic({ profile, sites, onBack }) {
   // tichetele” reia doar tichetele (nu și salvarea / pozele); la altă lucrare / altă zi se golește
   const [dupaSalvare, setDupaSalvare] = useState(null)
   const inapoiRef = useRef(null)                            // întoarcerea automată în meniu după o salvare reușită
-  useEffect(() => () => clearTimeout(inapoiRef.current), [])
+  // ecranul încă e deschis (L24): după ieșire (← sau alt ecran), o salvare / reluare care se termină abia acum nu mai atinge ecranul și nu mai
+  // programează întoarcerea în meniu (care ar scoate omul din ecranul deschis între timp); tichetele însă se trimit până la capăt
+  const montatRef = useRef(true)
+  useEffect(() => { montatRef.current = true; return () => { montatRef.current = false; clearTimeout(inapoiRef.current) } }, [])
 
   const siteName = sites.find(s => s.id === siteId)?.name || ''
 
@@ -609,15 +612,15 @@ function RaportZilnic({ profile, sites, onBack }) {
       }
       const actualizat = !!existingId
       const rez = await trimiteTicheteRaport(supabase, ctxTichete)
-      if (genSalvare !== genRef.current) return   // L24: între timp s-a încărcat altă lucrare / altă zi
+      if (!montatRef.current || genSalvare !== genRef.current) return   // L24: ecran închis / între timp altă lucrare sau altă zi
       const m = mesajDupaSalvare({ actualizat, ...rez })
       setMsg(m)
       // salvat: „Trimite” dispare (o a doua apăsare ar salva din nou și ar reurca pozele); cu eșec rămâne ecranul, altfel întoarcere automată
       setDupaSalvare({ ctx: ctxTichete, actualizat, gata: !m.avert })
       if (!m.avert) inapoiRef.current = setTimeout(onBack, rez.info.length ? 4000 : 1200)   // cu tichete plecate: destul cât să se citească
     } catch (e) {
-      setMsg({ ok: false, text: 'Eroare: ' + (e.message || e) })
-    } finally { setSaving(false) }
+      if (montatRef.current) setMsg({ ok: false, text: 'Eroare: ' + (e.message || e) })
+    } finally { if (montatRef.current) setSaving(false) }
   }
 
   // reia DOAR tichetele raportului deja salvat (același conținut ca la salvare); ce a plecat deja e găsit pe server și nu se dublează
@@ -627,11 +630,11 @@ function RaportZilnic({ profile, sites, onBack }) {
     setSaving(true)
     try {
       const rez = await trimiteTicheteRaport(supabase, dupaSalvare.ctx)
-      if (gen !== genRef.current) return
+      if (!montatRef.current || gen !== genRef.current) return
       const m = mesajDupaSalvare({ actualizat: dupaSalvare.actualizat, reluare: true, ...rez })
       setMsg(m)
       if (!m.avert) { setDupaSalvare(d => (d ? { ...d, gata: true } : d)); inapoiRef.current = setTimeout(onBack, 4000) }
-    } finally { setSaving(false) }
+    } finally { if (montatRef.current) setSaving(false) }
   }
 
   return (

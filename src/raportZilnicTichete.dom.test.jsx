@@ -44,17 +44,17 @@ const ERR_403 = { error: { message: 'new row violates row-level security policy'
  * baza falsă: raport = rândul raportului deja salvat pe azi (re-editare) sau null (raport nou); alimentari = utilajele văzute pe șantier;
  * tichete / probleme / jurnal = rândurile existente; erori = { 'tabel:op': [ {error,status} | null, ... ] }; pierde = { 'tabel:op': n }
  */
-function bd({ raport = null, alimentari = [ALIM], tichete = [], probleme = [], jurnal = [], erori = {}, pierde = {} } = {}) {
+function bd({ raport = null, alimentari = [ALIM], tichete = [], probleme = [], jurnal = [], erori = {}, pierde = {}, amanari = {}, active = [{ id: 7, stare: 'Functional' }] } = {}) {
   const t = {
     profiles: [{ id: UID, name: 'TEST MP', role: 'manager', is_owner: false }, { id: MIT, name: 'MITRACHE TEST' }, { id: KOS, name: 'KOSTAS TEST' }],
     profile_sites: [{ profile_id: UID, site_id: 1, sites: { id: 1, name: 'Lucrare test' } }],
     sites: [{ id: 1, proiect_id: null, name: 'Lucrare test', adresa: null, active: true }],
-    v_active_santier_recent: alimentari, logistica_active: [{ id: 7, stare: 'Functional' }],
+    v_active_santier_recent: alimentari, logistica_active: active.map(x => ({ ...x })),
     tichete: tichete.map(x => ({ ...x })), tichete_asignati: [], logistica_probleme: probleme.map(x => ({ ...x })),
     logistica_probleme_jurnal: jurnal.map(x => ({ ...x })),
   }
   let urm = 5000
-  const st = { t, cereri: [], salvari: [], faraSesiune: false, erori, pierde }
+  const st = { t, cereri: [], salvari: [], faraSesiune: false, erori, pierde, amanari }
   const executa = (tabel, f) => {
     const cheie = `${tabel}:${f.op}`
     st.cereri.push(cheie)
@@ -89,12 +89,14 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], probleme = [], j
         eq: (c, v) => { f.filt.push(x => String(x[c]) === String(v)); return q },
         in: (c, a) => { f.filt.push(x => a.map(String).includes(String(x[c]))); return q },
         lt: (c, v) => { f.filt.push(x => x[c] < v); return q },
+        is: (c, v) => { f.filt.push(x => (v === null ? x[c] == null : x[c] === v)); return q },
         ilike: (c, p) => { f.filt.push(x => likeRe(p, 'i').test(x[c] || '')); return q },
         like: (c, p) => { f.filt.push(x => likeRe(p, '').test(x[c] || '')); return q },
         order: (c, o) => { f.ord = [c, o?.ascending !== false]; return q },
         limit: n => { f.lim = n; return q },
         maybeSingle: () => { f.unul = true; return q }, single: () => { f.unul = true; return q },
-        then: (a, b) => Promise.resolve().then(() => executa(tabel, f)).then(a, b),
+        // amanari['tabel:op'] = promisiune: PRIMA cerere de acel fel așteaptă eliberarea (o cerere în zbor cât omul pleacă din ecran)
+        then: (a, b) => Promise.resolve().then(async () => { const am = st.amanari[tabel + ':' + f.op]; if (am) { delete st.amanari[tabel + ':' + f.op]; await am } return executa(tabel, f) }).then(a, b),
       }
       return q
     },
@@ -190,13 +192,55 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare', () => {
     expect(m.text()).toMatch(/NU au plecat: tichetele către mecanic \(Mitrache\) pentru EX01/)
   })
 
-  it('eroare la atribuire (tichete_asignati) → tichetul există, dar mesajul spune că nu apare la mecanic', async () => {
+  // Jakarinos r1 P1-1: reluarea completează atribuirea eșuată (nu declară „Gata” cu atribuirea lipsă), pe ambele fluxuri
+  it('eroare la atribuire (tichete_asignati) → mesajul spune că nu apare la mecanic; reluarea face atribuirea, fără tichet nou', async () => {
     ref.bd = bd({ erori: { 'tichete_asignati:insert': [ERR_403] } })
     const m = await deschideRaport()
     await bifeazaDefect(m, 'motor')
     await trimite(m)
     expect(tichete('avarie_utilaj')).toHaveLength(1)
+    expect(ref.bd.st.t.tichete_asignati).toEqual([])
     expect(m.text()).toMatch(/NU au plecat: atribuirea către mecanic \(Mitrache\)/)
+    await m.apasa(m.buton('Reîncearcă tichetele'))
+    await m.pana(() => !m.text().includes('Se trimite'))
+    expect(tichete('avarie_utilaj')).toHaveLength(1)
+    expect(ref.bd.st.t.tichete_asignati).toEqual([expect.objectContaining({ tichet_id: tichete('avarie_utilaj')[0].id, profile_id: MIT })])
+    expect(m.text()).toContain('Gata: tichetele raportului sunt trimise')
+  })
+
+  it('aprovizionare: atribuirea la Achiziții eșuată → reluarea o face, fără a doua cerere', async () => {
+    ref.bd = bd({ alimentari: [], erori: { 'tichete_asignati:insert': [ERR_403] } })
+    const m = await deschideRaport()
+    await scrieAprov(m, 'teava PE 110 - 100 m')
+    await trimite(m)
+    expect(m.text()).toMatch(/NU au plecat: atribuirea către Kostas \(Achiziții\)/)
+    await m.apasa(m.buton('Reîncearcă tichetele'))
+    await m.pana(() => !m.text().includes('Se trimite'))
+    expect(tichete('aprovizionare_santier')).toHaveLength(1)
+    expect(ref.bd.st.t.tichete_asignati).toEqual([expect.objectContaining({ tichet_id: tichete('aprovizionare_santier')[0].id, profile_id: KOS })])
+    expect(m.text()).toContain('Gata: tichetele raportului sunt trimise')
+  })
+
+  // Jakarinos r1 P2-4: o CITIRE eșuată (chiar prin rețea) = sigur nu s-a încercat scrierea, deci „NU au plecat”, nu „neconfirmat”
+  it('citirea jurnalului problemei eșuează prin rețea → „NU au plecat: nota …” (nimic încercat)', async () => {
+    ref.bd = bd({ probleme: [{ id: 300, activ_id: 7, status: 'deschisa', tichet_id: null }],
+      erori: { 'logistica_probleme_jurnal:select': [{ error: { message: 'TypeError: Failed to fetch', code: '' }, status: 0 }] } })
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    await trimite(m)
+    expect(ref.bd.st.cereri).not.toContain('logistica_probleme_jurnal:insert')
+    expect(m.text()).toMatch(/NU au plecat: nota din „Probleme Parc” pentru EX01/)
+    expect(m.text()).not.toContain('Neconfirmate')
+  })
+
+  it('starea în Logistică confirmată doar pentru unul din două utilaje → se raportează DOAR celălalt', async () => {
+    const ALIM2 = { ...ALIM, active_id: 8, cod_intern: 'EX02', marca: 'Buldo' }
+    ref.bd = bd({ alimentari: [ALIM, ALIM2] })   // utilajul 8 nu există în logistica_active (actualizarea nu-l întoarce)
+    const m = await deschideRaport()
+    for (const b of m.butoane().filter(x => x.textContent === '✕')) await m.apasa(b)
+    await trimite(m)
+    expect(m.text()).toMatch(/NU au plecat: trecerea pe „Nefuncțional” în Logistică pentru EX02\./)
+    expect(tichete('avarie_utilaj')).toHaveLength(2)
   })
 
   it('răspuns pierdut după scriere (rețea) → „Neconfirmate”; reîncercarea găsește tichetul pe server și NU îl dublează', async () => {
@@ -210,6 +254,8 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare', () => {
     await m.pana(() => !m.text().includes('Se trimite'))
     expect(tichete('avarie_utilaj')).toHaveLength(1)
     expect(ref.bd.st.t.logistica_probleme).toHaveLength(1)
+    // Jakarinos r1 P1-2: problema creată la prima încercare (fără tichet confirmat) e legată acum de tichetul găsit pe server
+    expect(ref.bd.st.t.logistica_probleme[0].tichet_id).toBe(tichete('avarie_utilaj')[0].id)
     expect(m.text()).toContain('Gata: tichetele raportului sunt trimise')
   })
 
@@ -248,4 +294,23 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare', () => {
     expect(ref.bd.st.cereri.filter(c => c.startsWith('tichete'))).toEqual([])
     expect(m.text()).toMatch(/NU au plecat: tichetele către mecanic.*nu ești conectat.*cererea de aprovizionare.*nu ești conectat/s)
   })
+
+  // Jakarinos r1 P1-3 (L24): omul pleacă din ecran cât tichetele sunt în zbor și deschide altul; cererea veche se termină abia apoi → tichetul
+  // pleacă, dar ecranul deschis între timp NU e închis de întoarcerea automată a celui vechi
+  it('ieșire din ecran în timpul trimiterii + alt ecran deschis → cererea veche nu mai închide ecranul nou', async () => {
+    let elibereaza
+    ref.bd = bd({ amanari: { 'tichete:insert': new Promise(r => { elibereaza = r }) } })
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    await m.apasa(m.buton('Trimite raportul'))
+    expect(m.text()).toContain('Se trimite')
+    await m.apasa(m.butoane().find(b => b.textContent === '←'))            // înapoi în meniu (ecranul raportului se închide)
+    await m.apasa(m.buton('lucrare'))                                       // ...și deschide din nou raportul (alt ecran)
+    await m.pana(() => /Trimite raportul|Actualizează raportul/.test(m.text()))
+    elibereaza()
+    await m.pana(() => tichete('avarie_utilaj').length === 1)                // tichetul vechi a plecat
+    await new Promise(r => setTimeout(r, 4500)); await m.asteapta()          // peste întoarcerea automată (4 s cu tichete plecate)
+    expect(m.text()).toContain('📋 Raport zilnic')                            // tot în raport, nu în meniu
+    expect(m.text()).not.toContain('Gata')
+  }, 15000)
 })
