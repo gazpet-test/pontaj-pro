@@ -199,6 +199,11 @@ describe('20270319a: forma pentru runner', () => {
     expect(CLONA).toContain("IF SQLERRM NOT LIKE 'FACT_NR_SERIE:%' THEN")
     // A4 accepta DOAR refuzul portii de rol; alta eroare se propaga
     expect(CLONA).toContain("IF SQLSTATE <> 'P0001' OR SQLERRM <> 'Acces interzis' THEN RAISE; END IF;")
+    // B: miscarea trebuie sa existe, predicatele complete IS TRUE (NULL = esec), moneda din motiv = cea de pe comanda, comanda eligibila
+    expect(CLONA).toContain("IF NOT FOUND THEN RAISE EXCEPTION 'PROBA B %: miscarea % intoarsa de RPC nu exista'")
+    expect(CLONA.match(/\) IS NOT TRUE THEN/g)).toHaveLength(2)
+    expect(CLONA).toContain("v_m.motiv LIKE '% ' || v_l.moneda_sursa || ' / %'")
+    expect(CLONA).toContain("AND c.este_servicii IS FALSE AND c.status IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc')")
     expect(faraComentarii(PREV)).not.toMatch(/\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|CREATE|DROP|GRANT|REVOKE|COPY)\b/i)
     expect(PREV).toMatch(/BEGIN (TRANSACTION )?READ ONLY|SET TRANSACTION READ ONLY|default_transaction_read_only/i)
   })

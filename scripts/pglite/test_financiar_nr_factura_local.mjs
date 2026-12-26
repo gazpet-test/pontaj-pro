@@ -75,10 +75,11 @@ INSERT INTO public.facturi_emise (serie, nr, beneficiar_nume, valoare_neta, tva,
   SELECT 'GAZ', n, 'BENEFICIAR TEST', 100, 21, 121 FROM generate_series(400, 438) n;
 INSERT INTO public.comenzi_furnizor (numar_comanda, livrare_tip, moneda, status, este_servicii) VALUES
   ('CMD_EUR', 'sediu', 'EUR', 'emisa', false), ('CMD_RON', 'sediu', 'RON', 'emisa', false), ('CMD_LEI', 'sediu', ' lei ', 'emisa', false),
-  ('CMD_GOL', 'sediu', ' ', 'emisa', false), ('CMD_EUR_FARA_PRET', 'sediu', 'EUR', 'emisa', false);
+  ('CMD_GOL', 'sediu', ' ', 'emisa', false), ('CMD_EUR_FARA_PRET', 'sediu', 'EUR', 'emisa', false),
+  ('CMD_eur', 'sediu', ' eur ', 'emisa', false), ('CMD_ANULATA_EUR', 'sediu', 'EUR', 'anulata', false), ('CMD_SERVICII_EUR', 'sediu', 'EUR', 'emisa', true);
 INSERT INTO public.comenzi_furnizor_linii (comanda_furnizor_id, denumire, um, cantitate, cantitate_primita, pret_unitar, intrare_reconciliata)
   SELECT c.id, 'MAT_' || c.numar_comanda, 'buc', 10, 10, CASE WHEN c.numar_comanda = 'CMD_EUR_FARA_PRET' THEN NULL ELSE 12.5 END, true
-    FROM public.comenzi_furnizor c;
+    FROM public.comenzi_furnizor c ORDER BY c.id;
 `
 
 const runner = async (db, nume, text) => {
@@ -364,6 +365,22 @@ console.log('t5 proba pe clona (supabase/tests) rulata aici, dupa aplicare; muta
   }
   // martor: cu amprentele adaptate, o migrare NEmutanta trece proba (adaptarea in sine nu produce esecul)
   { const x = await baza(); await aplica(x); ok(gata(await ruleaza(x, reamprenteaza(text, MIG))), 'martor: proba cu amprentele recalculate din migrarea nemodificata trece') }
+  // B la proba (review r3): comenzile neeligibile (anulata / servicii) nu sunt alese; ordinea inversa alege linia 'CMD_eur' (moneda scrisa
+  // cu litere mici, cu spatii) si proba o accepta (moneda din motiv = cea de pe comanda); miscarea absenta sau motivul NULL = esec, nu "OK"
+  const SEL = 'ORDER BY l.id LIMIT 1;\n    IF v_l.id IS NULL THEN'
+  { const x = await baza(); await aplica(x)
+    const rx = await ruleaza(x, text.replace(SEL, 'ORDER BY l.id DESC LIMIT 1;\n    IF v_l.id IS NULL THEN'))
+    // CMD_ANULATA_EUR / CMD_SERVICII_EUR au id-uri mai mari decat CMD_eur: in ordine inversa ar fi alese primele daca filtrul de eligibilitate lipsea
+    ok(gata(rx) && rx.note.some(n => /^OK B EUR: pretul miscarii NULL .* \(comanda CMD_eur\)$/.test(n)), `clona B: selectia inversa sare peste comenzile anulata / servicii, alege CMD_eur si accepta moneda ' eur ' (${rx.err || rx.note.filter(n => /^OK B/.test(n)).join(' | ')})`) }
+  { const x = await baza(); await aplica(x)
+    const rx = await ruleaza(x, text.replace("WHERE sm.id = (v_r ->> 'miscare_id')::bigint;", 'WHERE sm.id = -1;'))
+    ok(!!rx.err && /PROBA B EUR: miscarea .* nu exista/.test(rx.err), `clona B: miscarea absenta = esec, nu OK (${(rx.err || 'TRECE').slice(0, 70)})`) }
+  { const x = await baza(); await aplica(x)
+    const rx = await ruleaza(x, text.replace('SELECT sm.pret_unitar, sm.motiv INTO v_m', 'SELECT sm.pret_unitar, NULL::text AS motiv INTO v_m'))
+    ok(!!rx.err && /PROBA B EUR: miscarea are pret NULL \/ motiv "NULL"/.test(rx.err), `clona B: motiv NULL = esec, nu OK (${(rx.err || 'TRECE').slice(0, 70)})`) }
+  { const x = await baza(); await aplica(x)
+    const rx = await ruleaza(x, text.replace('SELECT sm.pret_unitar, sm.motiv INTO v_m', 'SELECT NULL::numeric AS pret_unitar, sm.motiv INTO v_m'))
+    ok(!!rx.err && /PROBA B RON: miscarea are pret NULL/.test(rx.err), `clona B: pret NULL la RON = esec, nu OK (${(rx.err || 'TRECE').slice(0, 70)})`) }
   // A4 la proba: o eroare care nu e refuzul portii (lock_timeout simulat prin alta exceptie) NU trece drept OK
   { const x = await baza(); await aplica(x)
     const rx = await ruleaza(x, text.replace("PERFORM public.fn_get_next_nr_factura(current_setting('proba.serie'));\n    v_ok := true;", "RAISE EXCEPTION 'lock timeout simulat' USING ERRCODE = '55P03';"))

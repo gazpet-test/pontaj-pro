@@ -9,8 +9,9 @@
 --       (authenticated + service_role, nu anon / PUBLIC);
 --   A4. utilizator fara drepturi: refuz EXACT al portii de rol (P0001 "Acces interzis", ca azi; alta eroare se propaga), contorul neschimbat;
 --   A5. o serie care NU e in contor: refuz clar (FACT_NR_SERIE), nu NULL; nimic scris; seria goala / NULL: refuz;
---   B.  corpurile livrate (md5) si, daca pe clona exista o linie de comanda EUR gata de intrare in stoc, intrarea ei: pretul miscarii = NULL
---       si motivul cu pretul in valuta; o linie RON, daca exista: pretul ramane al liniei. Lipsa unei astfel de linii = "NEACOPERIT" (nu esec).
+--   B.  corpurile livrate (md5) si, daca pe clona exista o linie de comanda EUR gata de intrare in stoc (comanda eligibila: fara servicii,
+--       status cu receptie), intrarea ei: miscarea EXISTA, pretul miscarii = NULL si motivul cu pretul in valuta (moneda scrisa ca pe comanda);
+--       o linie RON, daca exista: pretul ramane al liniei. Lipsa unei astfel de linii = "NEACOPERIT" (nu esec). Un NULL in verificari = esec.
 -- Iesirea: NOTICE "OK ..." / "NEACOPERIT ..." si, la final, "PROBA_20270319a_GATA"; orice abatere = EXCEPTION (ON_ERROR_STOP) si ROLLBACK.
 \set ON_ERROR_STOP 1
 BEGIN;
@@ -140,10 +141,14 @@ DO $b$
 DECLARE v_l record; v_r jsonb; v_m record; v_moneda text;
 BEGIN
   FOREACH v_moneda IN ARRAY ARRAY['EUR', 'RON'] LOOP
-    SELECT l.id, l.pret_unitar, c.numar_comanda INTO v_l
+    -- linia aleasa trebuie sa fie si ELIGIBILA pentru intrare (aceleasi conditii ca fn_cf_linie_pregateste_intern, 20270110a: comanda
+    -- fara servicii, in statusurile cu receptie), altfel refuzul legitim al RPC-ului ar trece drept esec al probei
+    SELECT l.id, l.pret_unitar, c.numar_comanda, btrim(c.moneda) AS moneda_sursa INTO v_l
       FROM public.comenzi_furnizor_linii l JOIN public.comenzi_furnizor c ON c.id = l.comanda_furnizor_id
      WHERE upper(btrim(coalesce(c.moneda, ''))) = v_moneda AND l.intrare_reconciliata AND l.pret_unitar IS NOT NULL
        AND l.cantitate_primita - l.cantitate_intrata_stoc >= 0.001 AND (c.livrare_tip = 'sediu' OR c.proiect_id IS NOT NULL)
+       AND c.este_servicii IS FALSE AND c.status IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc')
+       AND l.denumire IS NOT NULL AND l.um IS NOT NULL
      ORDER BY l.id LIMIT 1;
     IF v_l.id IS NULL THEN
       RAISE NOTICE 'NEACOPERIT B %: nicio linie % gata de intrare in stoc pe clona', v_moneda, v_moneda;
@@ -155,14 +160,16 @@ BEGIN
     v_r := public.fn_cf_intra_stoc(gen_random_uuid(), v_l.id, 0.001, false);
     RESET ROLE;
     SELECT sm.pret_unitar, sm.motiv INTO v_m FROM public.stocuri_miscari sm WHERE sm.id = (v_r ->> 'miscare_id')::bigint;
+    IF NOT FOUND THEN RAISE EXCEPTION 'PROBA B %: miscarea % intoarsa de RPC nu exista', v_moneda, coalesce(v_r ->> 'miscare_id', 'NULL'); END IF;
+    -- predicatele complete trebuie sa fie TRUE (un NULL in pret / motiv nu trece drept "OK"); moneda din motiv = cea din comanda, asa cum e scrisa
     IF v_moneda = 'EUR' THEN
-      IF v_m.pret_unitar IS NOT NULL OR v_m.motiv NOT LIKE '%fara curs: cost necunoscut in lei' OR v_m.motiv NOT LIKE '% EUR / %' THEN
-        RAISE EXCEPTION 'PROBA B EUR: miscarea are pret % / motiv "%"', v_m.pret_unitar, v_m.motiv;
+      IF (v_m.pret_unitar IS NULL AND v_m.motiv LIKE '%fara curs: cost necunoscut in lei' AND v_m.motiv LIKE '% ' || v_l.moneda_sursa || ' / %') IS NOT TRUE THEN
+        RAISE EXCEPTION 'PROBA B EUR: miscarea are pret % / motiv "%"', coalesce(v_m.pret_unitar::text, 'NULL'), coalesce(v_m.motiv, 'NULL');
       END IF;
-    ELSIF v_m.pret_unitar IS DISTINCT FROM v_l.pret_unitar OR v_m.motiv LIKE '%fara curs%' THEN
-      RAISE EXCEPTION 'PROBA B RON: miscarea are pret % (linia %) / motiv "%"', v_m.pret_unitar, v_l.pret_unitar, v_m.motiv;
+    ELSIF (v_m.pret_unitar = v_l.pret_unitar AND v_m.motiv NOT LIKE '%fara curs%') IS NOT TRUE THEN
+      RAISE EXCEPTION 'PROBA B RON: miscarea are pret % (linia %) / motiv "%"', coalesce(v_m.pret_unitar::text, 'NULL'), v_l.pret_unitar, coalesce(v_m.motiv, 'NULL');
     END IF;
-    RAISE NOTICE 'OK B %: pretul miscarii %', v_moneda, coalesce(v_m.pret_unitar::text, 'NULL (necunoscut in lei)');
+    RAISE NOTICE 'OK B %: pretul miscarii % (comanda %)', v_moneda, coalesce(v_m.pret_unitar::text, 'NULL (necunoscut in lei)'), v_l.numar_comanda;
   END LOOP;
 END $b$;
 
