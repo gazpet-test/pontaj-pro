@@ -42,22 +42,27 @@ export function planModificareRepere(linii, patchMap) {
     const text = p?.cantitate == null ? '' : String(p.cantitate).trim()
     const nou = text === '' ? 0 : normalizeazaNumar(text)
     if (!Number.isFinite(nou) || nou < 0) return { eroare: `„${l.denumire}”: cantitatea „${text}” nu e un număr valid.`, actualizari: [] }
-    if (!areCelMult3Zecimale(nou)) return { eroare: `„${l.denumire}”: cantitatea „${text}” are mai mult de 3 zecimale (atât acceptă stocul).`, actualizari: [] }
-    if (nou > vechi) {
-      return {
-        eroare: `„${l.denumire}”: după emitere cantitatea nu poate crește (${fmt(vechi)} → ${fmt(nou)}). Pentru o cantitate mai mare fă o comandă nouă.`,
-        actualizari: [],
-      }
-    }
-    const primita = l.cantitate_primita == null ? null : Number(l.cantitate_primita)
-    if (primita != null && Number.isFinite(primita) && nou < primita) {
-      return {
-        eroare: `„${l.denumire}”: s-au primit deja ${fmt(primita)}; cantitatea comandată nu poate coborî sub ce s-a primit (${fmt(nou)}). Pentru marfa primită în plus folosește „↩️ Retur”.`,
-        actualizari: [],
-      }
-    }
     const obs = p?.observatii?.trim() || null
-    if (nou === vechi && obs === (l.observatii?.trim() || null)) continue
+    const aceeasiCantitate = nou === vechi
+    if (aceeasiCantitate && obs === (l.observatii?.trim() || null)) continue
+    // gărzile de mai jos privesc DOAR o cantitate schimbată: o linie neatinsă sau doar cu observații noi trece oricum (review r5: un reper
+    // primit în surplus — primita 12 la comanda 10, permis de recepție — nu trebuie să blocheze restul formularului)
+    if (!aceeasiCantitate) {
+      if (!areCelMult3Zecimale(nou)) return { eroare: `„${l.denumire}”: cantitatea „${text}” are mai mult de 3 zecimale (atât acceptă stocul).`, actualizari: [] }
+      if (nou > vechi) {
+        return {
+          eroare: `„${l.denumire}”: după emitere cantitatea nu poate crește (${fmt(vechi)} → ${fmt(nou)}). Pentru o cantitate mai mare fă o comandă nouă.`,
+          actualizari: [],
+        }
+      }
+      const primita = l.cantitate_primita == null ? null : Number(l.cantitate_primita)
+      if (primita != null && Number.isFinite(primita) && nou < primita) {
+        return {
+          eroare: `„${l.denumire}”: s-au primit deja ${fmt(primita)}; cantitatea comandată nu poate coborî sub ce s-a primit (${fmt(nou)}). Pentru marfa primită în plus folosește „↩️ Retur”.`,
+          actualizari: [],
+        }
+      }
+    }
     // DOAR aceste două câmpuri: prețul, denumirea, UM-ul nu pleacă niciodată din acest formular
     actualizari.push({
       id: l.id, cantitateVeche: l.cantitate, observatiiVechi: l.observatii ?? null,

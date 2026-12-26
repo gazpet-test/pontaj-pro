@@ -59,6 +59,22 @@ describe('planModificareRepere — după emitere cantitatea doar scade', () => {
     expect(planModificareRepere([{ ...baza[0], cantitate_primita: 0 }], { 11: { cantitate: '0' } }).eroare).toBe('')
   })
 
+  // review 26.12 r5 (P2): A primit în surplus (comandat 10, primit 12 — recepția permite) ar fi blocat tot formularul, deși A nu se schimbă
+  it('un reper primit în surplus, lăsat neschimbat sau doar cu observații noi, nu blochează restul formularului', () => {
+    const surplus = [{ ...baza[0], cantitate_primita: 12 }, baza[1]]
+    // A neatins (formularul trimite toate reperele), B redus 2,5 → 1
+    const r = planModificareRepere(surplus, { 11: { cantitate: '10', observatii: '' }, 12: { cantitate: '1', observatii: 'alb' } })
+    expect(r.eroare).toBe('')
+    expect(r.actualizari.map(a => a.id)).toEqual([12])
+    // doar observațiile pe A
+    const r2 = planModificareRepere(surplus, { 11: { cantitate: '10', observatii: 'a venit 12, retur 2' } })
+    expect(r2).toEqual({ eroare: '', actualizari: [{ id: 11, cantitateVeche: 10, observatiiVechi: null, primitaVeche: 12, intrataVeche: 0, patch: { cantitate: 10, observatii: 'a venit 12, retur 2' } }] })
+    // dar reducerea lui A sub ce s-a primit rămâne refuzată
+    expect(planModificareRepere(surplus, { 11: { cantitate: '9' } }).eroare).toMatch(/s-au primit deja 12/)
+    // o linie neatinsă cu o cantitate care n-ar trece garda zecimalelor azi (scrisă demult) nu blochează nici ea
+    expect(planModificareRepere([{ ...baza[0], cantitate: 1.0005 }], { 11: { cantitate: 1.0005, observatii: 'ok' } }).eroare).toBe('')
+  })
+
   // review 26.12 (P2): 1.2345 era acceptat aici, dar predarea / transportul direct refuză peste 3 zecimale
   it('mai mult de 3 zecimale = refuz aici, nu mai târziu la predare', () => {
     expect(planModificareRepere(baza, { 11: { cantitate: '1.2345' } }).eroare).toMatch(/3 zecimale/)
