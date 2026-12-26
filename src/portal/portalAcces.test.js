@@ -105,16 +105,22 @@ describe('portal-cont-creeaza: poarta de rol in cod si reconcilierea pe provisio
   const req = (corp, jwt = 'JWT') => new Request('https://edge.test/portal-cont-creeaza', { method: 'POST',
     headers: { 'content-type': 'application/json', ...(jwt ? { authorization: `Bearer ${jwt}` } : {}) }, body: JSON.stringify(corp) })
   const stari = s => ({ data: { provisioning_id: PID, employee_id: 9, email: 'a.b@teren.gazpet.ro', stare: s, auth_user_id: s === 'rezervat' ? null : 'U' }, error: null })
-  const fals = ({ drept, create, finalizeaza }) => {
+  // leaga: raspunsul lui fn_portal_cont_leaga (implicit ok); o functie = arunca (eroare de retea in supabase-js)
+  const fals = ({ drept, create, finalizeaza, leaga = { data: { stare: 'creat' }, error: null } }) => {
     const ap = []
     let i = 0
     return { ap, deps: {
       env: k => ({ PORTAL_CONT_CREARE_ACTIV: 'da' })[k],
       sbUtilizator: jwt => ({ rpc: async (f, p) => { ap.push(['u', f, p, jwt]); return Array.isArray(drept) ? drept[Math.min(i++, drept.length - 1)] : drept } }),
       sb: { auth: { admin: { createUser: async o => { ap.push(['create', o]); return create } } },
-        rpc: async (f, p) => { ap.push(['s', f, p]); return finalizeaza } }
+        rpc: async (f, p) => {
+          ap.push(['s', f, p])
+          if (f === 'fn_portal_cont_leaga') { if (typeof leaga === 'function') return leaga(); return leaga }
+          return finalizeaza
+        } }
     } }
   }
+  const server = f => f.ap.filter(x => x[0] !== 'u').map(x => x[0] === 's' ? x[1] : x[0])
   it('CORS (apel din browserul HR prin functions.invoke): preflight + antete pe toate raspunsurile, doar pentru originea aplicatiei', async () => {
     const f = fals({ drept: stari('finalizat') })
     const env = k => ({ PORTAL_CONT_CREARE_ACTIV: 'da', PORTAL_ORIGINE: 'https://app.test' })[k]
@@ -141,7 +147,7 @@ describe('portal-cont-creeaza: poarta de rol in cod si reconcilierea pe provisio
     expect(f.ap.find(x => x[0] === 'create')).toBeUndefined()
     expect(f.ap[0]).toEqual(['u', 'fn_portal_cont_creare_drept', { p_provisioning_id: PID }, 'JWT'])
   })
-  it('rezervat -> creare fara parola cunoscuta, cu app_metadata -> creat -> finalizare', async () => {
+  it('rezervat -> creare fara parola cunoscuta, cu app_metadata -> legare (GoTrue pune metadatele dupa INSERT) -> creat -> finalizare', async () => {
     const f = fals({ drept: [stari('rezervat'), stari('creat')], create: { data: { user: { id: 'U' } }, error: null },
       finalizeaza: { data: { stare: 'finalizat', auth_user_id: 'U' }, error: null } })
     const r = await trateazaCreare(req({ provisioning_id: PID }), f.deps)
@@ -149,20 +155,58 @@ describe('portal-cont-creeaza: poarta de rol in cod si reconcilierea pe provisio
     const c = f.ap.find(x => x[0] === 'create')[1]
     expect(c).toMatchObject({ email: 'a.b@teren.gazpet.ro', email_confirm: true, app_metadata: { tip_cont: 'teren', employee_id: '9', provisioning_id: PID } })
     expect(c.password).toMatch(/^Aa1[0-9a-f]{64}$/)
-    expect(f.ap.find(x => x[0] === 's')).toEqual(['s', 'fn_portal_cont_finalizeaza', { p_provisioning_id: PID }])
+    expect(server(f)).toEqual(['create', 'fn_portal_cont_leaga', 'fn_portal_cont_finalizeaza'])
+    expect(f.ap.filter(x => x[0] === 's').map(x => x[2])).toEqual([{ p_provisioning_id: PID }, { p_provisioning_id: PID }])
   })
-  it('creare cu timeout, dar contul a aparut (creat) -> continua, fara a doua creare', async () => {
+  it('creare cu timeout, dar contul a aparut -> legare -> continua, fara a doua creare', async () => {
     const f = fals({ drept: [stari('rezervat'), stari('creat')], create: { error: { status: 504 } },
       finalizeaza: { data: { stare: 'finalizat', auth_user_id: 'U' }, error: null } })
     expect((await (await trateazaCreare(req({ provisioning_id: PID }), f.deps)).json()).ok).toBe(true)
-    expect(f.ap.filter(x => x[0] === 'create')).toHaveLength(1)
+    expect(server(f)).toEqual(['create', 'fn_portal_cont_leaga', 'fn_portal_cont_finalizeaza'])
   })
-  it('creare esuata si rezervarea neschimbata: 4xx = refuz, 5xx = necunoscut (fara reincercare automata)', async () => {
-    const a = fals({ drept: [stari('rezervat'), stari('rezervat')], create: { error: { status: 422 } } })
-    expect((await trateazaCreare(req({ provisioning_id: PID }), a.deps)).status).toBe(409)
-    const b = fals({ drept: [stari('rezervat'), stari('rezervat')], create: { error: { status: 500 } } })
+  it('reluare (fisa 194): createUser raspunde ca emailul exista -> legarea contului ramas -> finalizat', async () => {
+    const f = fals({ drept: [stari('rezervat'), stari('creat')], create: { data: { user: null }, error: { status: 422, code: 'email_exists' } },
+      finalizeaza: { data: { stare: 'finalizat', auth_user_id: 'U' }, error: null } })
+    expect(await (await trateazaCreare(req({ provisioning_id: PID }), f.deps)).json()).toEqual({ ok: true, stare: 'finalizat', auth_user_id: 'U' })
+    expect(server(f)).toEqual(['create', 'fn_portal_cont_leaga', 'fn_portal_cont_finalizeaza'])
+  })
+  it('creare esuata si niciun cont (PT404): 4xx = refuz, 5xx = necunoscut (fara reincercare automata)', async () => {
+    const niciunCont = { data: null, error: { code: 'PT404', message: 'PORTAL_LINK_NO_ACCOUNT' } }
+    const a = fals({ drept: [stari('rezervat'), stari('rezervat')], create: { error: { status: 422 } }, leaga: niciunCont })
+    const ra = await trateazaCreare(req({ provisioning_id: PID }), a.deps)
+    expect(ra.status).toBe(409)
+    expect((await ra.json()).eroare).toBe('creare_refuzata')
+    const b = fals({ drept: [stari('rezervat'), stari('rezervat')], create: { error: { status: 500 } }, leaga: niciunCont })
     expect((await trateazaCreare(req({ provisioning_id: PID }), b.deps)).status).toBe(503)
-    expect(b.ap.filter(x => x[0] === 'create')).toHaveLength(1)
+    expect(server(b)).toEqual(['create', 'fn_portal_cont_leaga'])
+  })
+  it('contul exista dar nu e al rezervarii (PT409) = 409 legare_refuzata, fara finalizare', async () => {
+    const f = fals({ drept: [stari('rezervat'), stari('rezervat')], create: { error: { status: 422 } },
+      leaga: { data: null, error: { code: 'PT409', message: 'PORTAL_LINK_REFUSED: cont' } } })
+    const r = await trateazaCreare(req({ provisioning_id: PID }), f.deps)
+    expect(r.status).toBe(409)
+    expect((await r.json()).eroare).toBe('legare_refuzata')
+    expect(server(f)).toEqual(['create', 'fn_portal_cont_leaga'])
+  })
+  it('legare cu raspuns ambiguu (retea / 5xx / lacat) si rezervarea neschimbata = 503 necunoscut, chiar daca crearea a fost 4xx', async () => {
+    for (const leaga of [() => { throw new Error('retea') }, { data: null, error: { code: '55P03', message: 'lock' } }, { data: null, error: {} }]) {
+      const f = fals({ drept: [stari('rezervat'), stari('rezervat')], create: { error: { status: 422 } }, leaga })
+      const r = await trateazaCreare(req({ provisioning_id: PID }), f.deps)
+      expect(r.status).toBe(503)
+      expect(f.ap.filter(x => x[0] === 'create')).toHaveLength(1)
+    }
+  })
+  it('legarea raporteaza succes dar rezervarea recitita nu e creata = necunoscut (sursa de adevar = rezervarea)', async () => {
+    const f = fals({ drept: [stari('rezervat'), stari('rezervat')], create: { data: { user: { id: 'U' } }, error: null } })
+    expect((await trateazaCreare(req({ provisioning_id: PID }), f.deps)).status).toBe(503)
+    expect(server(f)).toEqual(['create', 'fn_portal_cont_leaga'])
+  })
+  it('provisioning_id cu litere mari: folosit in forma canonica (app_metadata = uuid::text din baza)', async () => {
+    const f = fals({ drept: [stari('rezervat'), stari('creat')], create: { data: { user: { id: 'U' } }, error: null },
+      finalizeaza: { data: { stare: 'finalizat', auth_user_id: 'U' }, error: null } })
+    expect((await trateazaCreare(req({ provisioning_id: PID.toUpperCase() }), f.deps)).status).toBe(200)
+    expect(f.ap.find(x => x[0] === 'create')[1].app_metadata.provisioning_id).toBe(PID)
+    expect(f.ap.every(x => x[0] === 'create' || x[2].p_provisioning_id === PID)).toBe(true)
   })
   it('finalizat deja = idempotent, nimic creat', async () => {
     const f = fals({ drept: stari('finalizat') })
