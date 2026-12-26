@@ -5,7 +5,7 @@
 // (fiecare intrare = fișier + tabel + semnătura exactă a lanțului + motiv). O citire nouă nepaginată pe un tabel mare pică testul.
 // Scanerul: scripts/citiriNepaginate.mjs (`node scripts/citiriNepaginate.mjs` = inventarul complet, cu clasificarea fiecărei citiri).
 import { describe, it, expect } from 'vitest'
-import { citiriNepaginate, lantDeLa, clasifica, normalizeaza, inAjutor, TABELE_MARI } from '../scripts/citiriNepaginate.mjs'
+import { citiriNepaginate, lantDeLa, clasifica, normalizeaza, inAjutor, RE_FROM, TABELE_MARI } from '../scripts/citiriNepaginate.mjs'
 import { LISTA_ALBA } from './citiriFaraPaginareListaAlba.js'
 
 const permis = (c, intrare) => intrare.fisier === c.fisier && (intrare.tabel === '*' || (intrare.tabel === c.tabel && intrare.semn === c.semn))
@@ -38,9 +38,10 @@ describe('citiri fără paginare pe tabelele mari (plafonul PostgREST de 1000 de
   it('LIMITE documentate (teste negative): ce scanerul NU vede — tabel din variabilă, .rpc, listă de id-uri oricât de mare', () => {
     // tabelul dintr-o variabilă nu e găsit deloc (RE_FROM cere literal) — garda e o plasă, nu o dovadă
     const text = "const t = 'pontaj_records'; const { data } = await supabase.from(t).select('*')"
-    expect([...text.matchAll(/\.from\(\s*['"]([A-Za-z_][\w]*)['"]\s*\)/g)]).toHaveLength(0)
+    expect([...text.matchAll(RE_FROM)]).toHaveLength(0)
+    expect([..."supabase.from('pontaj_records').select('*')".matchAll(RE_FROM)].map(m => m[1])).toEqual(['pontaj_records'])   // regex-ul exportat chiar găsește literalul
     // .rpc(...) nu e un lanț .from → nu e clasificat (un RPC care întoarce mii de rânduri e tot plafonat la 1000)
-    expect([..."const { data } = await supabase.rpc('fn_pontaj_toate', { luna })".matchAll(/\.from\(\s*['"]([A-Za-z_][\w]*)['"]\s*\)/g)]).toHaveLength(0)
+    expect([..."const { data } = await supabase.rpc('fn_pontaj_toate', { luna })".matchAll(RE_FROM)]).toHaveLength(0)
     // .in('id', ids) e „delimitat” indiferent de mărimea listei (peste 1000 de id-uri ar fi și ea plafonată — se trimite pe bucăți)
     expect(clasifica(".from('t').select('*').in('id', ids)", '')).toBe('delimitat')
   })

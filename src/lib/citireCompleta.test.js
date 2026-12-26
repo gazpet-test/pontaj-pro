@@ -118,7 +118,7 @@ describe('generația încărcării (L24; review #1530 r2 P1/P2): răspunsul vech
     expect(app).toMatch(/const actuala=generatieNoua\(genRaport\)/)
     expect((app.match(/if\(!actuala\(\)\) return/g) || []).length).toBe(4)   // eroarea pontajului, pontajul citit, angajații, înainte de setData
     const cant = readFileSync(new URL('../OfertareCantitati.jsx', import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
-    expect(cant).toMatch(/const licCurenta = useRef\(licId\); licCurenta\.current = licId\n\s*const load = async \(\) => \{\n\s*const id = licId\n\s*if \(!id \|\| id !== licCurenta\.current\) return\n\s*const gen = generatieNoua\(genLoad\)\n\s*const actuala = \(\) => gen\(\) && id === licCurenta\.current/)
+    expect(cant).toMatch(/const licCurenta = useRef\(licId\)\n\s*useLayoutEffect\(\(\) => \{ licCurenta\.current = licId \}, \[licId\]\)[^\n]*\n\s*useEffect\(\(\) => \(\) => \{ genLoad\.current\+\+ \}, \[\]\)[^\n]*\n\s*const load = async \(\) => \{\n\s*const id = licId\n\s*if \(!id \|\| id !== licCurenta\.current\) return\n\s*const gen = generatieNoua\(genLoad\)\n\s*const actuala = \(\) => gen\(\) && id === licCurenta\.current/)
     expect((cant.match(/if \(!actuala\(\)\) return/g) || []).length).toBe(2)   // rezultat + eroare
     expect(cant).toMatch(/useEffect\(\(\) => \{ setCant\(null\); setNrClar\(null\); load\(\) \}, \[licId\]\)/)
   })

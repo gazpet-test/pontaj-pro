@@ -146,7 +146,7 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
   }
   
   const updateRow = (id, patch) => {
-    setRows(prev => prev.map(r => {
+    setRows(prev => marcheazaDubluri(prev.map(r => {
       if (r.id !== id) return r
       const updated = { ...r, ...patch }
       // Re-check duplicate dacă s-a schimbat employeeId
@@ -176,10 +176,11 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
         }
       }
       return updated
-    }))
+    }), existingDocs))   // review r3 P2: după schimbarea angajatului, dublurile din lot se recalculează pe toată lista
   }
-  
-  const removeRow = (id) => setRows(prev => prev.filter(r => r.id !== id))
+
+  // review r3 P2: după ștergerea unui rând, geamănul lui rămas singur redevine „ready” (altfel rămânea „skip” și importul era blocat)
+  const removeRow = (id) => setRows(prev => marcheazaDubluri(prev.filter(r => r.id !== id), existingDocs))
   
   const tipuriGrupate = useMemo(() => {
     return tipuri.filter(t => t.activ).reduce((acc, t) => {

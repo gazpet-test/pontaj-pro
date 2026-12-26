@@ -7,7 +7,7 @@
 // Regula fluxului (Razvan, 28.08): tranșa 1 RFQ pe cantitățile certe,
 // tranșa 2 după răspunsurile la clarificări.
 // ════════════════════════════════════════════════════════════════
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
 import { aplicaRegulaAprobare, aplicaRegulaUnitate, citestePaginat, descrieSchimbari, referinteDinIstoric } from './ofertareCantitatiInvalidare.js'
 import { ruleazaExtragere, mesajExtragere, reluareDupa } from './ofertareExtragereCantitati.js'
@@ -50,7 +50,9 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
   // generația + identitatea încărcării (L24; review #1530 r1 P2 / r2 P2): răspunsul unei încărcări mai vechi sau al unei licitații părăsite
   // nu suprascrie lista curentă; un load() pornit dintr-o închidere veche (salvare cu conflict pe licitația A după trecerea la B) nu face nimic
   const genLoad = useRef(0)
-  const licCurenta = useRef(licId); licCurenta.current = licId
+  const licCurenta = useRef(licId)
+  useLayoutEffect(() => { licCurenta.current = licId }, [licId])   // în efect, nu la randare (o randare abandonată nu trebuie să mute identitatea)
+  useEffect(() => () => { genLoad.current++ }, [])                  // la demontare, orice răspuns în zbor e ignorat
   const load = async () => {
     const id = licId
     if (!id || id !== licCurenta.current) return

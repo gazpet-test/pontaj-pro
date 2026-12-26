@@ -108,6 +108,17 @@ describe('D8 — anti-dublura importului în masă se reverifică pe lista COMPL
     expect(m).toMatch(/setRows\(prev => marcheazaDubluri\(\[\.\.\.prev, \.\.\.newRows\], existingDocs\)\)/)
     expect(m).toMatch(/useEffect\(\(\) => \{ if \(existingDocs\) setRows\(prev => marcheazaDubluri\(prev, existingDocs\)\) \}, \[existingDocs\]\)/)
     expect(m).toMatch(/const verificate = marcheazaDubluri\(rows, existingDocs\)\n[^\n]*\n\s*const toImport = verificate\.filter\(/)
+    // review r3 P2: și după ștergerea unui rând / schimbarea angajatului (altfel geamănul rămas singur stătea „skip” cu importul blocat)
+    expect(m).toMatch(/const removeRow = \(id\) => setRows\(prev => marcheazaDubluri\(prev\.filter\(r => r\.id !== id\), existingDocs\)\)/)
+    expect(m).toMatch(/setRows\(prev => marcheazaDubluri\(prev\.map\(r => \{\n[\s\S]*?\n\s*return updated\n\s*\}\), existingDocs\)\)/)
+  })
+  it('traseul „șterg primul exemplar” → geamănul rămas devine „ready” și intră la import (review r3 P2)', () => {
+    const lista = new Set()
+    const lot = marcheazaDubluri([rand(1, 7, 'ci.pdf'), rand(2, 7, 'ci.pdf')], lista)
+    expect(lot.map(r => r.action)).toEqual(['ready', 'skip'])
+    const dupaStergere = marcheazaDubluri(lot.filter(r => r.id !== 1), lista)   // exact ce face removeRow
+    expect(dupaStergere.map(r => [r.id, r.action, r.isDuplicate, r.errorMsg])).toEqual([[2, 'ready', false, null]])
+    expect(dupaStergere.filter(r => r.action === 'ready').length).toBe(1)   // stats.ready > 0 → butonul Import e activ
   })
 })
 
