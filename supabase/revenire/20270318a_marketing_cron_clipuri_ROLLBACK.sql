@@ -10,6 +10,8 @@
 -- Ordinea lock-urilor (L06): DROP TRIGGER ia ACCESS EXCLUSIVE pe marketing_postari (asteapta si citirile din tranzactii deschise; lock_timeout
 --   2 s: ocupat = revenirea pica intreaga, nimic schimbat, se reia); ordinea: functia ceasului (pg_proc) -> tabela (trigger) -> functia
 --   trigger (pg_proc).
+-- inaintea garzii: fotografia functiilor (oid::regprocedure::text) depinde de search_path; aceeasi valoare inainte si dupa (clona 27.12)
+SET LOCAL search_path = public, pg_temp;
 DO $garda$
 DECLARE
   -- C_REV inceput (md5 pe prosrc fara CR al corpurilor livrate de 20270318a: ceasul, apoi functia trigger)
@@ -67,7 +69,6 @@ BEGIN
   PERFORM set_config('gazpet.mk318r_trg', (SELECT coalesce(string_agg(t.tgname || ':' || t.tgfoid::regprocedure::text || ':' || t.tgtype || ':' || t.tgenabled::text, ',' ORDER BY t.tgname COLLATE "C"), '-')
         FROM pg_trigger t WHERE t.tgrelid = v_tabel AND NOT t.tgisinternal AND t.tgname <> 'trg_marketing_postari_clip_cunoscut'), true);
 END $garda$;
-SET LOCAL search_path = public, pg_temp;
 
 -- corpul de dinainte de 20270318a, verbatim (exportul productiei; md5 fara CR = 0554897d02c068007c5a7783b5765004)
 CREATE OR REPLACE FUNCTION public.marketing_cron_tick() RETURNS void

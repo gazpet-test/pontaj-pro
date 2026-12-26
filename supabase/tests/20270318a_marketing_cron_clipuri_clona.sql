@@ -239,7 +239,8 @@ BEGIN
     RAISE EXCEPTION 'PROBA: contul / randurile sintetice exista deja (alta rulare neterminata?)';
   END IF;
   INSERT INTO auth.users (id, email) VALUES (c_cont, 'c318a-1@example.invalid');
-  INSERT INTO public.profiles (id, email, name, role, is_owner) VALUES (c_cont, 'c318a-1@example.invalid', 'TEST 318A', 'manager_santier', false);
+  INSERT INTO public.profiles (id, email, name, role, is_owner) VALUES (c_cont, 'c318a-1@example.invalid', 'TEST 318A', 'manager_santier', false)
+    ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email, name = EXCLUDED.name, role = EXCLUDED.role, is_owner = EXCLUDED.is_owner;
   INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES (c_cont, 'marketing', 'editor');
   INSERT INTO public.marketing_aprobatori (profile_id) VALUES (c_cont);
   IF public.fn_marketing_poate_aproba(c_cont) IS NOT TRUE THEN RAISE EXCEPTION 'PROBA: contul sintetic nu e aprobator cu drept de editare'; END IF;
