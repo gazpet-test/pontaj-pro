@@ -557,10 +557,11 @@ function RaportZilnic({ profile, sites, onBack }) {
           if (!error) pozePaths.push(path)
         }
         const totalPers = PERSONAL_CAT.reduce((s, c) => s + (personal?.[c.key] || 0), 0)
-        // momentul declarării unei avarii (✓ → ✕ sau ✕ apăsat din nou la această salvare) rămâne în snapshot: după el se judecă, la orice
-        // re-editare / reluare, dacă un tichet închis înseamnă „reparat între timp” (src/raportZilnicTichete.js); altfel se păstrează cel salvat
+        // momentul declarării unei avarii (apăsarea ✕: ✓ → ✕ sau ✕ din nou) rămâne în snapshot: după el se judecă, la orice re-editare /
+        // reluare, dacă un tichet închis înseamnă „reparat între timp” (src/raportZilnicTichete.js). Venit din raportul salvat → se păstrează;
+        // pre-completat „nefuncțional” din Logistica (fără apăsare) → fără moment (reperul devine începutul zilei raportului)
         const acumIso = new Date().toISOString()
-        const declaratLa = u => (u.stare !== 'nefunctional' ? null : (u.stareInitiala !== 'nefunctional' || u.declaratAcum === true) ? acumIso : (u.declarat_la || null))
+        const declaratLa = u => (u.stare !== 'nefunctional' ? null : (u.declarat_la || (u.stareInitiala !== 'nefunctional' ? acumIso : null)))
         // vremea la momentul raportului (din meteo_cache, Xweather) — dovadă pentru zilele nelucrate pe motive meteo
         let meteoSnap = null
         // TKT-0135: meteo_cache tine DOAR vremea curenta — pe un raport backdatat ar fi o dovada falsa, deci il sarim.
@@ -744,9 +745,10 @@ function RaportZilnic({ profile, sites, onBack }) {
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginTop: 8, alignItems: 'center' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                     <span style={{ fontSize: 11, color: G.muted }}>Funcțional:</span>
-                    <button onClick={() => setUtil(i, { stare: 'functional', motiv: '', declaratAcum: false })} style={stareBtn(u.stare === 'functional', G.green)}>✓</button>
-                    {/* apăsat de om = avarie declarată ACUM (și pe un utilaj deja ✕: „alt defect” după o reparație — review r2 P1-3) */}
-                    <button onClick={() => setUtil(i, { stare: 'nefunctional', declaratAcum: true })} style={stareBtn(u.stare === 'nefunctional', G.red)}>✕</button>
+                    <button onClick={() => setUtil(i, { stare: 'functional', motiv: '', declaratAcum: false, declarat_la: null })} style={stareBtn(u.stare === 'functional', G.green)}>✓</button>
+                    {/* apăsat de om = avarie declarată ACUM (și pe un utilaj deja ✕: „alt defect” după o reparație — review r2 P1-3); momentul
+                        e cel al APĂSĂRII, nu al salvării: o reparație închisă de mecanic între apăsare și salvare rămâne reparație (review r3 P1-1) */}
+                    <button onClick={() => setUtil(i, { stare: 'nefunctional', declaratAcum: true, declarat_la: new Date().toISOString() })} style={stareBtn(u.stare === 'nefunctional', G.red)}>✕</button>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                     <span style={{ fontSize: 11, color: G.muted }}>Alimentat azi:</span>

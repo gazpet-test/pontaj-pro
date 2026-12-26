@@ -210,16 +210,18 @@ function inceputZiBucuresti(zi) {
  * DECLARĂRII ei (`declarat_la`, pus de ecran în snapshot-ul salvat când omul a bifat ✕; lipsă la rapoartele vechi → începutul zilei
  * raportului, Europe/Bucharest):
  *  - Logistica „Nefunctional” → avaria STĂ → COMPLETEAZĂ (tichet / problemă dacă lipsesc, fără scrierea stării);
- *  - altfel, după tichetele de avarie ale utilajului: unul deschis → COMPLETEAZĂ (mecanicul o are); unul închis DUPĂ declarare → rezolvată
- *    între timp (nu se atinge, se spune); niciunul de la declarare încoace → avaria nu e înregistrată (prima trimitere a picat sau e nouă) →
- *    TRIMITE: tichet + problemă, iar starea se scrie DOAR peste „Functional” (o stare pusă de mecanic — „In service” — nu se rescrie).
+ *  - altfel, după tichetele de avarie ale utilajului: unul deschis → COMPLETEAZĂ (mecanicul o are); unul REZOLVAT / închis DUPĂ declarare →
+ *    rezolvată între timp (nu se atinge, se spune); doar RESPINS după declarare → mecanicul a refuzat-o: nu se redeschide automat, se spune
+ *    (respingerea nu e reparație; review r3 P2-2); niciunul de la declarare încoace → avaria nu e înregistrată (prima trimitere a picat sau e
+ *    nouă) → TRIMITE: tichet + problemă, iar starea se scrie DOAR peste „Functional” (o stare pusă de mecanic — „In service” — nu se rescrie).
  * Citirea de triaj picată → utilajele nu se ating și se spune.
- * → { trimite: [u], completeaza: [u], rezolvate: [u], neverificate: [u], stare: { active_id: stare din Logistica } }
+ * → { trimite: [u], completeaza: [u], rezolvate: [u], respinse: [u], neverificate: [u], stare: { active_id: stare din Logistica } }
  */
+const STARI_TICHET_REZOLVAT = STARI_TICHET_INCHIS.filter(s => s !== 'respins')
 async function triajUtilaje(op, defecte) {
   const { client, ctx } = op
   const pragZi = inceputZiBucuresti(ctx.dataRaport)
-  const r = { trimite: [], completeaza: [], rezolvate: [], neverificate: [], stare: {} }
+  const r = { trimite: [], completeaza: [], rezolvate: [], respinse: [], neverificate: [], stare: {} }
   if (!defecte.length) return r
   const ids = defecte.map(u => u.active_id)
   try {
@@ -233,8 +235,8 @@ async function triajUtilaje(op, defecte) {
       const ale = (tichete || []).filter(t => k(t.entitate_id) === k(u.active_id))
       if (r.stare[k(u.active_id)] === 'Nefunctional') { r.completeaza.push(u); continue }
       if (ale.some(t => STARI_TICHET_DESCHIS.includes(t.status))) { r.completeaza.push(u); continue }
-      const inchisDupa = ale.some(t => STARI_TICHET_INCHIS.includes(t.status) && (momentInchidere(t) ?? -Infinity) >= reper)
-      ;(inchisDupa ? r.rezolvate : r.trimite).push(u)
+      const dupa = stari => ale.some(t => stari.includes(t.status) && (momentInchidere(t) ?? -Infinity) >= reper)
+      ;(dupa(STARI_TICHET_REZOLVAT) ? r.rezolvate : dupa(['respins']) ? r.respinse : r.trimite).push(u)
     }
     return r
   } catch (e) {
@@ -250,7 +252,8 @@ async function utilajeDefecte(op, defecteToate, contId) {
   const numeSite = ctx.numeSite || ''
   // 0) triajul: ce se trimite, ce se completează doar, ce e rezolvat între timp (se spune), ce nu s-a putut verifica (nu se atinge)
   const triaj = await triajUtilaje(op, defecteToate)
-  if (triaj.rezolvate.length) info.push(`🔧 ${triaj.rezolvate.map(numeUtilaj).join(', ')}: reparat sau în service între timp (Logistica / tichet de avarie închis) — nu se redeschide tichet.`)
+  if (triaj.rezolvate.length) info.push(`🔧 ${triaj.rezolvate.map(numeUtilaj).join(', ')}: reparat sau în service între timp (tichetul de avarie a fost închis după declarare) — nu se redeschide tichet. Altă defecțiune? Apasă ✕ din nou.`)
+  if (triaj.respinse.length) info.push(`⚠️ ${triaj.respinse.map(numeUtilaj).join(', ')}: tichetul de avarie a fost RESPINS de mecanic după declarare — nu se redeschide automat; vorbește cu el sau apasă ✕ din nou dacă e altă defecțiune.`)
   const defecte = defecteToate.filter(u => triaj.trimite.includes(u) || triaj.completeaza.includes(u))
   if (!defecte.length) return
   const ids = defecte.map(u => u.active_id)
@@ -263,11 +266,21 @@ async function utilajeDefecte(op, defecteToate, contId) {
   if (laMecanic.length) info.push(`ℹ️ ${laMecanic.map(u => `${numeUtilaj(u)} („${triaj.stare[k(u.active_id)]}”)`).join(', ')}: starea din Logistica rămâne a mecanicului; primește tichetul.`)
   if (deScris.length) {
     try {
-      const rand = await op.pas(client.from('logistica_active').update({ stare: 'Nefunctional' }).in('id', deScris.map(u => u.active_id)).select('id'))
+      // CAS și la scriere (L01, review r3 P1-2): doar rândurile încă „Functional”; o stare pusă de mecanic între citire și scriere nu e suprascrisă
+      const rand = await op.pas(client.from('logistica_active').update({ stare: 'Nefunctional' }).in('id', deScris.map(u => u.active_id)).eq('stare', 'Functional').select('id'))
       const confirmate = new Set((Array.isArray(rand) ? rand : []).map(r => k(r.id)))
-      const lipsa = deScris.filter(u => !confirmate.has(k(u.active_id)))
-      // scrierea a răspuns, dar fără rândul utilajului = utilajul nu a fost actualizat (nu există / nu e voie): sigur
-      if (lipsa.length) esecuri.push({ text: `trecerea pe „Nefuncțional” în Logistică pentru ${lipsa.map(numeUtilaj).join(', ')}`, cert: true })
+      let lipsa = deScris.filter(u => !confirmate.has(k(u.active_id)))
+      if (lipsa.length) {
+        // 0 rânduri pentru un utilaj: starea s-a schimbat între timp (recitim: „Nefunctional” = deja scrisă; altă stare = a mecanicului, rămâne)
+        // sau utilajul nu există / nu e voie (fără rând nici acum: sigur neactualizat)
+        const acum = await op.citeste(client.from('logistica_active').select('id, stare').in('id', lipsa.map(u => u.active_id)))
+        const stareAcum = {}
+        for (const x of (acum || [])) stareAcum[k(x.id)] = x.stare
+        const aMecanicului = lipsa.filter(u => stareAcum[k(u.active_id)] != null && stareAcum[k(u.active_id)] !== 'Functional' && stareAcum[k(u.active_id)] !== 'Nefunctional')
+        if (aMecanicului.length) info.push(`ℹ️ ${aMecanicului.map(u => `${numeUtilaj(u)} („${stareAcum[k(u.active_id)]}”)`).join(', ')}: starea din Logistica a fost schimbată de mecanic între timp și rămâne a lui; primește tichetul.`)
+        lipsa = lipsa.filter(u => stareAcum[k(u.active_id)] !== 'Nefunctional' && !aMecanicului.includes(u))
+        if (lipsa.length) esecuri.push({ text: `trecerea pe „Nefuncțional” în Logistică pentru ${lipsa.map(numeUtilaj).join(', ')}`, cert: true })
+      }
     } catch (e) {
       esecuri.push({ text: `trecerea pe „Nefuncțional” în Logistică pentru ${deScris.map(numeUtilaj).join(', ')}`, cert: cert(e) })
     }
@@ -401,6 +414,14 @@ async function aprovizionareAchizitii(op, aprov, contId) {
   const acelasiNecesar = t => necesarDin(t?.descriere) === aprov
   let kosP = null
   const cautaKos = () => (kosP ||= op.citeste(client.from('profiles').select('id').ilike('name', '%kostas%').limit(1).maybeSingle()).then(r => r?.id || null))
+  // aprovizionarea pe care o trimitem e tot cea SALVATĂ acum în raport? (altă salvare între timp → cererea o trimite salvarea aceea, nu noi;
+  // review r3 P1-3: A citea cererea deja scrisă de B cu 80 și o „actualiza” la 50). Raport negăsit = nu știm (L05): eșec, cert doar la prima încercare.
+  const raportTotAlNostru = async () => {
+    const rap = await op.citeste(client.from('rapoarte_zilnice').select('aprovizionare').eq('id', ctx.raportId).maybeSingle())
+    if (!rap) { esecuri.push({ text: `actualizarea cererii de aprovizionare la ${ACHIZITII} (raportul salvat nu mai e găsit)`, cert: op.certCitire }); return false }
+    if (text(rap.aprovizionare) !== aprov) { info.push('ℹ️ Cererea de aprovizionare a fost schimbată între timp de altă salvare a raportului: urmează ultima salvare.'); return false }
+    return true
+  }
   let tExist
   try {
     // un singur tichet pe raport: cel mai nou legat de raport (dedup pe server, la fiecare încercare)
@@ -423,6 +444,9 @@ async function aprovizionareAchizitii(op, aprov, contId) {
       tichet = { id: tExist.id, resp: tExist.persoana_responsabila || null, status: tExist.status }
     } else {
       try {
+        // cererea are alt necesar decât al nostru: înainte să scriem peste el, raportul salvat trebuie să fie tot al nostru (altfel necesarul
+        // din cerere e al salvării mai noi)
+        if (!(await raportTotAlNostru())) return
         // CAS pe stare ȘI pe descrierea citită (L01): o închidere sau o altă actualizare (alt telefon, review r2 P1-3) dintre citire și
         // scriere nu e suprascrisă — 0 rânduri = recitim și decidem
         let q = client.from('tichete').update({ descriere: descr }).eq('id', tExist.id).in('status', STARI_TICHET_DESCHIS)
@@ -443,8 +467,7 @@ async function aprovizionareAchizitii(op, aprov, contId) {
           } else if (acum) {
             // descrierea s-a schimbat între timp cu ALT necesar: urmează ultima salvare a raportului — dacă aprovizionarea salvată nu mai e a
             // noastră, o trimite salvarea aceea (nu scriem peste); dacă e tot a noastră, scrierea n-a trecut (sigur) → la reîncercare
-            const rap = await op.citeste(client.from('rapoarte_zilnice').select('aprovizionare').eq('id', ctx.raportId).maybeSingle())
-            if (!rap || text(rap.aprovizionare) !== aprov) { info.push('ℹ️ Cererea de aprovizionare a fost schimbată între timp de altă salvare a raportului: urmează ultima salvare.'); return }
+            if (!(await raportTotAlNostru())) return
             esecuri.push({ text: `actualizarea cererii de aprovizionare la ${ACHIZITII}`, cert: true }); return
           } else { esecuri.push({ text: `actualizarea cererii de aprovizionare la ${ACHIZITII} (cererea nu mai e găsită)`, cert: true }); return }
         }
