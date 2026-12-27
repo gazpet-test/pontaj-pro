@@ -898,8 +898,17 @@ Deno.test('P2-01: clipul acceptat (codul salvat) cu prima citire a stării făr�
   let j = pregateste(baza({ extern: facebook({ 'GET /v22.0/v1': () => ok({ id: 'v1' }) }) }))
   let r = await corp(await publica(20))
   assert.equal(r.status, 200, JSON.stringify(r.j)); assert.equal(r.j.ok, true); assert.equal(r.j.stare, 'in_procesare'); assert.equal(r.j.clip, true); assert.equal(r.j.fb_video_id, 'v1')
-  assert.equal(r.j.error, undefined); assert.match(r.j.avertisment, /nu a spus starea clipului/)
+  assert.equal(r.j.error, undefined); assert.match(r.j.avertisment, /nu a spus starea clipului/); assert.equal(r.j.cod_salvat, true)
   assert.equal(post(20).status, 'in_procesare'); assert.equal(post(20).fb_video_id, 'v1'); assert.equal(apeluri(j, 'POST /v22.0/pg/videos'), 1)
+  // r3 Jakarinos P2: codul NU s-a putut salva (scrierea in_procesare refuzată imediat după acceptare) → cod_salvat: false, avertismentul vechi
+  // („starea nu s-a salvat”), nu „codul e salvat”; rândul rămâne in_publicare cu încercarea (nu se poate republica: nu e aprobată)
+  const s0 = baza(); const erori0: Record<string, string> = {}; s0.eroriScriere = erori0
+  s0.extern = facebook({ 'POST /v22.0/pg/videos': () => { erori0.marketing_postari = 'statement timeout (proba)'; return ok({ id: 'v1' }) } })
+  j = pregateste(s0)
+  r = await corp(await publica(20))
+  assert.equal(r.j.ok, true, JSON.stringify(r.j)); assert.equal(r.j.stare, 'in_procesare'); assert.equal(r.j.cod_salvat, false); assert.match(r.j.avertisment, /starea nu s-a salvat/)
+  assert.equal(r.j.error, undefined); assert.equal(post(20).status, 'in_publicare'); assert.equal(post(20).fb_video_id, null); assert.equal(apeluri(j, 'GET /v22.0/v1'), 0)
+  assert.equal((await corp(await publica(20))).status, 409)
   // consemnarea verificării (updated_at) refuzată de bază DUPĂ ce codul s-a scris: tot avertisment, nu eșec (clipul a plecat, codul e salvat);
   // `eroriScriere` e același obiect în banc (pregateste copiază doar tabelele), deci se poate porni când Facebook răspunde
   const s = baza(); const erori: Record<string, string> = {}; s.eroriScriere = erori
@@ -907,11 +916,11 @@ Deno.test('P2-01: clipul acceptat (codul salvat) cu prima citire a stării făr�
   j = pregateste(s)
   r = await corp(await publica(20))
   assert.equal(r.j.ok, true, JSON.stringify(r.j)); assert.equal(r.j.stare, 'in_procesare'); assert.equal(r.j.error, undefined); assert.match(r.j.avertisment, /nu a putut fi salvat/)
-  assert.equal(post(20).fb_video_id, 'v1'); assert.equal(post(20).status, 'in_procesare')
+  assert.equal(r.j.cod_salvat, true); assert.equal(post(20).fb_video_id, 'v1'); assert.equal(post(20).status, 'in_procesare')
   // starea clipului „se prelucrează” citită normal: fără avertisment, ca până acum
   pregateste(baza())
   r = await corp(await publica(20))
-  assert.equal(r.j.ok, true); assert.equal(r.j.stare, 'in_procesare'); assert.equal(r.j.avertisment, undefined); assert.equal(r.j.error, undefined)
+  assert.equal(r.j.ok, true); assert.equal(r.j.stare, 'in_procesare'); assert.equal(r.j.avertisment, undefined); assert.equal(r.j.error, undefined); assert.equal(r.j.cod_salvat, true)
   // eroare de prelucrare spusă de Facebook imediat: eșec real, spus ca atare
   pregateste(baza({ extern: facebook({ 'GET /v22.0/v1': eroareFb }) }))
   r = await corp(await publica(20))
@@ -939,7 +948,7 @@ Deno.test('mutanți 20270318a r3: codul ales pierdut când starea nu se citește
     assert.equal(post(20).fb_video_id, '4004', 'mutantul scrie peste codul apărut între timp')
   })
   // P2-01: citirea fără rezultat raportată ca `error` → ecranul spune „Publicarea a eșuat” deși clipul a plecat
-  await cuSursaModificata(ENTRY, [["if (!v.ok && v.stare === 'in_procesare') return { ok: true, stare: 'in_procesare', clip: true, poze: 0, fb_video_id: rezultat.videoId, avertisment: v.error };", '']], async (u) => {
+  await cuSursaModificata(ENTRY, [["if (!v.ok && v.stare === 'in_procesare') return { ok: true, stare: 'in_procesare', clip: true, poze: 0, fb_video_id: rezultat.videoId, cod_salvat: true, avertisment: v.error };", '']], async (u) => {
     const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
     pregateste(baza({ extern: facebook({ 'GET /v22.0/v1': () => ok({ id: 'v1' }) }) }))
     const r = await corp(await hm(cerere({ actiune: 'publica', postare_id: 20 }, bearer('tok-apr'))))

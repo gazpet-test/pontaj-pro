@@ -357,10 +357,13 @@ export default function Marketing() {
     // răspuns neclar de la Facebook: NU e un eșec sigur — postarea poate fi apărut; omul verifică pagina („Verifică acum”)
     if (!error && data?.stare === 'de_verificat') { showToast(data.error || data.mesaj || 'Facebook nu a dat un răspuns clar: verifică pagina.', 'err'); await load(); return }
     if (error || data?.error) { showToast('Publicarea a eșuat: ' + (await motivEroare(error, data)), 'err'); await load(); return }
-    // 20270318a r3 (P2-01): clipul acceptat (codul salvat) cu prima citire a stării fără rezultat NU e un eșec: avertisment, nu „Publicarea a eșuat”
-    if (data.stare === 'in_procesare') showToast(data.avertisment
-      ? `Clipul a plecat și codul lui e salvat. Starea nu s-a putut citi acum (${data.avertisment}); se verifică automat, nu se retrimite.`
-      : 'Clipul a plecat. Facebook îl pregătește; apare pe pagină în câteva minute (starea se actualizează singură).')
+    // 20270318a r3 (P2-01): clipul acceptat cu codul salvat (cod_salvat === true) și prima citire a stării fără rezultat NU e un eșec: avertisment,
+    // nu „Publicarea a eșuat”. Orice alt avertisment (ex. codul NU s-a putut salva) se arată exact cum l-a spus serverul, ca atenționare.
+    if (data.stare === 'in_procesare') {
+      if (data.avertisment && data.cod_salvat === true) showToast(`Clipul a plecat și codul lui e salvat. Starea nu s-a putut citi acum (${data.avertisment}); se verifică automat, nu se retrimite.`)
+      else if (data.avertisment) showToast(data.avertisment, 'err')
+      else showToast('Clipul a plecat. Facebook îl pregătește; apare pe pagină în câteva minute (starea se actualizează singură).')
+    }
     else showToast(`Publicat! ${p.clip ? 'Clipul e pe pagină.' : `${data.poze ?? nPoze} poze.`} ${data.permalink ? 'Link salvat.' : ''}`)
     await load()
   }

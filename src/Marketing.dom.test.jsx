@@ -302,10 +302,16 @@ domObligatoriu('Marketing › ecran (postări libere, clip, publicare o singură
   // 20270318a r3 (P2-01 / P1-04): clipul acceptat cu starea necitită = avertisment, nu eșec; „Da, asta e” fără stare de la Facebook = legat, cod păstrat
   it('clip acceptat cu starea necitită: „codul e salvat”, nu „Publicarea a eșuat”; „Da, asta e” cu stare necunoscută: mesajul serverului, nu eroare', async () => {
     const clip = pL({ status: 'aprobata', clip: '20/0f0e0d0c-0b0a-4908-8706-050403020100.mp4', clip_durata_sec: 42 })
-    let m = await deschide({ postari: [clip], invoke: { publica: () => ({ data: { ok: true, stare: 'in_procesare', clip: true, fb_video_id: 'v1', avertisment: 'Facebook nu a spus starea clipului (fără stare)' }, error: null }) } })
+    let m = await deschide({ postari: [clip], invoke: { publica: () => ({ data: { ok: true, stare: 'in_procesare', clip: true, fb_video_id: 'v1', cod_salvat: true, avertisment: 'Facebook nu a spus starea clipului (fără stare)' }, error: null }) } })
     await m.apasa(m.buton('Publică pe Facebook'))
     await m.pana(() => m.text().includes('codul lui e salvat'))
     expect(m.text()).toContain('nu a spus starea clipului'); expect(m.text()).toContain('nu se retrimite'); expect(m.text()).not.toContain('Publicarea a eșuat')
+    curataTot()
+    // r3 Jakarinos P2: codul NU s-a putut salva (ramura veche, fără cod_salvat) → avertismentul serverului ca atare, NU „codul lui e salvat”
+    m = await deschide({ postari: [clip], invoke: { publica: () => ({ data: { ok: true, stare: 'in_procesare', clip: true, fb_video_id: 'v1', cod_salvat: false, avertisment: 'Clipul a plecat, dar starea nu s-a salvat; se verifică automat.' }, error: null }) } })
+    await m.apasa(m.buton('Publică pe Facebook'))
+    await m.pana(() => m.text().includes('starea nu s-a salvat'))
+    expect(m.text()).not.toContain('codul lui e salvat'); expect(m.text()).not.toContain('Publicarea a eșuat')
     curataTot()
     const I = 'bbbbbbbb-0000-4000-8000-000000000001'
     m = await deschide({ postari: [pL({ status: 'de_verificat', clip: '20/a.mp4', eroare: 'neclar', publicare_incercare: I })], invoke: {

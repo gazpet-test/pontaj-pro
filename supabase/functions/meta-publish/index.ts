@@ -567,13 +567,14 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
     const momentul = new Date().toISOString();
     if (rezultat.videoId) {
       const scris = await scrie({ status: 'in_procesare', fb_video_id: rezultat.videoId, fb_post_id: rezultat.postId, publicat_de: deCine, publicat_la: momentul, eroare: null });
-      if (!scris) return { ok: true, stare: 'in_procesare', avertisment: 'Clipul a plecat, dar starea nu s-a salvat; se verifică automat.', clip: true, fb_video_id: rezultat.videoId };
+      // `cod_salvat` (r3 Jakarinos P2): ecranul deosebeste „codul e in baza, doar starea nu s-a putut citi” de „codul NU s-a putut salva”
+      if (!scris) return { ok: true, stare: 'in_procesare', cod_salvat: false, avertisment: 'Clipul a plecat, dar starea nu s-a salvat; se verifică automat.', clip: true, fb_video_id: rezultat.videoId };
       const v = await verificaPost({ ...ps, status: 'in_procesare', fb_video_id: rezultat.videoId, publicare_incercare: inc }, rezultat.PT);
       // 20270318a r3 (Jakarinos P2-01): clipul e acceptat si codul salvat; daca prima citire a starii nu are rezultat (stare necitibila,
       // consemnare nescrisa), publicarea NU a esuat: se spune ca avertisment, nu ca `error` (ecranul ar zice „Publicarea a eșuat”).
       // Eroarea de prelucrare spusa de Facebook (stare 'eroare') ramane eroare.
-      if (!v.ok && v.stare === 'in_procesare') return { ok: true, stare: 'in_procesare', clip: true, poze: 0, fb_video_id: rezultat.videoId, avertisment: v.error };
-      return { ...v, ok: true, clip: true, poze: 0, fb_video_id: rezultat.videoId };
+      if (!v.ok && v.stare === 'in_procesare') return { ok: true, stare: 'in_procesare', clip: true, poze: 0, fb_video_id: rezultat.videoId, cod_salvat: true, avertisment: v.error };
+      return { ...v, ok: true, clip: true, poze: 0, fb_video_id: rezultat.videoId, cod_salvat: true };
     }
     let permalink = '';
     try { const pl = await graph(`${rezultat.postId}?fields=permalink_url`, { tok: rezultat.PT }); permalink = linkComplet(pl.permalink_url); } catch { /* nu blocam */ }
