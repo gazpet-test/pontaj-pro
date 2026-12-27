@@ -303,3 +303,7 @@ supabase/tests/20270315a_* text eol=lf
 supabase/migrations/20270317a_portal_cont_leaga.sql text eol=lf
 supabase/revenire/20270317a_portal_cont_leaga_ROLLBACK.sql text eol=lf
 supabase/tests/20270317a_* text eol=lf
+supabase/migrations/20270322a_magazie_productie_lot_finalizare.sql text eol=lf
+supabase/revenire/20270322a_magazie_productie_lot_finalizare_ROLLBACK.sql text eol=lf
+supabase/tests/20270322a_* text eol=lf
+supabase/tests/pglite/20270322a_* text eol=lf

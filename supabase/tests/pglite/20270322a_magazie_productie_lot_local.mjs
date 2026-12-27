@@ -1,0 +1,445 @@
+// Proba LOCALĂ a migrării 20270322a (Magazie / Producție: finalizarea lotului într-o singură tranzacție — RPC cu cheie de intenție, serii
+// unice, view-ul loturilor incomplete) pe PGlite 0.4.x (PostgreSQL 17) — NU atinge nicio bază reală.
+// Baza: rolurile Supabase + auth.uid() (claim-ul sub), postgres NOSUPERUSER ca proprietar (ca pe Supabase), scheletul
+// supabase/tests/20270322a_magazie_productie_lot_schelet.sql (formele reale din auditul de noapte 26.12.2026) + date de probă.
+// Secțiuni (--sectiune t0,t1,t4,t5,t6; implicit toate):
+//   t0  validatorul runnerului (dacă python3 e disponibil); refuzurile (fără marcaj, serii dublate, poarta Izometrie roșie); aplicarea
+//       (NOTICE-urile), a doua aplicare refuzată; md5 al corpului RPC = constanta din revenire; corpul curat pentru închiderea citirilor
+//   t1  comportamentul, ca utilizator authenticated: finalizare completă (bucăți + serii + mișcare + lot), aceeași cheie = „deja”, altă cheie =
+//       PT409, cheie refolosită, cantitate / cost schimbate, lot anulat / cantitate zecimală / inexistent / cod de serie lipsă, anon / fără
+//       utilizator, ATOMICITATE (o scriere picată = nimic scris), numerotarea continuă peste seriile existente, view-ul loturilor incomplete,
+//       indexurile unice
+//   t4  revenirea: refuz fără migrare / fără marcaj / cu RPC-ul schimbat / cu un obiect dependent; aplicare → revenire → stare identică →
+//       reaplicare → același comportament
+//   t5  MUTANȚI ai migrării și ai revenirii (fiecare TREBUIE prins: de postcondiții sau de comportament)
+//   t6  scriptul de clonă (psql, ASCII) rulat pe baza locală printr-un mini-psql (\set ignorat, \ir inclus) + migrare mutantă sub el
+// Rulare (din rădăcina repo-ului): PGLITE_DIR=<folder cu node_modules/@electric-sql/pglite> node supabase/tests/pglite/20270322a_magazie_productie_lot_local.mjs
+import { readFileSync, existsSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { dirname, resolve, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+const PGLITE_DIR = process.env.PGLITE_DIR ? resolve(process.env.PGLITE_DIR) : (existsSync(join(ROOT, '.tmp/pglite/node_modules/@electric-sql/pglite')) ? join(ROOT, '.tmp/pglite') : ROOT)
+const { PGlite } = await import(pathToFileURL(join(PGLITE_DIR, 'node_modules/@electric-sql/pglite/dist/index.js')).href)
+const citeste = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r/g, '')
+const NUME = '20270322a_magazie_productie_lot_finalizare', NUME_REV = NUME + '_ROLLBACK'
+const F_MIG = `supabase/migrations/${NUME}.sql`, F_REV = `supabase/revenire/${NUME_REV}.sql`, F_CLONA = 'supabase/tests/20270322a_magazie_productie_lot_clona.sql'
+const MIG = citeste(F_MIG), REV = citeste(F_REV), SCHELET = citeste('supabase/tests/20270322a_magazie_productie_lot_schelet.sql')
+const RPC = 'public.fn_productie_lot_finalizeaza(uuid,bigint,integer,numeric)'
+const MD5_REV = (REV.match(/IF v_p\.m IS DISTINCT FROM '([0-9a-f]{32})' OR/) || [])[1]
+const arg = n => { const i = process.argv.indexOf(n); return i >= 0 ? process.argv[i + 1] : null }
+const SECTIUNI = (arg('--sectiune') || 't0,t1,t4,t5,t6').split(',')
+const ruleaza = s => SECTIUNI.includes(s)
+
+let esec = 0, nrOk = 0
+const ok = (cond, msg) => { if (cond) { nrOk++; console.log('  OK  ' + msg) } else { esec++; console.log('  NU  ' + msg) } }
+
+const validator = (fisier, ...opt) => {
+  try {
+    const o = execFileSync('bash', ['-c', 'exec python3 "$@"', '_', join(ROOT, 'scripts/livrare_validator.py'), fisier, 'reg_0123456789abcdef', ...opt],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    return { ok: true, out: o.trim() }
+  } catch (e) { return { ok: false, out: String(e.stderr || e.message).trim() } }
+}
+
+const BOOT = ['CREATE ROLE cp_boot SUPERUSER', 'SET SESSION AUTHORIZATION cp_boot', 'ALTER ROLE postgres RENAME TO supabase_admin',
+  'SET SESSION AUTHORIZATION supabase_admin', 'DROP ROLE cp_boot', 'CREATE ROLE postgres LOGIN NOSUPERUSER INHERIT CREATEROLE CREATEDB BYPASSRLS',
+  "DO $g$ BEGIN EXECUTE format('ALTER DATABASE %I OWNER TO postgres', current_database()); END $g$", 'GRANT ALL ON SCHEMA public TO postgres',
+  'CREATE ROLE anon NOLOGIN NOINHERIT', 'CREATE ROLE authenticated NOLOGIN NOINHERIT', 'CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS',
+  'GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role', 'GRANT anon, authenticated, service_role TO postgres',
+  'CREATE SCHEMA auth', 'GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role, postgres',
+  `CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $f$
+  select coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''), (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'))::uuid
+$f$`, 'GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role, postgres']
+
+const U = { owner: '00000000-0000-4000-8000-000000000001', editor: '00000000-0000-4000-8000-000000000002', viewer: '00000000-0000-4000-8000-000000000004' }
+const K = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => ['k' + n, `0000000a-0000-4000-8000-00000000000${n}`]))
+const ziuaRO = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d)
+const AZI = ziuaRO(), AN = AZI.slice(0, 4)
+const S = n => `GZP-FM8-${AN}-${String(n).padStart(4, '0')}`
+// datele probei: produsul 1 (cod FM8) cu loturile 1 (3 buc, cost 150,5), 2 (2 buc, cost 20), 4 (anulat), 5 (2,5 buc), 6 (finalizat pe calea veche
+// FĂRĂ serii / mișcare — cazul N1), 7 (finalizat complet, pe calea veche: seria 0007 + bucata 500 + mișcarea), 9 (finalizat parțial: 1 serie din 2,
+// fără bucată); produsul 2 (fără cod de serie → FIT2) cu lotul 3 (1 buc, fără componente); produsul 3 ('---', fără cod posibil) cu lotul 8
+const DATE = `
+INSERT INTO public.profiles (id, name, is_owner) VALUES ('${U.owner}', 'OWNER_T', true), ('${U.editor}', 'EDITOR_T', false), ('${U.viewer}', 'VIEWER_T', false);
+INSERT INTO public.sites (id, name) VALUES (1, 'SITE_T');
+INSERT INTO public.productie_produse (id, tip, denumire, dimensiune, clasa, cod_serie) VALUES
+  (1, 'flansa_multifunctionala', 'Flanșă multifuncțională', '8"', '#300', 'FM8'),
+  (2, 'fiting_refulare', 'Fiting de refulare', '2"', NULL, NULL),
+  (3, 'altul', '---', NULL, NULL, NULL);
+INSERT INTO public.productie_loturi (id, produs_id, cod_lot, cantitate, status, data_finalizare, created_by) VALUES
+  (1, 1, 'L-001', 3, 'in_lucru', NULL, '${U.editor}'),
+  (2, 1, 'L-002', 2, 'in_lucru', NULL, '${U.editor}'),
+  (3, 2, NULL, 1, 'in_lucru', NULL, '${U.editor}'),
+  (4, 1, 'L-004', 1, 'anulat', NULL, '${U.editor}'),
+  (5, 1, 'L-005', 2.5, 'in_lucru', NULL, '${U.editor}'),
+  (6, 1, 'L-006', 2, 'finalizat', DATE '2026-12-01', '${U.editor}'),
+  (7, 1, 'L-007', 1, 'finalizat', DATE '2026-12-02', '${U.editor}'),
+  (8, 3, 'L-008', 1, 'in_lucru', NULL, '${U.editor}'),
+  (9, 1, 'L-009', 2, 'finalizat', DATE '2026-12-03', '${U.editor}');
+SELECT setval(pg_get_serial_sequence('public.productie_loturi', 'id'), 100);
+SELECT setval(pg_get_serial_sequence('public.productie_produse', 'id'), 100);
+INSERT INTO public.productie_lot_componente (lot_id, tip, descriere, valoare_lei) VALUES
+  (1, 'materie_prima', 'Oțel', 100), (1, 'prelucrare', 'Strung', 50.5), (1, 'transport', 'fără valoare', NULL), (2, 'materie_prima', 'Oțel', 20), (7, 'materie_prima', 'x', 10);
+INSERT INTO public.magazie_bucati (id, tip_material_id, serie, provenienta, stare, locatie_tip, created_by) VALUES (500, 16, '${S(7)}', 'gazpet', 'sosit', 'sediu', '${U.editor}');
+SELECT setval('public.magazie_bucati_id_seq', 1000);
+INSERT INTO public.productie_serii (produs_id, lot_id, serie, magazie_bucata_id, valoare_inventar) VALUES (1, 7, '${S(7)}', 500, 10.3), (1, 9, '${S(5)}', NULL, 1);
+INSERT INTO public.productie_stoc_miscari (produs_id, lot_id, tip, cantitate, created_by) VALUES (1, 7, 'intrare_productie', 1, '${U.editor}'), (1, 9, 'intrare_productie', 2, '${U.editor}');`
+
+async function caRunner(db, nume, text, { marcaj = true, final = 'COMMIT' } = {}) {
+  const jurnal = []
+  try {
+    await db.exec('RESET ROLE')
+    await db.exec(`BEGIN ISOLATION LEVEL READ COMMITTED; ${marcaj ? `SELECT set_config('gazpet.livrare_migrare', '${nume}:' || txid_current(), true);` : ''}`)
+    await db.exec(text, { onNotice: n => jurnal.push(n.message) })
+    await db.exec(final)
+  } catch (e) { try { await db.exec('ROLLBACK') } catch { /* deja anulată */ } e.jurnal = jurnal; throw e }
+  return jurnal
+}
+const aplicaMig = (db, text = MIG, o) => caRunner(db, NUME, text, o)
+const revino = (db, text = REV, o) => caRunner(db, NUME_REV, text, o)
+const eroare = async p => { try { await p; return null } catch (e) { return e.message } }
+const q1 = async (db, sql, p) => (await db.query(sql, p)).rows[0]
+const val = async (db, sql, p) => { const r = await q1(db, sql, p); return r ? Object.values(r)[0] : undefined }
+const pg = async (db, sql, p) => { await db.exec('RESET ROLE'); return (await db.query(sql, p)).rows }
+async function caRol(db, rol, uid, sql, params) {
+  await db.exec(`RESET ROLE; BEGIN; SET LOCAL ROLE ${rol};`)
+  if (uid) await db.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [uid])
+  try { const r = await db.query(sql, params); await db.exec('COMMIT'); return { rows: r.rows } }
+  catch (e) { await db.exec('ROLLBACK'); return { err: e.code || 'X', msg: e.message } }
+}
+// RPC-ul ca utilizator (rolul authenticated + claim-ul sub); întoarce { r } (jsonb) sau { err, msg }
+async function rpc(db, uid, cheie, lot, cant, cost, rol = 'authenticated') {
+  const x = await caRol(db, rol, uid, `SELECT public.fn_productie_lot_finalizeaza($1::uuid, $2::bigint, $3::integer, $4::numeric) AS r`, [cheie, lot, cant, cost])
+  return x.err ? x : { r: x.rows[0].r }
+}
+const numar = async db => (await q1(db, `SELECT (SELECT count(*) FROM public.magazie_bucati)::int AS bucati, (SELECT count(*) FROM public.productie_serii)::int AS serii,
+  (SELECT count(*) FROM public.productie_stoc_miscari)::int AS miscari, (SELECT count(*) FROM public.productie_loturi WHERE status = 'finalizat')::int AS finalizate`))
+const lot = async (db, id) => q1(db, 'SELECT id, status, cantitate::text AS cantitate, data_finalizare::text AS data_finalizare, finalizare_cheie FROM public.productie_loturi WHERE id = $1', [id])
+
+async function bazaNoua() {
+  const db = await PGlite.create()
+  for (const s of BOOT) await db.exec(s)
+  await db.exec('SET SESSION AUTHORIZATION postgres')
+  const r = (await db.query("SELECT current_user::text AS cu, (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS s")).rows[0]
+  if (r.cu !== 'postgres' || r.s !== false) throw new Error('bazaNoua: rolul de livrare nu e postgres NOSUPERUSER: ' + JSON.stringify(r))
+  await db.exec(SCHELET)
+  await db.exec(DATE)
+  const porti = await val(db, 'SELECT public.fn_izo_porti_lipsa() AS p')
+  if (!Array.isArray(porti) || porti.length) throw new Error('bazaNoua: portile nu sunt verzi la pornire: ' + JSON.stringify(porti))
+  return db
+}
+// fotografia completă (catalog + date) pentru „revenirea lasă starea identică”
+const STARE = async db => (await q1(db, `SELECT jsonb_build_object(
+  'col', (SELECT string_agg(c.relname || '.' || a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull || ':' || coalesce(col_description(a.attrelid, a.attnum), '-'), ',' ORDER BY c.relname, a.attnum)
+          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'v') AND a.attnum > 0 AND NOT a.attisdropped),
+  'acl', (SELECT string_agg(c.relname || '=' || coalesce(c.relacl::text, '-') || '/' || pg_get_userbyid(c.relowner) || '/' || coalesce(c.reloptions::text, '-') || '/' || c.relrowsecurity || '/' || coalesce(obj_description(c.oid, 'pg_class'), '-'), ',' ORDER BY c.relname) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace),
+  'fn', (SELECT string_agg(p.oid::regprocedure::text || ':' || md5(p.prosrc) || ':' || coalesce(p.proacl::text, '-') || ':' || p.prosecdef || ':' || coalesce(p.proconfig::text, '-') || ':' || p.provolatile::text || ':' || coalesce(obj_description(p.oid, 'pg_proc'), '-'), ',' ORDER BY p.oid::regprocedure::text) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace),
+  'idx', (SELECT string_agg(pg_get_indexdef(i.indexrelid), ',' ORDER BY i.indexrelid::regclass::text) FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid WHERE c.relnamespace = 'public'::regnamespace),
+  'pol', (SELECT string_agg(p.polname || ':' || p.polrelid::regclass::text || ':' || p.polpermissive || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'), ',' ORDER BY p.polname) FROM pg_policy p),
+  'date', (SELECT md5(concat_ws('#', (SELECT string_agg(to_jsonb(l)::text, ';' ORDER BY l.id) FROM public.productie_loturi l), (SELECT string_agg(to_jsonb(s)::text, ';' ORDER BY s.id) FROM public.productie_serii s),
+                                    (SELECT string_agg(to_jsonb(m)::text, ';' ORDER BY m.id) FROM public.productie_stoc_miscari m), (SELECT string_agg(to_jsonb(b)::text, ';' ORDER BY b.id) FROM public.magazie_bucati b))))) AS s`)).s
+// poarta Izometrie roșie / verde (un superuser schimbă ștampila; postgres NOSUPERUSER nu poate comenta funcțiile altuia)
+async function poarta(db, rosie) {
+  await db.exec('RESET ROLE; SET SESSION AUTHORIZATION supabase_admin')
+  if (rosie) await db.exec(`COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS 'porti=00000000000000000000000000000000'`)
+  else await db.exec(`DO $s$ BEGIN EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS %L', 'porti=' || public.fn_izo_porti_definitii()); END $s$`)
+  await db.exec('SET SESSION AUTHORIZATION postgres')
+}
+const md5Corp = db => val(db, `SELECT md5(replace(p.prosrc, chr(13), '')) AS m FROM pg_proc p WHERE p.oid = '${RPC}'::regprocedure`)
+// textul CREATE FUNCTION al RPC-ului (pentru scenariul „corp schimbat”)
+const CREATE_RPC = MIG.slice(MIG.indexOf('CREATE FUNCTION public.fn_productie_lot_finalizeaza'), MIG.indexOf('$fn$;') + '$fn$;'.length)
+
+// ══ comportamentul (după 20270322a), ca utilizator; întoarce lista abaterilor ═══════════════════════════════════════════════════════
+async function verifica(db) {
+  const ab = []
+  const cere = (c, m) => { if (!c) ab.push(m) }
+  const aprox = (a, b) => Math.abs(Number(a) - Number(b)) < 1e-6
+  cere(JSON.stringify(await val(db, 'SELECT public.fn_izo_porti_lipsa() AS p')) === '[]', 'portile Izometrie verzi după migrare (RPC-ul INVOKER intră curat în închiderea citirilor)')
+  const n0 = await numar(db)
+  // 1. finalizarea lotului 1 (3 buc, cost 150,5): seriile continuă după 0007 (lotul 7, calea veche)
+  const r1 = await rpc(db, U.editor, K.k1, 1, 3, 150.5)
+  cere(!r1.err && r1.r?.ok === true && r1.r.deja === false && JSON.stringify(r1.r.serii) === JSON.stringify([S(8), S(9), S(10)]) && Number(r1.r.cantitate) === 3
+       && aprox(r1.r.cost_total, 150.5) && aprox(r1.r.inventar_total, 155.015) && aprox(r1.r.inventar_buc, 155.015 / 3) && r1.r.data_finalizare === AZI,
+    `finalizarea lotului 1: ok, 3 serii 0008..0010, cost 150,5, inventar 155,015 (+3%), data azi → ${JSON.stringify(r1)}`)
+  const b = await pg(db, `SELECT b.serie, b.tip_material_id, b.provenienta, b.stare, b.locatie_tip, b.um, b.cantitate::text AS cantitate, b.dimensiune, b.furnizor, b.producator,
+      b.data_receptie::text AS data_receptie, b.created_by, b.tip_cod, b.atribute, b.observatii FROM public.magazie_bucati b WHERE b.id > 500 ORDER BY b.serie`)
+  cere(b.length === 3 && b.every((x, i) => x.serie === S(8 + i) && x.tip_material_id === 16 && x.provenienta === 'gazpet' && x.stare === 'sosit' && x.locatie_tip === 'sediu'
+       && x.um === 'buc' && x.cantitate === '1' && x.dimensiune === '8" #300' && x.furnizor === 'Gazpet Instal (producție proprie)' && x.producator === 'Gazpet Instal + Adrom Evolution'
+       && x.data_receptie === AZI && x.created_by === U.editor && x.tip_cod === null && Number(x.atribute?.lot_id) === 1 && Number(x.atribute?.produs_id) === 1
+       && aprox(x.atribute?.valoare_inventar, 155.015 / 3) && x.observatii === 'Flanșă multifuncțională — L-001 · valoare inventar 51,67 lei/buc (cost + 3% pierderi tehnologice)'),
+    `3 bucăți în magazia mare: tip 16, gazpet, sosit / sediu, 1 buc, dimensiune "8\\" #300", furnizor / producător ca în ecran, data azi, created_by = omul, tip_cod NULL, atribute, observații → ${JSON.stringify(b).slice(0, 600)}`)
+  const s = await pg(db, `SELECT s.serie, s.produs_id::text AS produs_id, s.status, s.valoare_inventar::text AS vi, b.serie AS serie_bucata FROM public.productie_serii s
+      LEFT JOIN public.magazie_bucati b ON b.id = s.magazie_bucata_id WHERE s.lot_id = 1 ORDER BY s.serie`)
+  cere(s.length === 3 && s.every((x, i) => x.serie === S(8 + i) && x.serie_bucata === x.serie && x.produs_id === '1' && x.status === 'in_stoc' && aprox(x.vi, 155.015 / 3)),
+    `3 serii pe lot, fiecare legată de bucata ei (magazie_bucata_id), in_stoc, valoare inventar 51,67 → ${JSON.stringify(s)}`)
+  const m = await pg(db, `SELECT m.tip, m.cantitate::text AS cantitate, m.data::text AS data, m.created_by, m.note, m.produs_id::text AS produs_id FROM public.productie_stoc_miscari m WHERE m.lot_id = 1`)
+  cere(m.length === 1 && m[0].tip === 'intrare_productie' && m[0].cantitate === '3' && m[0].data === AZI && m[0].created_by === U.editor && m[0].produs_id === '1'
+       && m[0].note === `Finalizare L-001 · cost 150,50 lei · inventar 155,02 lei (+3%) · serii ${S(8)}…${S(10)}`,
+    `o singură mișcare de stoc: intrare_productie 3 buc, azi, nota cu cost / inventar / seriile → ${JSON.stringify(m)}`)
+  const l1 = await lot(db, 1)
+  cere(l1.status === 'finalizat' && l1.data_finalizare === AZI && l1.finalizare_cheie === K.k1 && l1.cantitate === '3', `lotul 1: finalizat azi, cu cheia k1 → ${JSON.stringify(l1)}`)
+  const n1 = await numar(db)
+  cere(n1.bucati === n0.bucati + 3 && n1.serii === n0.serii + 3 && n1.miscari === n0.miscari + 1 && n1.finalizate === n0.finalizate + 1, `numărători: +3 bucăți, +3 serii, +1 mișcare, +1 finalizat → ${JSON.stringify([n0, n1])}`)
+  // 2. reîncercarea cu aceeași cheie = răspunsul deja scris, nimic în plus
+  const r2 = await rpc(db, U.editor, K.k1, 1, 3, 150.5)
+  cere(!r2.err && r2.r?.ok === true && r2.r.deja === true && JSON.stringify(r2.r.serii) === JSON.stringify([S(8), S(9), S(10)]), `aceeași cheie pe lotul finalizat: ok + deja + aceleași serii → ${JSON.stringify(r2)}`)
+  // 3. altă cheie pe lotul finalizat = PT409 LOT_FINALIZAT
+  const r3 = await rpc(db, U.editor, K.k2, 1, 3, 150.5)
+  cere(r3.err === 'PT409' && r3.msg === 'LOT_FINALIZAT', `altă cheie pe lotul finalizat: PT409 LOT_FINALIZAT → ${JSON.stringify(r3)}`)
+  // 4. cheia lotului 1 pe alt lot = PT409 CHEIE_FOLOSITA
+  const r4 = await rpc(db, U.editor, K.k1, 2, 2, 20)
+  cere(r4.err === 'PT409' && r4.msg === 'CHEIE_FOLOSITA', `cheia folosită de alt lot: PT409 CHEIE_FOLOSITA → ${JSON.stringify(r4)}`)
+  // 5. cantitatea / costul confirmate ≠ cele salvate = refuz
+  const r5 = await rpc(db, U.editor, K.k3, 2, 3, 20), r6 = await rpc(db, U.editor, K.k3, 2, 2, 21), r6b = await rpc(db, U.editor, K.k3, 2, 2, 20.01)
+  cere(r5.err === 'PT409' && r5.msg === 'CANTITATE_SCHIMBATA', `cantitatea confirmată 3 ≠ salvată 2: PT409 CANTITATE_SCHIMBATA → ${JSON.stringify(r5)}`)
+  cere(r6.err === 'PT409' && r6.msg === 'COST_SCHIMBAT', `costul confirmat 21 ≠ suma componentelor 20: PT409 COST_SCHIMBAT → ${JSON.stringify(r6)}`)
+  cere(r6b.err === 'PT409' && r6b.msg === 'COST_SCHIMBAT', `costul confirmat 20,01 (peste toleranța de 0,005): PT409 COST_SCHIMBAT → ${JSON.stringify(r6b)}`)
+  // 6. lot anulat / cantitate zecimală / inexistent / produs fără cod de serie posibil
+  const r7 = await rpc(db, U.editor, K.k4, 4, 1, 0), r8 = await rpc(db, U.editor, K.k4, 5, 2, 0), r9 = await rpc(db, U.editor, K.k4, 999, 1, 0), r10 = await rpc(db, U.editor, K.k4, 8, 1, 0)
+  cere(r7.err === 'PT409' && r7.msg === 'LOT_STARE', `lot anulat: PT409 LOT_STARE → ${JSON.stringify(r7)}`)
+  cere(r8.err === 'PT409' && r8.msg === 'CANTITATE_INVALIDA', `cantitate salvată 2,5: PT409 CANTITATE_INVALIDA → ${JSON.stringify(r8)}`)
+  cere(r9.err === 'PT404' && r9.msg === 'LOT_INEXISTENT', `lot inexistent: PT404 LOT_INEXISTENT → ${JSON.stringify(r9)}`)
+  cere(r10.err === 'PT409' && r10.msg === 'COD_SERIE_LIPSA', `produs fără cod de serie posibil ('---', fără dimensiune): PT409 COD_SERIE_LIPSA → ${JSON.stringify(r10)}`)
+  // 7. anon / fără utilizator / parametri lipsă
+  const r11 = await rpc(db, null, K.k4, 2, 2, 20, 'anon'), r12 = await rpc(db, null, K.k4, 2, 2, 20), r13 = await rpc(db, U.editor, null, 2, 2, 20)
+  cere(r11.err === '42501', `anon nu poate executa RPC-ul (42501) → ${JSON.stringify(r11)}`)
+  cere(r12.err === '42501' && r12.msg === 'NEAUTENTIFICAT', `authenticated fără claim (auth.uid() NULL): 42501 NEAUTENTIFICAT → ${JSON.stringify(r12)}`)
+  cere(r13.err === '22023' && r13.msg === 'PARAMETRI', `cheie NULL: 22023 PARAMETRI → ${JSON.stringify(r13)}`)
+  const n2 = await numar(db)
+  cere(JSON.stringify(n2) === JSON.stringify(n1) && (await lot(db, 2)).status === 'in_lucru', 'niciun refuz n-a scris nimic (numărători identice, lotul 2 tot în lucru)')
+  // 8. ATOMICITATE: mișcarea de stoc pică (CHECK temporar) → nimic scris (nici bucăți, nici serii, lotul rămâne în lucru, fără cheie)
+  await pg(db, `ALTER TABLE public.productie_stoc_miscari ADD CONSTRAINT proba_pica CHECK (tip <> 'intrare_productie') NOT VALID`)
+  const r14 = await rpc(db, U.editor, K.k5, 2, 2, 20)
+  await pg(db, 'ALTER TABLE public.productie_stoc_miscari DROP CONSTRAINT proba_pica')
+  const n3 = await numar(db), l2 = await lot(db, 2)
+  cere(r14.err === '23514' && JSON.stringify(n3) === JSON.stringify(n1) && l2.status === 'in_lucru' && l2.finalizare_cheie === null
+       && Number(await val(db, 'SELECT count(*) FROM public.productie_serii WHERE lot_id = 2')) === 0,
+    `atomicitate: ultima scriere (mișcarea) pică → eroare 23514 și NIMIC scris (bucăți / serii / lot neschimbate) → ${JSON.stringify([r14, n3, l2])}`)
+  // 9. apoi lotul 2 se finalizează normal, seriile continuă (0011, 0012) — același prefix, după lotul 1
+  const r15 = await rpc(db, U.editor, K.k5, 2, 2, 20)
+  cere(!r15.err && r15.r?.ok === true && JSON.stringify(r15.r.serii) === JSON.stringify([S(11), S(12)]) && aprox(r15.r.inventar_total, 20.6), `lotul 2 după reîncercare: ok, seriile 0011, 0012 (continuă după lotul 1) → ${JSON.stringify(r15)}`)
+  // 10. produs fără cod_serie: codul din denumire + dimensiune (FIT + 2 → FIT2), cod_lot lipsă → „lot #3”, cost 0
+  const r16 = await rpc(db, U.editor, K.k6, 3, 1, 0)
+  const b3 = await q1(db, `SELECT b.serie, b.dimensiune, b.observatii FROM public.magazie_bucati b WHERE (b.atribute->>'lot_id') = '3'`)
+  cere(!r16.err && r16.r?.ok === true && JSON.stringify(r16.r.serii) === JSON.stringify([`GZP-FIT2-${AN}-0001`]) && b3?.serie === `GZP-FIT2-${AN}-0001` && b3.dimensiune === '2"'
+       && b3.observatii === 'Fiting de refulare — lot #3 · valoare inventar 0,00 lei/buc (cost + 3% pierderi tehnologice)',
+    `lotul 3 (fără cod de serie / cod_lot / componente): seria GZP-FIT2-${AN}-0001, dimensiune "2\\"", observații cu „lot #3” → ${JSON.stringify([r16, b3])}`)
+  // 11. view-ul loturilor incomplete (ca utilizator): doar 6 (fără serii, fără mișcare) și 9 (1 serie din 2, fără bucată); 1, 2, 3, 7 nu
+  const v = await caRol(db, 'authenticated', U.viewer, 'SELECT lot_id::text AS lot_id, cod_lot, prin_rpc, nr_serii::text AS nr_serii, nr_serii_fara_bucata::text AS fb, nr_miscari::text AS nm, cantitate_miscari::text AS cm, lipsuri FROM public.v_productie_loturi_incomplete ORDER BY lot_id')
+  cere(!v.err && JSON.stringify(v.rows) === JSON.stringify([
+    { lot_id: '6', cod_lot: 'L-006', prin_rpc: false, nr_serii: '0', fb: '0', nm: '0', cm: '0', lipsuri: ['serii: 0 din 2', 'fara miscare de stoc'] },
+    { lot_id: '9', cod_lot: 'L-009', prin_rpc: false, nr_serii: '1', fb: '1', nm: '1', cm: '2', lipsuri: ['serii: 1 din 2', 'serii fara bucata in magazie: 1'] }]),
+    `view-ul loturilor incomplete: 6 (fără serii, fără mișcare) și 9 (1 serie din 2, fără bucată); loturile complete (1, 2, 3, 7) nu apar → ${JSON.stringify(v).slice(0, 500)}`)
+  cere((await caRol(db, 'anon', null, 'SELECT count(*) FROM public.v_productie_loturi_incomplete')).err === '42501', 'anon nu citește view-ul (42501)')
+  cere(!(await caRol(db, 'service_role', null, 'SELECT count(*) FROM public.v_productie_loturi_incomplete')).err, 'service_role citește view-ul')
+  // 12. indexurile unice: serie dublată / cheie refolosită refuzate și pe calea directă
+  const d1 = await caRol(db, 'authenticated', U.editor, `INSERT INTO public.productie_serii (produs_id, lot_id, serie) VALUES (1, 7, $1)`, [S(7)])
+  const d2 = await caRol(db, 'authenticated', U.editor, `UPDATE public.productie_loturi SET finalizare_cheie = $1 WHERE id = 7`, [K.k1])
+  cere(d1.err === '23505' && d2.err === '23505', `indexurile unice: serie dublată 23505, cheie refolosită 23505 → ${JSON.stringify([d1, d2])}`)
+  return ab
+}
+
+// ══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+if (ruleaza('t0')) {
+  console.log('t0. validatorul, refuzurile, aplicarea, md5 al corpului')
+  for (const f of [F_MIG, F_REV]) {
+    const v = validator(join(ROOT, f), '--fara-plafon')
+    if (!v.ok && /python3|not found|No such file|command not found|Permission|Access is denied|EACCES|ENOENT/i.test(v.out) && !/^REFUZ|refuz/i.test(v.out)) {
+      console.log(`  --  ${f}: validatorul nu a putut rula aici (python3 indisponibil): ${v.out.slice(0, 120)} — îl rulează coordonatoarea`)
+    } else ok(v.ok && /^OK \d+ /.test(v.out), `${f} trece validatorul (fără plafon): ${v.out.slice(0, 200)}`)
+  }
+  ok(!!MD5_REV, `revenirea are constanta md5 a corpului RPC: ${MD5_REV}`)
+  let db = await bazaNoua()
+  const s0 = await STARE(db)
+  ok(/garda start invalida/.test(await eroare(aplicaMig(db, MIG, { marcaj: false })) || ''), 'fără marcajul runnerului: refuz')
+  // serii dublate → refuz numit
+  await pg(db, `INSERT INTO public.productie_serii (produs_id, lot_id, serie) VALUES (1, 9, '${S(5)}')`)
+  const eDub = await eroare(aplicaMig(db))
+  ok(/1 serii dublate in productie_serii \(GZP-FM8-\d{4}-0005 x2\)/.test(eDub || ''), `serii dublate: refuz care le numește → ${eDub}`)
+  await pg(db, `DELETE FROM public.productie_serii WHERE ctid = (SELECT max(ctid) FROM public.productie_serii WHERE serie = '${S(5)}')`)
+  // poarta Izometrie roșie înainte → refuz
+  await poarta(db, true)
+  const eP = await eroare(aplicaMig(db))
+  ok(/portile Izometrie nu sunt verzi inainte/.test(eP || ''), `poarta Izometrie roșie înainte: refuz → ${eP}`)
+  await poarta(db, false)
+  ok(JSON.stringify(await STARE(db)) === JSON.stringify(s0), 'după refuzuri: starea identică')
+  const jurnal = await aplicaMig(db)
+  ok(jurnal.some(m => /tipul de material 16 = "Produs finit producție"/.test(m)) && jurnal.some(m => /^20270322a: 2 loturi finalizate azi cu serii \/ bucati \/ miscare incomplete/.test(m)) && jurnal.some(m => /— gata$/.test(m)),
+    `aplicarea: NOTICE cu tipul 16, 2 loturi incomplete azi (6 și 9), gata → ${jurnal.join(' | ').slice(0, 400)}`)
+  ok(/obiectele exista deja/.test(await eroare(aplicaMig(db)) || ''), 'a doua aplicare: refuz (există deja)')
+  const m5 = await md5Corp(db)
+  ok(m5 === MD5_REV, `md5 al corpului RPC pe PG17 (${m5}) = constanta din revenire`)
+  const p = await q1(db, `SELECT p.prosecdef, p.provolatile, p.proconfig, p.prosrc, pg_get_userbyid(p.proowner) AS o FROM pg_proc p WHERE p.oid = '${RPC}'::regprocedure`)
+  ok(p.prosecdef === false && p.provolatile === 'v' && JSON.stringify(p.proconfig) === JSON.stringify(['search_path=public, pg_temp']) && p.o === 'postgres'
+     && !/\bexecute\b/i.test(p.prosrc) && !/set_config|search_path/i.test(p.prosrc) && !/fn_izo_/i.test(p.prosrc) && /\bFOR UPDATE\b/.test(p.prosrc) && /pg_advisory_xact_lock/.test(p.prosrc),
+    'RPC-ul: INVOKER, volatile, search_path fixat, proprietar postgres; corpul fără SQL dinamic / set_config / fn_izo_ (închiderea citirilor), cu FOR UPDATE și lacăt consultativ')
+  await db.close()
+}
+
+if (ruleaza('t1')) {
+  console.log('t1. comportamentul (ca utilizator), atomicitatea, view-ul, indexurile')
+  const db = await bazaNoua()
+  await aplicaMig(db)
+  const ab = await verifica(db)
+  for (const a of ab) ok(false, a)
+  ok(ab.length === 0, `comportamentul după 20270322a: ${ab.length} abateri`)
+  await db.close()
+}
+
+if (ruleaza('t4')) {
+  console.log('t4. revenirea')
+  const db = await bazaNoua()
+  ok(/obiectele migrarii lipsesc/.test(await eroare(revino(db)) || ''), 'revenire pe bază fără migrare: refuz')
+  const s0 = await STARE(db)
+  await aplicaMig(db)
+  const s1 = await STARE(db)
+  ok(/garda start invalida/.test(await eroare(revino(db, REV, { marcaj: false })) || ''), 'revenire fără marcaj: refuz')
+  // RPC-ul schimbat (corp) → refuz; pus la loc → merge
+  await pg(db, CREATE_RPC.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION').replace('v_inv_total := v_cost * 1.03;', 'v_inv_total := v_cost * 1.04;'))
+  const eC = await eroare(revino(db))
+  ok(/nu e exact cea pusa de 20270322a/.test(eC || ''), `revenire cu corpul RPC schimbat: refuz → ${(eC || '').slice(0, 160)}`)
+  await pg(db, CREATE_RPC.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION'))
+  ok(await md5Corp(db) === MD5_REV, 'corpul pus la loc (md5 = constanta)')
+  // atribut schimbat → refuz; pus la loc
+  await pg(db, `ALTER FUNCTION ${RPC} SECURITY DEFINER`)
+  ok(/nu e exact cea pusa/.test(await eroare(revino(db)) || ''), 'revenire cu RPC-ul făcut DEFINER: refuz')
+  await pg(db, `ALTER FUNCTION ${RPC} SECURITY INVOKER`)
+  // un obiect dependent de view → refuz; scos → merge
+  await pg(db, 'CREATE VIEW public.v_proba_dep AS SELECT lot_id FROM public.v_productie_loturi_incomplete')
+  ok(/alt obiect depinde de RPC \/ view/.test(await eroare(revino(db)) || ''), 'revenire cu un view dependent: refuz')
+  await pg(db, 'DROP VIEW public.v_proba_dep')
+  ok(JSON.stringify(await STARE(db)) === JSON.stringify(s1), 'după refuzurile revenirii: starea de după migrare, identică')
+  const j = await revino(db)
+  ok(j.some(m => /^20270322a revenire: 0 loturi finalizate prin RPC isi pierd cheia/.test(m)), `revenirea: NOTICE cu loturile care pierd cheia (0 aici) → ${j.join(' | ').slice(0, 300)}`)
+  ok(JSON.stringify(await STARE(db)) === JSON.stringify(s0), 'aplicare → revenire: stare identică cu cea de dinainte (catalog + date)')
+  ok(/obiectele migrarii lipsesc/.test(await eroare(revino(db)) || ''), 'a doua revenire: refuz')
+  await aplicaMig(db)
+  ok(JSON.stringify(await STARE(db)) === JSON.stringify(s1), 'reaplicarea: stare identică cu prima aplicare')
+  const ab = await verifica(db)
+  for (const a of ab) ok(false, a)
+  ok(ab.length === 0, `comportamentul după reaplicare: ${ab.length} abateri`)
+  // revenirea după ce RPC-ul a scris: cheile se pierd (NOTICE 3), datele rămân
+  const n = await numar(db)
+  const j2 = await revino(db)
+  ok(j2.some(m => /^20270322a revenire: 3 loturi finalizate prin RPC isi pierd cheia/.test(m)) && JSON.stringify(await numar(db)) === JSON.stringify(n),
+    `revenirea după 3 finalizări prin RPC: NOTICE „3 loturi … pierd cheia”, bucățile / seriile / mișcările rămân → ${j2.join(' | ').slice(0, 200)}`)
+  await db.close()
+}
+
+if (ruleaza('t5')) {
+  console.log('t5. MUTANȚI (fiecare trebuie prins: postcondiții sau comportament)')
+  const aplica = (text, lista) => {
+    let t = text
+    for (const [din, in_] of lista) {
+      const n = t.split(din).length - 1
+      if (n !== 1) throw new Error(`mutantul găsește textul de ${n} ori: ` + din.slice(0, 90))
+      t = t.split(din).join(in_)
+    }
+    return t
+  }
+  const PRE_PORTI = `  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
+    RAISE EXCEPTION '20270322a: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();
+  END IF;
+`
+  const MUT = [
+    ['RPC-ul DEFINER (ar ocoli RLS-ul omului și ar face poarta Izometrie roșie)', [['SECURITY INVOKER SET search_path', 'SECURITY DEFINER SET search_path']]],
+    ['SQL dinamic în corp (închiderea citirilor)', [['  IF v_uid IS NULL THEN\n', "  IF v_uid IS NULL THEN\n    EXECUTE 'SELECT 1';\n"]]],
+    ['orice cheie pe lotul finalizat = „deja” (dublura ar fi ascunsă)', [['IF v_lot.finalizare_cheie IS NOT DISTINCT FROM p_cheie THEN', 'IF true THEN']]],
+    ['cheia folosită de alt lot nu mai e refuzată cu nume', [['AND x.id <> p_lot_id) THEN', 'AND false) THEN']]],
+    ['toleranța costului nelimitată', [['IF abs(v_cost - p_cost_total) > 0.005 THEN', 'IF abs(v_cost - p_cost_total) > 1e9 THEN']]],
+    ['cantitatea confirmată comparată greșit', [['IF p_cantitate::numeric <> v_lot.cantitate THEN', 'IF p_cantitate::numeric < v_lot.cantitate THEN']]],
+    ['numerotarea ignoră seriile existente', [['SELECT coalesce(max(substr(s.serie, length(v_prefix) + 1)::integer), 0) INTO v_nr', 'SELECT 0 INTO v_nr']]],
+    ['lotul nu devine finalizat', [["UPDATE public.productie_loturi l SET status = 'finalizat', data_finalizare = v_azi, finalizare_cheie = p_cheie", "UPDATE public.productie_loturi l SET status = 'in_lucru', data_finalizare = v_azi, finalizare_cheie = p_cheie"]]],
+    ['cheia nu se scrie pe lot (reîncercarea ar fi refuzată)', [['finalizare_cheie = p_cheie\n   WHERE l.id = p_lot_id', 'finalizare_cheie = NULL\n   WHERE l.id = p_lot_id']]],
+    ['mișcarea de stoc cu cantitate greșită', [["'intrare_productie', p_cantitate, v_azi,", "'intrare_productie', 1, v_azi,"]]],
+    ['seria fără legătura la bucată', [['VALUES (v_lot.produs_id, p_lot_id, v_serie, v_bucata, v_inv_buc);', 'VALUES (v_lot.produs_id, p_lot_id, v_serie, NULL, v_inv_buc);']]],
+    ['view-ul nu mai spune „fara miscare de stoc”', [["CASE WHEN m.nr_miscari = 0 THEN 'fara miscare de stoc'", "CASE WHEN false THEN 'fara miscare de stoc'"]]],
+    ['view-ul fără security_invoker', [['CREATE VIEW public.v_productie_loturi_incomplete WITH (security_invoker = on) AS', 'CREATE VIEW public.v_productie_loturi_incomplete AS']]],
+    ['anon primește EXECUTE', [['FROM PUBLIC, anon;\nGRANT EXECUTE', 'FROM PUBLIC;\nGRANT EXECUTE']]],
+    ['indexul unic pe serie lipsește', [['CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii (serie);', 'CREATE INDEX productie_serii_serie_unic ON public.productie_serii (serie);']]],
+    ['preflight-ul nu mai refuză seriile dublate', [["IF v_nr > 0 THEN\n    RAISE EXCEPTION '20270322a: % serii dublate", "IF false THEN\n    RAISE EXCEPTION '20270322a: % serii dublate"]], 'dubluri'],
+    ['fără PRE pe porțile Izometrie', [[PRE_PORTI, '']], 'poarta'],
+  ]
+  for (const [nume, lista, mod] of MUT) {
+    let text
+    try { text = aplica(MIG, lista) } catch (e) { ok(false, `mutantul „${nume}”: ${e.message}`); continue }
+    const db = await bazaNoua()
+    if (mod === 'poarta') {
+      // PRE-ul porților e singura plasă: POST-ul recalculează ștampilele (poarta redevine verde), deci fără PRE mutantul TRECE pe o poartă roșie
+      await poarta(db, true)
+      const eOrig = await eroare(aplicaMig(db)), eMut = await eroare(aplicaMig(db, text))
+      ok(/nu sunt verzi inainte/.test(eOrig || '') && eMut === null, `mutantul „${nume}”: originalul refuză pe poarta roșie, mutantul trece → PRE-ul e plasa (${(eOrig || '').slice(0, 80)} / ${eMut || 'a trecut'})`)
+      await db.close(); continue
+    }
+    if (mod === 'dubluri') {
+      await pg(db, `INSERT INTO public.productie_serii (produs_id, lot_id, serie) VALUES (1, 9, '${S(5)}')`)
+      const e = await eroare(aplicaMig(db, text))
+      ok(!!e && !/serii dublate/.test(e) && /productie_serii_serie_unic|duplicate key|could not create unique index/i.test(e), `mutantul „${nume}”: prins la crearea indexului unic (${(e || 'A TRECUT').slice(0, 120)})`)
+      await db.close(); continue
+    }
+    const e = await eroare(aplicaMig(db, text))
+    if (e) { ok(true, `mutantul „${nume}”: prins la aplicare (${e.slice(0, 110)})`); await db.close(); continue }
+    const ab = await verifica(db)
+    ok(ab.length > 0, `mutantul „${nume}”: prins de comportament (${ab.length} abateri; prima: ${(ab[0] || '').slice(0, 140)})`)
+    await db.close()
+  }
+  // mutanții revenirii
+  console.log('     mutanții revenirii')
+  {
+    const db = await bazaNoua(); await aplicaMig(db)
+    await pg(db, CREATE_RPC.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION').replace('v_inv_total := v_cost * 1.03;', 'v_inv_total := v_cost * 1.04;'))
+    const text = aplica(REV, [[`IF v_p.m IS DISTINCT FROM '${MD5_REV}' OR`, 'IF false OR']])
+    const eOrig = await eroare(revino(db)), eMut = await eroare(revino(db, text, { final: 'ROLLBACK' }))
+    ok(/nu e exact cea pusa/.test(eOrig || '') && eMut === null, `mutantul revenirii „fără amprenta corpului”: originalul refuză un RPC schimbat, mutantul l-ar șterge → amprenta e plasa (${eMut || 'a trecut'})`)
+    await db.close()
+  }
+  for (const [nume, lista] of [
+    ['coloana finalizare_cheie nu se scoate', [['ALTER TABLE public.productie_loturi DROP COLUMN finalizare_cheie;\n', '']]],
+    ['indexul seriilor nu se scoate', [['DROP INDEX public.productie_serii_serie_unic;\n', '']]],
+    ['view-ul nu se scoate', [['DROP VIEW public.v_productie_loturi_incomplete;\n', '']]],
+  ]) {
+    let text
+    try { text = aplica(REV, lista) } catch (e) { ok(false, `mutantul revenirii „${nume}”: ${e.message}`); continue }
+    const db = await bazaNoua(); await aplicaMig(db)
+    const e = await eroare(revino(db, text))
+    ok(!!e && /mai exista|depinde|depend on it|does not exist|nu sunt verzi/.test(e), `mutantul revenirii „${nume}”: prins (${(e || 'A TRECUT').slice(0, 120)})`)
+    await db.close()
+  }
+}
+
+if (ruleaza('t6')) {
+  console.log(`t6. scriptul de clonă (${F_CLONA}) pe baza locală: mini-psql (\\set ignorat, \\ir inclus)`)
+  const CLONA = citeste(F_CLONA)
+  ok(/^[\x00-\x7f]*$/.test(CLONA), 'scriptul de clonă e doar ASCII')
+  const inlinat = (text, mig = MIG, rev = REV) => text.replace(/^\\set .*$/mg, '').replace(/^\\ir (\S+)$/mg, (m, p) => {
+    if (/migrations\/20270322a_/.test(p)) return mig
+    if (/revenire\/20270322a_/.test(p)) return rev
+    throw new Error('\\ir necunoscut: ' + p)
+  })
+  const ruleazaClona = async (db, text) => {
+    const note = []
+    await db.exec('RESET ROLE')
+    try { await db.exec(text, { onNotice: n => note.push(n.message) }); return { note } }
+    catch (e) { try { await db.exec('ROLLBACK') } catch { /* deja anulată */ } return { note, err: e.message } }
+  }
+  const db = await bazaNoua()
+  const s0 = await STARE(db)
+  const r = await ruleazaClona(db, inlinat(CLONA))
+  ok(!r.err && r.note.some(m => m.startsWith('PROBA_20270322a_GATA')), `scriptul de clonă trece pe baza locală: ${r.err || r.note.filter(m => /^OK /.test(m)).join(' / ').slice(0, 500)}`)
+  ok(r.note.some(m => /^OK inainte: 9 loturi \(3 finalizate\); 2 serii; 0 dubluri de serie; 2 loturi finalizate incomplete \(id: 6,9\)$/.test(m)), `bilanțul „înainte” al scriptului: ${r.note.find(m => m.startsWith('OK inainte')) || '-'}`)
+  ok(r.note.some(m => /^OK RPC \(date de proba, anulate imediat\)/.test(m)), 'scriptul exercită RPC-ul pe date de probă (finalizare, deja, PT409)')
+  ok(JSON.stringify(await STARE(db)) === JSON.stringify(s0), 'după scriptul de clonă (ROLLBACK): starea identică')
+  // migrare mutantă sub scriptul de clonă: cheia nu se scrie → reîncercarea nu mai dă „deja” → proba pică
+  const rm = await ruleazaClona(db, inlinat(CLONA, MIG.split('finalizare_cheie = p_cheie\n   WHERE l.id = p_lot_id').join('finalizare_cheie = NULL\n   WHERE l.id = p_lot_id')))
+  ok(!!rm.err && !rm.note.some(m => m.startsWith('PROBA_20270322a_GATA')), `scriptul de clonă prinde migrarea mutantă (cheia nescrisă): ${(rm.err || 'A TRECUT').slice(0, 160)}`)
+  // revenire mutantă (coloana rămâne) sub script: fotografia de după revenire ≠ cea de dinainte → proba pică
+  const rm2 = await ruleazaClona(db, inlinat(CLONA, MIG, REV.split('ALTER TABLE public.productie_loturi DROP COLUMN finalizare_cheie;\n').join('')))
+  ok(!!rm2.err && !rm2.note.some(m => m.startsWith('PROBA_20270322a_GATA')), `scriptul de clonă prinde revenirea mutantă (coloana rămasă): ${(rm2.err || 'A TRECUT').slice(0, 160)}`)
+  ok(JSON.stringify(await STARE(db)) === JSON.stringify(s0), 'după refuzuri: starea identică')
+  await db.close()
+}
+
+console.log(esec ? `\nESEC: ${esec} verificari picate (${nrOk} ok)` : `\nTOTUL OK (${nrOk} verificari)`)
+process.exit(esec ? 1 : 0)

@@ -11,7 +11,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { supabase } from './lib/supabase.js'
 import { planFactura, costMediuDupaIntrare, actualizeazaStocCas, cautaMaterialeComplet } from './productieFacturaPlan.js'
 import { dataAziBucuresti } from './magazieEipLogica.js'
-import { verificaFinalizare, esecSigur } from './productieLot.js'
+import { verificaFinalizare, esecSigur, clasificaFinalizare, vedereLipsa, registruIntentie, cheieNoua, MIGRARE_FINALIZARE } from './productieLot.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', border:'#21262D', border2:'#30363D',
@@ -50,7 +50,7 @@ const TIP_DOCUMENT = {
   certificat_conformitate:  { label:'Certificat de conformitate', emoji:'🏅', color:'#BC8CFF' },
   altul:                    { label:'Alt document',               emoji:'📎', color:'#8B949E' },
 }
-const MAGAZIE_TIP_PRODUS_PRODUCTIE = 16 // magazie_tipuri_material 'Produs finit producție'
+// magazie_tipuri_material 16 = 'Produs finit producție': bucățile lotului finalizat le scrie serverul (fn_productie_lot_finalizeaza, 20270322a), cu tipul 16
 const TIP_MISCARE = {
   intrare_productie: { label:'Intrare din producție', emoji:'📥', color:G.green },
   iesire_proiect:    { label:'Ieșire pe proiect',     emoji:'🏗️', color:G.blue },
@@ -76,6 +76,7 @@ export default function ProductieTab() {
   const [documente, setDocumente] = useState([])       // productie_documente
   const [docModal, setDocModal] = useState(false)      // upload agrement/certificat
   const [genModal, setGenModal] = useState(null)       // {lot, produs} → generator declarație/certificat
+  const [incomplete, setIncomplete] = useState([])     // v_productie_loturi_incomplete (20270322a); { eroare } = nu s-a putut citi
 
   const show = (text, type='ok') => { setMsg({ text, type }); setTimeout(() => setMsg(null), 4000) }
 
@@ -88,11 +89,14 @@ export default function ProductieTab() {
       supabase.from('sites').select('id, name').eq('active', true).order('name'),
       supabase.from('productie_materiale').select('*').order('denumire'),
     ])
-    const [{ data: fp }, { data: docs }] = await Promise.all([
+    const [{ data: fp }, { data: docs }, inc] = await Promise.all([
       supabase.from('productie_facturi').select('*').eq('confirmata', false).order('id', { ascending:false }),
       supabase.from('productie_documente').select('*').order('id', { ascending:false }),
+      // 20270322a: loturile finalizate cu bucăți / serii / mișcare incomplete (constatarea N1); fără migrare view-ul lipsește → notă, nu eroare
+      supabase.from('v_productie_loturi_incomplete').select('*').order('lot_id'),
     ])
     setStoc(st || []); setLoturi(lt || []); setMiscari(ms || []); setSites(si || []); setMateriale(mat || []); setFacturiPending(fp || []); setDocumente(docs || [])
+    setIncomplete(inc.error ? { eroare: inc.error } : (inc.data || []))
     setLoading(false)
   }, [])
   useEffect(() => { loadAll() }, [loadAll])
@@ -148,6 +152,23 @@ export default function ProductieTab() {
               )
             })}
           </div>
+        </div>
+      )}
+
+      {/* Loturi finalizate cu stocul incomplet (20270322a, N1): se arată, nu se „repară” din ecran (ar dubla ce există) */}
+      {incomplete?.eroare ? (
+        <div style={{ ...S.card, padding:'8px 14px', marginBottom:14, fontSize:12, color:G.dim }}>
+          Verificarea loturilor finalizate incomplet nu e disponibilă: {vedereLipsa(incomplete.eroare) ? `cere actualizarea bazei (migrarea ${MIGRARE_FINALIZARE})` : incomplete.eroare.message}.
+        </div>
+      ) : incomplete.length > 0 && (
+        <div style={{ ...S.card, padding:'14px 18px', marginBottom:14, borderLeft:`3px solid ${G.red}` }}>
+          <div style={{ fontWeight:800, fontSize:14, marginBottom:6 }}>⚠️ Loturi finalizate, dar cu stocul incomplet ({incomplete.length}) — de verificat înainte de orice mișcare</div>
+          {incomplete.map(l => (
+            <div key={l.lot_id} style={{ fontSize:13, padding:'3px 0', borderBottom:`1px solid ${G.border}` }}>
+              <b>{l.cod_lot || `Lot #${l.lot_id}`}</b> · {fmt(l.cantitate)} buc · finalizat {fmtD(l.data_finalizare)} · <span style={{ color:G.red }}>{(l.lipsuri || []).join('; ')}</span>
+            </div>
+          ))}
+          <div style={{ fontSize:12, color:G.muted, marginTop:6 }}>Bucățile, seriile sau mișcarea lipsă NU se refac din ecran (ar dubla ce există deja) — se lămuresc cu responsabilul. Finalizările noi se scriu într-un singur pas, deci nu mai ajung aici.</div>
         </div>
       )}
 
@@ -470,7 +491,13 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
     setComp(comp.filter(x => x.id !== c.id))
   }
 
-  // Flux complet #45: serii unice + magazia mare + valoare inventar (cost+3%) + mail Marilena (WinMentor)
+  // Flux complet #45: serii unice + magazia mare + valoare inventar (cost+3%) + mail Marilena (WinMentor).
+  // 20270322a (auditul de noapte 26.12.2026, N1): TOT într-o singură tranzacție pe server (RPC fn_productie_lot_finalizeaza): bucățile în
+  // magazia mare + seriile (numerotate pe server) + mișcarea de stoc + starea lotului. Ecranul trimite doar cheia intenției, lotul și ce a
+  // confirmat omul (cantitatea salvată, costul afișat); serverul le compară cu ce e salvat și refuză orice diferență (nimic scris).
+  // Reîncercare sigură (L05): cheia se notează în browser ÎNAINTE de trimitere și se șterge doar la rezultat dovedit (ok / „deja” / refuz
+  // 4xx); la rețea / 5xx rămâne, iar următoarea apăsare retrimite ACEEAȘI încercare (serverul răspunde „deja”, nu dublează).
+  // Fără migrare (RPC-ul lipsește) → mesaj clar; nu există cale veche.
   const finalizeaza = async () => {
     if (!lot) return
     // #13 (bug hunt 09.12.2026): doar cantitatea SALVATĂ a lotului (recitită), nu cea din formular
@@ -478,90 +505,47 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
     const { data: lotBD, error: eLot } = await supabase.from('productie_loturi').select('id, cantitate, status').eq('id', lot.id).maybeSingle()
     setBusy(false)
     if (eLot) return onError('Nu am putut citi lotul: ' + eLot.message + '. Nimic nu a fost scris.')
+    const reg = registruIntentie()
+    const pending = reg.citeste(lot.id)   // o încercare anterioară fără răspuns dovedit → se retrimite identic
+    const lamurire = !!pending && lotBD?.status === 'finalizat'   // lotul apare finalizat, dar încercarea noastră n-a primit răspuns: o lămurim cu aceeași cheie
     const vf = verificaFinalizare(lotBD, f.cantitate)
-    if (!vf.ok) return onError(vf.eroare)
-    const cant = vf.cant
+    if (!vf.ok && !lamurire) return onError(vf.eroare)
+    const cant = vf.ok ? vf.cant : Number(lotBD.cantitate)
     const inventarTotal = costTotal * 1.03
-    if (!window.confirm(`Finalizezi lotul? ${fmt(cant)} buc intră în stoc cu serii unice și în magazia mare.\nValoare inventar: ${fmt(costTotal)} lei + 3% pierderi tehnologice = ${fmt(inventarTotal)} lei.\nMarilena primește mail cu materialele de scăzut din WinMentor.`)) return
+    const costRotunjit = Math.round(costTotal * 100) / 100
+    if (!lamurire && !window.confirm(`Finalizezi lotul? ${fmt(cant)} buc intră în stoc cu serii unice și în magazia mare.\nValoare inventar: ${fmt(costTotal)} lei + 3% pierderi tehnologice = ${fmt(inventarTotal)} lei.\nMarilena primește mail cu materialele de scăzut din WinMentor.`
+      + (pending ? '\n\nO încercare anterioară n-a primit răspuns: se retrimite aceeași încercare (nu se dublează nimic).' : ''))) return
+    // L05: cheia intenției, scrisă și RECITITĂ în browser înainte de trimitere; dacă nu se poate nota, nu se trimite
+    const cheie = pending?.cheie || cheieNoua()
+    if (!reg.scrie(lot.id, cheie, cant, costRotunjit)) return onError('Nu pot nota încercarea în browser (stocarea e blocată); nimic nu a fost trimis. Încearcă din alt browser sau fără modul privat.')
     setBusy(true)
-    let statusScris = false, statusTrimis = false
-    try {
-      const { data: { user } } = await supabase.auth.getUser()
-      const azi = dataAziBucuresti(new Date())   // L17: ziua și anul seriei în Europe/Bucharest
-      const an = Number(azi.slice(0, 4))
-      // cod serie de pe produs (ex FM8) — fallback din denumire+dimensiune. Erorile de citire opresc ÎNAINTEA scrierilor.
-      const { data: prodRow, error: eProd } = await supabase.from('productie_produse').select('cod_serie, denumire, dimensiune, clasa').eq('id', produs.produs_id).single()
-      if (eProd) throw new Error('Produsul nu a putut fi citit: ' + eProd.message)
-      const cod = (prodRow?.cod_serie || (produs.denumire || 'PR').replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase() + String(produs.dimensiune || '').replace(/[^0-9]/g, '')).trim()
-      // următorul număr de serie pentru codul ăsta în anul curent
-      const prefix = `GZP-${cod}-${an}-`
-      const { data: ultima, error: eSer } = await supabase.from('productie_serii').select('serie').like('serie', prefix + '%').order('serie', { ascending:false }).limit(1)
-      if (eSer) throw new Error('Ultima serie nu a putut fi citită: ' + eSer.message)
-      let nr = ultima?.length ? Number(ultima[0].serie.slice(prefix.length)) || 0 : 0
-      const inventarBuc = cant > 0 ? inventarTotal / cant : null
-
-      // L01: CAS pe starea și cantitatea recitite — o a doua finalizare (dublu-click, alt tab) sau o cantitate schimbată
-      // între timp nu mai trece (0 rânduri = nimic scris)
-      let qFin = supabase.from('productie_loturi').update({ status:'finalizat', data_finalizare: azi }).eq('id', lot.id).eq('cantitate', lotBD.cantitate)
-      qFin = lotBD.status == null ? qFin.is('status', null) : qFin.eq('status', lotBD.status)
-      statusTrimis = true
-      const rFin = await qFin.select('id')
-      if (rFin.error) { if (esecSigur(rFin)) statusTrimis = false; throw new Error(rFin.error.message) }
-      if (!rFin.data?.length) { statusTrimis = false; throw new Error('Lotul s-a schimbat între timp (finalizat din alt ecran sau cantitate modificată). Reîncarcă; nimic nu a fost scris.') }
-      statusScris = true
-
-      // per bucată: rând în magazia mare (magazie_bucati) + seria în productie_serii
-      const serii = []
-      for (let i = 0; i < cant; i++) {
-        const serie = prefix + String(++nr).padStart(4, '0')
-        const { data: bucata, error: eB } = await supabase.from('magazie_bucati').insert({
-          tip_material_id: MAGAZIE_TIP_PRODUS_PRODUCTIE, serie,
-          dimensiune: [prodRow?.dimensiune, prodRow?.clasa].filter(Boolean).join(' ') || null,
-          cantitate: 1, um: 'buc', provenienta: 'gazpet',  // 04.10.2026: CHECK magazie_bucati.provenienta = gazpet|beneficiar ('Producție internă' era respins → lot finalizat fără stoc)
-          furnizor: 'Gazpet Instal (producție proprie)', producator: 'Gazpet Instal + Adrom Evolution',
-          stare: 'sosit', locatie_tip: 'sediu', data_receptie: azi,
-          observatii: `${prodRow?.denumire || ''} — ${f.cod_lot || 'lot #' + lot.id} · valoare inventar ${fmt(inventarBuc)} lei/buc (cost + 3% pierderi tehnologice)`,
-          atribute: { produs_id: produs.produs_id, lot_id: lot.id, valoare_inventar: inventarBuc },
-          created_by: user?.id || null,
-        }).select('id').single()
-        if (eB) throw new Error('Magazie: ' + eB.message)
-        const { error: eS } = await supabase.from('productie_serii').insert({
-          produs_id: produs.produs_id, lot_id: lot.id, serie,
-          magazie_bucata_id: bucata.id, valoare_inventar: inventarBuc,
-        })
-        if (eS) throw new Error('Serii: ' + eS.message)
-        serii.push(serie)
-      }
-
-      const { error: e2 } = await supabase.from('productie_stoc_miscari').insert({
-        produs_id: produs.produs_id, lot_id: lot.id, tip:'intrare_productie',
-        cantitate: cant, note: `Finalizare ${f.cod_lot || 'lot #' + lot.id} · cost ${fmt(costTotal)} lei · inventar ${fmt(inventarTotal)} lei (+3%) · serii ${serii[0] || ''}${serii.length > 1 ? '…' + serii[serii.length - 1] : ''}`,
-        created_by: user?.id || null,
-      })
-      if (e2) throw new Error('Stoc: ' + e2.message)
-
-      // mail Marilena + Razvan (WinMentor) — eroarea de mail nu blochează finalizarea
+    const r = await supabase.rpc('fn_productie_lot_finalizeaza', { p_cheie: cheie, p_lot_id: lot.id, p_cantitate: cant, p_cost_total: costRotunjit })
+    const c = clasificaFinalizare(r)
+    if (c.fel === 'ok' || c.fel === 'deja') {
+      reg.sterge(lot.id)
+      const serii = Array.isArray(r.data?.serii) ? r.data.serii : []
       let mailOk = false
-      try {
-        const { data: { session } } = await supabase.auth.getSession()
-        const r = await fetch('https://dxczwkbciseqniprspcu.supabase.co/functions/v1/productie-lot-final', {
-          method: 'POST', headers: { Authorization: `Bearer ${session?.access_token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ lot_id: lot.id }),
-        })
-        mailOk = (await r.json())?.ok === true
-      } catch { /* raportăm mai jos */ }
-
+      if (c.fel === 'ok') {
+        // mail Marilena + Razvan (WinMentor) — eroarea de mail nu blochează finalizarea (deja scrisă)
+        try {
+          const { data: { session } } = await supabase.auth.getSession()
+          const rm = await fetch('https://dxczwkbciseqniprspcu.supabase.co/functions/v1/productie-lot-final', {
+            method: 'POST', headers: { Authorization: `Bearer ${session?.access_token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ lot_id: lot.id }),
+          })
+          mailOk = (await rm.json())?.ok === true
+        } catch { /* raportăm mai jos */ }
+      }
       setBusy(false)
-      onSaved(`✓ Lot finalizat: ${fmt(cant)} buc cu seriile ${serii.join(', ')} — în stoc + magazia mare.` + (mailOk ? ' Mail trimis la Marilena.' : ' ⚠ Mailul către Marilena NU a plecat — anunț-o manual.'))
-    } catch (e) {
-      setBusy(false)
-      // după marcarea „finalizat”, o eroare lasă lotul cu bucăți / serii / stoc incomplete (constatarea #1, cere RPC atomic)
-      onError(statusScris
-        ? `ATENȚIE: lotul e marcat finalizat, dar finalizarea s-a oprit (${e?.message || e}). Bucățile, seriile sau mișcarea de stoc pot fi incomplete. Nu reîncerca finalizarea — verifică magazia și seriile lotului.`
-        : statusTrimis
-          ? `Finalizarea are rezultat necunoscut (${e?.message || e}): lotul poate fi deja marcat finalizat, fără bucăți / serii. Reîncarcă și verifică lotul înainte de orice altă acțiune.`
-          : 'Eroare: ' + (e?.message || e))
+      onSaved(c.fel === 'deja'
+        ? `✓ Lotul era deja finalizat de încercarea anterioară: ${fmt(r.data?.cantitate ?? cant)} buc cu seriile ${serii.join(', ')} — nimic nu s-a dublat. Verifică dacă mailul către Marilena a plecat.`
+        : `✓ Lot finalizat: ${fmt(cant)} buc cu seriile ${serii.join(', ')} — în stoc + magazia mare.` + (mailOk ? ' Mail trimis la Marilena.' : ' ⚠ Mailul către Marilena NU a plecat — anunț-o manual.'))
+      return
     }
+    setBusy(false)
+    // refuz sigur (4xx) sau migrarea lipsă (404): nimic scris → cheia se șterge; rezultat necunoscut: cheia rămâne pentru retrimitere identică
+    if (c.fel === 'lipsa_migrare' || c.fel === 'refuz') reg.sterge(lot.id)
+    onError(c.text)
   }
 
   const veziPdf = async (c) => {

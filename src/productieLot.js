@@ -19,3 +19,70 @@ export function verificaFinalizare(lotBD, cantitateFormular) {
   if (f === '' || Number(f) !== cant) return { ok: false, eroare: `Cantitatea din formular (${f || 'goală'}) diferă de cea salvată (${cant} buc). Apasă întâi „Salvează”, apoi finalizează: se finalizează doar cantitatea salvată.` }
   return { ok: true, cant }
 }
+
+// ─── 20270322a (auditul de noapte 26.12.2026, N1): finalizarea într-o singură tranzacție, prin RPC ──────────────────────────────
+// Ecranul nu mai scrie direct bucățile / seriile / mișcarea: cheamă fn_productie_lot_finalizeaza(p_cheie, p_lot_id, p_cantitate, p_cost_total).
+// Cheia intenției (uuid) se alege ÎNAINTE de prima trimitere și se păstrează în browser (registrul de mai jos) până la un rezultat DOVEDIT:
+// ok / „deja” (aceeași cheie pe lotul finalizat = răspunsul deja scris) / refuz 4xx (nimic scris). Rețea / 5xx = necunoscut → cheia rămâne,
+// iar următoarea apăsare retrimite ACEEAȘI încercare (serverul nu dublează). Fără migrare (RPC-ul lipsește: PGRST202 / 42883) ecranul spune
+// clar că baza trebuie actualizată — nu cade pe calea veche.
+export const MIGRARE_FINALIZARE = '20270322a'
+export const migrareLipsa = err => !!err && (err.code === 'PGRST202' || err.code === '42883'
+  || /could not find the function|fn_productie_lot_finalizeaza.*does not exist|schema cache/i.test(err.message || ''))
+// view-ul loturilor incomplete lipsește (migrarea neaplicată): 42P01 / PGRST205 / „does not exist”
+export const vedereLipsa = err => !!err && (err.code === '42P01' || err.code === 'PGRST205' || /does not exist|schema cache/i.test(err.message || ''))
+
+const TEXTE_REFUZ = {
+  LOT_FINALIZAT: 'Lotul e deja finalizat (din alt ecran sau dintr-o altă încercare). Reîncarcă lista; nu se finalizează a doua oară.',
+  LOT_STARE: 'Lotul nu mai e „în lucru” (anulat). Reîncarcă lista.',
+  LOT_INEXISTENT: 'Lotul nu mai există sau nu îl poți vedea. Reîncarcă lista.',
+  PRODUS_INEXISTENT: 'Produsul lotului nu mai există sau nu îl poți vedea. Reîncarcă lista.',
+  CANTITATE_INVALIDA: 'Cantitatea salvată a lotului nu e un număr întreg de bucăți mai mare ca 0. Corectează și salvează lotul.',
+  CANTITATE_SCHIMBATA: 'Cantitatea lotului s-a schimbat între timp (alt ecran). Reîncarcă și confirmă din nou.',
+  COST_SCHIMBAT: 'Componentele de cost s-au schimbat între timp (alt ecran). Reîncarcă și confirmă din nou.',
+  COD_SERIE_LIPSA: 'Produsul nu are cod de serie și nici denumire / dimensiune din care să iasă unul. Completează codul de serie pe produs.',
+  CHEIE_FOLOSITA: 'Încercarea asta a fost deja folosită pentru alt lot. Reîncarcă lista și reia finalizarea.',
+  LOT_SCHIMBAT: 'Lotul s-a schimbat în timpul finalizării; nimic nu a fost scris. Reîncarcă și reia.',
+  NEAUTENTIFICAT: 'Sesiunea a expirat. Autentifică-te din nou; nimic nu a fost scris.',
+  PARAMETRI: 'Cerere incompletă (cheie / lot / cantitate / cost); nimic nu a fost scris.',
+}
+// r = răspunsul supabase.rpc (data, error, status) → { fel: 'ok' | 'deja' | 'lipsa_migrare' | 'refuz' | 'necunoscut', text }
+export function clasificaFinalizare(r) {
+  const err = r?.error
+  if (!err) {
+    if (r?.data?.ok === true) return { fel: r.data.deja === true ? 'deja' : 'ok', text: '' }
+    return { fel: 'necunoscut', text: 'Răspuns neașteptat de la server. Reîncarcă lista și verifică lotul înainte de orice altă acțiune.' }
+  }
+  if (migrareLipsa(err)) return { fel: 'lipsa_migrare', text: `Finalizarea cere actualizarea bazei (migrarea ${MIGRARE_FINALIZARE} nu e aplicată); nimic nu a fost scris. Anunță administratorul.` }
+  if (esecSigur(r)) {
+    const cod = String(err.message || '').trim()
+    return { fel: 'refuz', text: TEXTE_REFUZ[cod] || `Finalizarea a fost refuzată (${cod || err.code || 'eroare'}${err.details ? ' — ' + err.details : ''}); nimic nu a fost scris.` }
+  }
+  return { fel: 'necunoscut', text: `Finalizarea are rezultat necunoscut (${err.message || err.code || 'rețea'}). Reîncarcă lista: dacă lotul apare finalizat, e gata; dacă nu, apasă din nou „Finalizează” — se retrimite aceeași încercare, nimic nu se dublează.` }
+}
+
+// registrul intenției în browser (L05): o intrare pe lot, scrisă și RECITITĂ înainte de trimitere (eșec = nu se trimite)
+const CHEIE_REG = lotId => `productie_lot_finalizare:${lotId}`
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export function registruIntentie(storage = globalThis.localStorage) {
+  return {
+    citeste(lotId) {
+      try {
+        const v = storage?.getItem(CHEIE_REG(lotId)); const o = v ? JSON.parse(v) : null
+        return o && typeof o.cheie === 'string' && UUID_RE.test(o.cheie) ? o : null
+      } catch { return null }
+    },
+    scrie(lotId, cheie, cantitate, cost) {
+      const text = JSON.stringify({ cheie, cantitate, cost, la: new Date().toISOString() })
+      try { storage.setItem(CHEIE_REG(lotId), text); return storage.getItem(CHEIE_REG(lotId)) === text } catch { return false }
+    },
+    sterge(lotId) { try { storage?.removeItem(CHEIE_REG(lotId)) } catch { /* nimic de făcut */ } },
+  }
+}
+export function cheieNoua() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
+  const b = new Uint8Array(16); (globalThis.crypto?.getRandomValues || (x => { for (let i = 0; i < x.length; i++) x[i] = Math.floor(Math.random() * 256); return x }))(b)
+  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80
+  const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
