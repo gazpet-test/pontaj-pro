@@ -49,7 +49,7 @@ import ConcediiDeAprobat from './ConcediiDeAprobat.jsx'
 import { aziBucuresti } from './hrDeciziiUtil.js'
 // Ciorna raportului pe telefon (T3 / T10): textul scris se păstrează pe cheia cont + lucrare + zi până la salvarea confirmată
 import { cheiaCiorna, citesteCiorna, scrieCiorna, stergeCiorna, curataCiorneVechi, egalCiorna, deciziaCiorna, etichetaMoment, diferentaCiorna, cuprinsaIn, areContinut,
-  aplicaPeste, blocuriDinCantitati, celuleCantitati } from './raportCiorna.js'
+  aplicaPeste, blocuriDinCantitati, celuleCantitati, continutComplet } from './raportCiorna.js'
 
 const G = {
   bg: '#0D1117', surface: '#161B22', surface2: '#1C2230', border: '#21262D', border2: '#30363D',
@@ -374,7 +374,7 @@ function RaportZilnic({ profile, sites, onBack }) {
     return legatRef.current?.client || null
   }
   const eFaraSesiune = e => e?.code === COD_FARA_SESIUNE
-  const MSG_CANTITATI_NECITITE = 'Cantitățile pe obiecte ale lucrării nu s-au putut citi (semnal slab?). Raportul NU se trimite, ca să nu se piardă cantitățile salvate sau cele din ciorna ta. Alege din nou data ca să reîncarci, apoi trimite (textul e păstrat pe telefon).'
+  const MSG_CANTITATI_NECITITE = 'Cantitățile pe obiecte ale lucrării nu s-au putut citi sau potrivi (semnal slab? proiectul lucrării schimbat?). Raportul NU se trimite, ca să nu se piardă cantitățile salvate sau cele din ciorna ta. Alege din nou data ca să reîncarci, apoi trimite (textul e păstrat pe telefon); dacă ciorna nu mai e de folos, apasă „Renunț la ciornă”.'
   const MSG_CONT_SCHIMBAT ='Contul cu care ești conectat s-a schimbat între timp: raportul NU s-a salvat. Redeschide pagina și conectează-te cu contul tău, apoi trimite din nou (textul e păstrat pe telefon).'
 
   // tichetele automate de după salvare: UN apel pe server (fn_raport_zilnic_tichete, 20270323a), repetabil oricând fără dubluri (R2).
@@ -553,6 +553,10 @@ function RaportZilnic({ profile, sites, onBack }) {
         const b = blocuriDinLinii(cit.linii)
         blocuriBaza = b.length ? b : [blocNou(unisActive.length === 1 ? unisActive[0].id : null)]
         setBlocuri(blocuriBaza)
+      } else if (cit.linii.length) {
+        // raportul ARE cantități salvate, dar lucrarea nu mai are (sau nu are) activități care să le poarte (proiect dezlegat / schimbat):
+        // nu pot fi arătate, potrivite sau șterse de aici → „necitite”: ciorna nu se aplică peste ele, salvarea e oprită (review r7 r2 P1)
+        necititeRef.current = true; setCantitatiNecitite(true)
       }
       if (esteDistr) {
         // din același instantaneu ca antetul și versiunea (distribuția se salvează acum în aceeași tranzacție)
@@ -793,6 +797,13 @@ function RaportZilnic({ profile, sites, onBack }) {
     // cantități în formular (din ciornă), dar fără activități citite care să le poarte (p_linii ar pleca null și ciorna ar fi „cuprinsă” degeaba):
     // nimic nu pleacă, omul reîncarcă (r7 r1 Jakarinos P1)
     if (!activitati.length && Object.keys(celuleCantitati(blocuri)).length) { setMsg({ ok: false, text: MSG_CANTITATI_NECITITE }); return }
+    // la fel pentru celulele ciornei de pe telefon (și cele în așteptare), INCLUSIV golirile „”: fără activități, `p_linii` ar pleca null și
+    // golirea n-ar ajunge niciodată pe server, dar ciorna ar fi socotită „cuprinsă” și ștearsă (review r7 r2 P1)
+    if (!activitati.length && cheieCiorna) {
+      const c = citesteCiorna(storageCiorna(), cheieCiorna), p = ultimRef.current
+      const areCelule = o => Object.keys(o?.cantitati || {}).length > 0   // „cantități atinse, nicio celulă” ({}) nu are ce pierde
+      if (areCelule(c?.continut) || (p?.cheie === cheieCiorna && areCelule(p.continut))) { setMsg({ ok: false, text: MSG_CANTITATI_NECITITE }); return }
+    }
     if (!pozeOk) { setMsg({ ok: false, text: `Raportul se trimite cu minim ${MIN_POZE} poze de pe șantier (ai ${nrPoze}). Pozele ajung pe pagina firmei — fă-le cu lucrarea executată corect.` }); return }
     setSaving(true); setMsg(null)
     // formularul pentru care se salvează (L24): un rezultat întârziat nu se aplică peste altă lucrare / altă zi încărcată între timp.
@@ -914,7 +925,9 @@ function RaportZilnic({ profile, sites, onBack }) {
       }
       if (genSalvare === genRef.current) {
         setVersiune(rs.versiune); setExistingId(rs.raport_id)
-        if (bazaRef.current?.cheie === cheieSalv) bazaRef.current = { ...bazaRef.current, server: continutTrimis }   // de acum, „ce e pe server” = ce s-a salvat
+        // de acum, „ce e pe server” = ce s-a salvat; cu `p_linii` null liniile de pe server nu s-au atins → cantitățile rămân cele de dinainte
+        if (bazaRef.current?.cheie === cheieSalv) bazaRef.current = { ...bazaRef.current, server: Array.isArray(intentie.linii) ? continutTrimis
+          : { ...continutTrimis, cantitati: continutComplet(bazaRef.current.server).cantitati } }
       }
       if (trimisRef.current?.cheie === cheieSalv) trimisRef.current = null   // confirmat: ce s-a trimis E pe server
       // T3: salvarea e confirmată de server → ce s-a trimis e pe server. Ciorna de pe telefon se șterge DOAR dacă e identică cu ce s-a salvat;
@@ -925,10 +938,11 @@ function RaportZilnic({ profile, sites, onBack }) {
       const ciornaRamasa = (() => {
         if (!cheieSalv) return false
         const p = ultimRef.current
-        if (p && p.cheie === cheieSalv && cuprinsaIn(p.continut, continutTrimis)) ultimRef.current = null; else scrieUltima()
+        const opt = { cantitatiTrimise: Array.isArray(intentie.linii) }   // p_linii null = celulele ciornei (și golirile) NU au ajuns pe server
+        if (p && p.cheie === cheieSalv && cuprinsaIn(p.continut, continutTrimis, opt)) ultimRef.current = null; else scrieUltima()
         const st = storageCiorna(), c = citesteCiorna(st, cheieSalv)
         // ciorna (parțială) e cuprinsă în ce s-a salvat = fiecare câmp al ei are valoarea trimisă → nu mai are rost; altfel rămâne
-        if (!c || cuprinsaIn(c.continut, continutTrimis)) { stergeCiorna(st, cheieSalv); return false }
+        if (!c || cuprinsaIn(c.continut, continutTrimis, opt)) { stergeCiorna(st, cheieSalv); return false }
         return c.versiune === intentie.versiune
       })()
       // (distribuția gaze s-a salvat deja, în aceeași tranzacție cu antetul și cantitățile)

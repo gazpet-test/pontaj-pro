@@ -115,6 +115,13 @@ describe('ciorna raportului zilnic (/m)', () => {
     expect(cuprinsaIn({ cantitati: { '5:12': '' } }, { ...trimis, blocuri: [] })).toBe(true)   // golirea trimisă (celula lipsă) = cuprinsă
     expect(cuprinsaIn({ probleme: 'ploaie torențială' }, trimis)).toBe(false)
     expect(cuprinsaIn({}, trimis)).toBe(true)
+    // r7 r2 (Jakarinos P1): cantitățile NU au plecat (p_linii null) → o ciornă cu celule, inclusiv golirea „”, nu e cuprinsă (golirea n-a ajuns pe server)
+    const faraCant = { cantitatiTrimise: false }
+    expect(cuprinsaIn({ cantitati: { '5:12': '' } }, { ...trimis, blocuri: [] }, faraCant)).toBe(false)
+    expect(cuprinsaIn({ cantitati: C160 }, trimis, faraCant)).toBe(false)
+    expect(cuprinsaIn({ probleme: 'ploaie' }, trimis, faraCant)).toBe(true)                 // doar text → judecata obișnuită
+    expect(cuprinsaIn({ probleme: 'ploaie', cantitati: {} }, trimis, faraCant)).toBe(true)  // „atinse, nicio celulă” = nimic de pierdut
+    expect(cuprinsaIn({ probleme: 'ploaie', cantitatiNecitite: true }, trimis, faraCant)).toBe(true)
   })
 
   it('se scrie necondiționat, cu versiunea raportului; se citește înapoi în forma parțială, cu momentul și versiunea', () => {

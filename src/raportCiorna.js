@@ -144,8 +144,13 @@ export function aplicaPeste(server, continut) {
   return out
 }
 
-/** Ciorna e cuprinsă în `complet` (fiecare câmp / celulă a ei are exact valoarea de acolo) — ex. „identică cu ce s-a trimis”. */
-export const cuprinsaIn = (continut, complet) => {
+/**
+ * Ciorna e cuprinsă în `complet` (fiecare câmp / celulă a ei are exact valoarea de acolo) — ex. „identică cu ce s-a trimis”.
+ * `cantitatiTrimise: false` = la salvare cantitățile NU au plecat (`p_linii` null: liniile de pe server nu s-au atins): o ciornă cu celule
+ * (inclusiv golirea „”) nu poate fi „cuprinsă” în așa ceva — golirea nu a ajuns pe server (review Jakarinos r7 r2, P1).
+ */
+export const cuprinsaIn = (continut, complet, { cantitatiTrimise = true } = {}) => {
+  if (!cantitatiTrimise && Object.keys(continutCiorna(continut).cantitati || {}).length) return false
   const a = aplicaPeste(complet, continut), b = continutComplet(complet)
   return egalValoare({ ...a, cantitati: sortat(a.cantitati) }, { ...b, cantitati: sortat(b.cantitati) })
 }

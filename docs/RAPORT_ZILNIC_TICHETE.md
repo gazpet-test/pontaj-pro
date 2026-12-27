@@ -59,8 +59,10 @@ trimit `null` cu ciorna ștearsă: dacă nu se pot citi / potrivi, salvarea se o
 `appMobilRaportTicheteServer.dom.test.jsx`). Cantitățile stau în ciornă **pe celulă** (obiect × activitate, cheia `„<obiect sau ->:<activitate>”`,
 celula golită de om = `""`), nu ca listă de blocuri, și la redeschidere se aplică **pe chei** peste ce e pe server atunci: ciorna „A = 160” peste
 serverul care are între timp „A = 120, B = 50” dă „A = 160, B = 50”, iar salvarea trimite ambele linii (review r7 r1 Jakarinos, teste (1d) /
-(1d-b)). Lucrarea care răspunde fără rând (fără eroare) e tot „cantități necitite”, nu „lucrare fără proiect” (test (1e)); un formular cu celule
-dar fără activități citite nu trimite nimic. Diferența față de server ține cont și de ce s-a trimis și nu e confirmat încă (revenirea la textul
+(1d-b)). Lucrarea care răspunde fără rând (fără eroare) e tot „cantități necitite”, nu „lucrare fără proiect” (test (1e)); la fel raportul care
+ARE linii salvate pe o lucrare fără activități (proiect dezlegat / schimbat): liniile nu pot fi arătate, potrivite sau șterse de pe telefon, deci
+ciorna nu se aplică peste ele și salvarea e oprită; o ciornă cu celule (inclusiv golirea `""`) nu pleacă niciodată fără activități care s-o
+poarte și nu e socotită „cuprinsă” într-o salvare cu `p_linii` null (test (1f), review r7 r2). Diferența față de server ține cont și de ce s-a trimis și nu e confirmat încă (revenirea la textul
 vechi după apăsare rămâne pe telefon) și de ciorna deja existentă (câmpurile ei neschimbate în formular nu sunt aruncate la redeschidere).
 Profilul local necitit = intrarea în „Raport zilnic” blocată cu „Reîncearcă” (`mobilPorti.dom.test.jsx`).
 

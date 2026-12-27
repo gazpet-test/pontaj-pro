@@ -624,6 +624,38 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     expect(cantInput(m)?.value).toBe('160')
   })
 
+  // ── review Jakarinos r7 r2 (P1): golirea din ciornă nu se pierde când lucrarea nu mai are activități care s-o poarte ──
+  it('(1f) r7 r2: omul golește cei 120 m (ciorna are golirea „”); proiectul nu mai întoarce activități, dar raportul are linia salvată → „necitite”: salvarea e oprită, ciorna cu golirea rămâne, linia e tot pe server; cu activitățile înapoi golirea se aplică și pleacă ([] = șters)', async () => {
+    ref.bd = bd({ sites: SITE_CU_PROIECT, proiect: PROIECT, raport: { id: RAPORT_ID, personal_snapshot: {}, poze: [], utilaje_snapshot: [] }, linii: LINII_120 })
+    const { mem, storage } = storageNou()
+    const m = await monteazaCuStorage(storage)
+    await redeschide(m)
+    expect(cantInput(m).value).toBe('120')
+    await m.scrie(cantInput(m), '')
+    await m.apasa(m.buton('←'))
+    expect(ciornaDin(mem)?.continut).toEqual({ cantitati: { '-:12': '' } })   // golirea explicită, pe celulă
+    const acts = ref.bd.st.t.proiect_activitati.splice(0)                 // proiectul nu mai are activități (dezlegat / schimbat), fără eroare
+    await redeschide(m)
+    expect(m.text()).toContain(MSG_NECITITE)
+    expect(cantInput(m)).toBe(null)
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(0)                            // nimic trimis: p_linii null ar fi lăsat linia și ar fi „cuprins” golirea
+    expect(m.text()).toContain('Raportul NU se trimite')
+    expect(ref.bd.st.t.raport_linii).toEqual(LINII_120)                  // linia e tot pe server
+    expect(ciornaDin(mem)?.continut.cantitati).toEqual({ '-:12': '' })    // golirea e tot pe telefon
+    await m.apasa(m.buton('←'))
+    expect(ciornaDin(mem)?.continut.cantitati).toEqual({ '-:12': '' })
+    ref.bd.st.t.proiect_activitati.push(...acts)
+    await redeschide(m)
+    expect(m.text()).toContain('Am reluat ce scriseseși')
+    expect(cantInput(m)?.value).toBe('')                                  // golirea aplicată peste cei 120 de pe server
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    expect(ref.bd.st.salvari[0].p_linii).toEqual([])                     // [] = liniile șterse (ce a vrut omul)
+    expect(ref.bd.st.t.raport_linii).toEqual([])
+    expect(ciornaDin(mem)).toBe(null)
+  })
+
   // ── review Jakarinos r7 (P1 avaria): declarat_la mereu completat; la pre-completare = momentul raportului anterior ──
   it('(4) r7: utilaj „nefuncțional” pre-completat din raportul anterior (Logistica îl ține Nefuncțional) → snapshot-ul pleacă cu declarat_la = momentul raportului anterior (nu null, nu „acum”); momentul din snapshot-ul anterior se păstrează', async () => {
     const MOMENT_PREV = `${IERI}T15:00:00.000Z`
