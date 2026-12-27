@@ -1,7 +1,76 @@
 // Bug hunt 09.12.2026 #13: finalizarea lotului doar cu cantitatea SALVATĂ.
 import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
-import { verificaFinalizare, esecSigur, clasificaFinalizare, migrareLipsa, vedereLipsa, registruIntentie, cheieNoua, finalizeazaCuIntentie } from './productieLot.js'
+import { verificaFinalizare, esecSigur, clasificaFinalizare, migrareLipsa, vedereLipsa, registruIntentie, cheieNoua, finalizeazaCuIntentie, rotunjesteLei, costTotalLot } from './productieLot.js'
+
+// r6 (auditul de noapte 26.12.2026, P1-1): un singur număr rotunjit la bani, PE CIFRELE ZECIMALE, pentru listă / confirmare / RPC
+describe('rotunjesteLei / costTotalLot (r6, P1-1)', () => {
+  const fmt = n => Number(n).toLocaleString('ro-RO', { maximumFractionDigits: 2 })   // afișarea din MagazieProductie.jsx
+  it('cazul din audit: 1,3 × 10,45 = 13.584999999999999 → afișat „13,58” și trimis 13.58 (Math.round pe float trimitea 13.59)', () => {
+    const v = 1.3 * 10.45
+    assert.equal(v, 13.584999999999999)
+    assert.equal(rotunjesteLei(v), 13.58)
+    assert.equal(fmt(v), '13,58'); assert.equal(fmt(rotunjesteLei(v)), '13,58')
+    assert.equal(Math.round(v * 100) / 100, 13.59, 'vechea rotunjire pe float dădea 13,59 ≠ afișat')
+    assert.equal(costTotalLot([{ valoare_lei: v }]), 13.58)
+    assert.equal(costTotalLot([{ valoare_lei: 10.005 }, { valoare_lei: 3.58 }, { valoare_lei: null }, {}]), rotunjesteLei(10.005 + 3.58))
+  })
+  it('rotunjește pe zecimale ca afișarea (jumătatea pe modul în sus): 1.005 → 1.01, 2.675 → 2.68, 0.285 → 0.29, 99.995 → 100, -1.005 → -1.01', () => {
+    for (const [x, r] of [[1.005, 1.01], [2.675, 2.68], [0.285, 0.29], [8.325, 8.33], [13.585, 13.59], [99.995, 100], [0.5, 0.5], [0.005, 0.01], [0.004, 0], [1e-7, 0], [-1.005, -1.01], [1234567.891, 1234567.89], [0, 0], [150.5, 150.5], [20, 20]]) {
+      assert.equal(rotunjesteLei(x), r, String(x))
+      assert.equal(fmt(rotunjesteLei(x)), fmt(x), 'afișat = trimis pentru ' + x)
+    }
+    for (const x of ['abc', NaN, Infinity, undefined, null]) assert.ok(Number.isNaN(rotunjesteLei(x)) || x === null, String(x))
+    assert.equal(rotunjesteLei('13,58'.replace(',', '.')), 13.58); assert.equal(rotunjesteLei(null), 0)
+  })
+  it('afișat = trimis pe 20.000 de sume aleatoare (regula afișării ro-RO, maximumFractionDigits 2)', () => {
+    let seed = 12345
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
+    for (let i = 0; i < 20000; i++) {
+      const x = Math.round(rnd() * 1e7) / 1000 * (rnd() < .5 ? 1 : 1.03) + rnd() * 1e-9
+      const r = rotunjesteLei(x)
+      assert.equal(fmt(r), fmt(x), String(x))
+      assert.equal(r, Number(r.toFixed(2)), 'cel mult 2 zecimale pentru ' + x)   // serverul refuză COST_PRECIZIE peste 2 zecimale
+      assert.ok(Math.abs(r - x) <= 0.005 + 1e-9, 'diferența ≤ jumătate de ban pentru ' + x)
+    }
+  })
+  it('suma a 200 de componente cu 15 zecimale (fixtura PGlite, lotul 13): suma float 19.905000000000065 → 19.91; suma zecimală exactă 19.904999999999999 → sub un ban', () => {
+    const comp = [...Array.from({ length: 199 }, () => ({ valoare_lei: 0.100000000000001 })), { valoare_lei: 0.0049999999998 }]
+    const sumaFloat = comp.reduce((s, c) => s + Number(c.valoare_lei || 0), 0)
+    assert.equal(sumaFloat, 19.905000000000065)
+    assert.equal(costTotalLot(comp), 19.91); assert.equal(fmt(sumaFloat), '19,91')
+    // suma zecimală EXACTĂ (ca numeric în Postgres), cu BigInt pe 15 zecimale
+    const exact = comp.reduce((s, c) => s + BigInt(Math.round(c.valoare_lei * 1e15)), 0n)
+    assert.equal(exact, 19904999999999999n)
+    const dif = 19910000000000000n - exact   // 19,91 trimis − suma exactă, pe 15 zecimale (peste 2^53: doar în BigInt)
+    assert.equal(dif, 5000000000001n, 'diferența = 0,005000000000001 lei')
+    assert.ok(dif > 5000000000000n && dif < 10000000000000n, 'peste vechea toleranță (0,005), sub un ban (0,01)')
+  })
+})
+
+// r6 (P2): accesul la localStorage poate arunca SecurityError (stocare blocată) — registrul nu mai lasă excepția să iasă
+describe('registruIntentie cu stocare care aruncă la ACCES (SecurityError)', () => {
+  it('citește = null, scrie = false, șterge = false; nimic nu iese ca excepție; finalizeazaCuIntentie → fara_registru, nimic trimis', async () => {
+    const g = globalThis
+    const avea = Object.getOwnPropertyDescriptor(g, 'localStorage')
+    Object.defineProperty(g, 'localStorage', { configurable: true, get() { const e = new Error('Failed to read the \'localStorage\' property from \'Window\': Access is denied for this document.'); e.name = 'SecurityError'; throw e } })
+    try {
+      const reg = registruIntentie()
+      assert.equal(reg.citeste(1), null)
+      assert.equal(reg.scrie(1, cheieNoua(), 1, 0), false)
+      assert.equal(reg.sterge(1, cheieNoua()), false)
+      let trimis = 0
+      const locks = { request: (n, o, cb) => cb() }
+      const r = await finalizeazaCuIntentie({ lotId: 1, pending: null, cant: 1, cost: 0, reg, locks, trimite: async () => { trimis++; return { data: { ok: true } } } })
+      assert.equal(r.fel, 'fara_registru'); assert.equal(trimis, 0)
+    } finally {
+      if (avea) Object.defineProperty(g, 'localStorage', avea); else delete g.localStorage
+    }
+    // stocarea dată explicit, chiar undefined, rămâne „fără registru” (nu cade pe globalThis)
+    assert.equal(registruIntentie(undefined).citeste(1), null)
+    assert.equal(registruIntentie(undefined).scrie(1, cheieNoua(), 1, 0), false)
+  })
+})
 
 describe('verificaFinalizare (#13)', () => {
   it('cazul din constatare: 10 buc salvate, formularul arată 12 → refuz (salvează întâi)', () => {

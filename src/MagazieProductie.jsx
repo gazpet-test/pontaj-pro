@@ -11,7 +11,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { supabase } from './lib/supabase.js'
 import { planFactura, costMediuDupaIntrare, actualizeazaStocCas, cautaMaterialeComplet } from './productieFacturaPlan.js'
 import { dataAziBucuresti } from './magazieEipLogica.js'
-import { verificaFinalizare, esecSigur, vedereLipsa, registruIntentie, finalizeazaCuIntentie, MIGRARE_FINALIZARE } from './productieLot.js'
+import { verificaFinalizare, esecSigur, vedereLipsa, registruIntentie, finalizeazaCuIntentie, costTotalLot, MIGRARE_FINALIZARE } from './productieLot.js'
 import { paginareKeyset } from './hrDeciziiUtil.js'
 
 const G = {
@@ -403,7 +403,8 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
   // 20270322a (L05): o încercare de finalizare fără răspuns dovedit, notată în browser; rămâne vizibilă și după reîncărcare (butonul „Lămurește”)
   const [pendingLocal, setPendingLocal] = useState(() => (ctx.lot ? registruIntentie().citeste(ctx.lot.id) : null))
   const finalizat = lot?.status === 'finalizat'
-  const costTotal = comp.reduce((s, c) => s + Number(c.valoare_lei || 0), 0)
+  // r6 (P1-1): UN singur număr rotunjit la bani (pe zecimale, productieLot.js) — afișat în listă, în confirmare și trimis RPC-ului
+  const costTotal = costTotalLot(comp)
   const costBuc = Number(f.cantitate) > 0 ? costTotal / Number(f.cantitate) : null
 
   const salveazaLot = async () => {
@@ -419,11 +420,14 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
       if (error) return onError('Eroare: ' + error.message)
       setLot(data); onSaved('✓ Lot creat — adaugă componentele de cost')
     } else {
-      const { error } = await supabase.from('productie_loturi').update({
+      // r6 (P2): salvarea DOAR cât lotul e „în lucru” (CAS pe status): o filă rămasă deschisă nu mai schimbă cantitatea unui lot finalizat
+      // între timp din altă filă (seriile ar rămâne 10, lotul ar spune 12). 0 rânduri = refuz cu mesaj, nimic scris.
+      const { data, error } = await supabase.from('productie_loturi').update({
         cod_lot: f.cod_lot.trim() || null, cantitate: Number(f.cantitate), note: f.note.trim() || null,
-      }).eq('id', lot.id)
+      }).eq('id', lot.id).eq('status', 'in_lucru').select('id')
       setBusy(false)
       if (error) return onError('Eroare: ' + error.message)
+      if (!data?.length) return onError('Lotul nu mai e „în lucru” (finalizat sau anulat din alt ecran); nimic nu s-a salvat. Reîncarcă lista.')
       onSaved()
     }
   }
@@ -506,7 +510,16 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
   // dovedit (ok / „deja” / refuz 4xx); la rețea / 5xx rămân, iar următoarea apăsare retrimite ACEEAȘI încercare, cu ACELAȘI conținut
   // (serverul răspunde „deja” dacă a scris-o atunci; alt conținut pe aceeași cheie e refuzat). Lotul apărut între timp finalizat se lămurește
   // tot așa (butonul „Lămurește încercarea anterioară” rămâne și după reîncărcare). Fără migrare (RPC-ul lipsește) → mesaj clar; fără cale veche.
+  // r6 (P2): orice excepție neașteptată pe drum (ex. SecurityError la stocarea browserului, Web Locks care refuză) eliberează starea „busy” și
+  // spune omului ce să facă; nimic din ea nu înseamnă „scris” (RPC-ul ori n-a fost chemat, ori răspunsul e deja clasificat în productieLot.js).
   const finalizeaza = async () => {
+    try { await finalizeazaIntern() } catch (e) {
+      setBusy(false)
+      try { setPendingLocal(registruIntentie().citeste(lot?.id)) } catch { /* registrul e deja tolerant */ }
+      onError(`Finalizarea s-a oprit neașteptat (${e?.message || e}); nu se știe de aici dacă s-a scris ceva. Reîncarcă lista: dacă lotul nu apare finalizat, apasă din nou — o încercare notată în browser se retrimite identic.`)
+    }
+  }
+  const finalizeazaIntern = async () => {
     if (!lot) return
     // #13 (bug hunt 09.12.2026): doar cantitatea SALVATĂ a lotului (recitită), nu cea din formular
     setBusy(true)
@@ -527,8 +540,9 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
     } else {
       const vf = verificaFinalizare(lotBD, f.cantitate)
       if (!vf.ok) return onError(vf.eroare)
-      cant = vf.cant; cost = Math.round(costTotal * 100) / 100
-      if (!window.confirm(`Finalizezi lotul? ${fmt(cant)} buc intră în stoc cu serii unice și în magazia mare.\nValoare inventar: ${fmt(costTotal)} lei + 3% pierderi tehnologice = ${fmt(costTotal * 1.03)} lei.\nMarilena primește mail cu materialele de scăzut din WinMentor.`)) return
+      // r6 (P1-1): costTotal e deja rotunjit la bani pe zecimale (același număr în listă, aici și în RPC) — fără a doua rotunjire pe float
+      cant = vf.cant; cost = costTotal
+      if (!window.confirm(`Finalizezi lotul? ${fmt(cant)} buc intră în stoc cu serii unice și în magazia mare.\nCost confirmat: ${fmt(cost)} lei (suma componentelor); valoare inventar = cost + 3% pierderi tehnologice ≈ ${fmt(cost * 1.03)} lei.\nMarilena primește mail cu materialele de scăzut din WinMentor.`)) return
     }
     // L05 / L04 / două file: sub lacătul între file al lotului, cheia + conținutul se notează și se recitesc înainte de trimitere (o încercare
     // a altei file nu se suprascrie), UN apel RPC, ștergerea doar cu cheia proprie și doar la rezultat dovedit (productieLot.js)

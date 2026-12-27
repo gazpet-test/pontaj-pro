@@ -31,6 +31,9 @@ const NUME = '20270322a_magazie_productie_lot_finalizare', NUME_REV = NUME + '_R
 const F_MIG = `supabase/migrations/${NUME}.sql`, F_REV = `supabase/revenire/${NUME_REV}.sql`, F_CLONA = 'supabase/tests/20270322a_magazie_productie_lot_clona.sql'
 const MIG = citeste(F_MIG), REV = citeste(F_REV), SCHELET = citeste('supabase/tests/20270322a_magazie_productie_lot_schelet.sql')
 const RPC = 'public.fn_productie_lot_finalizeaza(uuid,bigint,integer,numeric)'
+// r6: suma și rotunjirea EXACT ca în ecran (src/productieLot.js, costTotalLot) și afișarea ca fmt() din MagazieProductie.jsx
+const { costTotalLot, rotunjesteLei } = await import(pathToFileURL(join(ROOT, 'src/productieLot.js')).href)
+const fmtRO = n => Number(n).toLocaleString('ro-RO', { maximumFractionDigits: 2 })
 const MD5_REV = (REV.match(/IF v_p\.m IS DISTINCT FROM '([0-9a-f]{32})' OR/) || [])[1]
 const arg = n => { const i = process.argv.indexOf(n); return i >= 0 ? process.argv[i + 1] : null }
 const SECTIUNI = (arg('--sectiune') || 't0,t1,t4,t5,t6').split(',')
@@ -65,7 +68,8 @@ const S = n => `GZP-FM8-${AN}-${String(n).padStart(4, '0')}`
 // datele probei: produsul 1 (cod FM8) cu loturile 1 (3 buc, cost 150,5), 2 (2 buc, cost 20), 4 (anulat), 5 (2,5 buc), 6 (finalizat pe calea veche
 // FĂRĂ serii / mișcare — cazul N1), 7 (finalizat complet, pe calea veche: seria 0007 + bucata 500 + mișcarea), 9 (finalizat parțial: 1 serie din 2,
 // fără bucată); produsul 2 (fără cod de serie → FIT2) cu lotul 3 (1 buc, fără componente); produsul 3 ('---', fără cod posibil) cu lotul 8;
-// produsul 4 (cod NUM) cu lotul 10 (finalizat complet, seria …-9999) și lotul 11 (2 buc, în lucru → seriile 10000, 10001: pragul lpad)
+// produsul 4 (cod NUM) cu lotul 10 (finalizat complet, seria …-9999) și lotul 11 (2 buc, în lucru → seriile 10000, 10001: pragul lpad);
+// r6: produsul 1 cu lotul 12 (1 buc, componenta 13.584999999999999 = 1,3 × 10,45 în float) și lotul 13 (1 buc, 200 de componente cu 15 zecimale)
 const SN = n => `GZP-NUM-${AN}-${String(n).padStart(4, '0')}`
 const DATE = `
 INSERT INTO public.profiles (id, name, is_owner) VALUES ('${U.owner}', 'OWNER_T', true), ('${U.editor}', 'EDITOR_T', false), ('${U.viewer}', 'VIEWER_T', false);
@@ -86,11 +90,20 @@ INSERT INTO public.productie_loturi (id, produs_id, cod_lot, cantitate, status, 
   (8, 3, 'L-008', 1, 'in_lucru', NULL, '${U.editor}'),
   (9, 1, 'L-009', 2, 'finalizat', DATE '2026-12-03', '${U.editor}'),
   (10, 4, 'L-010', 1, 'finalizat', DATE '2026-12-04', '${U.editor}'),
-  (11, 4, 'L-011', 2, 'in_lucru', NULL, '${U.editor}');
+  (11, 4, 'L-011', 2, 'in_lucru', NULL, '${U.editor}'),
+  (12, 1, 'L-012', 1, 'in_lucru', NULL, '${U.editor}'),
+  (13, 1, 'L-013', 1, 'in_lucru', NULL, '${U.editor}');
 SELECT setval(pg_get_serial_sequence('public.productie_loturi', 'id'), 100);
 SELECT setval(pg_get_serial_sequence('public.productie_produse', 'id'), 100);
 INSERT INTO public.productie_lot_componente (lot_id, tip, descriere, valoare_lei) VALUES
-  (1, 'materie_prima', 'Oțel', 100), (1, 'prelucrare', 'Strung', 50.5), (1, 'transport', 'fără valoare', NULL), (2, 'materie_prima', 'Oțel', 20), (7, 'materie_prima', 'x', 10);
+  (1, 'materie_prima', 'Oțel', 100), (1, 'prelucrare', 'Strung', 50.5), (1, 'transport', 'fără valoare', NULL), (2, 'materie_prima', 'Oțel', 20), (7, 'materie_prima', 'x', 10),
+  (12, 'materie_prima', 'Oțel 1,3 kg × 10,45 lei (cum salvează ecranul: float)', 13.584999999999999);
+-- lotul 13 (r6): 200 de componente cu 15 zecimale; suma ZECIMALĂ exactă = 19.904999999999999 (rotunjită corect: 19,90), dar suma în FLOAT, cum o face
+-- ecranul (199 adunări), = 19.905000000000065 → ecranul arată și trimite 19,91: diferența 0,005000000000001 e sub un ban (trece), dar peste vechea
+-- toleranță de 0,005 (refuza un lot corect)
+INSERT INTO public.productie_lot_componente (lot_id, tip, descriere, valoare_lei)
+  SELECT 13, 'altele', 'c' || g, 0.100000000000001 FROM generate_series(1, 199) g;
+INSERT INTO public.productie_lot_componente (lot_id, tip, descriere, valoare_lei) VALUES (13, 'altele', 'c200', 0.004999999999800);
 INSERT INTO public.magazie_bucati (id, tip_material_id, serie, provenienta, stare, locatie_tip, created_by) VALUES
   (500, 16, '${S(7)}', 'gazpet', 'sosit', 'sediu', '${U.editor}'), (501, 16, '${SN(9999)}', 'gazpet', 'sosit', 'sediu', '${U.editor}');
 SELECT setval('public.magazie_bucati_id_seq', 1000);
@@ -245,7 +258,7 @@ async function verifica(db) {
   const r5 = await rpc(db, U.editor, K.k3, 2, 3, 20), r6 = await rpc(db, U.editor, K.k3, 2, 2, 21), r6b = await rpc(db, U.editor, K.k3, 2, 2, 20.01)
   cere(r5.err === 'PT409' && r5.msg === 'CANTITATE_SCHIMBATA', `cantitatea confirmată 3 ≠ salvată 2: PT409 CANTITATE_SCHIMBATA → ${JSON.stringify(r5)}`)
   cere(r6.err === 'PT409' && r6.msg === 'COST_SCHIMBAT', `costul confirmat 21 ≠ suma componentelor 20: PT409 COST_SCHIMBAT → ${JSON.stringify(r6)}`)
-  cere(r6b.err === 'PT409' && r6b.msg === 'COST_SCHIMBAT', `costul confirmat 20,01 (peste toleranța de 0,005): PT409 COST_SCHIMBAT → ${JSON.stringify(r6b)}`)
+  cere(r6b.err === 'PT409' && r6b.msg === 'COST_SCHIMBAT', `costul confirmat 20,01 (o schimbare reală de un ban față de suma 20): PT409 COST_SCHIMBAT → ${JSON.stringify(r6b)}`)
   // 6. lot anulat / cantitate zecimală / inexistent / produs fără cod de serie posibil
   const r7 = await rpc(db, U.editor, K.k4, 4, 1, 0), r8 = await rpc(db, U.editor, K.k4, 5, 2, 0), r9 = await rpc(db, U.editor, K.k4, 999, 1, 0), r10 = await rpc(db, U.editor, K.k4, 8, 1, 0)
   cere(r7.err === 'PT409' && r7.msg === 'LOT_STARE', `lot anulat: PT409 LOT_STARE → ${JSON.stringify(r7)}`)
@@ -286,12 +299,38 @@ async function verifica(db) {
   const b11 = await pg(db, `SELECT b.serie FROM public.magazie_bucati b WHERE (b.atribute->>'lot_id') = '11' ORDER BY b.serie`)
   cere(!r17.err && r17.r?.ok === true && JSON.stringify(r17.r.serii) === JSON.stringify([SN(10000), SN(10001)]) && JSON.stringify(b11.map(x => x.serie)) === JSON.stringify([SN(10000), SN(10001)]),
     `lotul 11 după seria 9999: seriile ${SN(10000)}, ${SN(10001)} (5 cifre, nu tăiate la 1000) → ${JSON.stringify([r17, b11])}`)
-  // 11. view-ul loturilor incomplete (ca utilizator): doar 6 (fără serii, fără mișcare) și 9 (1 serie din 2, fără bucată); 1, 2, 3, 7 nu
+  // 10c. r6 (P1-1): lotul 12 = componenta 1,3 × 10,45 așa cum o salvează ecranul (13.584999999999999). Ecranul calculează suma ca în LotModal
+  //      (costTotalLot: float, rotunjit la bani PE ZECIMALE) → 13,58, afișat și trimis identic; serverul acceptă (sub un ban); 13,57 / 13,60 = refuz
+  const c12 = (await pg(db, 'SELECT valoare_lei::text AS v FROM public.productie_lot_componente WHERE lot_id = 12 ORDER BY id')).map(x => ({ valoare_lei: Number(x.v) }))
+  const cost12 = costTotalLot(c12), afisat12 = fmtRO(cost12), afisatVechi12 = fmtRO(c12.reduce((s, c) => s + c.valoare_lei, 0))
+  const r18a = await rpc(db, U.editor, K.k11, 12, 1, 13.57), r18b = await rpc(db, U.editor, K.k11, 12, 1, 13.60)
+  cere(r18a.err === 'PT409' && r18a.msg === 'COST_SCHIMBAT' && r18b.err === 'PT409' && r18b.msg === 'COST_SCHIMBAT' && (await lot(db, 12)).status === 'in_lucru',
+    `lotul 12 (componentă 13.584999999999999): costul confirmat 13,57 / 13,60 (un ban și peste): PT409 COST_SCHIMBAT, nimic scris → ${JSON.stringify([r18a, r18b])}`)
+  const r18 = await rpc(db, U.editor, K.k11, 12, 1, cost12)
+  const l12 = await lot(db, 12)
+  cere(cost12 === 13.58 && afisat12 === '13,58' && afisatVechi12 === '13,58' && !r18.err && r18.r?.ok === true && JSON.stringify(r18.r.serii) === JSON.stringify([S(13)])
+       && l12.status === 'finalizat' && l12.finalizare_cost === '13.58' && Math.round(13.584999999999999 * 100) / 100 === 13.59,
+    `lotul 12 (1,3 × 10,45 = 13.584999999999999 în float): ecranul afișează „13,58” și trimite 13.58 (Math.round pe float ar fi trimis 13.59) → finalizat, cost confirmat 13.58 → ${JSON.stringify([cost12, afisat12, r18, l12])}`)
+  const r18c = await rpc(db, U.editor, K.k11, 12, 1, 13.58)
+  cere(!r18c.err && r18c.r?.deja === true && Number(r18c.r.cost_total) === 13.58, `lotul 12: aceeași cheie + același cost rotunjit = „deja” → ${JSON.stringify(r18c)}`)
+  // 10d. r6: lotul 13 = 200 de componente cu 15 zecimale. Suma zecimală exactă (numeric) = 19.904999999999999; suma în float a ecranului =
+  //      19.905000000000065 → ecranul arată și trimite 19,91; diferența față de numeric = 0,005000000000001 (> vechea toleranță 0,005, < un ban) → ok
+  const c13 = (await pg(db, 'SELECT valoare_lei::text AS v FROM public.productie_lot_componente WHERE lot_id = 13 ORDER BY id')).map(x => ({ valoare_lei: Number(x.v) }))
+  const suma13 = await val(db, 'SELECT sum(valoare_lei)::text FROM public.productie_lot_componente WHERE lot_id = 13')
+  const cost13 = costTotalLot(c13)
+  const r19a = await rpc(db, U.editor, K.k12, 13, 1, 19.89), r19b = await rpc(db, U.editor, K.k12, 13, 1, 19.92)
+  cere(r19a.err === 'PT409' && r19a.msg === 'COST_SCHIMBAT' && r19b.err === 'PT409' && r19b.msg === 'COST_SCHIMBAT',
+    `lotul 13: costul confirmat 19,89 / 19,92 (un ban și peste față de 19.904999999999999): PT409 COST_SCHIMBAT → ${JSON.stringify([r19a, r19b])}`)
+  const r19 = await rpc(db, U.editor, K.k12, 13, 1, cost13)
+  cere(c13.length === 200 && suma13 === '19.904999999999999' && cost13 === 19.91 && fmtRO(cost13) === '19,91' && !r19.err && r19.r?.ok === true
+       && JSON.stringify(r19.r.serii) === JSON.stringify([S(14)]) && (await lot(db, 13)).finalizare_cost === '19.91',
+    `lotul 13 (200 componente cu 15 zecimale, suma numeric 19.904999999999999): ecranul trimite 19.91 (suma float rotunjită) → acceptat (diferență 0,005000000000001 < un ban) → ${JSON.stringify([c13.length, suma13, cost13, r19])}`)
+  // 11. view-ul loturilor incomplete (ca utilizator): doar 6 (fără serii, fără mișcare) și 9 (1 serie din 2, fără bucată); 1, 2, 3, 7, 12, 13 nu
   const v = await caRol(db, 'authenticated', U.viewer, 'SELECT lot_id::text AS lot_id, cod_lot, prin_rpc, nr_serii::text AS nr_serii, nr_serii_fara_bucata::text AS fb, nr_miscari::text AS nm, cantitate_miscari::text AS cm, lipsuri FROM public.v_productie_loturi_incomplete ORDER BY lot_id')
   cere(!v.err && JSON.stringify(v.rows) === JSON.stringify([
     { lot_id: '6', cod_lot: 'L-006', prin_rpc: false, nr_serii: '0', fb: '0', nm: '0', cm: '0', lipsuri: ['serii: 0 din 2', 'fara miscare de stoc'] },
     { lot_id: '9', cod_lot: 'L-009', prin_rpc: false, nr_serii: '1', fb: '1', nm: '1', cm: '2', lipsuri: ['serii: 1 din 2', 'serii fara bucata in magazie: 1'] }]),
-    `view-ul loturilor incomplete: 6 (fără serii, fără mișcare) și 9 (1 serie din 2, fără bucată); loturile complete (1, 2, 3, 7, 10, 11) nu apar → ${JSON.stringify(v).slice(0, 500)}`)
+    `view-ul loturilor incomplete: 6 (fără serii, fără mișcare) și 9 (1 serie din 2, fără bucată); loturile complete (1, 2, 3, 7, 10, 11, 12, 13) nu apar → ${JSON.stringify(v).slice(0, 500)}`)
   cere((await caRol(db, 'anon', null, 'SELECT count(*) FROM public.v_productie_loturi_incomplete')).err === '42501', 'anon nu citește view-ul (42501)')
   cere(!(await caRol(db, 'service_role', null, 'SELECT count(*) FROM public.v_productie_loturi_incomplete')).err, 'service_role citește view-ul')
   // 12. indexurile unice: serie dublată / cheie refolosită refuzate și pe calea directă
@@ -461,10 +500,11 @@ if (ruleaza('t4')) {
   const n = await numar(db)
   const j2 = await revino(db)
   const dovezi = j2.filter(m => /^20270322a revenire: dovada lot \d+ \(/.test(m))
-  ok(j2.some(m => /^20270322a revenire: 4 loturi finalizate prin RPC isi pierd cheia/.test(m)) && JSON.stringify(await numar(db)) === JSON.stringify(n)
-     && dovezi.length === 4 && dovezi[0] === `20270322a revenire: dovada lot 1 (L-001): cheie ${K.k1}, cost confirmat 150.5, finalizat ${AZI}`
-     && dovezi[2] === `20270322a revenire: dovada lot 3 (-): cheie ${K.k6}, cost confirmat 0, finalizat ${AZI}` && /dovada lot 11 \(L-011\): cheie 0000000a-0000-4000-8000-000000000010, cost confirmat 0/.test(dovezi[3]),
-    `revenirea după 4 finalizări prin RPC: NOTICE „4 loturi … pierd cheia” + 4 NOTICE-uri „dovada lot … cheie … cost …”, bucățile / seriile / mișcările rămân → ${dovezi.join(' | ').slice(0, 400)}`)
+  ok(j2.some(m => /^20270322a revenire: 6 loturi finalizate prin RPC isi pierd cheia/.test(m)) && JSON.stringify(await numar(db)) === JSON.stringify(n)
+     && dovezi.length === 6 && dovezi[0] === `20270322a revenire: dovada lot 1 (L-001): cheie ${K.k1}, cost confirmat 150.5, finalizat ${AZI}`
+     && dovezi[2] === `20270322a revenire: dovada lot 3 (-): cheie ${K.k6}, cost confirmat 0, finalizat ${AZI}` && /dovada lot 11 \(L-011\): cheie 0000000a-0000-4000-8000-000000000010, cost confirmat 0/.test(dovezi[3])
+     && dovezi[4] === `20270322a revenire: dovada lot 12 (L-012): cheie ${K.k11}, cost confirmat 13.58, finalizat ${AZI}` && /dovada lot 13 \(L-013\): cheie 0000000a-0000-4000-8000-000000000012, cost confirmat 19.91/.test(dovezi[5]),
+    `revenirea după 6 finalizări prin RPC: NOTICE „6 loturi … pierd cheia” + 6 NOTICE-uri „dovada lot … cheie … cost …” (12: 13.58, 13: 19.91), bucățile / seriile / mișcările rămân → ${dovezi.join(' | ').slice(0, 400)}`)
   await db.close()
   // baza FĂRĂ index pe serie: revenirea scoate indexul migrării; marcajul „creat” fără index → refuz; pus la loc → merge
   console.log('     revenirea pe baza fără index pe serie')
@@ -511,7 +551,10 @@ if (ruleaza('t5')) {
     ['SQL dinamic în corp (închiderea citirilor)', [['  IF v_uid IS NULL THEN\n', "  IF v_uid IS NULL THEN\n    EXECUTE 'SELECT 1';\n"]]],
     ['orice cheie pe lotul finalizat = „deja” (dublura ar fi ascunsă)', [['IF v_lot.finalizare_cheie IS NOT DISTINCT FROM p_cheie THEN', 'IF true THEN']]],
     ['cheia folosită de alt lot nu mai e refuzată cu nume', [['AND x.id <> p_lot_id) THEN', 'AND false) THEN']]],
-    ['toleranța costului nelimitată', [['IF abs(v_cost - p_cost_total) > 0.005 THEN', 'IF abs(v_cost - p_cost_total) > 1e9 THEN']]],
+    ['toleranța costului nelimitată', [['IF abs(v_cost - p_cost_total) >= 0.01 THEN', 'IF abs(v_cost - p_cost_total) > 1e9 THEN']]],
+    // r6: vechea toleranță (> 0,005) refuză lotul 13 (suma float a ecranului 19,91 vs numeric 19.904999999999999: diferență 0,005000000000001)
+    ['toleranța veche a costului (> 0.005: refuză un lot corect rotunjit de ecran)', [['IF abs(v_cost - p_cost_total) >= 0.01 THEN', 'IF abs(v_cost - p_cost_total) > 0.005 THEN']]],
+    ['toleranța costului la un ban inclusiv (> 0.01: o schimbare reală de un ban ar trece)', [['IF abs(v_cost - p_cost_total) >= 0.01 THEN', 'IF abs(v_cost - p_cost_total) > 0.01 THEN']]],
     ['cantitatea confirmată comparată greșit', [['IF p_cantitate::numeric <> v_lot.cantitate THEN', 'IF p_cantitate::numeric < v_lot.cantitate THEN']]],
     ['numerotarea ignoră seriile existente', [['SELECT coalesce(max(substr(s.serie, length(v_prefix) + 1)::integer), 0) INTO v_nr', 'SELECT 0 INTO v_nr']]],
     ['lotul nu devine finalizat', [["UPDATE public.productie_loturi l SET status = 'finalizat', data_finalizare = v_azi, finalizare_cheie = p_cheie", "UPDATE public.productie_loturi l SET status = 'in_lucru', data_finalizare = v_azi, finalizare_cheie = p_cheie"]]],
@@ -652,9 +695,10 @@ if (ruleaza('t6')) {
   await pg(db, "INSERT INTO public.magazie_tipuri_material (id, nume, categorie) VALUES (16, 'Produs finit producție', 'altele')")
   await pg(db, 'UPDATE public.magazie_bucati SET tip_material_id = 16 WHERE id IN (500, 501)')
   ok(JSON.stringify(await STARE(db)) === JSON.stringify(s0), 'după scriptul de clonă (ROLLBACK) + tipul 16 pus la loc: starea identică')
-  ok(r.note.some(m => /^OK inainte: 11 loturi \(4 finalizate\); 3 serii; 0 dubluri de serie; 2 loturi finalizate incomplete \(id: 6,9\); TRUNCATE client pe componente: niciunul; index unic pe serie: productie_serii_serie_key$/.test(m)), `bilanțul „înainte” al scriptului: ${r.note.find(m => m.startsWith('OK inainte')) || '-'}`)
+  ok(r.note.some(m => /^OK inainte: 13 loturi \(4 finalizate\); 3 serii; 0 dubluri de serie; 2 loturi finalizate incomplete \(id: 6,9\); TRUNCATE client pe componente: niciunul; index unic pe serie: productie_serii_serie_key$/.test(m)), `bilanțul „înainte” al scriptului: ${r.note.find(m => m.startsWith('OK inainte')) || '-'}`)
   ok(r.note.some(m => /^OK dupa migrare: .*indexul pe serie: pastrat productie_serii_serie_key \(neschimbat, al migrarii absent\)/.test(m)), `„dupa migrare”: indexul existent păstrat → ${r.note.find(m => m.startsWith('OK dupa migrare')) || '-'}`)
-  ok(r.note.some(m => /^OK RPC \(date de proba, anulate imediat\).*COST_PRECIZIE.*LOT_INCHIS/.test(m)), 'scriptul exercită RPC-ul pe date de probă (finalizare, deja, alt conținut, precizia costului, PT409, garda componentelor)')
+  ok(r.note.some(m => /^OK RPC \(date de proba, anulate imediat\).*COST_PRECIZIE.*LOT_INCHIS; lot B \(componenta 13\.584999999999999\): 13\.58 = ok, 13\.57 \/ 13\.60 = PT409 COST_SCHIMBAT$/.test(m)),
+    'scriptul exercită RPC-ul pe date de probă (finalizare, deja, alt conținut, precizia costului, PT409, garda componentelor, r6: rotunjirea ecranului acceptată / un ban refuzat)')
   // migrare mutantă sub scriptul de clonă: indexul existent înlocuit cu al migrării → fotografia catalogului după revenire ≠ cea de dinainte → proba pică
   const rm0 = await ruleazaClona(db, inlinat(CLONA, MIG.split("    EXECUTE format('COMMENT ON COLUMN public.productie_loturi.finalizare_cheie IS %L', v_text || ' | serie_unic=pastrat:' || substr(v_pastrat, 34));")
     .join("    EXECUTE format('ALTER TABLE public.productie_serii DROP CONSTRAINT %I', substr(v_pastrat, 34));\n    CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii (serie);\n"

@@ -17,6 +17,9 @@
 // (8) r5: baza reala are deja indexul unic pe serie (productie_serii_serie_key): migrarea il pastreaza (nu il redenumeste / dubleaza / sterge),
 //     creeaza al ei doar daca lipseste, scrie decizia in comentariul coloanei finalizare_cheie; revenirea o citeste de acolo si nu atinge indexul
 //     pastrat; scheletul PGlite = schema reala; proba de clona isi pune singura tipul 16 (tranzactie anulata), cea de concurenta il pune si il sterge.
+// (9) r6 (auditul de noapte, P1-1): costul confirmat = suma rotunjita la bani PE ZECIMALE (rotunjesteLei, acelasi numar in lista / confirmare /
+//     RPC; 1,3 x 10,45 → 13,58 peste tot, nu 13,59), serverul refuza COST_SCHIMBAT doar de la un ban in sus (>= 0.01); P2: salvarea cantitatii
+//     doar pe lot in_lucru (0 randuri = mesaj), SecurityError la localStorage prins in registru + busy eliberat la orice exceptie.
 // Comportamentul pe BD: supabase/tests/pglite/20270322a_magazie_productie_lot_local.mjs (PGlite, cu mutanti); concurenta pe doua sesiuni:
 // supabase/tests/20270322a_magazie_productie_lot_concurenta.sh (clona).
 import { describe, it, expect } from 'vitest'
@@ -120,7 +123,9 @@ describe('20270322a: RPC-ul fn_productie_lot_finalizeaza', () => {
     expect(CORP).toContain("RAISE EXCEPTION 'LOT_FINALIZAT' USING ERRCODE = 'PT409'")
     expect(CORP).toContain('IF EXISTS (SELECT 1 FROM public.productie_loturi x WHERE x.finalizare_cheie = p_cheie AND x.id <> p_lot_id) THEN')
     expect(CORP).toContain('IF p_cantitate::numeric <> v_lot.cantitate THEN')
-    expect(CORP).toContain('IF abs(v_cost - p_cost_total) > 0.005 THEN')
+    // r6 (P1-1): refuz doar de la un ban in sus; rotunjirea ecranului (<= 0,005) trece
+    expect(CORP).toContain('IF abs(v_cost - p_cost_total) >= 0.01 THEN')
+    expect(CORP).not.toContain('0.005')
     expect(MIG).toContain('ALTER TABLE public.productie_loturi ADD COLUMN finalizare_cost numeric;')
     expect(MIG).toContain('CREATE UNIQUE INDEX productie_loturi_finalizare_cheie_unic ON public.productie_loturi (finalizare_cheie) WHERE finalizare_cheie IS NOT NULL;')
     expect(MIG).toContain('CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii (serie);')
@@ -302,10 +307,27 @@ describe('20270322a: ecranul (src/MagazieProductie.jsx)', () => {
     expect(LIB).not.toMatch(/REFUZ_LAMURESTE_INTENTIA = new Set\(\[[^\]]*(NEAUTENTIFICAT|PARAMETRI|COST_PRECIZIE|LOT_INEXISTENT|PRODUS_INEXISTENT)/)
     expect(LIB).toContain('if (reg.citeste(lotId)?.cheie !== cheie) return false')   // stergerea conditionata de cheia proprie
     expect(lotModal).toContain('cant = Number(pending.cantitate); cost = Number(pending.cost)')   // reincercarea: valorile notate, nu cele curente
-    expect(lotModal).toContain('cant = vf.cant; cost = Math.round(costTotal * 100) / 100')         // incercare noua: cantitatea salvata + costul afisat
+    expect(lotModal).toContain('cant = vf.cant; cost = costTotal')                                   // incercare noua: cantitatea salvata + EXACT costul afisat (r6)
     expect(lotModal).toContain('setPendingLocal(reg.citeste(lot.id))')
     expect(lotModal).not.toMatch(/reg\.sterge\(lot\.id\)/)                                       // niciodata fara cheie
     expect(lotModal).not.toMatch(/localStorage|cheieNoua|clasificaFinalizare/)                      // tot prin productieLot.js
+  })
+  it('r6 (P1-1): un singur numar rotunjit la bani PE ZECIMALE (rotunjesteLei) pentru lista, confirmare si RPC; nicio rotunjire pe float in ecran', () => {
+    expect(LIB).toContain('export function rotunjesteLei(n) {')
+    expect(LIB).toContain('const [mant, exp] = x.toExponential().split(\'e\')')   // cifrele zecimale, nu Math.round pe float
+    expect(LIB).toContain("export const costTotalLot = componente => rotunjesteLei((componente || []).reduce((s, c) => s + Number(c?.valoare_lei || 0), 0))")
+    expect(lotModal).toContain('const costTotal = costTotalLot(comp)')
+    expect(lotModal).toContain('Cost confirmat: ${fmt(cost)} lei')             // confirmarea arata exact numarul trimis
+    expect(lotModal).toContain('{fmt(costTotal)} lei</span>')                   // lista arata acelasi numar
+    expect(lotModal).not.toMatch(/Math\.round\(costTotal/)
+    expect(lotModal).not.toMatch(/comp\.reduce\(/)                              // suma doar prin costTotalLot
+  })
+  it('r6 (P2): salvarea lotului conditionata de status in_lucru (0 randuri = mesaj); exceptiile din finalizare elibereaza busy; registrul tolereaza SecurityError la acces', () => {
+    expect(lotModal).toContain(".eq('id', lot.id).eq('status', 'in_lucru').select('id')")
+    expect(lotModal).toContain("if (!data?.length) return onError('Lotul nu mai e „în lucru”")
+    expect(lotModal).toContain('try { await finalizeazaIntern() } catch (e) {\n      setBusy(false)')
+    expect(LIB).toContain('export function registruIntentie(...args) {\n  const stocare = () => (args.length ? args[0] : globalThis.localStorage)')
+    expect(LIB).not.toMatch(/registruIntentie\(storage = globalThis\.localStorage\)/)   // accesul la localStorage nu mai e evaluat in afara try
   })
   it('lamurirea e accesibila si pe lot finalizat, dupa reincarcare (r2 P1): butonul apare cand registrul are o incercare pentru lot; la „deja” omul decide mailul', () => {
     expect(lotModal).toContain("useState(() => (ctx.lot ? registruIntentie().citeste(ctx.lot.id) : null))")

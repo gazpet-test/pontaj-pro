@@ -15,7 +15,9 @@
 --      exercitat ca utilizator authenticated pe DATE DE PROBA create aici (produs + lot + componenta, sub SAVEPOINT, anulate dupa): finalizare
 --      -> 2 bucati in magazia mare (tipul 16, gazpet, in afara registrului Izometrie) + 2 serii + 1 miscare + lotul finalizat cu cheia si costul;
 --      aceeasi cheie = "deja", aceeasi cheie cu alt cost = PT409 CHEIE_ALT_CONTINUT, alta cheie = PT409 LOT_FINALIZAT, o componenta a lotului
---      finalizat nu se mai schimba (PT409 LOT_INCHIS); portile Izometrie verzi dupa; apoi ROLLBACK TO SAVEPOINT (datele de proba dispar);
+--      finalizat nu se mai schimba (PT409 LOT_INCHIS); al doilea lot de proba (r6) cu componenta 13.584999999999999 (1,3 x 10,45 in float,
+--      cum o salveaza ecranul): costul confirmat 13.58 (rotunjirea ecranului) = ok, 13.57 / 13.60 = PT409 COST_SCHIMBAT (un ban si peste);
+--      portile Izometrie verzi dupa; apoi ROLLBACK TO SAVEPOINT (datele de proba dispar);
 --   4. revenirea (cu marcajul ei): catalogul si datele = fotografia "inainte", octet cu octet;
 --   5. re-aplicarea: acelasi catalog ca la 3 (determinism).
 -- Iesirea: randuri "OK ..." si, la final, "PROBA_20270322a_GATA"; orice abatere = EXCEPTION (ON_ERROR_STOP) si ROLLBACK.
@@ -152,8 +154,9 @@ END $dupa$;
 -- 3b. RPC-ul pe DATE DE PROBA (produs + lot + componenta create aici), ca utilizator authenticated, sub SAVEPOINT
 SAVEPOINT proba_rpc;
 DO $rpc$
-DECLARE v_uid uuid; v_prod bigint; v_lot bigint; r jsonb; r2 jsonb; v_n int; v_an text := extract(year FROM (now() AT TIME ZONE 'Europe/Bucharest'))::text;
-        v_k1 uuid := '0000000a-0000-4000-8000-000000000322'; v_k2 uuid := '0000000a-0000-4000-8000-000000000323'; v_cod text; v_serii text[];
+DECLARE v_uid uuid; v_prod bigint; v_lot bigint; v_lot_b bigint; r jsonb; r2 jsonb; v_n int; v_an text := extract(year FROM (now() AT TIME ZONE 'Europe/Bucharest'))::text;
+        v_k1 uuid := '0000000a-0000-4000-8000-000000000322'; v_k2 uuid := '0000000a-0000-4000-8000-000000000323'; v_k3 uuid := '0000000a-0000-4000-8000-000000000324';
+        v_cod text; v_serii text[];
 BEGIN
   SELECT id INTO v_uid FROM public.profiles WHERE is_owner ORDER BY id LIMIT 1;
   INSERT INTO public.productie_produse (tip, denumire, dimensiune, clasa, cod_serie) VALUES ('altul', 'PROBA 20270322a', 'p', NULL, 'PRB322') RETURNING id INTO v_prod;
@@ -194,23 +197,49 @@ BEGIN
   EXCEPTION WHEN SQLSTATE 'PT409' THEN
     IF SQLERRM <> 'LOT_INCHIS' THEN RAISE EXCEPTION 'PROBA RPC: garda componentelor = PT409 dar mesajul e %', SQLERRM; END IF;
   END;
+  -- r6 (P1-1): al doilea lot de proba (1 buc) cu componenta 1,3 x 10,45 asa cum o salveaza ecranul (float: 13.584999999999999); ecranul
+  -- trimite suma rotunjita pe zecimale = 13.58 -> ok (diferenta sub un ban); 13.57 / 13.60 (un ban si mai mult) = PT409 COST_SCHIMBAT
+  EXECUTE 'RESET ROLE';
+  INSERT INTO public.productie_loturi (produs_id, cod_lot, cantitate, created_by) VALUES (v_prod, 'PROBA-322B', 1, v_uid) RETURNING id INTO v_lot_b;
+  INSERT INTO public.productie_lot_componente (lot_id, tip, descriere, cantitate, um, valoare_lei) VALUES (v_lot_b, 'materie_prima', 'proba 1,3 x 10,45', 1.3, 'kg', 13.584999999999999);
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  BEGIN
+    r2 := public.fn_productie_lot_finalizeaza(v_k3, v_lot_b, 1, 13.57);
+    RAISE EXCEPTION 'PROBA RPC: costul cu un ban mai mic decat suma a TRECUT: %', r2;
+  EXCEPTION WHEN SQLSTATE 'PT409' THEN
+    IF SQLERRM <> 'COST_SCHIMBAT' THEN RAISE EXCEPTION 'PROBA RPC: cost cu un ban mai mic = PT409 dar mesajul e %', SQLERRM; END IF;
+  END;
+  BEGIN
+    r2 := public.fn_productie_lot_finalizeaza(v_k3, v_lot_b, 1, 13.60);
+    RAISE EXCEPTION 'PROBA RPC: costul cu peste un ban mai mare decat suma a TRECUT: %', r2;
+  EXCEPTION WHEN SQLSTATE 'PT409' THEN
+    IF SQLERRM <> 'COST_SCHIMBAT' THEN RAISE EXCEPTION 'PROBA RPC: cost cu peste un ban mai mare = PT409 dar mesajul e %', SQLERRM; END IF;
+  END;
+  r2 := public.fn_productie_lot_finalizeaza(v_k3, v_lot_b, 1, 13.58);
+  IF (r2->>'ok') IS DISTINCT FROM 'true' OR (r2->>'deja') IS DISTINCT FROM 'false' OR jsonb_array_length(r2->'serii') <> 1
+     OR r2->'serii'->>0 <> 'GZP-PRB322-' || v_an || '-0003' THEN
+    RAISE EXCEPTION 'PROBA RPC: finalizarea cu suma rotunjita (13.58 pentru 13.584999999999999) a fost refuzata: %', r2;
+  END IF;
   EXECUTE 'RESET ROLE';
   PERFORM set_config('request.jwt.claim.sub', '', true);
   SELECT count(*) INTO v_n FROM public.magazie_bucati b WHERE b.serie LIKE 'GZP-PRB322-%' AND b.tip_material_id = 16 AND b.provenienta = 'gazpet'
-    AND b.tip_cod IS NULL AND b.stare = 'sosit' AND b.locatie_tip = 'sediu' AND b.created_by = v_uid AND (b.atribute->>'lot_id')::bigint = v_lot;
-  IF v_n <> 2 THEN RAISE EXCEPTION 'PROBA RPC: % bucati de proba in magazia mare (asteptat 2)', v_n; END IF;
-  SELECT count(*) INTO v_n FROM public.productie_serii s JOIN public.magazie_bucati b ON b.id = s.magazie_bucata_id WHERE s.lot_id = v_lot AND b.serie = s.serie;
-  IF v_n <> 2 THEN RAISE EXCEPTION 'PROBA RPC: % serii legate de bucata (asteptat 2)', v_n; END IF;
+    AND b.tip_cod IS NULL AND b.stare = 'sosit' AND b.locatie_tip = 'sediu' AND b.created_by = v_uid AND (b.atribute->>'lot_id')::bigint IN (v_lot, v_lot_b);
+  IF v_n <> 3 THEN RAISE EXCEPTION 'PROBA RPC: % bucati de proba in magazia mare (asteptat 3)', v_n; END IF;
+  SELECT count(*) INTO v_n FROM public.productie_serii s JOIN public.magazie_bucati b ON b.id = s.magazie_bucata_id WHERE s.lot_id IN (v_lot, v_lot_b) AND b.serie = s.serie;
+  IF v_n <> 3 THEN RAISE EXCEPTION 'PROBA RPC: % serii legate de bucata (asteptat 3)', v_n; END IF;
   SELECT count(*) INTO v_n FROM public.productie_stoc_miscari m WHERE m.lot_id = v_lot AND m.tip = 'intrare_productie' AND m.cantitate = 2 AND m.created_by = v_uid;
   IF v_n <> 1 THEN RAISE EXCEPTION 'PROBA RPC: % miscari de stoc (asteptat 1)', v_n; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.productie_loturi l WHERE l.id = v_lot AND l.status = 'finalizat' AND l.finalizare_cheie = v_k1 AND l.finalizare_cost = 100
                   AND l.data_finalizare = (now() AT TIME ZONE 'Europe/Bucharest')::date) THEN
     RAISE EXCEPTION 'PROBA RPC: lotul de proba nu e finalizat cu cheia si costul confirmat';
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.productie_loturi l WHERE l.id = v_lot_b AND l.status = 'finalizat' AND l.finalizare_cheie = v_k3 AND l.finalizare_cost = 13.58) THEN
+    RAISE EXCEPTION 'PROBA RPC: lotul B nu e finalizat cu cheia si costul confirmat 13.58';
+  END IF;
   IF (SELECT sum(valoare_lei) FROM public.productie_lot_componente WHERE lot_id = v_lot) <> 100 THEN RAISE EXCEPTION 'PROBA RPC: componenta s-a schimbat dupa finalizare'; END IF;
-  IF EXISTS (SELECT 1 FROM public.v_productie_loturi_incomplete v WHERE v.lot_id = v_lot) THEN RAISE EXCEPTION 'PROBA RPC: lotul finalizat prin RPC apare ca incomplet'; END IF;
+  IF EXISTS (SELECT 1 FROM public.v_productie_loturi_incomplete v WHERE v.lot_id IN (v_lot, v_lot_b)) THEN RAISE EXCEPTION 'PROBA RPC: un lot finalizat prin RPC apare ca incomplet'; END IF;
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN RAISE EXCEPTION 'PROBA RPC: portile Izometrie rosii dupa scrierile RPC: %', public.fn_izo_porti_lipsa(); END IF;
-  RAISE NOTICE 'OK RPC (date de proba, anulate imediat): 2 bucati + 2 serii + 1 miscare + lot finalizat cu cheie + cost; aceeasi cheie = deja; alt continut = PT409 CHEIE_ALT_CONTINUT; alta cheie = PT409 LOT_FINALIZAT; cost cu 3 zecimale = 22023 COST_PRECIZIE; componenta pe lot finalizat = PT409 LOT_INCHIS';
+  RAISE NOTICE 'OK RPC (date de proba, anulate imediat): 2 bucati + 2 serii + 1 miscare + lot finalizat cu cheie + cost; aceeasi cheie = deja; alt continut = PT409 CHEIE_ALT_CONTINUT; alta cheie = PT409 LOT_FINALIZAT; cost cu 3 zecimale = 22023 COST_PRECIZIE; componenta pe lot finalizat = PT409 LOT_INCHIS; lot B (componenta 13.584999999999999): 13.58 = ok, 13.57 / 13.60 = PT409 COST_SCHIMBAT';
 END $rpc$;
 ROLLBACK TO SAVEPOINT proba_rpc;
 DO $curat$ BEGIN

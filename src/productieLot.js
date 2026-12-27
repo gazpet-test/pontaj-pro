@@ -32,6 +32,29 @@ export function verificaFinalizare(lotBD, cantitateFormular) {
 // trimiterea se face DOAR sub lacătul între file al lotului (Web Locks, `navigator.locks`, exclusiv pe numele intrării): sub lacăt registrul
 // se recitește, o încercare a altei file nu se suprascrie niciodată (se adoptă sau se refuză trimiterea), iar ștergerea e condiționată de
 // cheia proprie. Fără Web Locks (browser vechi) nu se trimite nimic — mesaj clar.
+// r6 (P1-1, auditul de noapte): UN singur rezultat rotunjit pentru afișare, confirmare și RPC. Rotunjirea se face PE CIFRELE ZECIMALE ale
+// numărului (reprezentarea zecimală cea mai scurtă, cea pe care o vede omul), nu pe float: 1,3 × 10,45 = 13.584999999999999 în float, pe care
+// ecranul îl arăta „13,58” (toLocaleString rotunjește pe zecimale), dar Math.round(x * 100) / 100 trimitea 13,59 → serverul refuza
+// (COST_SCHIMBAT) un lot corect, la fiecare încercare. Aceeași regulă ca afișarea (jumătatea se rotunjește în sus, pe modul), deci ce se
+// afișează = ce se trimite. Serverul, la rândul lui, refuză doar o diferență de cel puțin un ban (0,01) între costul confirmat și suma
+// componentelor: rotunjirea (≤ 0,005) trece, o schimbare reală a componentelor nu.
+export function rotunjesteLei(n) {
+  const x = Number(n)
+  if (!Number.isFinite(x)) return NaN
+  if (x === 0) return 0
+  const [mant, exp] = x.toExponential().split('e')      // cifrele semnificative (cele mai puține care dau înapoi același număr) + exponentul
+  const cifre = mant.replace(/[-.]/g, '')
+  const pastrate = Number(exp) + 3                        // câte cifre rămân până la a doua zecimală inclusiv
+  let bani
+  if (pastrate < 0) bani = 0n
+  else if (pastrate === 0) bani = cifre[0] >= '5' ? 1n : 0n
+  else bani = BigInt(cifre.slice(0, pastrate).padEnd(pastrate, '0')) + ((cifre[pastrate] || '0') >= '5' ? 1n : 0n)
+  const v = Number(bani) / 100
+  return x < 0 ? -v : v
+}
+// suma componentelor de cost ale lotului, ca în ecran (valoare_lei lipsă = 0), rotunjită la bani: ce se afișează, se confirmă și se trimite
+export const costTotalLot = componente => rotunjesteLei((componente || []).reduce((s, c) => s + Number(c?.valoare_lei || 0), 0))
+
 export const MIGRARE_FINALIZARE = '20270322a'
 export const migrareLipsa = err => !!err && (err.code === 'PGRST202' || err.code === '42883'
   || /could not find the function|fn_productie_lot_finalizeaza.*does not exist|schema cache/i.test(err.message || ''))
@@ -71,26 +94,30 @@ export function clasificaFinalizare(r) {
 }
 
 // registrul intenției în browser (L05): o intrare pe lot, scrisă și RECITITĂ înainte de trimitere (eșec = nu se trimite);
-// ștergerea DOAR cu cheia proprie (altă filă poate să fi notat între timp altă încercare — nu i se șterge dovada)
+// ștergerea DOAR cu cheia proprie (altă filă poate să fi notat între timp altă încercare — nu i se șterge dovada).
+// r6 (P2): chiar ACCESUL la window.localStorage poate arunca SecurityError (cookie-uri / stocare blocate, iframe fără drepturi) — nu doar
+// setItem. De aceea stocarea se ia LENEȘ, în interiorul try-urilor: citește() = null, scrie() = false („fara_registru”, nimic trimis),
+// sterge() = false; nimic nu mai iese ca excepție din registru spre ecran (care altfel rămânea cu starea „busy” blocată).
 const CHEIE_REG = lotId => `productie_lot_finalizare:${lotId}`
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-export function registruIntentie(storage = globalThis.localStorage) {
+export function registruIntentie(...args) {
+  const stocare = () => (args.length ? args[0] : globalThis.localStorage)   // evaluat doar sub try (accesul poate arunca)
   const reg = {
     citeste(lotId) {
       try {
-        const v = storage?.getItem(CHEIE_REG(lotId)); const o = v ? JSON.parse(v) : null
+        const v = stocare()?.getItem(CHEIE_REG(lotId)); const o = v ? JSON.parse(v) : null
         return o && typeof o.cheie === 'string' && UUID_RE.test(o.cheie) ? o : null
       } catch { return null }
     },
     scrie(lotId, cheie, cantitate, cost) {
       const text = JSON.stringify({ cheie, cantitate, cost, la: new Date().toISOString() })
-      try { storage.setItem(CHEIE_REG(lotId), text); return storage.getItem(CHEIE_REG(lotId)) === text } catch { return false }
+      try { const st = stocare(); st.setItem(CHEIE_REG(lotId), text); return st.getItem(CHEIE_REG(lotId)) === text } catch { return false }
     },
     sterge(lotId, cheie) {
       if (typeof cheie !== 'string') return false
       try {
         if (reg.citeste(lotId)?.cheie !== cheie) return false
-        storage.removeItem(CHEIE_REG(lotId)); return reg.citeste(lotId) === null
+        stocare().removeItem(CHEIE_REG(lotId)); return reg.citeste(lotId) === null
       } catch { return false }
     },
   }

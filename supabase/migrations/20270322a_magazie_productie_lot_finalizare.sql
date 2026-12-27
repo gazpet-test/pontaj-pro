@@ -27,7 +27,10 @@
 --       (…-10000), nu se taie (r2, Jakarinos P1: lpad(…, 4) ar fi dat 1000 pentru 10000).
 --   (7) Conținutul normalizat la intrare (r3, Jakarinos P2): p_cost_total trebuie să fie ≥ 0, cu cel mult 2 zecimale (lei și bani), altfel
 --       refuz 22023 COST_PRECIZIE; „aceeași cheie, același conținut” se compară EXACT (cantitate și cost normalizat), fără toleranță.
---       Toleranța de 0,005 rămâne doar între costul confirmat și suma componentelor salvate (rotunjirea din ecran).
+--       Între costul confirmat și suma componentelor salvate (r6, auditul de noapte P1-1): refuz COST_SCHIMBAT DOAR la o diferență de cel
+--       puțin un ban (abs(...) >= 0.01). Ecranul trimite suma rotunjită la bani PE CIFRELE ZECIMALE (src/productieLot.js, rotunjesteLei:
+--       aceeași regulă ca afișarea), deci diferența față de suma exactă e ≤ 0,005 și trece; o schimbare reală a componentelor (≥ 1 ban) nu.
+--       Vechea toleranță (> 0.005) refuza loturi corecte: 1,3 × 10,45 = 13,585 ca numeric, iar ecranul trimitea 13,59 — diferență 0,005000…01.
 --   (8) Ordinea lock-urilor în gardă (r3, Jakarinos P2): loturile atinse de o reparentare se blochează în ordinea CRESCĂTOARE a id-ului.
 --       Regula pentru orice tranzacție compusă care atinge mai multe loturi (nu există azi una în ERP: ecranul scrie o instrucțiune pe
 --       cerere, RPC-ul atinge un singur lot): rândurile de loturi se iau în ordinea crescătoare a id-ului; o tranzacție străină care le ia
@@ -306,9 +309,10 @@ BEGIN
   --    fn_productie_lot_componente_garda, care tine lotul FOR SHARE (cele in curs au fost asteptate de FOR UPDATE de mai sus; cele de dupa
   --    asteapta commit-ul nostru si gasesc lotul finalizat → LOT_INCHIS)
   SELECT coalesce(sum(c.valoare_lei), 0) INTO v_cost FROM public.productie_lot_componente c WHERE c.lot_id = p_lot_id;
-  IF abs(v_cost - p_cost_total) > 0.005 THEN
+  -- r6: costul confirmat e suma rotunjita la bani de ecran (pe zecimale): sub un ban = aceeasi suma; de la un ban in sus = schimbata
+  IF abs(v_cost - p_cost_total) >= 0.01 THEN
     RAISE EXCEPTION 'COST_SCHIMBAT' USING ERRCODE = 'PT409',
-      DETAIL = format('Costul confirmat (%s lei) difera de suma componentelor salvate (%s lei). Reincarca si confirma din nou.', p_cost_total, v_cost);
+      DETAIL = format('Costul confirmat (%s lei) difera cu cel putin un ban de suma componentelor salvate (%s lei). Reincarca si confirma din nou.', p_cost_total, v_cost);
   END IF;
   -- 3. produsul (FOR SHARE: codul de serie nu se schimba sub noi)
   SELECT p.cod_serie, p.denumire, p.dimensiune, p.clasa INTO v_prod FROM public.productie_produse p WHERE p.id = v_lot.produs_id FOR SHARE;
