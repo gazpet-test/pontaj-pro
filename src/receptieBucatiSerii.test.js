@@ -3,13 +3,14 @@ import { readFileSync } from 'node:fs'
 import { seriiDuplicate, sablonTip, areUnghi } from './receptieBucatiSerii.js'
 import { cheieDubluraRand, serieCanon } from './izoDocumenteLogica.js'
 
-// nomenclatorul ca pe server (categorie / nume, ce citește ecranul): țeavă 1, tub 2, curbă 3, robinet 11, fitinguri 12
+// nomenclatorul ca pe server (supabase/tests/izometrie_e2a_schelet.sql:73–75: id, nume, categorie, cheie): țeavă 1, tub 2 (categoria 'teava',
+// cheia 'tub_protectie' → pe server tip_cod 'alt'), curbă 3, robinet 11, fitinguri 12
 const TIPURI = {
-  1: { id: 1, nume: 'Țeavă conductă', categorie: 'teava', are_lungime: true },
-  2: { id: 2, nume: 'Tub de protecție', categorie: 'teava', are_lungime: true },
-  3: { id: 3, nume: 'Curbă', categorie: 'fiting', are_lungime: false },
-  11: { id: 11, nume: 'Robinet', categorie: 'armatura', are_lungime: false },
-  12: { id: 12, nume: 'Fitinguri', categorie: 'fiting', are_lungime: false },
+  1: { id: 1, nume: 'Țeavă conductă', categorie: 'teava', cheie: 'teava', are_lungime: true },
+  2: { id: 2, nume: 'Tub de protecție', categorie: 'teava', cheie: 'tub_protectie', are_lungime: true },
+  3: { id: 3, nume: 'Curbă', categorie: 'fiting', cheie: 'curba', are_lungime: false },
+  11: { id: 11, nume: 'Robinet', categorie: 'armatura', cheie: 'robinet', are_lungime: false },
+  12: { id: 12, nume: 'Fitinguri', categorie: 'fiting', cheie: 'fitinguri', are_lungime: false },
 }
 
 describe('recepția de bucăți: seriile din formular sunt distincte', () => {
@@ -30,14 +31,22 @@ describe('recepția de bucăți: seriile din formular sunt distincte', () => {
 
 // review r2 #1537 (P1 + P2): identitatea bucății = regulile EXISTENTE ale registrului (izoDocumenteLogica.cheieDubluraRand), nu „serie unică”
 describe('recepția de bucăți: cheia de dublură e cea a registrului (țeavă / curbă / armătură)', () => {
-  it('tipul → șablonul E3 echivalent: curbă (fiting + „curb”), țeavă și tub de protecție (categoria teava), restul armături', () => {
+  // oglinda lui fn_izo_tip_cod (20261102a_izometrie_e2a_registru.sql): CASE cheie WHEN 'teava' → teava, WHEN 'curba' → curba, ELSE 'alt'
+  it('tipul → forma cheii, după CHEIE ca pe server: curba → curbe, teava → țeavă, tubul de protecție (categoria teava, cheia tub_protectie) și restul → alt (serie + tip)', () => {
     expect(sablonTip(TIPURI[3])).toBe('lista_ambalare_curbe')
     expect(sablonTip(TIPURI[1])).toBe('aviz_teava')
-    expect(sablonTip(TIPURI[2])).toBe('aviz_teava')
+    expect(sablonTip(TIPURI[2])).toBe('aviz_armaturi')   // jak r2 P1: pe 13fe73bd era pus la țeavă după categorie
     expect(sablonTip(TIPURI[11])).toBe('aviz_armaturi')
     expect(sablonTip(TIPURI[12])).toBe('aviz_armaturi')
     expect(sablonTip(undefined)).toBe('aviz_armaturi')
+    expect(areUnghi(TIPURI[3])).toBe(true)
     expect(areUnghi(TIPURI[12])).toBe(false)
+    expect(areUnghi({ id: 99, nume: 'Curbă indusă', categorie: 'fiting', cheie: 'altele' })).toBe(false)   // numele nu decide, cheia da
+  })
+  it('țeavă „T-100” și tub de protecție „T 100”: chei diferite pe server (teava vs alt) → NU e dublură (pe 13fe73bd formularul refuza)', () => {
+    expect(seriiDuplicate([{ tip_material_id: 1, serie: 'T-100' }, { tip_material_id: 2, serie: 'T 100' }], TIPURI)).toBe('')
+    // două tuburi cu aceeași serie canonică = dublură pe forma serie + tip
+    expect(seriiDuplicate([{ tip_material_id: 2, serie: 'T-100' }, { tip_material_id: 2, serie: 'T 100' }], TIPURI)).toMatch(/Seria „T-100” pe tipul „Tub de protecție” apare de două ori/)
   })
   // exemplul din supabase/tests/izometrie_e3.test.sql (E11d–f): seria 870, șarja 2520914, 22,5° și 30° = două curbe distincte în registru
   it('curbe: aceeași serie + șarjă la 22,5° și la 30° = două bucăți legitime (pe fb743146 recepția era refuzată)', () => {
@@ -60,7 +69,7 @@ describe('recepția de bucăți: cheia de dublură e cea a registrului (țeavă 
     const m = seriiDuplicate([{ tip_material_id: 1, serie: '999TS00101' }, { tip_material_id: 1, serie: '999 TS 00101' }], TIPURI)
     expect(m).toMatch(/Seria „999TS00101” apare de două ori/)
     expect(m).toMatch(/rândurile 1 și 2 \(„999 TS 00101” e aceeași serie scrisă altfel\)/)
-    expect(seriiDuplicate([{ tip_material_id: 1, serie: '999TS00101' }, { tip_material_id: 2, serie: '999.ts_00101' }], TIPURI)).toMatch(/aceeași serie scrisă altfel/)
+    expect(seriiDuplicate([{ tip_material_id: 1, serie: '999TS00101' }, { tip_material_id: 1, serie: '999.ts_00101' }], TIPURI)).toMatch(/aceeași serie scrisă altfel/)
   })
   it('țeavă: șarja / unghiul nu intră în cheie (aceeași serie cu altă șarjă = tot dublură)', () => {
     expect(seriiDuplicate([{ tip_material_id: 1, serie: '247EK08603', sarja: 'A' }, { tip_material_id: 1, serie: '247EK08603', sarja: 'B' }], TIPURI)).toMatch(/„247EK08603”/)

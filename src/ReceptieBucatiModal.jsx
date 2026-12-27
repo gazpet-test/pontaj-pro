@@ -140,7 +140,8 @@ export default function ReceptieBucatiModal({
         }
         const [rProj, rTip] = await Promise.all([
           supabase.from('executie_proiecte').select('id, nume, cod_intern, site_id').order('id'),
-          supabase.from('magazie_tipuri_material').select('id, nume, categorie, um_implicit, are_serie, are_lungime, activ').eq('activ', true).order('id'),
+          // `cheie` = felul bucății ca pe server (fn_izo_tip_cod: teava / curba / alt) — unghiul pe ecran și cheia de dublură se iau după ea
+          supabase.from('magazie_tipuri_material').select('id, nume, cheie, categorie, um_implicit, are_serie, are_lungime, activ').eq('activ', true).order('id'),
         ])
         if (!alive) return
         setProfile(prof)

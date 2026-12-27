@@ -16,10 +16,11 @@ function pregateste({ updatePl = () => ({ data: [{ id: 7 }], error: null }), ocr
       profiles: [{ id: 'u1', role: 'mp', is_owner: false, can_process_achizitii: true }],
       executie_proiecte: [{ id: 3, nume: 'Proiect test', cod_intern: 'TST', site_id: 9 }],
       magazie_tipuri_material: [
-        { id: 1, nume: 'Țeavă test', categorie: 'teava', um_implicit: 'buc', are_serie: true, are_lungime: true, activ: true },
-        { id: 2, nume: 'Flanșă test', categorie: 'flansa', um_implicit: 'buc', are_serie: false, are_lungime: false, activ: true },
-        { id: 3, nume: 'Curbă test', categorie: 'fiting', um_implicit: 'buc', are_serie: true, are_lungime: false, activ: true },
-        { id: 12, nume: 'Fitinguri test', categorie: 'fiting', um_implicit: 'buc', are_serie: true, are_lungime: false, activ: true },
+        // `cheie` ca pe server (fn_izo_tip_cod: teava / curba / alt)
+        { id: 1, nume: 'Țeavă test', cheie: 'teava', categorie: 'teava', um_implicit: 'buc', are_serie: true, are_lungime: true, activ: true },
+        { id: 2, nume: 'Flanșă test', cheie: 'flansa', categorie: 'fiting', um_implicit: 'buc', are_serie: false, are_lungime: false, activ: true },
+        { id: 3, nume: 'Curbă test', cheie: 'curba', categorie: 'fiting', um_implicit: 'buc', are_serie: true, are_lungime: false, activ: true },
+        { id: 12, nume: 'Fitinguri test', cheie: 'fitinguri', categorie: 'fiting', um_implicit: 'buc', are_serie: true, are_lungime: false, activ: true },
       ],
     },
     scrieri: [],

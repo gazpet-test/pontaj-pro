@@ -1,8 +1,10 @@
 // Recepția de bucăți: aceeași bucată nu poate apărea de două ori în același formular. Identitatea bucății = regulile EXISTENTE ale
-// registrului (cheieDubluraRand din izoDocumenteLogica.js, aceleași chei ca indexurile unice din magazie_bucati — review r2 #1537, P1):
-//   · țeava (categoria 'teava': țeavă, tub de protecție) = seria canonică (ux_magbuc_izo_radacina);
-//   · curba = seria canonică + șarja + unghiul (ux_magbuc_izo_curba): aceeași serie + șarjă la 22,5° și la 30° sunt DOUĂ curbe legitime;
-//   · armăturile / fitingurile / restul = seria canonică + tipul (ux_magbuc_izo_alt).
+// registrului (cheieDubluraRand din izoDocumenteLogica.js, aceleași chei ca indexurile unice din magazie_bucati — review r2 #1537, P1),
+// iar felul bucății = cel al serverului, fn_izo_tip_cod (20261102a): după CHEIA tipului, nu după categorie (jak r2 P1: tubul de protecție
+// are categoria 'teava', dar cheia 'tub_protectie' → pe server e 'alt', nu țeavă):
+//   · cheia 'teava' = seria canonică (ux_magbuc_izo_radacina);
+//   · cheia 'curba' = seria canonică + șarja + unghiul (ux_magbuc_izo_curba): aceeași serie + șarjă la 22,5° și la 30° sunt DOUĂ curbe legitime;
+//   · orice altă cheie ('alt' pe server: tub de protecție, armături, fitinguri…) = seria canonică + tipul (ux_magbuc_izo_alt).
 // Seria canonică (serieCanon, aceeași expresie ca în coloana generată serie_canon) ignoră spațiile, „.”, „_”, „/”, „-” și literele mici:
 // „999 TS 00101” = „999TS00101”. Logică pură, testabilă.
 // Ce NU face: nu compară cu bucățile deja recepționate în bază și nu protejează împotriva a două taburi / două browsere — pentru asta
@@ -11,11 +13,15 @@ import { cheieDubluraRand, esteArmatura, esteCurba, serieCanon } from './izoDocu
 import { citesteCantitateRo } from './sumeRo.js'
 
 // Câmpurile care depind de tip (lungimea, unghiul): aceeași regulă la validare, la salvare, pe ecran și la cheia de dublură
-// (tipul = rândul din magazie_tipuri_material: id, nume, categorie, are_lungime).
+// (tipul = rândul din magazie_tipuri_material: id, nume, cheie, are_lungime). Curba = cheia 'curba', ca tip_cod-ul serverului.
 export const areLungime = tip => !!tip?.are_lungime
-export const areUnghi = tip => tip?.categorie === 'fiting' && (tip?.nume || '').toLowerCase().includes('curb')
-/** Șablonul E3 echivalent al tipului (cheia de dublură a registrului): curbă → listă de ambalare; țeavă → aviz țeavă; restul → armături. */
-export const sablonTip = tip => (areUnghi(tip) ? 'lista_ambalare_curbe' : tip?.categorie === 'teava' ? 'aviz_teava' : 'aviz_armaturi')
+export const areUnghi = tip => tip?.cheie === 'curba'
+/**
+ * Șablonul E3 echivalent al tipului, DOAR pentru forma cheii de dublură (oglinda lui fn_izo_tip_cod: 'teava' / 'curba' / altfel 'alt'):
+ * cheia 'curba' → listă de ambalare (serie + șarjă + unghi); cheia 'teava' → aviz țeavă (seria); restul → forma „armături” (serie + tip).
+ * Nu spune nimic despre ce tipuri sunt permise pe avizul de armături E3 (fn_izo_tip_armatura) — aici e doar cheia.
+ */
+export const sablonTip = tip => (tip?.cheie === 'curba' ? 'lista_ambalare_curbe' : tip?.cheie === 'teava' ? 'aviz_teava' : 'aviz_armaturi')
 
 const text = v => String(v ?? '').trim()
 const grade = u => (u == null ? 'fără unghi' : `la ${String(u).replace('.', ',')}°`)
