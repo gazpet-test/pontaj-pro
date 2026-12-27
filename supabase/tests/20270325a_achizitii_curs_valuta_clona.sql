@@ -7,7 +7,9 @@
 -- Ce dovedeste (orice abatere = EXCEPTION, ON_ERROR_STOP, ROLLBACK):
 --   A. regula serverului: emiterea in EUR fara curs = refuz CF_CURS_LIPSA (la INSERT si la trecerea draft -> emisa); cu curs = trece; RON cu
 --      curs = refuz CF_CURS_INUTIL; dupa dovada de receptie, schimbarea cursului / monedei = refuz CF_CURS_INGHETAT; inghetarea e permanenta
---      (marcajul curs_inghetat_la ramane si daca statusul se intoarce la emisa; marcajul nu se sterge de mana).
+--      (marcajul curs_inghetat_la ramane si daca statusul se intoarce la emisa; marcajul nu se sterge de mana); pragul de aprobare (2.500
+--      lei) pe server: cursul care duce o comanda emisa fara aprobare peste prag = refuz CF_PRAG_APROBARE, emiterea la prag fara aprobare =
+--      refuz, cu aprobarea completa trece (A7, review r5).
 --   B. scenariul 5.200 lei pe ACELASI reper nou: 100 buc x 10 EUR la curs 5 -> miscare 50 lei, stoc 100 buc, cost 50, valoare 5.000;
 --      + 1 buc x 200 RON -> 101 buc, valoare 5.200 (nu 20.200); + 100 buc gratuite (0 EUR) -> 201 buc, valoare tot 5.200, cost 5200/201.
 --      Valorile asteptate sunt aritmetica (nu codul); costul mediu se compara cu 4 zecimale, valoarea cu 2.
@@ -120,8 +122,39 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE 'CF_CURS_INGHETAT:%' THEN RAISE; END IF;
   END;
+  -- A7 (review r5): pragul de aprobare (2.500 lei) pe server. 500 buc x 1 EUR la 4.99 = 2.495 lei: draft -> emisa direct; cursul 5.01 (2.505 lei)
+  -- pe comanda emisa fara aprobare = refuz CF_PRAG_APROBARE, cursul ramane; 4.98 (2.490 lei) trece. Asteptarile sunt aritmetica, nu codul.
+  INSERT INTO public.comenzi_furnizor (numar_comanda, livrare_tip, moneda, status, curs_ron) VALUES ('PROBA325_A7_' || v_s, 'sediu', 'EUR', 'draft', 4.99) RETURNING id INTO v_id;
+  INSERT INTO public.comenzi_furnizor_linii (comanda_furnizor_id, denumire, um, cantitate, pret_unitar) VALUES (v_id, 'PROBA325_RA7_' || v_s, 'buc', 500, 1);
+  UPDATE public.comenzi_furnizor SET status = 'emisa' WHERE id = v_id;
+  BEGIN
+    UPDATE public.comenzi_furnizor SET curs_ron = 5.01 WHERE id = v_id;
+    RAISE EXCEPTION 'PROBA A7: schimbarea cursului peste pragul de aprobare (5.01 x 500 EUR = 2505 lei) a trecut';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'CF_PRAG_APROBARE:%' THEN RAISE; END IF;
+  END;
+  UPDATE public.comenzi_furnizor SET curs_ron = 4.98 WHERE id = v_id;
+  SELECT curs_ron INTO v_curs FROM public.comenzi_furnizor WHERE id = v_id;
+  IF (v_curs = 4.98) IS NOT TRUE THEN RAISE EXCEPTION 'PROBA A7: cursul sub prag (4.98) nu s-a scris (%)', coalesce(v_curs::text, 'NULL'); END IF;
+  -- A7b: RON, 1 x 2.500 lei = exact la prag: draft -> emisa fara aprobare = refuz; cu aprobarea completa (un aprobator pe "aprobat") trece
+  INSERT INTO public.comenzi_furnizor (numar_comanda, livrare_tip, moneda, status) VALUES ('PROBA325_A7B_' || v_s, 'sediu', 'RON', 'draft') RETURNING id INTO v_id;
+  INSERT INTO public.comenzi_furnizor_linii (comanda_furnizor_id, denumire, um, cantitate, pret_unitar) VALUES (v_id, 'PROBA325_RA7B_' || v_s, 'buc', 1, 2500);
+  BEGIN
+    UPDATE public.comenzi_furnizor SET status = 'emisa' WHERE id = v_id;
+    RAISE EXCEPTION 'PROBA A7b: emiterea la exact 2500 lei fara aprobare a trecut';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'CF_PRAG_APROBARE:%' THEN RAISE; END IF;
+  END;
+  -- aprobarea pe calea ecranului (politicile 20270320a): aprobatorul (aici owner-ul logat) e adaugat "in asteptare", apoi decide singur
+  INSERT INTO public.comenzi_furnizor_aprobari (comanda_furnizor_id, profile_id, status) VALUES (v_id, current_setting('proba.owner')::uuid, 'in_asteptare');
+  UPDATE public.comenzi_furnizor_aprobari SET status = 'aprobat', decis_la = now() WHERE comanda_furnizor_id = v_id AND profile_id = current_setting('proba.owner')::uuid;
+  BEGIN
+    UPDATE public.comenzi_furnizor SET status = 'emisa' WHERE id = v_id;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE EXCEPTION 'PROBA A7b: emiterea cu aprobarea completa a fost refuzata (%)', left(SQLERRM, 120);
+  END;
   RESET ROLE;
-  RAISE NOTICE 'OK A: CF_CURS_LIPSA la INSERT si la draft -> emisa; emitere cu curs; CF_CURS_INUTIL pe RON; CF_CURS_INGHETAT dupa receptie (curs si moneda); % marcajul nu se sterge de mana', v_a5;
+  RAISE NOTICE 'OK A: CF_CURS_LIPSA la INSERT si la draft -> emisa; emitere cu curs; CF_CURS_INUTIL pe RON; CF_CURS_INGHETAT dupa receptie (curs si moneda); % marcajul nu se sterge de mana; CF_PRAG_APROBARE peste 2500 lei fara aprobare (curs 5.01 pe 500 EUR la 4.99; RON 2500 la emitere; cu aprobarea completa trece)', v_a5;
 END $a$;
 
 -- B. scenariul 5.200 lei pe acelasi reper nou (EUR curs 5 -> RON -> gratuit EUR)
@@ -170,7 +203,8 @@ DO $c$
 DECLARE v_c record; v_l record; v_r jsonb; v_m record; v_curs numeric := 5; v_asteptat numeric; v_marcaj timestamptz; v_alta text;
 BEGIN
   -- comanda veche eligibila: emisa in alta moneda, fara curs, cu o linie cu pret (nu 0) gata de intrare in stoc (aceleasi conditii ca
-  -- fn_cf_linie_pregateste_intern, 20270110a); de preferat una CU dovada de receptie
+  -- fn_cf_linie_pregateste_intern, 20270110a, INCLUSIV dovada de receptie pe linie / comanda - fara ea C1 ar primi CF_FARA_RECEPTIE, nu
+  -- CF_CURS_LIPSA; review r5 P2); de preferat una CU dovada de receptie in antet
   SELECT c.id, c.numar_comanda, c.moneda, l.id AS linie_id, l.pret_unitar,
          (c.receptie_mp_la IS NOT NULL OR c.receptie_achizitii_la IS NOT NULL OR c.status IN ('receptionata', 'in_stoc') OR l.cantitate_primita IS NOT NULL OR l.cantitate_intrata_stoc > 0) AS dovada,
          -- C1c are sens doar cand dovada sta EXCLUSIV in antet (status / campuri), marcajul lipseste si nicio linie nu poarta dovada
@@ -183,6 +217,7 @@ BEGIN
      AND c.este_servicii IS FALSE AND c.status IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc') AND (c.livrare_tip = 'sediu' OR c.proiect_id IS NOT NULL)
      AND l.intrare_reconciliata AND l.pret_unitar IS NOT NULL AND l.pret_unitar <> 0 AND l.denumire IS NOT NULL AND l.um IS NOT NULL
      AND coalesce(l.cantitate_primita, l.cantitate) - l.cantitate_intrata_stoc >= 0.001
+     AND public.fn_cf_dovada_receptie_intern(l, c)
      AND c.numar_comanda NOT LIKE 'PROBA325_%'
    ORDER BY (c.receptie_mp_la IS NOT NULL OR c.receptie_achizitii_la IS NOT NULL OR c.status IN ('receptionata', 'in_stoc')) DESC, l.id
    LIMIT 1;

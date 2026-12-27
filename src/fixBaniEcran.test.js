@@ -104,7 +104,7 @@ describe('Comanda furnizor: pragul de aprobare și editarea unei comenzi deschis
     expect(dupaRepere).toMatch(/if \(Date\.parse\(dupa\.updated_at\) !== Date\.parse\(antetScris\)\) throw new Error\('Comanda a fost salvată și de altcineva în același timp/)
     expect(dupaRepere).not.toMatch(/dupa\.updated_at !== header\.updated_at/)
     // r4: `upd` trăiește doar în ramura de editare; afară se folosește variabila comună (altfel ReferenceError după ce s-a scris tot)
-    expect(dupaRepere).not.toMatch(/upd/)
+    expect(dupaRepere).not.toMatch(/\bupd\b/)
     expect(form).toMatch(/let antetScris = null/); expect(form).toMatch(/antetScris = upd\.updated_at/)
     expect(Date.parse('2026-12-28T10:00:00.123Z')).toBe(Date.parse('2026-12-28T10:00:00.123+00:00'))
   })

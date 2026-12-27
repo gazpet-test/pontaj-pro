@@ -1,7 +1,8 @@
 // Cursul comenzilor în altă monedă (20270325a): regulile din ecran + legarea lor în Achizitii.jsx / CereriInterneProiect.jsx (sursă, fără DOM)
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { PRAG_APROBARE_LEI, esteLei, cursValid, cursComenzii, lipsesteCursul, totalInLei, totalComenziiInLei, pretInLei, pragAprobare, poateSchimbaCursul } from './achizitiiCurs.js'
+import { PRAG_APROBARE_LEI, esteLei, cursValid, cursComenzii, lipsesteCursul, totalInLei, totalComenziiInLei, pretInLei, pragAprobare, poateSchimbaCursul,
+  pragLaSchimbareaCursului, aprobataComplet, STATUSURI_EMISE } from './achizitiiCurs.js'
 
 vi.mock('./lib/supabase.js', () => ({ supabase: {} }))
 vi.mock('./ReceptieBucatiModal.jsx', () => ({ default: () => null }))
@@ -96,6 +97,32 @@ describe('schimbarea cursului în ecran (aproximația dovezii de recepție; serv
   })
 })
 
+describe('review r5 (P1.1): după emitere, cursul nu poate trece comanda peste pragul de aprobare fără aprobare (regula serverului CF_PRAG_APROBARE, spusă în ecran)', () => {
+  // scenariul din review: 500 EUR x 4,99 = 2.495 lei (emisă direct); cursul 5,01 → 2.505 lei = peste prag; 4,98 → 2.490 rămâne sub
+  const emisa = { numar_comanda: 'CF-PRAG', status: 'emisa', moneda: 'EUR', curs_ron: '4.99', fara_formular: false, aprobari: [], linii: [{ cantitate: 500, pret_unitar: 1 }] }
+  it('5,01 pe comanda emisă fără aprobare = mesaj cu suma, pragul și calea (draft / aprobare); 4,98 = nimic; exact 2.500 = oprit (pragul e inclusiv)', () => {
+    const m = pragLaSchimbareaCursului(emisa, 5.01)
+    expect(m).toMatch(/2\.505/); expect(m).toMatch(/2500 lei/); expect(m).toMatch(/draft/); expect(m).toMatch(/aprobare/)
+    expect(pragLaSchimbareaCursului(emisa, 4.98)).toBe(null)
+    expect(pragLaSchimbareaCursului(emisa, 5)).not.toBe(null)
+  })
+  it('nu se aplică: comandă în draft / în aprobare, telefonică (fără formular), în lei, cu aprobarea completă, fără curs (completarea unui curs LIPSĂ) sau cu un curs nou invalid', () => {
+    expect(pragLaSchimbareaCursului({ ...emisa, status: 'draft' }, 5.01)).toBe(null)
+    expect(pragLaSchimbareaCursului({ ...emisa, status: 'in_aprobare' }, 5.01)).toBe(null)
+    expect(pragLaSchimbareaCursului({ ...emisa, fara_formular: true }, 5.01)).toBe(null)
+    expect(pragLaSchimbareaCursului({ ...emisa, moneda: 'RON', curs_ron: null }, 5.01)).toBe(null)
+    expect(pragLaSchimbareaCursului({ ...emisa, aprobari: [{ status: 'aprobat' }, { status: 'aprobat' }] }, 5.01)).toBe(null)
+    expect(pragLaSchimbareaCursului({ ...emisa, aprobari: [{ status: 'aprobat' }, { status: 'in_asteptare' }] }, 5.01)).not.toBe(null)
+    expect(pragLaSchimbareaCursului({ ...emisa, curs_ron: null }, 5.01)).toBe(null)
+    expect(pragLaSchimbareaCursului(emisa, 0)).toBe(null)
+    expect(pragLaSchimbareaCursului(null, 5.01)).toBe(null)
+    for (const s of ['in_tranzit', 'ajunsa', 'receptionata', 'in_stoc']) expect(pragLaSchimbareaCursului({ ...emisa, status: s }, 5.01)).not.toBe(null)
+    expect(STATUSURI_EMISE).toEqual(['emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc'])
+    expect(aprobataComplet({ aprobari: [] })).toBe(false)
+    expect(aprobataComplet({ aprobari: [{ status: 'aprobat' }] })).toBe(true)
+  })
+})
+
 describe('PDF-ul comenzii: prețul în moneda comenzii, cursul NU apare', () => {
   const c = {
     id: 1, numar_comanda: 'CF-TEST-VALUTA', status: 'emisa', moneda: 'EUR', curs_ron: '4.9871', data_emitere: '2026-12-27', livrare_tip: 'sediu',
@@ -150,6 +177,44 @@ describe('legarea în ecrane (sursă)', () => {
     expect(salv).toMatch(/\.update\(\{ curs_ron: v\.valoare, updated_at: ?new Date\(\)\.toISOString\(\) \}\)\.eq\('id', c\.id\)/)
     expect(salv).toMatch(/query = c\.updated_at \? query\.eq\('updated_at', c\.updated_at\) : query\.is\('updated_at', null\)/)
     expect(salv).toMatch(/mesajEroareCF\(e\)/)
+    // r5 (P1.1): pragul se spune în ecran înainte de trimitere (serverul refuză oricum cu CF_PRAG_APROBARE)
+    expect(salv).toMatch(/const prag = pragLaSchimbareaCursului\(c, v\.valoare\)\n\s*if \(prag\) \{ showToast\(prag, 'error'\); return false \}/)
+    expect(salv.indexOf('pragLaSchimbareaCursului(c, v.valoare)')).toBeLessThan(salv.indexOf('setBusy(true)'))
+  })
+  it('r5 (P1.1): emiterea recitește versiunea comenzii ÎNAINTE de PDF și scrie „emisă” cu CAS pe updated_at + status (0 rânduri = eroare, nu emis); trecerea în aprobare la fel', () => {
+    const emite = ach.slice(ach.indexOf('  const emiteComanda = async (c) => {'), ach.indexOf('\n  }\n', ach.indexOf('  const emiteComanda = async (c) => {')) + 4)
+    expect(emite.length).toBeGreaterThan(200)
+    expect(emite).toMatch(/\.select\('id, status, updated_at'\)\.eq\('id', c\.id\)\.maybeSingle\(\)/)
+    expect(emite).toMatch(/if \(!acum \|\| !\['draft', 'in_aprobare'\]\.includes\(acum\.status\) \|\| Date\.parse\(acum\.updated_at\) !== Date\.parse\(c\.updated_at\)\)/)
+    expect(emite.indexOf("select('id, status, updated_at')")).toBeLessThan(emite.indexOf('renderHtmlToPdfBlob(html)'))
+    expect(emite).toMatch(/\.eq\('id', c\.id\)\.in\('status', \['draft', 'in_aprobare'\]\)/)
+    expect(emite).toMatch(/qEmite = c\.updated_at \? qEmite\.eq\('updated_at', c\.updated_at\) : qEmite\.is\('updated_at', null\)/)
+    expect(emite).toMatch(/const \{ data: emis, error \} = await qEmite\.select\('id'\)\.maybeSingle\(\)/)
+    expect(emite).toMatch(/if \(!emis\) throw new Error\(/)
+    expect(emite).not.toMatch(/\.update\(\{\s*\n?\s*status: 'emisa'[\s\S]*?\}\)\.eq\('id', c\.id\)\s*\n\s*if \(error\) throw error/)
+    const trimite = ach.slice(ach.indexOf('    trimite: async (c) => {'), ach.indexOf('    decideAprobare:'))
+    expect(trimite).toMatch(/\.update\(\{ status: 'in_aprobare', updated_at: new Date\(\)\.toISOString\(\) \}\)\.eq\('id', c\.id\)\.eq\('status', 'draft'\)/)
+    expect(trimite).toMatch(/q2 = c\.updated_at \? q2\.eq\('updated_at', c\.updated_at\) : q2\.is\('updated_at', null\)/)
+    expect(trimite).toMatch(/if \(!d2\) throw new Error\(/)
+    // mesajul codului de server în ecran
+    expect(citeste('achizitiiRetur.js')).toMatch(/CF_PRAG_APROBARE: 'Comanda trece de pragul de 2\.500 lei fără aprobare — retrageți-o în draft sau trimiteți-o la aprobare/)
+  })
+  it('r5 (P1.2): „Recepție + transport” și predarea verifică cursul în PLAN (înainte de PDF și de primul RPC): planul refuză, iar ecranul rulează planul de probă înaintea documentelor; reluarea planurilor neconfirmate rămâne', () => {
+    const retur = citeste('achizitiiRetur.js')
+    expect(retur).toMatch(/import \{ lipsesteCursul \} from '\.\/achizitiiCurs\.js'/)
+    const pp = retur.slice(retur.indexOf('export function planPredare('), retur.indexOf('export function planTransportDirect('))
+    const pt = retur.slice(retur.indexOf('export function planTransportDirect('), retur.indexOf('\n}\n', retur.indexOf('export function planTransportDirect(')))
+    for (const p of [pp, pt]) {
+      expect(p).toMatch(/const fc = eroareCursLipsa\(comanda\)\s*\n?\s*if \(fc\) return \{ eroare: fc, blocate \}/)
+      expect(p.indexOf('eroareCursLipsa(comanda)')).toBeLessThan(p.indexOf('rpc:'))
+    }
+    const rt = ach.slice(ach.indexOf('  const finalizeazaReceptieTransport = async'), ach.indexOf('  const finalizeazaReceptieTransport = async') + 6000)
+    expect(rt.length).toBeGreaterThan(200)
+    expect(rt).toMatch(/if \(!reluare\) \{[\s\S]*?const proba = planTransportDirect\(c\)[\s\S]*?if \(proba\?\.eroare\)/)
+    expect(rt.indexOf('planTransportDirect(c)')).toBeLessThan(rt.indexOf('renderHtmlToPdfBlob'))
+    expect(rt.indexOf('executaCF(idPlan')).toBeGreaterThan(0)
+    expect(rt.indexOf('planTransportDirect(c)')).toBeLessThan(rt.indexOf('executaCF(idPlan'))
+    expect(rt).toMatch(/reluare/)
   })
   it('cererea internă → comandă: cursul se cere când comanda se emite direct („fără formular”) în valută și intră în comandă', () => {
     const src = citeste('CereriInterneProiect.jsx')

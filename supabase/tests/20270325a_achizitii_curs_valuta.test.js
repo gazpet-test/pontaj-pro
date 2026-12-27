@@ -24,7 +24,7 @@ const constanta = (t, nume) => {
 const MD5_AZI = '77172ed34bf52dbd229784ffdc5dafd3'      // fn_cf_intra_stoc instalat de 20270320a (productie, 27.12.2026)
 const MD5_NOU = '6f873b96f17e15219ea2171a9ed81621'
 const MD5_DOVADA = '2668a484927efa08f716180701317422'
-const MD5_REGULA = '274305e113887010f8a622df6b1bb5a2'
+const MD5_REGULA = 'c95bd0eb7f5a0a27f7493798757318c0'
 const MD5_TRIGGER = '90665117ef929c062df26142c7596f9a'
 const MD5_PROTEJATA = 'ce11d70238bb442f9b183954700fdc92'
 // 20270320a aplicata (corpurile din textul migrarii aplicate): preflight-ul le cere exact
@@ -158,6 +158,19 @@ describe('20270325a: pretul in valuta intra in lei la cursul comenzii; fara curs
     // jak r1 P2: mostenirea doar cu aceeasi moneda
     expect(r).toContain("v_mostenire := v_update AND NOT v_moneda_schimbata AND p_old.status IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc')")
     expect(r).toContain("AND upper(btrim(coalesce(p_old.moneda, ''))) NOT IN ('RON', 'LEI') AND p_old.curs_ron IS NULL;")
+    // review r5 (P1.1): pragul de aprobare pe server - la emitere si la schimbarea cursului / monedei pe o comanda emisa, pe liniile din baza x
+    // cursul randului NOU, inclusiv la 2500, doar fara aprobare completa; scutite comenzile telefonice; nu la INSERT (liniile nu exista inca)
+    expect(r).toContain("IF v_update AND v_emisa AND NOT coalesce(p_new.fara_formular, false)\n     AND (p_old.status NOT IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc') OR v_moneda_schimbata OR (p_old.curs_ron IS NOT NULL AND v_curs_schimbat)) THEN")
+    expect(r).toContain('v_lei_total := (SELECT sum(coalesce(l.cantitate, 0) * coalesce(l.pret_unitar, 0)) FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = p_new.id)\n                   * (CASE WHEN v_lei THEN 1 ELSE p_new.curs_ron END);')
+    expect(r).toContain('IF v_lei_total >= 2500\n')
+    expect(r).toContain("AND NOT EXISTS (SELECT 1 FROM public.comenzi_furnizor_aprobari a WHERE a.comanda_furnizor_id = p_new.id AND a.status IS DISTINCT FROM 'aprobat')) THEN")
+    expect(r).toContain("RETURN 'CF_PRAG_APROBARE: comanda '")
+    expect(r.indexOf("RETURN 'CF_CURS_LIPSA:")).toBeLessThan(r.indexOf("RETURN 'CF_PRAG_APROBARE:"))
+    // pragul din ecran (achizitiiCurs.js) = acelasi numar
+    expect(brut('src/achizitiiCurs.js')).toContain('export const PRAG_APROBARE_LEI = 2500')
+    // preflight-ul cere coloanele citite de regula noua
+    expect(MIG).toContain("('comenzi_furnizor', 'fara_formular'),\n             ('comenzi_furnizor_aprobari', 'comanda_furnizor_id'), ('comenzi_furnizor_aprobari', 'status'),")
+    expect(MIG).toContain('comenzi_furnizor_aprobari.comanda_furnizor_id:bigint!,comenzi_furnizor_aprobari.status:text!,')
     // dovada: campurile comenzii, statusul, liniile / jurnalul (20270110a); fail-closed fara id / status
     const d = corpDovada()
     expect(d).toContain('IF p_cf.id IS NULL OR p_cf.status IS NULL THEN\n    RETURN true;')
@@ -241,6 +254,15 @@ describe('20270325a: forma pentru runner', () => {
     expect(CLONA).toMatch(/PROBA A5: schimbarea cursului dupa intoarcerea statusului la emisa a trecut/)
     expect(CLONA).toMatch(/PROBA A6: stergerea marcajului inghetarii a trecut/)
     expect(CLONA).toContain("v_a5 := 'A5 NEACOPERIT (statusul nu se poate intoarce pe clona: ' || left(SQLERRM, 80) || ');';")
+    // r5 (P1.1): A7 pragul de aprobare pe server (curs 5.01 pe 500 EUR la 4.99; RON exact 2500 la emitere; cu aprobarea completa trece)
+    expect(CLONA).toMatch(/PROBA A7: schimbarea cursului peste pragul de aprobare \(5\.01 x 500 EUR = 2505 lei\) a trecut/)
+    expect(CLONA).toMatch(/PROBA A7b: emiterea la exact 2500 lei fara aprobare a trecut/)
+    expect(CLONA).toMatch(/PROBA A7b: emiterea cu aprobarea completa a fost refuzata/)
+    // aprobarea pe calea ecranului (politica cfa_creare din 20270320a cere "in_asteptare" la creare; decizia e UPDATE-ul aprobatorului)
+    expect(CLONA).toContain("INSERT INTO public.comenzi_furnizor_aprobari (comanda_furnizor_id, profile_id, status) VALUES (v_id, current_setting('proba.owner')::uuid, 'in_asteptare');")
+    expect(CLONA).toContain("UPDATE public.comenzi_furnizor_aprobari SET status = 'aprobat', decis_la = now() WHERE comanda_furnizor_id = v_id AND profile_id = current_setting('proba.owner')::uuid;")
+    // r5 (P2): C alege doar linii CU dovada de receptie (altfel C1 ar primi CF_FARA_RECEPTIE, nu CF_CURS_LIPSA)
+    expect(CLONA).toContain("AND coalesce(l.cantitate_primita, l.cantitate) - l.cantitate_intrata_stoc >= 0.001\n     AND public.fn_cf_dovada_receptie_intern(l, c)\n")
     expect(faraComentarii(PREV)).not.toMatch(/\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|CREATE|DROP|GRANT|REVOKE|COPY)\b/i)
     expect(PREV).toMatch(/BEGIN (TRANSACTION )?READ ONLY|SET TRANSACTION READ ONLY|default_transaction_read_only/i)
     // detaliul = doar pretul efectiv gresit (nu NULL, nu 0, nu convertit cu curs); sumarul numara separat

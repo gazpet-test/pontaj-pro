@@ -58,6 +58,24 @@ export function pragAprobare({ total, moneda, curs, monedeAcceptate }) {
   return lei < PRAG_APROBARE_LEI ? 'direct' : 'aprobare'
 }
 
+// statusurile în care comanda e EMISĂ (aceeași listă cu regula serverului, fn_cf_curs_regula_intern)
+export const STATUSURI_EMISE = ['emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc']
+// aprobarea e completă când există aprobatori și toți au aprobat (ca în decideAprobare / emiteRetry)
+export const aprobataComplet = c => (c?.aprobari || []).length > 0 && c.aprobari.every(a => a.status === 'aprobat')
+// review r5 (P1.1): după emitere, schimbarea cursului nu poate trece comanda peste pragul de aprobare fără aprobare — regula o impune
+// serverul (CF_PRAG_APROBARE); aici doar se spune înainte de trimitere. Întoarce null (nimic de spus) sau mesajul refuzului.
+// Comenzile „fără formular” (telefonice) nu trec prin aprobare (decizia existentă) și nu sunt oprite; completarea unui curs LIPSĂ nu e oprită.
+export function pragLaSchimbareaCursului(c, cursNou) {
+  if (!c || !STATUSURI_EMISE.includes(c.status) || c.fara_formular || esteLei(c.moneda)) return null
+  if (cursComenzii(c) == null) return null
+  if (aprobataComplet(c)) return null
+  const v = Number(cursNou)
+  if (!(v > 0)) return null
+  const lei = totalInLei((c.linii || []).reduce((a, l) => a + (Number(l.cantitate) || 0) * (Number(l.pret_unitar) || 0), 0), c.moneda, v)
+  if (lei == null || lei < PRAG_APROBARE_LEI) return null
+  return `Cu cursul ${cursNou} comanda ${c.numar_comanda || ''} ajunge la ${lei.toLocaleString('ro-RO', { maximumFractionDigits: 2 })} lei, peste pragul de ${PRAG_APROBARE_LEI} lei, fără aprobare. Retrage comanda în draft sau trimite-o la aprobare; cursul nu se schimbă pe comanda emisă.`
+}
+
 // aproximația din ecran a „primei recepții” de pe server (fn_cf_dovada_receptie_intern + statusul + jurnalul, care nu e în ecran):
 // după ea cursul existent și moneda nu se mai schimbă; completarea unui curs LIPSĂ rămâne permisă oricând. Serverul decide (CF_CURS_INGHETAT).
 // Marcajul curs_inghetat_la (scris doar de server la prima dovadă) e definitiv: rămâne și dacă statusul comenzii se întoarce la „emisă”.

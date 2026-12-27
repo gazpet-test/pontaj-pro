@@ -107,7 +107,56 @@ export const SIG_PROTEJATA = 'public.fn_cfl_receptionata_protejata()'
 export const corpProtejata = () => corpDin(F_MIG, ANTET_PROTEJATA)
 export const DEF_TRG_PROTEJATA = 'CREATE TRIGGER trg_cfl_receptionata_protejata BEFORE DELETE ON comenzi_furnizor_linii FOR EACH ROW EXECUTE FUNCTION fn_cfl_receptionata_protejata()'
 
+// ---- 20270325b (review r5, P1.3): costul mediu NECUNOSCUT ramane necunoscut la o intrare cu pret -------------------------------------------
+// fn_stocuri_aplica_miscare (trigger-ul costului mediu, productie): corpul de AZI = fixtura verbatim (md5 fara CR b56c13c686ad49f4c641eb461be371b5,
+// cel cerut si de preflight-ul 20270325a); corpul NOU = corpul de azi cu O inlocuire numarata (ramura "cost vechi NULL" nu mai ia pretul nou).
+export const NUME_B = '20270325b_stocuri_cost_necunoscut'
+export const F_MIG_B = `supabase/migrations/${NUME_B}.sql`
+export const F_REV_B = `supabase/revenire/${NUME_B}_ROLLBACK.sql`
+export const F_CLONA_B = `supabase/tests/${NUME_B}_clona.sql`
+export const F_APLICA_AZI = 'supabase/tests/fixtures/20270325a_fn_stocuri_aplica_miscare_azi.sql'
+export const SIG_APLICA = 'public.fn_stocuri_aplica_miscare()'
+export const ANTET_APLICA_OR = 'CREATE OR REPLACE FUNCTION public.fn_stocuri_aplica_miscare()'
+export const MD5_APLICA_AZI = 'b56c13c686ad49f4c641eb461be371b5'
+// in fixtura (forma exportata) corpul se termina cu "$function$" + rand nou + ";" - se taie la primul "$function$" de dupa "AS $function$"
+export function corpAplicaAzi() {
+  const t = readFileSync(resolve(RAD, F_APLICA_AZI), 'utf8').replace(/\r/g, '')
+  const a = t.indexOf('AS $function$') + 'AS $function$'.length
+  const b = t.indexOf('$function$', a)
+  if (a < 'AS $function$'.length || b < 0) throw new Error('corpul fn_stocuri_aplica_miscare nu s-a gasit in fixtura')
+  return t.slice(a, b)
+}
+export const INLOCUIRI_APLICA = [
+  ['      -- intrare cu preț → WAC. Dacă nu știm costul vechi, luăm prețul nou (ultimul cunoscut).\n' +
+   '      IF v_cost_vechi IS NULL OR v_cant_veche <= 0 THEN\n' +
+   '        v_cost_nou := NEW.pret_unitar;\n' +
+   '      ELSE\n',
+   '      -- intrare cu preț → WAC. 20270325b: o poziție CU cantitate și cu costul necunoscut (NULL) rămâne cu costul necunoscut - prețul noii\n' +
+   '      -- intrări nu se întinde peste cantitatea veche (100 buc fără cost + 1 buc la 50 lei nu fac 5.050 lei); costul îl pune omul în Magazie.\n' +
+   '      -- Poziția goală (cantitate <= 0) ia prețul noii intrări, ca până acum.\n' +
+   '      IF v_cant_veche <= 0 THEN\n' +
+   '        v_cost_nou := NEW.pret_unitar;\n' +
+   '      ELSIF v_cost_vechi IS NULL THEN\n' +
+   '        v_cost_nou := NULL;\n' +
+   '      ELSE\n'],
+]
+export function corpAplicaNou(azi = corpAplicaAzi()) {
+  let s = azi
+  for (const [a, b] of INLOCUIRI_APLICA) {
+    const n = s.split(a).length - 1
+    if (n !== 1) throw new Error(`inlocuirea nu apare exact o data (${n}): ${a.slice(0, 60)}`)
+    s = s.replace(a, () => b)
+  }
+  return s
+}
+export const DEF_TRG_APLICA = 'CREATE TRIGGER trg_stocuri_aplica_miscare AFTER INSERT ON stocuri_miscari FOR EACH ROW EXECUTE FUNCTION fn_stocuri_aplica_miscare()'
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  { const a = corpAplicaAzi(), n = corpAplicaNou(a)
+    console.log('fn_stocuri_aplica_miscare azi', md5(a), a.length, md5(a) === MD5_APLICA_AZI ? '= MD5_APLICA_AZI' : '!= MD5_APLICA_AZI (fixtura schimbata?)', '(c_aplica_azi, 20270325b)')
+    console.log('fn_stocuri_aplica_miscare nou', md5(n), n.length, '(c_aplica_nou, 20270325b)')
+    try { const c = corpDin(F_MIG_B, ANTET_APLICA_OR, '$function$'); console.log('corpul din migrarea 325b     ', md5(c), c.length, md5(c) === md5(n) ? '= nou' : '!= nou') } catch (e) { console.log('(migrarea 325b inca nu exista)', e.message) }
+    try { const r = corpDin(F_REV_B, ANTET_APLICA_OR, '$function$'); console.log('revenirea 325b pune corpul   ', md5(r), r.length, md5(r) === md5(a) ? '= azi' : '!= azi') } catch (e) { console.log('(revenirea 325b inca nu exista)', e.message) } }
   const v = corpStocAzi(), n = corpStocNou(v)
   console.log('fn_cf_intra_stoc azi (320)  ', md5(v), v.length, md5(v) === MD5_STOC_AZI ? '= MD5_STOC_AZI' : '!= MD5_STOC_AZI (fixtura 320 schimbata?)', '(c_stoc_azi)')
   console.log('fn_cf_intra_stoc nou        ', md5(n), n.length, '(c_stoc_nou)')

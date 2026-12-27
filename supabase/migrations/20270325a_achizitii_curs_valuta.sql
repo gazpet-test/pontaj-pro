@@ -17,7 +17,11 @@
 --                         schimba; completarea unui curs LIPSA ramane permisa oricand (comenzile vechi); marcajul nu se scrie de mana (nici server);
 --        CF_CURS_LIPSA    emiterea (status emisa / in_tranzit / ajunsa / receptionata / in_stoc) in alta moneda cere cursul; o comanda VECHE,
 --                         deja emisa in valuta fara curs, poate merge mai departe (receptie, statusuri) DOAR cu aceeasi moneda - schimbarea
---                         monedei in alta valuta fara curs e refuzata -, dar nu intra in stoc (pct. 3).
+--                         monedei in alta valuta fara curs e refuzata -, dar nu intra in stoc (pct. 3);
+--        CF_PRAG_APROBARE (review r5) pragul de aprobare de 2.500 lei (decizia owner-ului 12.06.2026) se tine si pe server, pe liniile din baza
+--                         x cursul randului nou: trecerea in emisa si schimbarea cursului / monedei pe o comanda emisa nu pot duce comanda la
+--                         / peste prag fara aprobare completa in comenzi_furnizor_aprobari; scutite comenzile telefonice (fara_formular) si
+--                         completarea unui curs LIPSA pe o comanda veche (o comanda veche emisa fara curs ramane cum a fost emisa).
 --      Dupa regula, trigger-ul pune marcajul curs_inghetat_la = now() daca marcajul lipseste si randul NOU sau cel VECHI are dovada (o comanda
 --      veche receptionata ramane inghetata si cand prima ei scriere dupa migrare ii intoarce statusul sau ii goleste campul de receptie).
 --      Serverul (service_role / postgres) e scutit DOAR de verificarea dreptului (CF_DREPT); regulile de date se aplica tuturor (L07).
@@ -157,15 +161,17 @@ BEGIN
         FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
        WHERE c.relnamespace = 'public'::regnamespace AND NOT a.attisdropped AND (c.relname, a.attname) IN (
              ('comenzi_furnizor', 'id'), ('comenzi_furnizor', 'moneda'), ('comenzi_furnizor', 'status'), ('comenzi_furnizor', 'numar_comanda'),
-             ('comenzi_furnizor', 'receptie_mp_la'), ('comenzi_furnizor', 'receptie_achizitii_la'),
-             ('comenzi_furnizor_linii', 'comanda_furnizor_id'), ('comenzi_furnizor_linii', 'pret_unitar'), ('comenzi_furnizor_linii', 'um'),
+             ('comenzi_furnizor', 'receptie_mp_la'), ('comenzi_furnizor', 'receptie_achizitii_la'), ('comenzi_furnizor', 'fara_formular'),
+             ('comenzi_furnizor_aprobari', 'comanda_furnizor_id'), ('comenzi_furnizor_aprobari', 'status'),
+             ('comenzi_furnizor_linii', 'comanda_furnizor_id'), ('comenzi_furnizor_linii', 'pret_unitar'), ('comenzi_furnizor_linii', 'um'), ('comenzi_furnizor_linii', 'cantitate'),
              ('comenzi_furnizor_linii', 'cantitate_primita'), ('comenzi_furnizor_linii', 'cantitate_intrata_stoc'),
              ('comenzi_furnizor_receptii', 'linie_id'), ('stocuri_miscari', 'pret_unitar'), ('stocuri_miscari', 'motiv')))
-     IS DISTINCT FROM 'comenzi_furnizor.id:bigint!,comenzi_furnizor.moneda:text!,comenzi_furnizor.numar_comanda:text!,comenzi_furnizor.receptie_achizitii_la:timestamp with time zone,'
-       || 'comenzi_furnizor.receptie_mp_la:timestamp with time zone,comenzi_furnizor.status:text!,comenzi_furnizor_linii.cantitate_intrata_stoc:numeric!,'
+     IS DISTINCT FROM 'comenzi_furnizor.fara_formular:boolean!,comenzi_furnizor.id:bigint!,comenzi_furnizor.moneda:text!,comenzi_furnizor.numar_comanda:text!,comenzi_furnizor.receptie_achizitii_la:timestamp with time zone,'
+       || 'comenzi_furnizor.receptie_mp_la:timestamp with time zone,comenzi_furnizor.status:text!,comenzi_furnizor_aprobari.comanda_furnizor_id:bigint!,comenzi_furnizor_aprobari.status:text!,'
+       || 'comenzi_furnizor_linii.cantitate:numeric!,comenzi_furnizor_linii.cantitate_intrata_stoc:numeric!,'
        || 'comenzi_furnizor_linii.cantitate_primita:numeric,comenzi_furnizor_linii.comanda_furnizor_id:bigint!,comenzi_furnizor_linii.pret_unitar:numeric,'
        || 'comenzi_furnizor_linii.um:text,comenzi_furnizor_receptii.linie_id:bigint!,stocuri_miscari.motiv:text,stocuri_miscari.pret_unitar:numeric' THEN
-    RAISE EXCEPTION '20270325a: coloanele comenzi / linii / receptii / stoc nu sunt cele asteptate - nimic schimbat';
+    RAISE EXCEPTION '20270325a: coloanele comenzi / aprobari / linii / receptii / stoc nu sunt cele asteptate - nimic schimbat';
   END IF;
   IF (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = v_cf AND k.conname = 'comenzi_furnizor_status_check') IS DISTINCT FROM c_status_check THEN
     RAISE EXCEPTION '20270325a: lista statusurilor comenzii (comenzi_furnizor_status_check) nu e cea asteptata - nimic schimbat';
@@ -224,7 +230,7 @@ DECLARE
   v_update boolean := p_op = 'UPDATE';
   v_lei boolean := upper(btrim(coalesce(p_new.moneda, ''))) IN ('RON', 'LEI');
   v_emisa boolean := p_new.status IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc');
-  v_curs_schimbat boolean; v_moneda_schimbata boolean; v_mostenire boolean; v_dovada boolean;
+  v_curs_schimbat boolean; v_moneda_schimbata boolean; v_mostenire boolean; v_dovada boolean; v_lei_total numeric;
 BEGIN
   IF p_op NOT IN ('INSERT', 'UPDATE') THEN
     RETURN 'CF_INVARIANT: regula cursului chemata pentru ' || coalesce(p_op, 'NULL');
@@ -259,10 +265,26 @@ BEGIN
   IF v_emisa AND NOT v_lei AND p_new.curs_ron IS NULL AND NOT v_mostenire THEN
     RETURN 'CF_CURS_LIPSA: comanda in ' || coalesce(nullif(btrim(p_new.moneda), ''), 'moneda necunoscuta') || ' se emite doar cu cursul in lei completat';
   END IF;
+  -- 5. pragul de aprobare (decizia owner-ului 12.06.2026: de la 2.500 lei comanda trece prin aprobare) se tine pe SERVER, pe datele din baza
+  --    (liniile comenzii x cursul randului nou), nu pe ce stie ecranul: trecerea in emisa (din draft / in_aprobare) si schimbarea cursului sau
+  --    a monedei pe o comanda deja emisa nu pot duce comanda la / peste prag fara aprobare completa (exista aprobatori si toti au aprobat).
+  --    Scutite: comenzile telefonice (fara_formular: nu au formular de aprobare, ca azi) si completarea unui curs LIPSA pe o comanda veche emisa
+  --    fara curs (altfel n-ar mai intra niciodata in stoc; se spune in raport). La INSERT liniile nu exista inca (comanda se naste draft).
+  IF v_update AND v_emisa AND NOT coalesce(p_new.fara_formular, false)
+     AND (p_old.status NOT IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc') OR v_moneda_schimbata OR (p_old.curs_ron IS NOT NULL AND v_curs_schimbat)) THEN
+    v_lei_total := (SELECT sum(coalesce(l.cantitate, 0) * coalesce(l.pret_unitar, 0)) FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = p_new.id)
+                   * (CASE WHEN v_lei THEN 1 ELSE p_new.curs_ron END);
+    IF v_lei_total >= 2500
+       AND NOT (EXISTS (SELECT 1 FROM public.comenzi_furnizor_aprobari a WHERE a.comanda_furnizor_id = p_new.id)
+                AND NOT EXISTS (SELECT 1 FROM public.comenzi_furnizor_aprobari a WHERE a.comanda_furnizor_id = p_new.id AND a.status IS DISTINCT FROM 'aprobat')) THEN
+      RETURN 'CF_PRAG_APROBARE: comanda ' || coalesce(p_new.numar_comanda, '?') || ' ajunge la ' || trim_scale(round(v_lei_total, 2))::text
+             || ' lei, peste pragul de 2500 lei, fara aprobare; retrageti comanda in draft sau trimiteti-o la aprobare';
+    END IF;
+  END IF;
   RETURN NULL;
 END $f$;
 -- trigger INVOKER: clientul (orice rol in afara listei serverului) are nevoie de JWT; serverul (service_role / postgres) trece de dreptul
--- cursului, dar regulile de date (0, 2-4) se aplica tuturor; dupa regula, prima dovada de receptie vazuta pe rand pune marcajul permanent
+-- cursului, dar regulile de date (0, 2-5) se aplica tuturor; dupa regula, prima dovada de receptie vazuta pe rand pune marcajul permanent
 CREATE FUNCTION public.fn_cf_curs_valuta() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $f$
 DECLARE v_uid uuid := auth.uid(); v_client boolean := current_user NOT IN ('service_role', 'postgres'); v_err text;
@@ -408,7 +430,7 @@ DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR al corpurilor de mai sus; scripts/achizitii/20270325a_corpuri.mjs)
   c_stoc_nou CONSTANT text := '6f873b96f17e15219ea2171a9ed81621';
   c_dovada_nou CONSTANT text := '2668a484927efa08f716180701317422';
-  c_regula CONSTANT text := '274305e113887010f8a622df6b1bb5a2';
+  c_regula CONSTANT text := 'c95bd0eb7f5a0a27f7493798757318c0';
   c_trigger CONSTANT text := '90665117ef929c062df26142c7596f9a';
   c_protejata CONSTANT text := 'ce11d70238bb442f9b183954700fdc92';
   -- C_POST sfarsit

@@ -3,6 +3,10 @@
 // fn_cf_retur_anuleaza, fn_cf_retur_inchide_fara_inlocuire, fn_cf_reconciliaza_linie, fn_stoc_sterge_pozitie. Toate regulile se impun în BD;
 // aici doar se pregătesc cererile, se afișează limitele și se traduc refuzurile.
 
+// 20270325a (review r5, P1.2): o comandă în altă monedă fără curs nu intră în stoc (serverul refuză CF_CURS_LIPSA la fn_cf_intra_stoc);
+// planurile care conțin intrări în stoc o spun ÎNAINTE de PDF-uri și de primul RPC, ca o recepție să nu rămână înregistrată pe jumătate
+import { lipsesteCursul } from './achizitiiCurs.js'
+
 // ─── Cantități exacte, în miimi întregi ──────────────────────────────────────────────────────────────────────────────────────────────
 // RPC-urile refuză mai mult de 3 zecimale (stocuri.cantitate e numeric(15,3)); 12,5 − 10,25 în virgulă mobilă poate da 2,2500000000000004,
 // deci diferențele se calculează pe întregi (miimi) și se trimit înapoi ca număr cu cel mult 3 zecimale.
@@ -164,6 +168,7 @@ const MESAJE_CF = {
   CF_CURS_LIPSA: 'Comanda e în altă monedă decât leul și nu are cursul completat — completați cursul (lei pentru 1 unitate) pe comandă; fără el nu se emite și nu intră în stoc.',
   CF_CURS_INGHETAT: 'Cursul și moneda comenzii nu se mai schimbă după prima recepție.',
   CF_CURS_INUTIL: 'O comandă în lei nu are curs — lăsați câmpul gol.',
+  CF_PRAG_APROBARE: 'Comanda trece de pragul de 2.500 lei fără aprobare — retrageți-o în draft sau trimiteți-o la aprobare; cursul nu se schimbă pe comanda emisă.',
   CF_LINIE_RECEPTIONATA: 'Reperul are recepție sau intrare în stoc — nu se șterge; corectați prin retur sau ajustare de stoc.',
 }
 // codurile cu cifre în mesajul serverului: eticheta noastră + detaliul (ex. „în stoc sunt doar 5”)
@@ -342,9 +347,16 @@ export function rezultatSalvareReceptie(rez, numarComanda) {
     mesaj: `${rez.mesaj}\nFormularul s-a închis: redeschideți „📦 Recepție pe repere” — valorile s-au reîncărcat din baza de date.` }
 }
 
+// comanda în altă monedă fără curs: nicio intrare în stoc nu poate reuși (CF_CURS_LIPSA) — refuz înainte de orice pas
+const eroareCursLipsa = (comanda) => lipsesteCursul(comanda)
+  ? `Comanda ${comanda.numar_comanda || ''} e în ${comanda.moneda} și nu are cursul în lei completat — completează cursul pe comandă (butonul „💱 Completează cursul”) înainte de recepție / predare; fără el nimic nu intră în stoc.`
+  : null
+
 // predarea în stoc: partial = doar liniile cu „Recepție pe repere” completată (ca azi); altfel (PV 2) toate, cu NULL = comandată
 export function planPredare(comanda, { partial = false } = {}, gen = uuidNou) {
   const pasi = [], blocate = []
+  const fc = eroareCursLipsa(comanda)
+  if (fc) return { eroare: fc, blocate }
   for (const l of sortate(comanda.linii)) {
     if (!l.denumire) continue
     if (partial && (l.cantitate_primita === null || l.cantitate_primita === undefined)) continue
@@ -364,6 +376,9 @@ export function planPredare(comanda, { partial = false } = {}, gen = uuidNou) {
 // sediu + transferul pe proiect, atomic pe linie (fn_cf_intra_stoc cu p_transfer_proiect)
 export function planTransportDirect(comanda, gen = uuidNou) {
   const pasi = [], blocate = []
+  // review r5 (P1.2): cursul se verifică ÎNAINTE de PDF și de primul RPC (recepția primei linii ar rămâne scrisă, transportul nu)
+  const fc = eroareCursLipsa(comanda)
+  if (fc) return { eroare: fc, blocate }
   for (const l of sortate(comanda.linii)) {
     if (!l.denumire) continue
     const nul = l.cantitate_primita === null || l.cantitate_primita === undefined
