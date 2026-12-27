@@ -328,6 +328,35 @@ domObligatoriu('ReceptieBucatiModal: închiderea amânată de după salvare', ()
     })
   })
 
+  // review r3 #1537 (P1): unghiul scris de om pe o curbă, apoi tipul schimbat în fitinguri → pe ead38bec pleca NULL tăcut
+  describe('unghi completat de om, apoi tipul schimbat', () => {
+    async function curbaApoiFiting(ocr) {
+      pregateste(ocr ? { ocrLinii: [{ tip_material: 'curba', serie: 'C-1', cantitate: 1 }] } : {})
+      const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={() => {}} onSuccess={() => {}} />)
+      if (ocr) {
+        await m.pana(() => m.text().includes('OCR packing list'))
+        await m.alegeFisier(m.d.querySelector('input[type=file]'), new m.j.window.File([new Uint8Array(16)], 'pl.pdf', { type: 'application/pdf' }))
+        await m.pana(() => m.text().includes('OCR: 1 bucăți extrase'))
+      } else {
+        await m.pana(() => m.text().includes('Adaugă bucată manual'))
+        await m.apasa(m.buton('Adaugă bucată manual'))
+      }
+      const selTip = [...m.d.querySelectorAll('select')].find(s => [...s.options].some(o => o.textContent === 'Fitinguri test'))
+      await m.scrie(selTip, '3')
+      const unghi = [...selTip.parentElement.querySelectorAll('input')].find(i => i.placeholder === '45')
+      await m.scrie(unghi, '45')
+      await m.scrie(selTip, '12')
+      await m.apasa(m.buton('Recepționează 1 rânduri'))
+      return { m, unghi }
+    }
+    for (const ocr of [false, true]) it(`${ocr ? 'curbă din document fără unghi' : 'rând manual'}: refuz, unghiul rămâne editabil, niciun INSERT`, async () => {
+      const { m, unghi } = await curbaApoiFiting(ocr)
+      expect(B.scrieri.filter(s => s.tabel === 'magazie_bucati').map(s => s.payload.map(r => r.unghi_curba))).toEqual([])
+      expect(unghi.disabled).toBe(false)
+      expect(m.text()).toContain('nu se poate salva pe tipul „Fitinguri test” (nu e curbă)')
+    })
+  })
+
   // review r2 #1537 (P2): greutatea citită e negativă → pe fb743146 recepția era refuzată („greutatea: „-5” nu e o cantitate validă”) fără câmp editabil
   it('greutate negativă din packing list: câmp gol + notă pe rând (salvată în observații), recepția merge (pe fb743146: refuz fără ieșire)', async () => {
     pregateste({ ocrLinii: [{ tip_material: 'teava', serie: 'T-1', lungime_m: 12, greutate_kg: -5, cantitate: 1 }] })

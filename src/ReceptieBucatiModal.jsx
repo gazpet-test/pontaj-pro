@@ -62,9 +62,9 @@ const CAMPURI_NUMERICE = [['cantitate', 'cantitatea', () => true], ['lungime_m',
 const nr = v => citesteCantitateRo(v).valoare
 // Unghiul CITIT din packing list (rândul poartă `_unghi_doc`) pe un tip care n-are unghi (OCR-ul pune un cot de 45° la „fitinguri”): nu pleacă
 // NULL tăcut (review r2 #1537, P1 — main trimitea 45, PR-ul NULL). Omul alege: corectează tipul (curbă → unghiul se salvează) sau șterge
-// unghiul din câmp (renunțare explicită). Câmpul rămâne editabil cât are o valoare de rezolvat. O valoare scrisă de om pe o curbă și
-// rămasă după schimbarea tipului NU e în această situație (nu e din document): se pierde ca lungimea, regula r9.
-const unghiDeRezolvat = (l, tip) => !areUnghi(tip) && l._unghi_doc != null && String(l.unghi_curba ?? '').trim() !== ''
+// unghiul din câmp (renunțare explicită). Câmpul rămâne editabil cât are o valoare de rezolvat. La fel o valoare scrisă de om pe o curbă și
+// rămasă după schimbarea tipului (r3, P1: main o trimitea, PR-ul o pierdea tăcut).
+const unghiDeRezolvat = (l, tip) => !areUnghi(tip) && String(l.unghi_curba ?? '').trim() !== ''
 
 // linie editabilă goală
 const linieGoala = (tip_material_id = null) => ({
@@ -249,7 +249,7 @@ export default function ReceptieBucatiModal({
       // tipul trebuie să fie în nomenclatorul ÎNCĂRCAT (review r4 #1527, P1): fără el nu se știe ce câmpuri are rândul, iar unghiul unei curbe
       // citite din packing list ar fi plecat NULL (areUnghi(undefined)); refuz înainte de orice scriere, nu valoare pierdută
       if (!tip) return `Rândul ${i + 1}: tipul de material (id ${l.tip_material_id}) nu e în nomenclatorul încărcat (nomenclatorul nu s-a putut citi sau tipul e inactiv). Reîncarcă pagina și reia recepția; nimic nu s-a salvat.`
-      if (unghiDeRezolvat(l, tip)) return `Rândul ${i + 1}: unghiul „${String(l.unghi_curba).trim()}” citit din packing list nu se poate salva pe tipul „${tip.nume}” (nu e curbă). Alege tipul corect (curbă) sau șterge unghiul din rând dacă renunți la el; nimic nu s-a salvat.`
+      if (unghiDeRezolvat(l, tip)) return `Rândul ${i + 1}: unghiul „${String(l.unghi_curba).trim()}”${l._unghi_doc != null ? ' citit din packing list' : ''} nu se poate salva pe tipul „${tip.nume}” (nu e curbă). Alege tipul corect (curbă) sau șterge unghiul din rând dacă renunți la el; nimic nu s-a salvat.`
       for (const [camp, eticheta, activ] of CAMPURI_NUMERICE) {
         if (!activ(tip)) continue
         const r = citesteCantitateRo(l[camp])
@@ -492,7 +492,7 @@ export default function ReceptieBucatiModal({
                         <input style={{ ...S.input, padding:'6px 8px', fontSize:12.5, opacity: showLung ? 1 : 0.4 }} value={l.lungime_m} disabled={!showLung} onChange={e => updLinie(l._k, 'lungime_m', e.target.value)} placeholder={showLung ? 'm' : '—'} />
                         <input style={{ ...S.input, padding:'6px 8px', fontSize:12.5, opacity: (showUnghi || unghiRamas) ? 1 : 0.4, borderColor: unghiRamas ? G.red : G.border2 }}
                           value={l.unghi_curba} disabled={!showUnghi && !unghiRamas} onChange={e => updLinie(l._k, 'unghi_curba', e.target.value)} placeholder={showUnghi ? '45' : '—'}
-                          title={unghiRamas ? 'Unghi citit din packing list pe un tip fără unghi: alege tipul „curbă” sau șterge unghiul' : undefined} />
+                          title={unghiRamas ? 'Unghi completat pe un tip fără unghi: alege tipul „curbă” sau șterge unghiul' : undefined} />
                         <input style={{ ...S.input, padding:'6px 8px', fontSize:12.5 }} value={l.grad_otel} onChange={e => updLinie(l._k, 'grad_otel', e.target.value)} placeholder="L360" />
                         <input style={{ ...S.input, padding:'6px 8px', fontSize:12.5 }} value={l.cantitate} onChange={e => updLinie(l._k, 'cantitate', e.target.value)} />
                         <button onClick={() => delLinie(l._k)} title="Șterge rând" style={{ background:'transparent', border:'none', color:G.red, cursor:'pointer', fontSize:16 }}>🗑</button>
