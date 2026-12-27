@@ -18,7 +18,7 @@ import jsPDF from 'jspdf'
 import html2canvas from 'html2canvas'
 // RFQ (cerere de ofertă) — reutilizează template-ul din Achiziții (import de funcții
 // module-level, safe la ciclul de import: se apelează doar la click, nu la încărcare)
-import { buildCerereOfertaHtml, renderHtmlToPdfBlob } from './Achizitii.jsx'
+import { buildCerereOfertaHtml, renderHtmlToPdfBlob, MONEDE_COMANDA } from './Achizitii.jsx'
 import { valideazaRepere, LINII_CERERE } from './achizitiiValidareRepere.js'
 import { stergeLiniiCerere, insereazaLiniiNoi } from './cereriInterneLinii.js'
 // Logo PDF crop (doar imagini + certificari, FARA blocul cu datele firmei) — identic cu Achizitii
@@ -351,6 +351,9 @@ function CerereDetailModal({ cerere, proiect, profilesMap, furnizori, furnizoriM
   const [repFaraForm, setRepFaraForm] = useState(false)
   const [repTermen, setRepTermen] = useState('')
   const [repLivrare, setRepLivrare] = useState('sediu')
+  // moneda comenzii se alege explicit și aici (nu mai e RON din oficiu): prețurile intră apoi pe comandă în moneda ei (audit 26.12)
+  const [repMoneda, setRepMoneda] = useState('')
+  const monedaAleasa = MONEDE_COMANDA.includes(repMoneda)
   const setFurnizorLinie = (lineId, fzId) => setFurnizorPerLinie(m => ({ ...m, [lineId]: fzId }))
   // TKT-2026-0039: adăugare furnizor nou inline — se aplică pe reperul de la care s-a deschis
   const [fzAddingFor, setFzAddingFor] = useState(null) // lineId sau null
@@ -378,12 +381,12 @@ function CerereDetailModal({ cerere, proiect, profilesMap, furnizori, furnizoriM
   const grupuri = grupuriRepartizare()
   const nrLiniiAlese = grupuri.reduce((s, gr) => s + gr.linii.length, 0)
   const doGenereaza = async () => {
-    if (!grupuri.length) return
+    if (!grupuri.length || !monedaAleasa) return
     // Câte o comandă per furnizor; onGenereaza reîncarcă lista, așa că o apelez secvențial.
     for (const gr of grupuri) {
-      await onGenereaza(cerere, gr.linii.map(l => l.id), Number(gr.furnizorId) || null, repFaraForm, repTermen || null, repLivrare)
+      await onGenereaza(cerere, gr.linii.map(l => l.id), Number(gr.furnizorId) || null, repFaraForm, repTermen || null, repLivrare, repMoneda)
     }
-    setFurnizorPerLinie({}); setRepFaraForm(false); setRepTermen('')
+    setFurnizorPerLinie({}); setRepFaraForm(false); setRepTermen(''); setRepMoneda('')
   }
   // PDF Cerere de ofertă direct din cerere (cerere Kostas 14.07): un RFQ per furnizor din
   // grupurile formate (reperele care au același furnizor ales intră în același document).
@@ -402,7 +405,8 @@ function CerereDetailModal({ cerere, proiect, profilesMap, furnizori, furnizoriM
   const genereazaRfqPtFurnizor = async (f, sel) => {
     try {
       const pseudoComanda = {
-        numar_comanda: cerere.numar_comanda || `CR-${cerere.id}`, moneda: 'RON',
+        // moneda aleasă în panou (sau fără monedă în antetul PDF-ului dacă nu e aleasă) — nu „RON” din oficiu (review r2, P2)
+        numar_comanda: cerere.numar_comanda || `CR-${cerere.id}`, moneda: monedaAleasa ? repMoneda : '',
         persoana_contact: f.contact || '', telefon_contact: '',
         linii: sel.map((l, i) => ({ denumire: l.denumire, observatii: l.observatii, um: l.um, cantitate: l.cantitate, display_order: i })),
       }
@@ -563,6 +567,13 @@ function CerereDetailModal({ cerere, proiect, profilesMap, furnizori, furnizoriM
                         <option value="santier">Șantier</option>
                       </select>
                     </div>
+                    <div style={{ display:'flex', alignItems:'center', gap:8 }}>
+                      <label style={{ fontSize:12, color:G.muted }}>Monedă:</label>
+                      <select style={{ ...S.input, width:150, borderColor: monedaAleasa ? undefined : G.orange }} value={repMoneda} onChange={e=>setRepMoneda(e.target.value)}>
+                        <option value="" disabled>— alege —</option>
+                        {MONEDE_COMANDA.map(m => <option key={m} value={m}>{m}</option>)}
+                      </select>
+                    </div>
                   </div>
                   <div style={{ fontSize:11, color:G.dim }}>
                     {grupuri.length > 1 && <span style={{ color:G.purple, fontWeight:700 }}>{grupuri.length} comenzi</span>}
@@ -572,8 +583,8 @@ function CerereDetailModal({ cerere, proiect, profilesMap, furnizori, furnizoriM
                       : 'Comenzile se creează ca „draft" în Achiziții pentru emitere/PDF.'}
                   </div>
                   <div style={{ display:'flex', gap:10, flexWrap:'wrap' }}>
-                    <button onClick={doGenereaza} disabled={busy || !nrLiniiAlese}
-                      style={{ ...S.btnP, background: nrLiniiAlese ? G.purple : G.border2 }}>
+                    <button onClick={doGenereaza} disabled={busy || !nrLiniiAlese || !monedaAleasa} title={monedaAleasa ? undefined : 'Alege întâi moneda comenzii'}
+                      style={{ ...S.btnP, background: nrLiniiAlese && monedaAleasa ? G.purple : G.border2 }}>
                       🛒 {grupuri.length > 1 ? `Generează ${grupuri.length} comenzi` : 'Generează comandă furnizor'}{nrLiniiAlese ? ` (${nrLiniiAlese})` : ''}
                     </button>
                     <button onClick={doCerereOferta} disabled={rfqBusy || busy || !nrLiniiAlese}
@@ -822,9 +833,10 @@ export default function CereriInterneProiect({ proiectId, inbox = false }) {
 
   // ── Generează comandă furnizor din liniile selectate ale cererii ──────────
   // Motorul BD (trigger trg_cfl_sync_cereri) face rollup-ul de status automat.
-  const generateComandaFurnizor = useCallback(async (cerere, lineIds, furnizorId, faraFormular, termen, livrareTip) => {
+  const generateComandaFurnizor = useCallback(async (cerere, lineIds, furnizorId, faraFormular, termen, livrareTip, moneda) => {
     if (!lineIds?.length) { showToast('Selectează cel puțin o linie', 'error'); return }
     if (!furnizorId) { showToast('Alege furnizorul', 'error'); return }
+    if (!MONEDE_COMANDA.includes(moneda)) { showToast('Alege moneda comenzii (RON sau EUR).', 'error'); return }
     setBusy(true)
     try {
       // 1) număr comandă
@@ -836,7 +848,7 @@ export default function CereriInterneProiect({ proiectId, inbox = false }) {
         numar_comanda: numar,
         status: faraFormular ? 'emisa' : 'draft',
         livrare_tip: livrareTip || 'sediu',
-        moneda: 'RON',
+        moneda,
         proiect_id: cerere.proiect_id,
         furnizor_id: furnizorId,
         fara_formular: !!faraFormular,
