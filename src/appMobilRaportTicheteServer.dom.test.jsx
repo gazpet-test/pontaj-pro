@@ -57,9 +57,10 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
  * baza falsă: raport = rândul raportului deja salvat (re-editare) sau null; alimentari = utilajele văzute pe șantier;
  * tichete = coada de răspunsuri ale funcției de tichete ({ data } sau { error }); gol = răspuns „ca serverul” din raportul salvat;
  * salvareEroare = fn_raport_zilnic_salveaza refuză; stareLogistica = starea utilajului 7 în Logistica;
- * raspunsSalvare = coada pe salvări: { pierdut: true } = serverul SCRIE raportul, dar răspunsul nu mai ajunge la telefon (eroare de rețea)
+ * raspunsSalvare = coada pe salvări: { pierdut: true } = serverul SCRIE raportul, dar răspunsul nu mai ajunge la telefon (eroare de rețea);
+ * urcariPicate = numele pozelor a căror urcare în Storage pică (st.urcariPicate, modificabil din test)
  */
-function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = null, salvareAmanata = false, sites = [{ id: 1, name: 'Lucrare test' }], meteo = [], stareLogistica = 'Functional', raspunsSalvare = [] } = {}) {
+function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = null, salvareAmanata = false, sites = [{ id: 1, name: 'Lucrare test' }], meteo = [], stareLogistica = 'Functional', raspunsSalvare = [], urcariPicate = [] } = {}) {
   const t = {
     profiles: [{ id: UID, name: 'TEST MP', role: 'manager', is_owner: false }],
     profile_sites: sites.map(s => ({ profile_id: UID, site_id: s.id, sites: { id: s.id, name: s.name } })),
@@ -68,7 +69,7 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
     rapoarte_zilnice: raport ? [{ site_id: 1, data: AZI, versiune_salvare: 3, ...raport }] : [],
     meteo_cache: meteo, v_pontaj_personal_santier: [], logistica_alimentari: [], executie_proiecte: [],
   }
-  const st = { t, cereri: [], salvari: [], apeluri: [], tichete, urcari: [] }
+  const st = { t, cereri: [], salvari: [], apeluri: [], tichete, urcari: [], urcariPicate }
   const executa = (tabel, f) => {
     st.cereri.push(`${tabel}:${f.op}`)
     const randuri = (t[tabel] ||= [])
@@ -144,7 +145,11 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
     storage: {
       from: () => ({
         createSignedUrl: async p => ({ data: { signedUrl: 'https://storage.test/' + p }, error: null }),
-        upload: async (path, f) => { st.cereri.push('storage:upload'); st.urcari.push({ path, nume: f.name }); return { data: { path }, error: null } },
+        upload: async (path, f) => {
+          st.cereri.push('storage:upload')
+          if (st.urcariPicate.includes(f.name)) return { data: null, error: { message: 'Failed to fetch' } }
+          st.urcari.push({ path, nume: f.name }); return { data: { path }, error: null }
+        },
       }),
     },
   }
@@ -526,20 +531,99 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     expect(areButon(m, 'Reîncearcă tichetele')).toBe(false)
   })
 
-  it('după „Actualizează raportul” rubrica Rezumat arată rezumatul REFĂCUT de server pentru versiunea salvată, nu pe cel dinainte; versiunea din ecran rămâne cea confirmată (CAS)', async () => {
-    ref.bd = bd({ tichete: [{ error: RETEA }, { error: RETEA }], raport: { id: RAPORT_ID, personal_snapshot: {}, poze: [], utilaje_snapshot: [],
+  it('după „Actualizează raportul” rubrica Rezumat arată rezumatul REFĂCUT de server pentru versiunea salvată, nu pe cel dinainte (O singură recitire, după apelul de tichete); versiunea din ecran rămâne cea confirmată (CAS)', async () => {
+    ref.bd = bd({ raport: { id: RAPORT_ID, personal_snapshot: {}, poze: [], utilaje_snapshot: [],
       rezumat_sursa: 'automat', rezumat_text: 'Rezumat automat v3', rezumat_la: null, rezumat_de: null, rezumat_eroare: null, updated_at: null } })
     const m = await deschideRaport()
     expect(m.text()).toContain('Rezumat automat v3')
     await m.scrie(lucrariInput(m), 'completare')
+    const n = ref.bd.st.cereri.length
     await trimite(m)
     expect(ref.bd.st.salvari).toHaveLength(1)
     await m.pana(() => m.text().includes('Rezumat automat v4'))
     expect(m.text()).not.toContain('Rezumat automat v3')
+    // o singură citire a raportului, DUPĂ apelul de tichete (nu două citiri care să se întreacă — Jakarinos r3 P2)
+    const dupa = ref.bd.st.cereri.slice(n).filter(c => /^(rpc:|rapoarte_zilnice:)/.test(c))
+    expect(dupa).toEqual(['rpc:fn_raport_zilnic_salveaza', 'rpc:fn_raport_zilnic_tichete', 'rapoarte_zilnice:select'])
     await m.scrie(lucrariInput(m), 'completare 2')
     await trimite(m)
     expect(ref.bd.st.salvari[1].p_versiune).toBe(4)
     await m.pana(() => m.text().includes('Rezumat automat v5'))
+  })
+
+  // ── Jakarinos r3 P1: alt telefon salvează între salvarea confirmată de aici și apelul de tichete → tichetele s-au făcut pe conținutul lui ──
+  it('alt telefon salvează raportul (50 kg) cât apelul de tichete pentru salvarea mea (5 kg) e în aer → NU „succes” cu 5 kg pe ecran: mesaj „altcineva a salvat”, fără închidere, fără reluare, starea de pe server reîncărcată; la fel la „Reîncearcă tichetele”', async () => {
+    ref.bd = bd({ tichete: [{ amanat: true }] })
+    const m = await deschideRaport()
+    await m.scrie(aprovInput(m), 'electrozi - 5 kg')
+    await m.apasa(m.buton('Trimite raportul'))
+    await m.pana(() => ref.bd.st.apeluri.length === 1)               // salvarea (v1) confirmată, tichetele în aer
+    // alt telefon salvează v2 cu 50 kg; funcția de tichete citește raportul SALVAT (al lui) și răspunde cu cererea lui
+    Object.assign(ref.bd.t.rapoarte_zilnice[0], { aprovizionare: 'electrozi - 50 kg', versiune_salvare: 2 })
+    await m.act(async () => { ref.bd.st.elibereaza({ data: { ok: true, raport_id: RAPORT_ID, zi: 'azi', avarii: [], manuale: [], aprovizionare: { stare: 'noua', numar_tichet: 'TKT-2026-0950', responsabil: true } }, error: null }) })
+    await m.pana(() => m.text().includes('altcineva a salvat acest raport'))
+    expect(m.text()).not.toContain('Cererea de aprovizionare a plecat')
+    expect(areButon(m, 'Reîncearcă tichetele')).toBe(false)
+    expect(m.text()).not.toContain('Înapoi la meniu (raportul e salvat)')
+    await m.pana(() => aprovInput(m)?.value === 'electrozi - 50 kg')  // reîncărcat de pe server: omul vede ce e salvat cu adevărat
+    await asteaptaIntoarcerea(m)
+    expect(m.text()).toMatch(FORMULAR)                                // nu se închide
+    expect(ref.bd.st.salvari).toHaveLength(1); expect(ref.bd.st.apeluri).toHaveLength(1)
+    // aceeași gardă la reluare: tichetele picate, alt telefon salvează, omul apasă „Reîncearcă tichetele”
+    curataTot(); ref.bd = bd({ tichete: [{ error: RETEA }] })
+    const m2 = await deschideRaport()
+    await m2.scrie(aprovInput(m2), 'electrozi - 5 kg')
+    await trimite(m2)
+    expect(areButon(m2, 'Reîncearcă tichetele')).toBe(true)
+    Object.assign(ref.bd.t.rapoarte_zilnice[0], { aprovizionare: 'electrozi - 50 kg', versiune_salvare: 2 })
+    await m2.apasa(m2.buton('Reîncearcă tichetele'))
+    await m2.pana(() => m2.text().includes('altcineva a salvat acest raport'))
+    expect(m2.text()).not.toContain('Cererea de aprovizionare a plecat')
+    expect(areButon(m2, 'Reîncearcă tichetele')).toBe(false)
+    expect(ref.bd.st.apeluri).toHaveLength(2)
+  })
+
+  it('recitirea raportului după tichete pică (rețea) → neconfirmat: „NU sunt confirmate”, „Reîncearcă tichetele”, fără închidere', async () => {
+    ref.bd = bd()
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    const fromVechi = ref.bd.client.from
+    ref.bd.client.from = tabel => (tabel === 'rapoarte_zilnice' && ref.bd.st.apeluri.length === 1
+      ? { select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: RETEA }) }) }) } : fromVechi(tabel))
+    await trimite(m)
+    expect(ref.bd.st.apeluri).toHaveLength(1)
+    expect(m.text()).toContain('NU sunt confirmate: raportul salvat nu s-a putut reciti')
+    expect(areButon(m, 'Reîncearcă tichetele')).toBe(true)
+    await asteaptaIntoarcerea(m)
+    expect(m.text()).toMatch(FORMULAR)
+    ref.bd.client.from = fromVechi
+    await m.apasa(m.buton('Reîncearcă tichetele'))
+    await m.pana(() => m.text().includes('tichet deschis la Logistică'))
+    expect(areButon(m, 'Reîncearcă tichetele')).toBe(false)
+  })
+
+  // ── Jakarinos r3 P1: o poză care nu s-a urcat nu se mai sare în tăcere ──
+  it('o poză nu se poate urca → raportul NU se salvează (nimic trimis, mesaj clar), formularul rămâne „nesalvat”; la a doua apăsare pozele deja urcate nu se urcă iar și raportul pleacă cu toate', async () => {
+    ref.bd = bd({ sites: [{ id: 1, name: 'Lucrare A' }, { id: 2, name: 'Lucrare B' }], urcariPicate: ['b.jpg'] })
+    const m = await deschideRaport(1)
+    const confirm = confirmFals(m, false)
+    await alegePoze(m, [poza('a.jpg', 1), poza('b.jpg', 2)])
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(0); expect(ref.bd.st.apeluri).toHaveLength(0)
+    expect(ref.bd.st.urcari.map(u => u.nume)).toEqual(['a.jpg'])
+    expect(m.text()).toContain('poza „b.jpg” nu s-a putut urca')
+    expect(m.text()).toContain('Raportul NU s-a salvat')
+    expect(areButon(m, 'Reîncearcă tichetele')).toBe(false)
+    expect(butonTrimite(m)?.textContent).toContain('Trimite raportul')
+    await m.scrie(m.d.querySelector('select'), '2')                   // formularul e nesalvat: schimbarea lucrării întreabă
+    expect(confirm).toHaveBeenCalledTimes(1); expect(m.d.querySelector('select').value).toBe('1')
+    expect(m.d.querySelectorAll('img').length).toBe(2)                // pozele sunt tot în formular
+    ref.bd.st.urcariPicate.length = 0                                 // semnalul revine
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    expect(ref.bd.st.urcari.map(u => u.nume)).toEqual(['a.jpg', 'b.jpg'])   // a.jpg nu s-a urcat a doua oară
+    expect(ref.bd.st.salvari[0].p_antet.poze).toEqual(ref.bd.st.urcari.map(u => u.path))
+    expect(m.text()).toContain('Raport trimis cu succes')
   })
 
   // ── P1-5 (verificarea r63): declarat_la = PRIMA declarare a avariei, păstrat la resalvare; niciodată „acum” pentru o avarie veche ──

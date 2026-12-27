@@ -74,8 +74,12 @@ rămâne „Actualizează raportul” (salvează modificarea și reia tichetele 
 confirmat al ei (versiunea confirmată = cea din ecran, formularul identic cu cel confirmat); o salvare al cărei răspuns s-a pierdut nu lasă
 nicio reluare în urmă (serverul poate avea deja alt conținut — r63 P1-1). Un răspuns incomplet al funcției (fără liste / aprovizionare)
 e tratat ca apel neconfirmat, nu ca succes (r63 P2). Schimbarea lucrării sau a zilei cu modificări nesalvate cere confirmare înainte să
-golească formularul; „Renunță” lasă selecția și textele cum erau (r63 P1-2). După o salvare confirmată rubrica „Rezumat” se recitește din
-rândul salvat (serverul o reface la fiecare salvare), fără să atingă versiunea din ecran.
+golească formularul; „Renunță” lasă selecția și textele cum erau (r63 P1-2). Funcția de tichete lucrează pe raportul SALVAT în acel
+moment, fără să primească versiunea: după apel ecranul recitește rândul raportului (o singură citire) și cere ca versiunea lui să fie cea
+confirmată la salvare — altfel alt telefon a salvat între timp, tichetele s-au făcut pe conținutul lui, iar ecranul reîncarcă starea de pe
+server fără să confirme nimic (Jakarinos r3 P1); citirea picată = neconfirmat (reluare). Aceeași citire aduce rezumatul refăcut de server
+(rubrica „Rezumat”), fără să atingă versiunea din ecran. O poză care nu s-a putut urca oprește salvarea (nimic trimis; pozele deja urcate
+nu se urcă iar) — pe `main` era sărită în tăcere, dar ecranul ar fi confirmat formularul cu ea drept salvat (Jakarinos r3 P1).
 Întoarcerea automată în meniu (1,2 s după o confirmare fără avertismente) reverifică formularul la declanșare: o modificare făcută între
 timp lasă ecranul deschis; poze alese, dar încă în comprimare (nu sunt încă în formular), amână închiderea până intră în formular.
 

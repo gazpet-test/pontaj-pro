@@ -343,11 +343,29 @@ function RaportZilnic({ profile, sites, onBack }) {
     const m = error ? null : mesajTichete(data)
     // eroare SAU răspuns incomplet (ex. { ok: true, zi: 'azi' } fără liste — r63 P2) = necunoscut (L05 / L18), nu succes: raportul e salvat,
     // tichetele poate da, poate nu; reluarea = același apel idempotent
-    if (error || m.neasteptat) {
+    const neconfirmat = (motiv) => {
       setDupaSalvare(schimbat ? null : { raportId, prefix, semn: semnTrimis, versiune: versiuneSalvata, gata: false })
-      setMsg({ ok: false, text: `${prefix} Dar tichetele automate (utilaje defecte, aprovizionare) NU sunt confirmate: ${error ? (error.message || 'eroare de rețea') : 'răspuns neașteptat de la server'}. Apasă „${schimbat ? 'Actualizează raportul' : 'Reîncearcă tichetele'}”; dacă tot nu merge, sună la mecanic (utilaje) / la Achiziții (materiale).${nota}` })
+      setMsg({ ok: false, text: `${prefix} Dar tichetele automate (utilaje defecte, aprovizionare) NU sunt confirmate: ${motiv}. Apasă „${schimbat ? 'Actualizează raportul' : 'Reîncearcă tichetele'}”; dacă tot nu merge, sună la mecanic (utilaje) / la Achiziții (materiale).${nota}` })
+    }
+    if (error || m.neasteptat) return neconfirmat(error ? (error.message || 'eroare de rețea') : 'răspuns neașteptat de la server')
+    // Funcția a lucrat pe raportul SALVAT în acel moment. Dacă ALT telefon a salvat între salvarea confirmată de aici și apel, tichetele s-au
+    // făcut pe conținutul lui, nu pe ce vede omul (Jakarinos r3 P1; funcția nu primește versiunea — migrarea rămâne neatinsă): se recitește
+    // rândul DUPĂ apel și versiunea lui trebuie să fie cea confirmată aici — orice salvare străină comisă înaintea citirii funcției e
+    // prinsă (versiunea e mai mare), una comisă după ea nu schimbă ce a citit funcția. Aceeași citire aduce și rezumatul refăcut de server
+    // (rubrica „Rezumat”, r63 P2): o singură citire, după apel, deci fără două răspunsuri care să se întreacă. Citirea picată = neconfirmat.
+    let rand = null
+    try { const r = await supabase.from('rapoarte_zilnice').select('id, versiune_salvare, rezumat_text, rezumat_sursa, rezumat_la, rezumat_de, rezumat_eroare, updated_at').eq('id', raportId).maybeSingle(); if (!r.error) rand = r.data }
+    catch { rand = null }
+    if (!montatRef.current || gen !== genRef.current) return
+    if (!rand || rand.id !== raportId || !Number.isInteger(rand.versiune_salvare)) return neconfirmat('raportul salvat nu s-a putut reciti')
+    if (rand.versiune_salvare !== versiuneSalvata) {
+      // ca la „duplicat + altă versiune” din salvare: se reîncarcă starea de pe server (generație nouă), nimic nu se confirmă și nu se închide
+      setDupaSalvare(null)
+      loadSiteData(siteId, dataRaport)
+      setMsg({ ok: false, text: `${prefix} Dar între timp altcineva a salvat acest raport (alt telefon): tichetele automate s-au făcut pe ce a salvat el, nu pe ce vedeai aici. L-am reîncărcat — verifică ce e salvat, completează dacă e cazul și apasă „Actualizează raportul”.` })
       return
     }
+    setRaportSalvat(r => ({ ...(r || {}), ...rand }))   // doar rubrica; versiunea din stare e deja cea confirmată (identică)
     setMsg({ ok: !m.avert && !schimbat, avert: m.avert || schimbat, text: prefix + (m.text ? ' ' + m.text : '') + nota })
     if (schimbat) { setDupaSalvare(null); return }   // formularul rămâne cu „Actualizează raportul” (salvează modificările și reia tichetele)
     setDupaSalvare({ raportId, prefix, semn: semnTrimis, versiune: versiuneSalvata, gata: true })
@@ -666,7 +684,10 @@ function RaportZilnic({ profile, sites, onBack }) {
             const ext = (f.name.split('.').pop() || 'jpg').toLowerCase()
             path = `${siteId}/${dataRaport}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`
             const { error } = await supabase.storage.from(BUCKET).upload(path, f, { contentType: f.type || 'image/jpeg', upsert: false })
-            if (error) continue
+            // o poză care nu s-a urcat NU se sare (pe main era sărită în tăcere): raportul s-ar salva fără ea, dar ecranul ar socoti formularul
+            // (cu poza) drept salvat și ar confirma / închide peste o poză pierdută (Jakarinos r3 P1). Nimic nu s-a trimis încă: refuz, omul
+            // apasă din nou — pozele deja urcate își păstrează calea și nu se urcă iar
+            if (error) throw new Error(`poza „${f.name}” nu s-a putut urca (${error.message || 'rețea'}). Raportul NU s-a salvat — verifică semnalul și apasă din nou (pozele deja urcate nu se urcă iar).`)
             urcateRef.current.set(f, path)
           }
           pozePaths.push(path)
@@ -727,11 +748,6 @@ function RaportZilnic({ profile, sites, onBack }) {
       if (genSalvare === genRef.current) {
         setVersiune(rs.versiune); setExistingId(rs.raport_id)
         bazaRef.current = semnTrimis   // formularul trimis e acum salvat (confirmat): nu mai e „modificare nesalvată”
-        // rezumatul salvat pe raport îl reface SERVERUL la fiecare salvare (20261216a): rubrica afișată / copiabilă se reîmprospătează din
-        // rândul salvat (r63 P2), fără să atingă versiunea din stare (cea confirmată acum e cea de la CAS). Un răspuns după alt ecran se aruncă.
-        Promise.resolve(supabase.from('rapoarte_zilnice').select('id, versiune_salvare, rezumat_text, rezumat_sursa, rezumat_la, rezumat_de, rezumat_eroare, updated_at').eq('id', rs.raport_id).maybeSingle())
-          .then(({ data: row }) => { if (row && row.id === rs.raport_id && montatRef.current && genSalvare === genRef.current) setRaportSalvat(r => ({ ...(r || {}), ...row })) })
-          .catch(() => { /* rubrica rămâne cu textul dinainte; raportul e salvat */ })
       }
       // ── Tichetele automate (utilaj defect → mecanic + Probleme Parc; aprovizionare → Achiziții): pe SERVER (20270323a) ──
       // O singură funcție atomică, idempotentă pe (raport, fel, utilaj), care citește raportul SALVAT (nu formularul de acum); regulile
