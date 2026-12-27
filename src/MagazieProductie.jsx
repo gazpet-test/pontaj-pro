@@ -12,6 +12,8 @@ import { supabase } from './lib/supabase.js'
 import { planFactura, costMediuDupaIntrare, actualizeazaStocCas, cautaMaterialeComplet } from './productieFacturaPlan.js'
 import { dataAziBucuresti } from './magazieEipLogica.js'
 import { verificaFinalizare, esecSigur } from './productieLot.js'
+import { citesteSumaRo, sumaSauNull } from './sumeRo.js'
+import { valoareMiscare, laSchimbareTip, cantitateProductie } from './magazieProductieMiscare.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', border:'#21262D', border2:'#30363D',
@@ -403,6 +405,12 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
   const adaugaComponenta = async () => {
     if (!lot) return onError('Salvează întâi lotul')
     if (!cNou.descriere.trim()) return onError('Completează descrierea componentei')
+    // valoarea scrisă românește (12.500,00) se citește cu cititorul comun; ambiguu / invalid = nu se urcă și nu se salvează nimic
+    const val = citesteSumaRo(cNou.valoare_lei)
+    if (val.eroare) return onError('Valoare: ' + val.eroare)
+    // cantitatea componentei e opțională, dar scrisă românește („1,5”, „1 250”) se citește cu cititorul comun; neînțeleasă = refuz, nu NULL tăcut
+    const cant = cantitateProductie(cNou.cantitate)
+    if (cant.eroare) return onError(cant.eroare)
     setBusy(true)
     let pdf_path = null
     if (file) {
@@ -415,8 +423,8 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
       lot_id: lot.id, tip: cNou.tip, descriere: cNou.descriere.trim(),
       furnizor: cNou.furnizor.trim() || null, factura_nr: cNou.factura_nr.trim() || null,
       factura_data: cNou.factura_data || null,
-      cantitate: Number(cNou.cantitate) || null, um: cNou.um || null,
-      valoare_lei: Number(String(cNou.valoare_lei).replace(',', '.')) || null, pdf_path,
+      cantitate: cant.valoare, um: cNou.um || null,
+      valoare_lei: val.valoare || null, pdf_path,
     }).select('*').single()
     setBusy(false)
     if (error) return onError('Eroare: ' + error.message)
@@ -429,8 +437,10 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
   const adaugaDinStoc = async () => {
     if (!lot) return onError('Salvează întâi lotul')
     const mat = materiale.find(x => x.id === Number(matSel))
-    const cant = Number(String(matCant).replace(',', '.'))
-    if (!mat || !cant || cant <= 0) return onError('Alege materialul și cantitatea')
+    if (!mat) return onError('Alege materialul')
+    const cc = cantitateProductie(matCant, { obligatorie: true })
+    if (cc.eroare) return onError(cc.eroare)
+    const cant = cc.valoare
     if (cant > Number(mat.cantitate)) return onError(`Stoc insuficient: ${fmt(mat.cantitate)} ${mat.um} disponibil`)
     setBusy(true)
     const { data: { user } } = await supabase.auth.getUser()
@@ -661,12 +671,17 @@ function MiscareModal({ produs, sites, onClose, onSaved, onError }) {
   const [f, setF] = useState({ tip:'iesire_proiect', cantitate:'', site_id:'', beneficiar:'', valoare_lei:'', data: new Date().toISOString().slice(0, 10), note:'' })
   const [busy, setBusy] = useState(false)
   const esteIesire = f.tip.startsWith('iesire')
-  const cotaPartener = f.tip === 'iesire_vanzare' && Number(f.valoare_lei) > 0
-    ? Number(f.valoare_lei) * Number(produs.partener_cota_pct || 0) / 100 : null
+  // previzualizarea cotei folosește ACELAȘI cititor ca salvarea (ambiguu / invalid = fără cotă afișată)
+  const valoareVanzare = sumaSauNull(f.valoare_lei)
+  const cotaPartener = f.tip === 'iesire_vanzare' && valoareVanzare > 0
+    ? valoareVanzare * Number(produs.partener_cota_pct || 0) / 100 : null
 
   const save = async () => {
     const cant = Number(String(f.cantitate).replace(',', '.'))
     if (!cant || cant <= 0) return onError('Completează cantitatea')
+    // valoarea doar la vânzare (singurul tip cu câmpul pe ecran); pe alt tip nu pleacă și nu blochează o valoare rămasă ascunsă
+    const val = valoareMiscare(f.tip, f.valoare_lei)
+    if (val.eroare) return onError(val.eroare)
     if (esteIesire && cant > Number(produs.stoc)) return onError(`Stoc insuficient (disponibil: ${fmt(produs.stoc)} buc)`)
     setBusy(true)
     const { data: { user } } = await supabase.auth.getUser()
@@ -675,7 +690,7 @@ function MiscareModal({ produs, sites, onClose, onSaved, onError }) {
       cantitate: esteIesire ? -cant : cant,
       site_id: f.site_id ? Number(f.site_id) : null,
       beneficiar: f.beneficiar.trim() || null,
-      valoare_lei: Number(String(f.valoare_lei).replace(',', '.')) || null,
+      valoare_lei: val.valoare,
       data: f.data, note: f.note.trim() || null, created_by: user?.id || null,
     })
     setBusy(false)
@@ -689,7 +704,7 @@ function MiscareModal({ produs, sites, onClose, onSaved, onError }) {
         <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:12 }}>
           <div style={{ gridColumn:'1/3' }}>
             <label style={S.label}>Tip mișcare</label>
-            <select value={f.tip} onChange={e => setF({ ...f, tip:e.target.value })} style={S.input}>
+            <select value={f.tip} onChange={e => setF(laSchimbareTip(f, e.target.value))} style={S.input}>
               {Object.entries(TIP_MISCARE).filter(([k]) => k !== 'intrare_productie').map(([k, v]) => <option key={k} value={k}>{v.emoji} {v.label}</option>)}
             </select>
           </div>

@@ -18,6 +18,8 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
+import { seriiDuplicate } from './receptieBucatiSerii.js'
+import { citesteCantitateRo } from './sumeRo.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', border:'#21262D', border2:'#30363D',
@@ -51,7 +53,14 @@ const SURSA_OPT = [['packing_list','Packing list'],['aviz','Aviz însoțire'],['
 
 const todayISO = () => new Date().toISOString().slice(0, 10)
 const uniq8 = () => Math.random().toString(36).slice(2, 10)
-const toNum = (v) => { if (v === '' || v == null) return null; const n = parseFloat(String(v).replace(',', '.')); return isFinite(n) ? n : null }
+// numerele scrise de om pe rând trec prin cititorul comun (review r3 #1527: „1 250” pleca drept 1, „1.234,56” drept 1,234);
+// o formă neînțeleasă sau ambiguă („12.500”) = refuz la validare, cu rândul și câmpul, nu o valoare tăiată.
+// Câmpurile care depind de tip (lungimea, unghiul) se validează și se salvează DOAR când tipul le are (jak r9, P2: o lungime rămasă într-un
+// câmp dezactivat după schimbarea tipului bloca recepția, deși nu s-ar fi salvat) — aceeași condiție la validare, la salvare și pe ecran.
+const areLungime = tip => !!tip?.are_lungime
+const areUnghi = tip => tip?.categorie === 'fiting' && (tip?.nume || '').toLowerCase().includes('curb')
+const CAMPURI_NUMERICE = [['cantitate', 'cantitatea', () => true], ['lungime_m', 'lungimea', areLungime], ['greutate_kg', 'greutatea', () => true], ['unghi_curba', 'unghiul', areUnghi]]
+const nr = v => citesteCantitateRo(v).valoare
 
 // linie editabilă goală
 const linieGoala = (tip_material_id = null) => ({
@@ -84,6 +93,20 @@ export default function ReceptieBucatiModal({
   const [saving, setSaving] = useState(false)
   const [toast, setToast] = useState(null)       // {kind, msg}
   const fileRef = useRef(null)
+  // al doilea click pe același buton nu trimite a doua oară (ref sincron, înaintea oricărui await) și după succes formularul rămâne „salvat”.
+  // Atât: protecția între taburi / browsere sau după un răspuns pierdut cere o regulă în bază (unicitate / cheie de intenție), separat.
+  const inZbor = useRef(false)
+  const [salvat, setSalvat] = useState(false)
+  // închiderea amânată de după salvare se anulează la demontare / închidere (review r2, P1: temporizatorul vechi — 4 s după o eroare la
+  // packing list — închidea următoarea recepție deschisă între timp, cu datele introduse pierdute)
+  // `deschis` = formularul e pe ecran: o salvare al cărei răspuns sosește DUPĂ închidere nu mai atinge ecranul și nu mai programează
+  // închiderea (review r7: temporizatorul creat după demontare ar fi închis tot următoarea recepție)
+  const inchidereAmanata = useRef(null)
+  const deschis = useRef(false)
+  useEffect(() => {
+    deschis.current = !!open
+    return () => { deschis.current = false; clearTimeout(inchidereAmanata.current); inchidereAmanata.current = null }
+  }, [open])
 
   const tipuriMap = useMemo(() => Object.fromEntries(tipuri.map(t => [t.id, t])), [tipuri])
   const proiecteMap = useMemo(() => Object.fromEntries(proiecte.map(p => [p.id, p])), [proiecte])
@@ -127,7 +150,7 @@ export default function ReceptieBucatiModal({
       furnizor: '', producator: '', nr_document: '', standard: '',
       data_receptie: todayISO(), locatie_tip: 'sediu', fara_packing_list: false,
     })
-    setLinii([]); setMtcPath(null); setOcrInfo(null)
+    setLinii([]); setMtcPath(null); setOcrInfo(null); setSalvat(false)
   }, [open, proiectId, defaultProvenienta])
 
   // ── OCR packing list ──────────────────────────────────────────────
@@ -197,17 +220,27 @@ export default function ReceptieBucatiModal({
   const validare = () => {
     if (!pid) return 'Alege proiectul.'
     if (linii.length === 0) return 'Nu există nicio bucată de recepționat.'
-    for (const l of linii) {
+    for (const [i, l] of linii.entries()) {
       if (!l.tip_material_id) return 'Fiecare rând trebuie să aibă un tip de material ales.'
-      const c = toNum(l.cantitate)
+      const tip = tipuriMap[l.tip_material_id]
+      for (const [camp, eticheta, activ] of CAMPURI_NUMERICE) {
+        if (!activ(tip)) continue
+        const r = citesteCantitateRo(l[camp])
+        if (r.eroare) return `Rândul ${i + 1}, ${eticheta}: ${r.eroare}`
+      }
+      const c = nr(l.cantitate)
       if (c == null || c <= 0) return 'Cantitatea trebuie să fie > 0 pe fiecare rând.'
     }
+    const dup = seriiDuplicate(linii)
+    if (dup) return dup
     return null
   }
 
   const handleSave = async () => {
+    if (inZbor.current || salvat) return
     const err = validare()
     if (err) { flash('err', err); return }
+    inZbor.current = true
     setSaving(true)
     try {
       const { data: { user } } = await supabase.auth.getUser()
@@ -216,7 +249,7 @@ export default function ReceptieBucatiModal({
 
       const rows = linii.map(l => {
         const tip = tipuriMap[l.tip_material_id]
-        const lung = tip?.are_lungime ? toNum(l.lungime_m) : null
+        const lung = areLungime(tip) ? nr(l.lungime_m) : null
         return {
           proiect_id: Number(pid),
           comanda_furnizor_id: comandaFurnizorId || null,
@@ -228,9 +261,9 @@ export default function ReceptieBucatiModal({
           standard: head.standard?.trim() || null,
           lungime_m: lung,
           lungime_originala_m: lung,
-          greutate_kg: toNum(l.greutate_kg),
-          unghi_curba: toNum(l.unghi_curba),
-          cantitate: toNum(l.cantitate) ?? 1,
+          greutate_kg: nr(l.greutate_kg),
+          unghi_curba: areUnghi(tip) ? nr(l.unghi_curba) : null,
+          cantitate: nr(l.cantitate),   // validată > 0 mai sus (nu mai cade tăcut pe 1)
           um: tip?.um_implicit || 'buc',
           provenienta: head.provenienta,
           izolatie: head.izolatie || 'neizolata',
@@ -251,31 +284,39 @@ export default function ReceptieBucatiModal({
 
       const { error } = await supabase.from('magazie_bucati').insert(rows)
       if (error) throw error
+      setSalvat(true)
 
       // Dacă recepția vine dintr-o comandă furnizor și am un packing list uploadat,
-      // îl atașăm și pe comandă (câmp comenzi_furnizor.packing_list_path).
+      // îl atașăm și pe comandă (câmp comenzi_furnizor.packing_list_path). Eroarea nu anulează recepția, dar se VEDE (review 26.12).
+      let notaPl = ''
       if (comandaFurnizorId && mtcPath) {
+        // cu rândul întors (0 rânduri = comanda nu mai există → tot „nu s-a legat”); o excepție aici nu mai raportează recepția ca eșuată (r2, P2)
         try {
-          await supabase.from('comenzi_furnizor')
+          const { data: dPl, error: ePl } = await supabase.from('comenzi_furnizor')
             .update({ packing_list_path: mtcPath, updated_at: new Date().toISOString() })
-            .eq('id', comandaFurnizorId)
-        } catch (e2) { console.error('packing_list_path update:', e2) /* nu blochează recepția */ }
+            .eq('id', comandaFurnizorId).select('id')
+          if (ePl) throw ePl
+          if (!Array.isArray(dPl) || dPl.length !== 1) throw new Error('comanda nu a fost găsită')
+        } catch (ePl) { console.error('packing_list_path update:', ePl); notaPl = ` ATENȚIE: packing list-ul NU s-a putut lega de comandă (${ePl?.message || 'eroare'}) — leagă-l din comandă.` }
       }
 
-      flash('ok', `${rows.length} bucăți recepționate (stare „sosit"). Urmează PV recepție cantitativă/calitativă (MP).`)
       onSuccess?.(rows.length)
-      setTimeout(() => onClose?.(), 900)
+      // închis / demontat cât aștepta răspunsul: părintele a fost anunțat (reîncarcă), dar nimic pe ecran și niciun temporizator
+      if (!deschis.current) return
+      flash(notaPl ? 'err' : 'ok', `${rows.length} bucăți recepționate (stare „sosit"). Urmează PV recepție cantitativă/calitativă (MP).${notaPl}`)
+      inchidereAmanata.current = setTimeout(() => onClose?.(), notaPl ? 4000 : 900)
     } catch (e) {
       console.error(e)
       flash('err', 'Salvare eșuată: ' + (e?.message || 'eroare necunoscută'))
     } finally {
+      inZbor.current = false
       setSaving(false)
     }
   }
 
   if (!open) return null
 
-  const totalBuc = linii.reduce((s, l) => s + (toNum(l.cantitate) || 0), 0)
+  const totalBuc = linii.reduce((s, l) => s + (nr(l.cantitate) || 0), 0)
   const provColor = PROV_META[head.provenienta]?.color || G.muted
 
   return (
@@ -407,8 +448,8 @@ export default function ReceptieBucatiModal({
                 <div style={{ maxHeight:320, overflowY:'auto' }}>
                   {linii.map(l => {
                     const tip = tipuriMap[l.tip_material_id]
-                    const showLung = tip?.are_lungime
-                    const showUnghi = tip?.categorie === 'fiting' && (tip?.nume || '').toLowerCase().includes('curb')
+                    const showLung = areLungime(tip)
+                    const showUnghi = areUnghi(tip)
                     return (
                       <div key={l._k} style={{ display:'grid', gridTemplateColumns:'1.6fr 1.2fr 1fr 1fr 0.8fr 0.7fr 0.7fr 0.6fr 32px',
                         gap:6, padding:'6px 10px', borderTop:`1px solid ${G.border}`, alignItems:'center' }}>
@@ -439,12 +480,12 @@ export default function ReceptieBucatiModal({
               </div>
               <div style={{ flex:1 }} />
               <button onClick={onClose} style={S.btnS}>Anulează</button>
-              <button onClick={handleSave} disabled={saving || linii.length === 0} style={{
+              <button onClick={handleSave} disabled={saving || salvat || linii.length === 0} style={{
                 ...S.btnP, background: head.provenienta === 'beneficiar' ? G.blue : G.green,
                 color: head.provenienta === 'beneficiar' ? '#04121F' : '#06210F',
-                opacity: (saving || linii.length === 0) ? 0.55 : 1,
-                cursor: (saving || linii.length === 0) ? 'not-allowed' : 'pointer',
-              }}>{saving ? 'Se salvează…' : `✓ Recepționează ${linii.length} rânduri`}</button>
+                opacity: (saving || salvat || linii.length === 0) ? 0.55 : 1,
+                cursor: (saving || salvat || linii.length === 0) ? 'not-allowed' : 'pointer',
+              }}>{saving ? 'Se salvează…' : salvat ? '✓ Salvat' : `✓ Recepționează ${linii.length} rânduri`}</button>
             </div>
 
             {toast && (

@@ -13,6 +13,7 @@
 
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { supabase } from './lib/supabase.js'
+import { citesteToate } from './citireToate.js'
 
 // ─── Theme (sincron cu ServiceTab.jsx) ──────────────────────────────────────
 const G = {
@@ -137,7 +138,7 @@ function AddCodModal({ onClose, onSaved, showToast }) {
 }
 
 // ─── Card cu detalii cod găsit + listă mașini compatibile ───────────────────
-function CodCard({ entry, expanded, onToggle, canEdit, onDelete }) {
+function CodCard({ entry, expanded, onToggle, canEdit, onDelete, istoricIndisponibil = false }) {
   const { cod, denumire, categorie, producator, observatii, masini, sursa } = entry
   const nrMasini = masini.length
   const nrUtilizari = masini.reduce((s, m) => s + m.utilizari.length, 0)
@@ -168,10 +169,10 @@ function CodCard({ entry, expanded, onToggle, canEdit, onDelete }) {
         </div>
         <div style={{textAlign:'right', minWidth:130}}>
           <div style={{fontSize:11, color:G.muted, marginBottom:2}}>
-            🚛 <strong style={{color:G.blue}}>{nrMasini}</strong> mașin{nrMasini === 1 ? 'ă' : 'i'}
+            🚛 <strong style={{color:G.blue}}>{istoricIndisponibil ? '—' : nrMasini}</strong> mașin{nrMasini === 1 ? 'ă' : 'i'}
           </div>
           <div style={{fontSize:11, color:G.muted}}>
-            🔄 <strong style={{color:G.text}}>{nrUtilizari}</strong> utilizări
+            🔄 <strong style={{color:G.text}}>{istoricIndisponibil ? '—' : nrUtilizari}</strong> utilizări
           </div>
           <div style={{fontSize:11, color:G.dim, marginTop:4}}>{expanded ? '▲ ascunde' : '▼ vezi detalii'}</div>
         </div>
@@ -189,7 +190,9 @@ function CodCard({ entry, expanded, onToggle, canEdit, onDelete }) {
           </div>
           <div style={{display:'grid', gap:8}}>
             {masini.length === 0 && (
-              <div style={{fontSize:12, color:G.dim, fontStyle:'italic'}}>Nicio mașină în istoric — codul e doar în catalog.</div>
+              <div style={{fontSize:12, color: istoricIndisponibil ? G.red : G.dim, fontStyle:'italic'}}>
+                {istoricIndisponibil ? 'Istoricul montărilor nu s-a putut citi — lista mașinilor nu e disponibilă; reîncarcă pagina.' : 'Nicio mașină în istoric — codul e doar în catalog.'}
+              </div>
             )}
             {masini.map(m => (
               <div key={m.active_id} style={{
@@ -245,13 +248,20 @@ export default function PieseCatalogSection({ canEdit, showToast }) {
   const [addModalOpen, setAddModalOpen] = useState(false)
 
   // ─── Încărcare date ───────────────────────────────────────────────────────
+  // audit 26.12: istoricul are peste 1.000 de rânduri (plafonul serverului) → toate tabelele se citesc pe pagini (keyset pe id);
+  // o citire picată = mesaj vizibil + listă goală, nu o listă tăiată prezentată drept completă
+  const [eroareIncarcare, setEroareIncarcare] = useState('')
   const loadAll = useCallback(async () => {
     setLoading(true)
+    const toate = (tabel, coloane, filtre) => citesteToate(supabase, tabel, coloane, filtre)
+      .then(data => ({ data, error: null }), error => ({ data: null, error }))
     const [catRes, istRes, actRes] = await Promise.all([
-      supabase.from('logistica_piese_catalog').select('*').eq('activ', true).order('cod'),
-      supabase.from('logistica_piese_istoric').select('id, active_id, piesa_cod_id, denumire, cod_piesa, cantitate, data_service, locatie_service, km_service'),
-      supabase.from('logistica_active').select('id, cod_intern, nr_inmatriculare, marca, model'),
+      toate('logistica_piese_catalog', '*', q => q.eq('activ', true)),
+      toate('logistica_piese_istoric', 'id, active_id, piesa_cod_id, denumire, cod_piesa, cantitate, data_service, locatie_service, km_service'),
+      toate('logistica_active', 'id, cod_intern, nr_inmatriculare, marca, model'),
     ])
+    setEroareIncarcare([catRes.error && 'catalogul', istRes.error && 'istoricul montărilor', actRes.error && 'utilajele'].filter(Boolean).join(', '))
+    if (catRes.data) catRes.data.sort((a, b) => String(a.cod ?? '').localeCompare(String(b.cod ?? '')))
     if (catRes.error) showToast(`Eroare catalog: ${catRes.error.message}`, 'error')
     if (istRes.error) showToast(`Eroare istoric: ${istRes.error.message}`, 'error')
     if (actRes.error) showToast(`Eroare active: ${actRes.error.message}`, 'error')
@@ -413,13 +423,19 @@ export default function PieseCatalogSection({ canEdit, showToast }) {
 
   return (
     <>
+      {eroareIncarcare && (
+        <div style={{...S.card, padding:12, marginBottom:14, border:`1px solid ${G.red}66`, color:G.red, fontSize:13, fontWeight:700}}>
+          ⛔ Nu s-a putut citi: {eroareIncarcare}. Lista de mai jos e incompletă — reîncarcă pagina.
+        </div>
+      )}
       {/* KPI Header */}
       <div style={{display:'flex', gap:12, marginBottom:14, flexWrap:'wrap'}}>
-        <KPIMic icon="🔑" label="Coduri în catalog" value={kpi.totCatalog} color={G.green}
-          sub={kpi.denumiriUnice > 0 ? `+${kpi.denumiriUnice} denumiri fără cod` : 'toate cu cod identificat'} />
-        <KPIMic icon="🔄" label="Total utilizări" value={kpi.totIstoric} color={G.blue}
-          sub={`pe ${kpi.masiniCuIstoric} mașini`} />
-        <KPIMic icon="🚛" label="Mașini cu istoric" value={kpi.masiniCuIstoric} color={G.purple} />
+        {/* la o citire picată indicatorii nu arată „0” drept adevăr: „—” și motivul */}
+        <KPIMic icon="🔑" label="Coduri în catalog" value={eroareIncarcare ? '—' : kpi.totCatalog} color={G.green}
+          sub={eroareIncarcare ? 'citire incompletă' : kpi.denumiriUnice > 0 ? `+${kpi.denumiriUnice} denumiri fără cod` : 'toate cu cod identificat'} />
+        <KPIMic icon="🔄" label="Total utilizări" value={eroareIncarcare ? '—' : kpi.totIstoric} color={G.blue}
+          sub={eroareIncarcare ? 'citire incompletă' : `pe ${kpi.masiniCuIstoric} mașini`} />
+        <KPIMic icon="🚛" label="Mașini cu istoric" value={eroareIncarcare ? '—' : kpi.masiniCuIstoric} color={G.purple} />
       </div>
 
       {/* Bară căutare + filtru + add */}
@@ -478,6 +494,7 @@ export default function PieseCatalogSection({ canEdit, showToast }) {
               onToggle={() => setExpandedId(expandedId === entry.id ? null : entry.id)}
               canEdit={canEdit}
               onDelete={() => deleteCod(entry.catalogId, entry.cod)}
+              istoricIndisponibil={!!eroareIncarcare}
             />
           ))}
         </div>
