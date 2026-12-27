@@ -4,7 +4,7 @@
 // cheia Resend. Cheia Resend e pusă aici explicit (variabilele de mediu sunt pe proces: alte fișiere p1_* o puneau înaintea acestuia,
 // iar vechea verificare „orice Authorization = OLX” pica pe propriul apel Resend).
 import { strict as assert } from 'node:assert'
-import { cerere, cuSursaModificata, incarcaEntrypoint, pregateste, tabele, type Jurnal, type Stare } from '../_test/edgeHarness.ts'
+import { CHEIE_ANON, CHEIE_SERVICE, cerere, cuSursaModificata, incarcaEntrypoint, pregateste, tabele, type Jurnal, type Stare } from '../_test/edgeHarness.ts'
 import type {} from './index.ts'
 
 const ENTRY = new URL('./index.ts', import.meta.url)
@@ -12,13 +12,17 @@ const TOK = 'olx-token-test'
 const RESEND = 'resend-cheie-test-olx'
 const h = await incarcaEntrypoint(ENTRY, { RESEND_API_KEY: RESEND })
 
-// Fiecare cerere externă: spre Resend EXACT cheia Resend (și tokenul OLX nicăieri în ea), spre OLX EXACT tokenul OLX (și cheia Resend
-// nicăieri), spre orice altă gazdă niciun Authorization și niciunul dintre secrete.
+// Fiecare cerere externă (URL + antete + corp): spre Resend DOAR la adresa exactă https (jak r1: nu orice URL cu gazda Resend), EXACT
+// cheia Resend (și tokenul OLX nicăieri în ea), spre OLX EXACT tokenul OLX (și cheia Resend nicăieri), spre orice altă gazdă niciun
+// Authorization și niciun secret; cheile Supabase ale bancului nu pleacă spre nicio gazdă externă.
+const RESEND_URL = 'https://api.resend.com/emails'
 function verificaSecrete(j: Jurnal) {
   for (const e of j.extern) {
     const gazda = new URL(e.url).hostname
-    const tot = JSON.stringify(e.antete) + e.corp
+    const tot = e.url + JSON.stringify(e.antete) + e.corp
+    assert.equal(tot.includes(CHEIE_SERVICE) || tot.includes(CHEIE_ANON), false, `cheie Supabase trimisă spre ${e.url}`)
     if (gazda === 'api.resend.com') {
+      assert.equal(e.url, RESEND_URL, `Resend doar la adresa exactă: ${e.url}`)
       assert.equal(e.antete.authorization, `Bearer ${RESEND}`, `spre Resend pleacă doar cheia Resend: ${e.url}`)
       assert.equal(tot.includes(TOK), false, `tokenul OLX a ajuns la Resend: ${e.url}`)
     } else if (gazda === 'www.olx.ro') {
@@ -30,7 +34,7 @@ function verificaSecrete(j: Jurnal) {
     }
   }
 }
-const mailTrimis = (j: Jurnal) => j.extern.some((e) => new URL(e.url).hostname === 'api.resend.com')
+const mailTrimis = (j: Jurnal) => j.extern.some((e) => e.url === RESEND_URL && e.metoda === 'POST')
 
 const baza = (atasamente: unknown[]): Stare => ({
   tabele: {
