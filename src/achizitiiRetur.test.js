@@ -296,6 +296,13 @@ describe('mesajEroareCF — ui_eroare_client_vechi', () => {
     expect(mesajEroareCF({ code: '23503', message: 'violates foreign key' })).toMatch(/nu se poate șterge/)
     expect(mesajEroareCF({ message: 'altceva' })).toBe('altceva')
   })
+  it('20270325a: refuzurile cursului (lipsă la emitere / intrare în stoc, înghețat după recepție, inutil pe lei) au mesaj propriu; dreptul rămâne 42501', () => {
+    expect(mesajEroareCF({ code: 'P0001', message: 'CF_CURS_LIPSA: comanda in EUR se emite doar cu cursul in lei completat' })).toMatch(/completați cursul/)
+    expect(mesajEroareCF({ code: 'P0001', message: 'CF_CURS_LIPSA: comanda CMD_1 in EUR nu are cursul in lei; completati cursul pe comanda inainte de intrarea in stoc' })).toMatch(/nu intră în stoc/)
+    expect(mesajEroareCF({ code: 'P0001', message: 'CF_CURS_INGHETAT: cursul si moneda comenzii nu se mai schimba dupa prima receptie' })).toBe('Cursul și moneda comenzii nu se mai schimbă după prima recepție.')
+    expect(mesajEroareCF({ code: 'P0001', message: 'CF_CURS_INUTIL: o comanda in lei nu are curs' })).toBe('O comandă în lei nu are curs — lăsați câmpul gol.')
+    expect(mesajEroareCF({ code: '42501', message: 'CF_DREPT: cursul comenzii il scrie doar cine are dreptul Achizitii' })).toBe('Nu aveți drept pentru această operație.')
+  })
 })
 
 describe('clasificaRezultat (L05): doar 4xx e refuz cert', () => {

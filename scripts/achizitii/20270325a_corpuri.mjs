@@ -1,0 +1,96 @@
+// 20270325a - corpurile functiilor atinse de migrarea cursului valutar si amprentele lor, derivate din surse (fara BD):
+//   node scripts/achizitii/20270325a_corpuri.mjs          -> afiseaza md5-urile (constantele din migrare / revenire / proba pe clona)
+// Corpul de AZI al fn_cf_intra_stoc = cel scris de 20270320a (aplicata pe productie 27.12.2026), pastrat ca fixtura verbatim in
+// supabase/tests/fixtures/20270325a_migrare_320.sql (md5(prosrc) 77172ed34bf52dbd229784ffdc5dafd3, acelasi cu postconditia 20270320a).
+// Corpul NOU = corpul de azi cu 4 inlocuiri NUMARATE (fiecare exact o data); restul ramane verbatim.
+// Folosit si de supabase/tests/20270325a_achizitii_curs_valuta.test.js (leaga constantele de surse) si de proba PGlite.
+import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import { resolve, dirname } from 'node:path'
+
+const RAD = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+export const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
+export const NUME = '20270325a_achizitii_curs_valuta'
+export const F_MIG = `supabase/migrations/${NUME}.sql`
+export const F_REV = `supabase/revenire/${NUME}_ROLLBACK.sql`
+export const F_CLONA = `supabase/tests/${NUME}_clona.sql`
+export const F_PREV = 'supabase/tests/20270325a_previzualizare_curs_valuta.sql'
+export const F_PGLITE = 'scripts/pglite/test_achizitii_curs_valuta_local.mjs'
+export const F_SCHELET_320 = 'supabase/tests/fixtures/20270325a_schelet_320.sql'
+export const F_MIG_320 = 'supabase/tests/fixtures/20270325a_migrare_320.sql'
+
+// prosrc = textul dintre "AS <delim>" si "<delim>;" al definitiei, fara CR (ca md5(replace(prosrc, chr(13), '')) din BD)
+export function corpDin(fisier, antet, delim = '$f$') {
+  const t = readFileSync(resolve(RAD, fisier), 'utf8')
+  const i = t.indexOf(antet)
+  if (i < 0 || t.indexOf(antet, i + 1) >= 0) throw new Error(`antetul nu apare exact o data in ${fisier}: ${antet.slice(0, 60)}`)
+  const a = t.indexOf('AS ' + delim, i) + ('AS ' + delim).length
+  const b = t.indexOf(delim + ';', a)
+  if (a < ('AS ' + delim).length || b < 0) throw new Error(`corpul nu s-a gasit in ${fisier}`)
+  return t.slice(a, b).replace(/\r/g, '')
+}
+
+export const SIG_STOC = 'public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean)'
+export const ANTET_STOC_OR = 'CREATE OR REPLACE FUNCTION public.fn_cf_intra_stoc(p_cheie uuid, p_linie_id bigint, p_cantitate numeric, p_transfer_proiect boolean DEFAULT false)'
+// in fixtura 320 antetul e pe mai multe randuri (forma exportata), delimitatorul $function$
+export const corpStocAzi = () => corpDin(F_MIG_320, ANTET_STOC_OR + '\n RETURNS jsonb', '$function$')
+export const MD5_STOC_AZI = '77172ed34bf52dbd229784ffdc5dafd3'
+
+export const INLOCUIRI_STOC = [
+  ['v_mid bigint; v_tr bigint; k record;\n',
+   'v_mid bigint; v_tr bigint; k record;\n' +
+   '  -- 20270325a: pretul in LEI al miscarii (NULL = fara pret) si marcajul din motiv cand pretul liniei e convertit cu cursul comenzii\n' +
+   "  v_pret_lei numeric; v_marcaj text := '';\n"],
+  ["  SET LOCAL app.cf_cantitati = '1';\n  INSERT INTO public.stocuri_miscari",
+   '  -- 20270325a: stocul tine costul in LEI, pretul liniei e in moneda comenzii. Pretul explicit 0 (reper gratuit) ramane 0 in orice moneda\n' +
+   '  -- (intra in costul mediu ca zero lei); fara pret = fara cost (NULL, costul mediu nu se schimba); RON / LEI = pretul liniei; alta moneda =\n' +
+   '  -- pretul x cursul scris pe comanda (curs_ron = lei pentru o unitate), rotunjit O SINGURA DATA aici, la 4 zecimale, pe pretul unitar al\n' +
+   '  -- miscarii (costul mediu il calculeaza trigger-ul de stoc din acest pret). O comanda in alta moneda FARA curs nu intra in stoc: refuz\n' +
+   '  -- CF_CURS_LIPSA (se completeaza cursul pe comanda, apoi se reia). Niciodata un pret in valuta trecut drept lei.\n' +
+   '  IF v_l.pret_unitar = 0 THEN\n' +
+   '    v_pret_lei := 0;\n' +
+   '  ELSIF v_l.pret_unitar IS NULL THEN\n' +
+   '    v_pret_lei := NULL;\n' +
+   "  ELSIF upper(btrim(coalesce(v_cf.moneda, ''))) IN ('RON', 'LEI') THEN\n" +
+   '    v_pret_lei := v_l.pret_unitar;\n' +
+   '  ELSIF v_cf.curs_ron IS NULL THEN\n' +
+   "    RAISE EXCEPTION 'CF_CURS_LIPSA: comanda % in % nu are cursul in lei; completati cursul pe comanda inainte de intrarea in stoc',\n" +
+   "      v_cf.numar_comanda, coalesce(nullif(btrim(v_cf.moneda), ''), 'moneda necunoscuta') USING ERRCODE = 'P0001';\n" +
+   '  ELSE\n' +
+   '    v_pret_lei := round(v_l.pret_unitar * v_cf.curs_ron, 4);\n' +
+   "    v_marcaj := ' - ' || trim_scale(v_l.pret_unitar)::text || ' ' || btrim(v_cf.moneda) || ' x curs ' || trim_scale(v_cf.curs_ron)::text\n" +
+   "                || ' = ' || trim_scale(v_pret_lei)::text || ' lei';\n" +
+   '  END IF;\n' +
+   "  SET LOCAL app.cf_cantitati = '1';\n  INSERT INTO public.stocuri_miscari"],
+  ["'Predare în stoc ' || v_cf.numar_comanda,", "'Predare în stoc ' || v_cf.numar_comanda || v_marcaj,"],
+  ["'comanda_furnizor_linie', p_linie_id, v_uid, v_l.pret_unitar)", "'comanda_furnizor_linie', p_linie_id, v_uid, v_pret_lei)"],
+]
+
+export function corpStocNou(azi = corpStocAzi()) {
+  let s = azi
+  for (const [a, b] of INLOCUIRI_STOC) {
+    const n = s.split(a).length - 1
+    if (n !== 1) throw new Error(`inlocuirea nu apare exact o data (${n}): ${a.slice(0, 60)}`)
+    s = s.replace(a, () => b)
+  }
+  return s
+}
+
+// functiile NOI (trigger-ul cursului + regula lui): corpul exact din migrare (amprentele din postconditii / revenire / proba)
+export const ANTET_REGULA = 'CREATE FUNCTION public.fn_cf_curs_regula_intern(p_op text, p_old public.comenzi_furnizor, p_new public.comenzi_furnizor, p_uid uuid, p_client boolean) RETURNS text'
+export const ANTET_TRIGGER = 'CREATE FUNCTION public.fn_cf_curs_valuta() RETURNS trigger'
+export const SIG_REGULA = 'public.fn_cf_curs_regula_intern(text, public.comenzi_furnizor, public.comenzi_furnizor, uuid, boolean)'
+export const SIG_TRIGGER = 'public.fn_cf_curs_valuta()'
+export const corpRegula = () => corpDin(F_MIG, ANTET_REGULA)
+export const corpTrigger = () => corpDin(F_MIG, ANTET_TRIGGER)
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const v = corpStocAzi(), n = corpStocNou(v)
+  console.log('fn_cf_intra_stoc azi (320)  ', md5(v), v.length, md5(v) === MD5_STOC_AZI ? '= MD5_STOC_AZI' : '!= MD5_STOC_AZI (fixtura 320 schimbata?)', '(c_stoc_azi)')
+  console.log('fn_cf_intra_stoc nou        ', md5(n), n.length, '(c_stoc_nou)')
+  try { const c = corpDin(F_MIG, ANTET_STOC_OR + ' RETURNS jsonb'); console.log('corpul din migrare          ', md5(c), c.length, md5(c) === md5(n) ? '= nou' : '!= nou') } catch (e) { console.log('(migrarea inca nu exista)', e.message) }
+  try { const r = corpDin(F_REV, ANTET_STOC_OR + ' RETURNS jsonb'); console.log('revenirea pune corpul       ', md5(r), r.length, md5(r) === md5(v) ? '= azi' : '!= azi') } catch (e) { console.log('(revenirea inca nu exista)', e.message) }
+  try { const r = corpRegula(); console.log('fn_cf_curs_regula_intern    ', md5(r), r.length, '(c_regula)') } catch (e) { console.log('(regula inca nu exista)', e.message) }
+  try { const t = corpTrigger(); console.log('fn_cf_curs_valuta           ', md5(t), t.length, '(c_trigger)') } catch (e) { console.log('(trigger-ul inca nu exista)', e.message) }
+}

@@ -160,6 +160,10 @@ const MESAJE_CF = {
   CF_CHEIE_LIPSA: 'Cererea nu are cheie de operație — reîncărcați pagina.',
   CF_INVARIANT: 'Verificarea internă a cantităților a eșuat — nimic nu s-a salvat; anunțați administratorul.',
   CF_DEJA_APLICATA: 'Migrarea e deja aplicată.',
+  // 20270325a: cursul comenzilor în altă monedă decât leul
+  CF_CURS_LIPSA: 'Comanda e în altă monedă decât leul și nu are cursul completat — completați cursul (lei pentru 1 unitate) pe comandă; fără el nu se emite și nu intră în stoc.',
+  CF_CURS_INGHETAT: 'Cursul și moneda comenzii nu se mai schimbă după prima recepție.',
+  CF_CURS_INUTIL: 'O comandă în lei nu are curs — lăsați câmpul gol.',
 }
 // codurile cu cifre în mesajul serverului: eticheta noastră + detaliul (ex. „în stoc sunt doar 5”)
 const MESAJE_CF_CU_DETALIU = {
