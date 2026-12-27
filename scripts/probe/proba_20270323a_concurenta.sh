@@ -152,8 +152,8 @@ INSERT INTO public.rapoarte_zilnice (site_id, data, sef_santier, utilaje_snapsho
   (900906, (now() AT TIME ZONE 'Europe/Bucharest')::date, 'PROBA 900921', jsonb_build_array(jsonb_build_object('active_id', 900924, 'cod', 'PROBA-924', 'stare', 'nefunctional',
      'declarat_la', to_char(now() - interval '2 hours', 'YYYY-MM-DD"T"HH24:MI:SS.MSOF'))), NULL, '$UID_P'),
   (900907, (now() AT TIME ZONE 'Europe/Bucharest')::date, 'PROBA 900921', '[]', 'proba I6', '$UID_P');
-INSERT INTO public.tichete (departament, subcategorie, titlu, entitate_tip, entitate_id, status, deschis_de, data_deschidere, data_inchidere)
-  VALUES ('logistica', 'avarie_utilaj', 'PROBA-924 avarie inchisa', 'activ', 900924, 'inchis', '$UID_P', now() - interval '3 hours', now() - interval '1 hour');
+INSERT INTO public.tichete (departament, subcategorie, titlu, descriere, entitate_tip, entitate_id, status, deschis_de, data_deschidere, data_inchidere)
+  VALUES ('logistica', 'avarie_utilaj', 'PROBA-924 avarie inchisa', 'proba', 'activ', 900924, 'inchis', '$UID_P', now() - interval '3 hours', now() - interval '1 hour');
 COMMIT;
 SQL
 trap curata EXIT
