@@ -226,6 +226,13 @@ describe('J11/P11 — paginare keyset, ziua de business, ordinea registrului', (
   it('eroare propagată', async () => {
     await expect(paginareKeyset(() => Promise.resolve({ data: null, error: new Error('x') }))).rejects.toThrow('x')
   })
+  it('altă cheie decât id (ex. lot_id la view-uri): aceeași paginare, fără dubluri', async () => {
+    const r2 = rows.map(r => ({ lot_id: r.id }))
+    const srv = (ultim, n) => Promise.resolve({ data: r2.filter(x => ultim == null || x.lot_id > ultim).slice(0, Math.min(n, 500)), error: null })
+    const tot = await paginareKeyset(srv, 1000, 'lot_id')
+    expect(tot.length).toBe(1501); expect(new Set(tot.map(r => r.lot_id)).size).toBe(1501)
+    await expect(paginareKeyset(srv, 1000)).rejects.toThrow('id lipsă')   // cheia greșită = eroare vizibilă, nu buclă / trunchiere tăcută
+  })
   it('aziBucuresti: același instant, indiferent de fusul dispozitivului (J11-2)', () => {
     expect(aziBucuresti(Date.parse('2026-10-07T21:30:00Z'))).toBe('2026-10-08')   // UTC+3 vara
     expect(aziBucuresti(Date.parse('2026-10-07T20:59:59Z'))).toBe('2026-10-07')
