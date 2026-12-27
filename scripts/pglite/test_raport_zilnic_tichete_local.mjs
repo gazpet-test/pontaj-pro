@@ -6,8 +6,10 @@
 // Asteptarile vin din regulile R1-R10 ale brief-ului (docs/RAPORT_ZILNIC_TICHETE.md) si din comportamentul ecranului de dinainte de #1046,
 // nu din functia testata. Un singur SCENARIU (ruleaza) produce faptele F; t2-t6 le verifica una cate una, t7 il reia pe entitate_id text,
 // t9 il reia pe fiecare mutant si cere ca faptele sa difere (sau aplicarea sa fie refuzata).
-// Sectiuni: t0 runner + refuzuri, t1 drepturi, t2 fluxul, t3 idempotenta, t4 regulile, t5 zi trecuta, t6 aprovizionare, t7 entitate_id text,
-// t8 revenire, t9 mutanti.
+// Sectiuni: t0 runner + refuzuri (si triggerul de numar oprit / replica / pe instructiune / cu WHEN), t1 drepturi, t2 fluxul, t3 idempotenta,
+// t4 regulile (si reluarea cu responsabilul la zi), t5 zi trecuta, t6 aprovizionare, t7 entitate_id text, t8 revenire (forma exacta, derive cu
+// acelasi nume, lacatul ACCESS EXCLUSIVE din garda), t9 mutanti. Cursele intre doua sesiuni (cererea stearsa intre citire si lock, revenirea
+// cat functia scrie) nu se pot juca pe o conexiune: scripts/probe/proba_20270323a_concurenta.sh (I3, I4) pe clona.
 // Rulare (din radacina): npm install --prefix .tmp/pglite @electric-sql/pglite@0.4 && node scripts/pglite/test_raport_zilnic_tichete_local.mjs
 import { readFileSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -84,7 +86,8 @@ ALTER TABLE public.rapoarte_zilnice ENABLE ROW LEVEL SECURITY; CREATE POLICY rz_
 -- inlocuitorul numerotarii (corpul real nu e in repo): BEFORE INSERT, numarul din id; + o notificare la tichet nou (trigger AFTER, ca in productie)
 CREATE FUNCTION public.fn_generate_numar_tichet() RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $f$
 BEGIN NEW.numar_tichet := coalesce(NEW.numar_tichet, 'TKT-' || lpad(NEW.id::text, 4, '0')); RETURN NEW; END $f$;
-${trigger ? 'CREATE TRIGGER trg_tichete_numar BEFORE INSERT ON public.tichete FOR EACH ROW EXECUTE FUNCTION public.fn_generate_numar_tichet();' : ''}
+${trigger === false ? '' : `CREATE TRIGGER trg_tichete_numar BEFORE INSERT ON public.tichete FOR EACH ${trigger === 'statement' ? 'STATEMENT' : 'ROW'} ${trigger === 'when' ? 'WHEN (NEW.numar_tichet IS NULL) ' : ''}EXECUTE FUNCTION public.fn_generate_numar_tichet();`}
+${trigger === 'disabled' ? 'ALTER TABLE public.tichete DISABLE TRIGGER trg_tichete_numar;' : trigger === 'replica' ? 'ALTER TABLE public.tichete ENABLE REPLICA TRIGGER trg_tichete_numar;' : ''}
 CREATE FUNCTION public.fn_tichete_notif_on_insert() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 BEGIN
   IF NEW.persoana_responsabila IS NOT NULL THEN INSERT INTO public.notifications (profile_id, title) VALUES (NEW.persoana_responsabila, 'Tichet nou ' || NEW.numar_tichet); END IF;
@@ -223,6 +226,10 @@ async function ruleaza(db) {
   await db.query("UPDATE public.profiles SET receive_tichete_logistica = false WHERE id = $1", [ID.MEC])
   F.R8 = await raport(db, 8, 0, [U(15)], null); F.c8 = await apel(db, ID.M, F.R8); F.f8 = fapte(F.c8)
   if (!F.c8.err) { const t15 = await tichet(db, F.c8.avarii[0].tichet_id); F.t15 = { st: t15.status, resp: t15.persoana_responsabila, atrib: t15.atribuit_de, asig: Number(t15.nr_asignati) } }
+  // raspuns pierdut + reluare (R2): tichetul e tot fara responsabil => spus iar; dupa ce mecanicul il preia de mana => nu mai e alarma
+  F.n8a = await numar(db); F.c8b = fapte(await apel(db, ID.M, F.R8))
+  await db.query('UPDATE public.tichete SET persoana_responsabila = $1 WHERE id = $2', [ID.MEC, F.c8.avarii?.[0]?.tichet_id ?? -1])
+  F.c8c = fapte(await apel(db, ID.M, F.R8)); F.n8c = await numar(db)
   await db.query("UPDATE public.profiles SET receive_tichete_logistica = true WHERE id = $1", [ID.MEC])
   await db.query("DELETE FROM public.tichete_default_responsabili WHERE departament = 'comercial'")
   F.R9 = await raport(db, 9, 0, [], 'var'); F.c9 = fapte(await apel(db, ID.M, F.R9))
@@ -255,6 +262,11 @@ console.log('t0 runner + refuzuri')
   ok(!a2.ok && /exista deja/.test(a2.err), 'a doua aplicare = refuz')
   const d1 = await baza({ trigger: false }); const a3 = await aplica(d1)
   ok(!a3.ok && /trg_tichete_numar/.test(a3.err) && (await d1.query("SELECT to_regclass('public.raport_zilnic_tichete') IS NULL AS n")).rows[0].n, 'fara triggerul de numar = refuz, nimic schimbat')
+  // triggerul exista, dar nu ar rula la INSERT-ul functiei in sesiunea normala (review r1 P2-7): oprit, doar replica, pe instructiune, cu WHEN
+  for (const fel of ['disabled', 'replica', 'statement', 'when']) {
+    const dv = await baza({ trigger: fel }); const av = await aplica(dv)
+    ok(!av.ok && /trg_tichete_numar/.test(av.err), `triggerul de numar „${fel}” = refuz (nu ruleaza normal pe fiecare rand)`, av.err || 'a trecut')
+  }
   const d2 = await baza({ responsabili: false }); const a4 = await aplica(d2)
   ok(!a4.ok && /lipsesc tabelele/.test(a4.err), 'fara tichete_default_responsabili = refuz')
   const d3 = await baza({ entitate: 'numeric' }); const a5 = await aplica(d3)
@@ -329,6 +341,8 @@ console.log('t4 regulile R5 / R6 / R9')
   ok(egal(F.c7.avarii.map(a => [a.a, a.t, a.p]), [[7, 'nou', 'noua']]), 'respins = inchis: urmatorul raport deschide avarie noua (nu „exista”)')
   ok(F.f8.avarii[0].t === 'nou' && F.f8.avarii[0].resp === false && F.t15.st === 'deschis' && F.t15.resp === null && F.t15.atrib === null && F.t15.asig === 0, 'R9: implicitul fara dreptul de a primi tichete => tichet „deschis”, fara responsabil / asignare, spus in raspuns')
   ok(F.c9.aprov.stare === 'noua' && F.c9.aprov.resp === false, 'R9: fara implicit comercial => cererea pleaca fara responsabil, spus in raspuns')
+  ok(F.c8b.avarii[0].deja && F.c8b.avarii[0].t === 'nou' && F.c8b.avarii[0].resp === false, 'R2: reluarea (raspuns pierdut) spune iar „fara responsabil” pentru tichetul deschis atunci', JSON.stringify(F.c8b))
+  ok(F.c8c.avarii[0].deja && F.c8c.avarii[0].resp === true && egal(F.n8c, F.n8a), 'R2: dupa ce tichetul a fost atribuit de mana, reluarea spune responsabil = true; nicio scriere', JSON.stringify([F.c8c, F.n8c, F.n8a]))
 }
 
 console.log('t5 zi trecuta')
@@ -379,6 +393,14 @@ console.log('t8 revenire')
     ['drept pe evidenta', 'GRANT SELECT ON public.raport_zilnic_tichete TO authenticated', /tabelul nu e cel livrat/],
     ['coloana in plus', 'ALTER TABLE public.raport_zilnic_tichete ADD COLUMN x int', /tabelul nu e cel livrat/],
     ['UNIQUE scos', 'ALTER TABLE public.raport_zilnic_tichete DROP CONSTRAINT raport_zilnic_tichete_unic', /tabelul nu e cel livrat/],
+    // derive care pastreaza numele / tipurile (review r1 P1-2): forma EXACTA trebuie sa le prinda
+    ['NOT NULL scos de pe rezultat', 'ALTER TABLE public.raport_zilnic_tichete ALTER COLUMN rezultat DROP NOT NULL', /tabelul nu e cel livrat/],
+    ['default scos de pe creat_la', 'ALTER TABLE public.raport_zilnic_tichete ALTER COLUMN creat_la DROP DEFAULT', /tabelul nu e cel livrat/],
+    ['CHECK schimbat cu acelasi nume', "ALTER TABLE public.raport_zilnic_tichete DROP CONSTRAINT raport_zilnic_tichete_fel_check; ALTER TABLE public.raport_zilnic_tichete ADD CONSTRAINT raport_zilnic_tichete_fel_check CHECK (fel IN ('avarie', 'aprovizionare', 'altceva'))", /tabelul nu e cel livrat/],
+    ['UNIQUE refacut fara NULLS NOT DISTINCT', 'ALTER TABLE public.raport_zilnic_tichete DROP CONSTRAINT raport_zilnic_tichete_unic; ALTER TABLE public.raport_zilnic_tichete ADD CONSTRAINT raport_zilnic_tichete_unic UNIQUE (raport_id, fel, activ_id)', /tabelul nu e cel livrat/],
+    ['FK fara ON DELETE CASCADE, acelasi nume', 'ALTER TABLE public.raport_zilnic_tichete DROP CONSTRAINT raport_zilnic_tichete_raport_id_fkey; ALTER TABLE public.raport_zilnic_tichete ADD CONSTRAINT raport_zilnic_tichete_raport_id_fkey FOREIGN KEY (raport_id) REFERENCES public.rapoarte_zilnice(id)', /tabelul nu e cel livrat/],
+    ['index in plus', 'CREATE INDEX x_idx ON public.raport_zilnic_tichete (tichet_id)', /tabelul nu e cel livrat/],
+    ['FORCE RLS', 'ALTER TABLE public.raport_zilnic_tichete FORCE ROW LEVEL SECURITY', /tabelul nu e cel livrat/],
     ['vedere dependenta', 'CREATE VIEW public.v_x AS SELECT * FROM public.raport_zilnic_tichete', /depind/]
   ]
   for (const [nume, sql, re] of DERIVE) {
@@ -387,6 +409,22 @@ console.log('t8 revenire')
     const ramane = (await d2.query("SELECT to_regprocedure('public.fn_raport_zilnic_tichete(bigint)') IS NOT NULL AND to_regclass('public.raport_zilnic_tichete') IS NOT NULL AS e")).rows[0].e
     ok(!rv.ok && re.test(rv.err) && ramane, `deriva (${nume}) = revenirea refuza, nimic sters`, rv.err || 'a trecut')
   }
+  // lacatul revenirii (review r1 P1-1): garda ia ACCESS EXCLUSIVE pe evidenta inainte de verificarile pe date si il tine pana la COMMIT
+  const GARDA = REV.slice(0, REV.indexOf('SET LOCAL search_path'))
+  const lacat = async (text, eticheta) => {
+    const d3 = await baza(); await aplica(d3)
+    await d3.exec(`BEGIN ISOLATION LEVEL READ COMMITTED; SELECT set_config('gazpet.livrare_migrare', '${NUME}_ROLLBACK:' || txid_current(), true);`)
+    let garda = null
+    try { await d3.exec(text) } catch (e) { garda = e.message }
+    const l = garda ? null : (await d3.query("SELECT count(*) AS n FROM pg_locks WHERE relation = 'public.raport_zilnic_tichete'::regclass AND mode = 'AccessExclusiveLock' AND granted")).rows[0]
+    await d3.exec('ROLLBACK')
+    return { garda, tinut: l ? Number(l.n) === 1 : false }
+  }
+  const lk = await lacat(GARDA)
+  ok(!lk.garda && lk.tinut, 'garda revenirii tine ACCESS EXCLUSIVE pe evidenta (pg_locks) dupa verificari, pana la sfarsitul tranzactiei', lk.garda)
+  const lkMut = await lacat(GARDA.replace(/\n\s*LOCK TABLE public\.raport_zilnic_tichete IN ACCESS EXCLUSIVE MODE NOWAIT;/, ''))
+  ok(!lkMut.garda && !lkMut.tinut, 'mutant: revenirea fara LOCK = lacatul lipseste (prins de proba)')
+  ok(REV.indexOf('LOCK TABLE public.raport_zilnic_tichete IN ACCESS EXCLUSIVE MODE NOWAIT;') < REV.indexOf('IF EXISTS (SELECT 1 FROM public.raport_zilnic_tichete) THEN'), 'LOCK-ul vine INAINTEA verificarii „evidenta are randuri”')
   const a = MIG.indexOf('AS $fn$') + 7, corp = MIG.slice(a, MIG.indexOf('$fn$;', a))
   const amp = createHash('md5').update(corp + '|true|postgres|{"search_path=public, pg_temp"}|v').digest('hex')
   ok(REV.includes(`'${amp}'`), 'amprenta din revenire = md5(corp | DEFINER | postgres | search_path | volatil) din migrare')
@@ -405,7 +443,7 @@ const MUTANTI = [
   ['R5: tichetul de alt fel opreste avaria', s => s.replace("AND t.subcategorie IN ('avarie_utilaj', 'defectiune_auto') AND t.entitate_tip IN ('activ', 'auto')", '')],
   ['R6: problema legata de tichetul existent (de mana)', s => s.replace("'deschisa', 'major', v_site, 'raport', CASE WHEN v_tichet_stare = 'nou' THEN v_tichet END, r.data, v_uid)", "'deschisa', 'major', v_site, 'raport', v_tichet, r.data, v_uid)")],
   ['R6: nota dublata in aceeasi zi', s => s.replace("WHERE j.problema_id = v_prob AND j.data = r.data AND j.text LIKE 'Semnalat din raportul zilnic%'", 'WHERE false')],
-  ['R2: fara CONTINUE la deja (a doua trecere rescrie)', s => s.replace("IF FOUND THEN v_avarii := v_avarii || (v_rez || jsonb_build_object('deja', true)); CONTINUE; END IF;", "IF FOUND THEN v_avarii := v_avarii || (v_rez || jsonb_build_object('deja', true)); END IF;")],
+  ['R2: fara CONTINUE la deja (a doua trecere rescrie)', s => s.replace("v_avarii := v_avarii || (v_rez || jsonb_build_object('deja', true)); CONTINUE;", "v_avarii := v_avarii || (v_rez || jsonb_build_object('deja', true));")],
   ['UNIQUE scos din evidenta', s => s.replace('  CONSTRAINT raport_zilnic_tichete_unic UNIQUE NULLS NOT DISTINCT (raport_id, fel, activ_id)\n', '  CONSTRAINT raport_zilnic_tichete_unic CHECK (true)\n')],
   ['R9: responsabilul fara stegul de primire', s => s.replace("WHERE d.departament = 'logistica' AND (p.is_owner IS TRUE OR p.receive_tichete_logistica IS TRUE);", "WHERE d.departament = 'logistica';")],
   ['R8: cererea inchisa se rescrie', s => s.replace('IF v_ex.status = ANY (c_inchise) THEN', 'IF false THEN')],
@@ -415,7 +453,9 @@ const MUTANTI = [
   ['EXECUTE pentru PUBLIC', s => s.replace('GRANT EXECUTE ON FUNCTION public.fn_raport_zilnic_tichete(bigint) TO authenticated;', 'GRANT EXECUTE ON FUNCTION public.fn_raport_zilnic_tichete(bigint) TO authenticated, PUBLIC;')],
   ['INVOKER in loc de DEFINER', s => s.replace('LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$', 'LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = public, pg_temp AS $fn$')],
   ['evidenta citibila de client', s => s.replace('REVOKE ALL ON TABLE public.raport_zilnic_tichete FROM PUBLIC, anon, authenticated, service_role;', 'REVOKE ALL ON TABLE public.raport_zilnic_tichete FROM PUBLIC, anon, service_role;')],
-  ['fara verificarea triggerului de numar', s => s.replace("AND NOT t.tgisinternal AND t.tgenabled <> 'D' AND (t.tgtype & 2) <> 0 AND (t.tgtype & 4) <> 0) THEN", 'AND false) THEN')]
+  ['fara verificarea triggerului de numar', s => s.replace("AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A') AND (t.tgtype & 1) <> 0 AND (t.tgtype & 2) <> 0 AND (t.tgtype & 4) <> 0\n                   AND t.tgqual IS NULL) THEN", 'AND false) THEN')],
+  ['R2: la reluare responsabilul ramane cel de atunci (nu cel de acum)', s => s.replace("v_rez := v_rez || jsonb_build_object('responsabil', coalesce((SELECT t.persoana_responsabila IS NOT NULL FROM public.tichete t WHERE t.id = v_tichet), false));", 'NULL;')]
+  // (cursa „cererea stearsa intre citirea id-ului si lock” nu se poate juca pe o conexiune: mutantul ei il prinde proba de clona I3, cu doua sesiuni)
 ]
 const REF = (() => { const c = { ...F }; for (const k of Object.keys(c)) if (/^R\d+$/.test(k)) delete c[k]; return c })()
 for (const [nume, f] of MUTANTI) {

@@ -14,7 +14,10 @@
 --     Citeste raportul SALVAT (utilaje_snapshot, aprovizionare, data, santier), nu parametri din telefon (L08 / L09).
 -- REGULILE (R1-R10), aceleasi la prima trimitere, la reeditare si la reluare:
 --   R1 Doar raportul ZILEI DE AZI (ora Romaniei): o zi trecuta se salveaza, dar nu deschide / nu schimba tichete si nici starea utilajelor.
---   R2 Idempotenta: (raport, fel, utilaj) deja in evidenta = nimic nou; raspunsul repeta ce s-a facut atunci (deja = true).
+--   R2 Idempotenta: (raport, fel, utilaj) deja in evidenta = nimic nou; raspunsul repeta ce s-a facut atunci (deja = true), cu „responsabil”
+--      dupa starea de acum a tichetului (lipsa lui se spune si la reluare).
+--   Garantia „fara dubluri” e intre apelurile ACESTEI functii (si fata de cererea veche legata de raport). Un tichet scris de mana din ecranul
+--      Tichete, in acelasi moment, nu intra in protocolul lock-urilor: R5 il vede doar daca e deja comis la citire.
 --   R3 Utilajul cu numar de inmatriculare = tichet „defectiune_auto” pe entitatea „auto”; altfel „avarie_utilaj” pe „activ” (ca ecranul Tichete).
 --   R4 Starea din Logistica: DOAR „Functional” devine „Nefunctional”; orice alta stare (In service etc.) e a mecanicului si ramane.
 --   R5 Tichet nou DOAR daca utilajul nu are deja un tichet de avarie DESCHIS (departament logistica, subcategorie avarie_utilaj /
@@ -25,7 +28,7 @@
 --   R7 Aprovizionare: O cerere pe raport - cea din evidenta sau, pentru rapoartele de dinaintea acestei migrari, cea legata de raport
 --      (entitate raport_aprovizionare); textul schimbat la reeditare actualizeaza descrierea cererii deschise.
 --   R8 Cererea inchisa (rezolvat / reparat / confirmat / inchis / respins) sau stearsa nu se redeschide si nu se dubleaza: raspunsul o spune,
---      omul suna la Achizitii.
+--      omul suna la Achizitii. Stearsa si INTRE citirea id-ului si lock-ul pe rand (alta sesiune) = tot „stearsa”, nimic refacut.
 --   R9 Responsabilul = implicitul departamentului din tichete_default_responsabili (logistica / comercial), daca are dreptul de a primi tichete
 --      (receive_tichete_<dep>) sau e owner - aceeasi sursa ca ecranul Tichete; lipsa = tichet „deschis” fara responsabil, spus in raspuns.
 --   R10 Utilajul fara fisa in Logistica (adaugat manual) nu primeste tichet automat; e listat in raspuns, omul deschide tichetul din ecran.
@@ -78,10 +81,12 @@ BEGIN
      OR to_regprocedure('public.fn_raport_santier_drept(bigint)') IS NULL OR to_regprocedure('auth.uid()') IS NULL THEN
     RAISE EXCEPTION '20270323a: lipsesc tabelele / functiile de baza (20261208a aplicata?) - nimic schimbat';
   END IF;
-  -- numarul tichetului il pune triggerul existent: trebuie sa existe, activ, BEFORE INSERT (tgtype bit 2 = BEFORE, bit 4 = INSERT)
+  -- numarul tichetului il pune triggerul existent: trebuie sa existe si sa ruleze la INSERT-ul functiei in sesiunea normala: activ in
+  -- modul origin / always (tgenabled O / A; D = oprit, R = doar replica), FOR EACH ROW (bit 1), BEFORE (bit 2), INSERT (bit 4), fara WHEN
   IF NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.tichete'::regclass AND t.tgname = 'trg_tichete_numar'
-                   AND NOT t.tgisinternal AND t.tgenabled <> 'D' AND (t.tgtype & 2) <> 0 AND (t.tgtype & 4) <> 0) THEN
-    RAISE EXCEPTION '20270323a: triggerul trg_tichete_numar (BEFORE INSERT pe tichete) lipseste sau e oprit - nimic schimbat';
+                   AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A') AND (t.tgtype & 1) <> 0 AND (t.tgtype & 2) <> 0 AND (t.tgtype & 4) <> 0
+                   AND t.tgqual IS NULL) THEN
+    RAISE EXCEPTION '20270323a: triggerul trg_tichete_numar (BEFORE INSERT, FOR EACH ROW, activ, fara WHEN) lipseste sau e altfel - nimic schimbat';
   END IF;
   -- coloanele citite / scrise, cu tipurile acceptate (functia nu presupune tipul lui entitate_id: compara prin text, scrie prin cast de atribuire)
   FOR r IN SELECT * FROM (VALUES
@@ -202,9 +207,15 @@ BEGIN
     v_eticheta := coalesce(nullif(trim(coalesce(u->>'cod', '')), ''), nullif(trim(coalesce(u->>'inmatriculare', '')), ''),
                            nullif(trim(coalesce(u->>'nume', '')), ''), 'utilaj ' || v_activ::text);
     v_motiv := nullif(trim(coalesce(u->>'motiv', '')), '');
-    -- R2: deja facut pentru acest raport = raspunsul de atunci, nimic nou
-    SELECT g.rezultat INTO v_rez FROM public.raport_zilnic_tichete g WHERE g.raport_id = r.id AND g.fel = 'avarie' AND g.activ_id = v_activ;
-    IF FOUND THEN v_avarii := v_avarii || (v_rez || jsonb_build_object('deja', true)); CONTINUE; END IF;
+    -- R2: deja facut pentru acest raport = raspunsul de atunci, nimic nou; „responsabil” se spune dupa starea DE ACUM a tichetului deschis
+    -- atunci (un tichet ramas fara responsabil se semnaleaza si la reluare / dupa un raspuns pierdut; unul atribuit intre timp nu mai e alarma)
+    SELECT g.rezultat, g.tichet_id INTO v_rez, v_tichet FROM public.raport_zilnic_tichete g WHERE g.raport_id = r.id AND g.fel = 'avarie' AND g.activ_id = v_activ;
+    IF FOUND THEN
+      IF v_tichet IS NOT NULL THEN
+        v_rez := v_rez || jsonb_build_object('responsabil', coalesce((SELECT t.persoana_responsabila IS NOT NULL FROM public.tichete t WHERE t.id = v_tichet), false));
+      END IF;
+      v_avarii := v_avarii || (v_rez || jsonb_build_object('deja', true)); CONTINUE;
+    END IF;
     SELECT a.stare INTO v_stare FROM public.logistica_active a WHERE a.id = v_activ;
     IF NOT FOUND THEN v_manuale := v_manuale || to_jsonb(v_eticheta); CONTINUE; END IF;
     -- R3
@@ -289,7 +300,15 @@ BEGIN
       v_aprov := jsonb_build_object('stare', 'stearsa');
     ELSIF v_tichet IS NOT NULL THEN
       SELECT t.status, t.descriere, t.numar_tichet, t.persoana_responsabila INTO v_ex FROM public.tichete t WHERE t.id = v_tichet FOR NO KEY UPDATE;
-      IF v_ex.status = ANY (c_inchise) THEN
+      IF NOT FOUND THEN
+        -- stearsa intre citirea id-ului si lock (alta sesiune a sters cererea si a comis): nu se reface (R8); evidenta ramane (tichet_id devine
+        -- NULL prin FK ON DELETE SET NULL) sau, pentru cererea veche fara evidenta, se scrie acum ca „stearsa”, ca raspunsul sa fie stabil
+        v_aprov := jsonb_build_object('stare', 'stearsa');
+        IF NOT v_in_evidenta THEN
+          INSERT INTO public.raport_zilnic_tichete (raport_id, fel, activ_id, tichet_id, rezultat, creat_de)
+          VALUES (r.id, 'aprovizionare', NULL, NULL, v_aprov || jsonb_build_object('adoptata', true), v_uid);
+        END IF;
+      ELSIF v_ex.status = ANY (c_inchise) THEN
         v_aprov := jsonb_build_object('stare', 'inchisa', 'tichet_id', v_tichet, 'numar_tichet', v_ex.numar_tichet);
       ELSIF v_ex.descriere IS DISTINCT FROM v_descr THEN
         UPDATE public.tichete SET descriere = v_descr WHERE id = v_tichet;
@@ -297,7 +316,7 @@ BEGIN
       ELSE
         v_aprov := jsonb_build_object('stare', 'neschimbata', 'tichet_id', v_tichet, 'numar_tichet', v_ex.numar_tichet, 'responsabil', v_ex.persoana_responsabila IS NOT NULL);
       END IF;
-      IF NOT v_in_evidenta THEN
+      IF NOT v_in_evidenta AND v_aprov->>'stare' <> 'stearsa' THEN
         INSERT INTO public.raport_zilnic_tichete (raport_id, fel, activ_id, tichet_id, rezultat, creat_de)
         VALUES (r.id, 'aprovizionare', NULL, v_tichet, v_aprov || jsonb_build_object('adoptata', true), v_uid);
       END IF;

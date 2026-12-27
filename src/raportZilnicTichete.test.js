@@ -45,12 +45,23 @@ describe('mesajTichete', () => {
     expect(mesajTichete(rasp({ aprovizionare: { stare: 'stearsa' } }))).toMatchObject({ avert: true, text: expect.stringContaining('ștearsă') })
     expect(mesajTichete(rasp({ aprovizionare: { stare: 'actualizata', responsabil: true } }))).toEqual({ avert: false, text: '🛒 Cererea de aprovizionare a fost actualizată la Achiziții.' })
     expect(mesajTichete(rasp({ aprovizionare: { stare: 'neschimbata', responsabil: true } }))).toEqual({ avert: false, text: '' })
+    expect(mesajTichete(rasp({ aprovizionare: { stare: 'neschimbata', responsabil: false } }))).toMatchObject({ avert: true, text: expect.stringContaining('FĂRĂ responsabil') })
     expect(mesajTichete(rasp({ aprovizionare: { stare: 'noua', responsabil: false } }))).toMatchObject({ avert: true, text: expect.stringContaining('FĂRĂ responsabil') })
   })
   it('reluare (R2): ce era deja trimis se spune o dată, nu ca tichet nou', () => {
     const m = mesajTichete(rasp({ avarii: [av({ deja: true }), av({ activ_id: 8, eticheta: 'PH 01 ABC', numar_tichet: 'TKT-2026-0903' })] }))
     expect(m.text).toContain('1 utilaj era deja trimis din acest raport')
     expect(m.text).toContain('1 tichet deschis la Logistică pt. utilaje defecte (TKT-2026-0903)')
+    expect(m.avert).toBe(false)
+  })
+  it('răspuns pierdut + reluare (R2): tichetul deschis atunci FĂRĂ responsabil și cererea neschimbată fără responsabil rămân avertismente (ecranul nu se închide)', () => {
+    const m = mesajTichete(rasp({ avarii: [av({ deja: true, responsabil: false })], aprovizionare: { stare: 'neschimbata', responsabil: false } }))
+    expect(m.avert).toBe(true)
+    expect(m.text).toContain('tichetul pentru EX01 e deschis FĂRĂ responsabil')
+    expect(m.text).toContain('cererea de aprovizionare e deschisă FĂRĂ responsabil')
+    expect(m.text).toContain('1 utilaj era deja trimis din acest raport')
+    // starea rămasă „In service” nu se mai repetă la reluare (nu e nimic nou), lipsa responsabilului da
+    expect(mesajTichete(rasp({ avarii: [av({ deja: true, responsabil: true, stare: 'In service', stare_schimbata: false })] })).avert).toBe(false)
   })
   it('răspuns lipsă / neașteptat → avertisment, nu „succes”', () => {
     expect(mesajTichete(null).avert).toBe(true)

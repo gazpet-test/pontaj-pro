@@ -21,8 +21,9 @@ export function mesajTichete(rez) {
   const deja = avarii.filter(a => a.deja).length
   if (deja) parti.push(`↩️ ${plural(deja, 'utilaj era deja trimis', 'utilaje erau deja trimise')} din acest raport (nimic nou).`)
   for (const a of avarii) {
-    if (a.deja) continue
+    // lipsa responsabilului se spune și la reluare (deja): tichetul deschis atunci de funcție e tot fără cineva care să-l vadă (review r1 P2-5)
     if (a.tichet === 'nou' && a.responsabil === false) avert.push(`tichetul pentru ${a.eticheta} e deschis FĂRĂ responsabil (nu e setat responsabilul implicit pentru Logistică în Tichete): sună la mecanic.`)
+    if (a.deja) continue
     if (a.stare_schimbata === false && a.stare && a.stare !== 'Nefunctional') avert.push(`${a.eticheta} rămâne „${a.stare}” în Logistica (starea o ține mecanicul).`)
   }
   const manuale = Array.isArray(rez.manuale) ? rez.manuale : []
@@ -32,6 +33,7 @@ export function mesajTichete(rez) {
   else if (ap.stare === 'actualizata') parti.push('🛒 Cererea de aprovizionare a fost actualizată la Achiziții.')
   else if (ap.stare === 'inchisa') avert.push('cererea de aprovizionare a acestui raport e deja ÎNCHISĂ la Achiziții, nu se redeschide: pentru materiale noi sună la Achiziții.')
   else if (ap.stare === 'stearsa') avert.push('cererea de aprovizionare a acestui raport a fost ștearsă la Achiziții și nu se reface automat: sună la Achiziții.')
-  if ((ap.stare === 'noua' || ap.stare === 'actualizata') && ap.responsabil === false) avert.push('cererea de aprovizionare e deschisă FĂRĂ responsabil (nu e setat responsabilul implicit pentru Comercial în Tichete): sună la Achiziții.')
+  // și „neschimbata” (reluare / reeditare fără text nou): cererea deschisă e tot fără cineva care s-o vadă
+  if ((ap.stare === 'noua' || ap.stare === 'actualizata' || ap.stare === 'neschimbata') && ap.responsabil === false) avert.push('cererea de aprovizionare e deschisă FĂRĂ responsabil (nu e setat responsabilul implicit pentru Comercial în Tichete): sună la Achiziții.')
   return { text: [parti.join(' '), avert.length ? '⚠️ ' + avert.join(' ') : ''].filter(Boolean).join(' '), avert: avert.length > 0 }
 }

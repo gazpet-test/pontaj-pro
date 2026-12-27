@@ -292,9 +292,14 @@ function RaportZilnic({ profile, sites, onBack }) {
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState(null)
   const [reluareTichete, setReluareTichete] = useState(null)  // { raportId, prefix } cât apelul tichetelor n-a răspuns: butonul „Reîncearcă tichetele”
-  // tichetele automate de după salvare: UN apel pe server (fn_raport_zilnic_tichete, 20270323a), repetabil oricând fără dubluri (R2)
+  const inapoiRef = useRef(null)                              // timerul întoarcerii în meniu după succes: anulat la altă lucrare / zi și la demontare
+  useEffect(() => () => { genRef.current++; clearTimeout(inapoiRef.current) }, [])   // demontat (← sau alt ecran): niciun răspuns întârziat nu mai atinge UI-ul
+  // tichetele automate de după salvare: UN apel pe server (fn_raport_zilnic_tichete, 20270323a), repetabil oricând fără dubluri (R2).
+  // Răspunsul se aplică doar dacă ecranul e tot pe aceeași lucrare / zi și montat (generația de la pornire = cea curentă; L24).
   const ticheteDupaSalvare = async (raportId, prefix) => {
+    const gen = genRef.current
     const { data, error } = await supabase.rpc('fn_raport_zilnic_tichete', { p_raport_id: raportId })
+    if (gen !== genRef.current) return
     if (error) {
       setReluareTichete({ raportId, prefix })
       setMsg({ ok: false, text: `${prefix} Dar tichetele automate (utilaje defecte, aprovizionare) NU sunt confirmate: ${error.message || 'eroare de rețea'}. Apasă „Reîncearcă tichetele”; dacă tot nu merge, sună la mecanic (utilaje) / la Achiziții (materiale).` })
@@ -303,7 +308,7 @@ function RaportZilnic({ profile, sites, onBack }) {
     setReluareTichete(null)
     const m = mesajTichete(data)
     setMsg({ ok: !m.avert, avert: m.avert, text: prefix + (m.text ? ' ' + m.text : '') })
-    if (!m.avert) setTimeout(onBack, 1200)
+    if (!m.avert) { clearTimeout(inapoiRef.current); inapoiRef.current = setTimeout(() => { if (gen === genRef.current) onBack() }, 1200) }
   }
   const reincearcaTichete = async () => { if (!reluareTichete) return; setSaving(true); try { await ticheteDupaSalvare(reluareTichete.raportId, reluareTichete.prefix) } finally { setSaving(false) } }
 
@@ -318,6 +323,7 @@ function RaportZilnic({ profile, sites, onBack }) {
     setLoadingData(true)
     setMsg(null)
     setReluareTichete(null)
+    clearTimeout(inapoiRef.current)
     setRaportSalvat(null)
     // ── Activitățile proiectului legat de lucrare (Faza 5 pas 3) ──
     const { data: siteRow } = await supabase.from('sites').select('proiect_id, name, adresa').eq('id', sid).maybeSingle()

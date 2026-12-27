@@ -29,6 +29,7 @@ vi.mock('./MeteoZiXweather.jsx', () => ({ default: () => null }))
 import AppMobilManageri from './AppMobilManageri.jsx'
 
 const UID = '00000000-0000-4000-8000-000000000700'
+// aceeași definiție a zilei ca ecranul de pe acest branch (azi() = ziua UTC); după PR #1532 (ziua României) constantele trec pe Intl / Europe/Bucharest
 const AZI = new Date().toISOString().slice(0, 10)
 const IERI = new Date(Date.now() - 86400000).toISOString().slice(0, 10)
 const b64u = o => Buffer.from(JSON.stringify(o)).toString('base64url')
@@ -106,6 +107,7 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
       if (fn === 'fn_raport_zilnic_tichete') {
         st.apeluri.push(args)
         const urm = st.tichete.shift()
+        if (urm?.amanat) return new Promise(res => { st.elibereaza = v => res(v) })   // răspunsul vine când testul îl eliberează
         if (urm) return { data: urm.data ?? null, error: urm.error ?? null }
         const r = t.rapoarte_zilnice.find(x => x.id === args.p_raport_id)
         return r ? { data: caServerul(r), error: null } : { data: null, error: { message: 'raport tichete: raportul nu există', code: 'P0002' } }
@@ -220,6 +222,25 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     expect(scrieriDirecte()).toEqual([])
     expect(m.text()).toContain('Raport actualizat')
     expect(m.text()).toContain('Zi anterioară: tichetele automate')
+  })
+
+  it('răspunsul întârzie, omul iese cu ← și deschide iar raportul → răspunsul vechi nu atinge ecranul nou și nu-l închide (L24; review r1 P2-8)', async () => {
+    ref.bd = bd({ tichete: [{ amanat: true }] })
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    await m.apasa(m.buton('Trimite raportul'))                       // salvarea trece, apelul tichetelor rămâne în aer
+    await m.pana(() => ref.bd.st.apeluri.length === 1)
+    await m.apasa(m.buton('←'))                                      // omul pleacă în meniu
+    expect(m.text()).not.toMatch(FORMULAR)
+    await m.apasa(m.buton('lucrare'))                                // ... și deschide iar raportul (ecran nou)
+    await m.pana(() => FORMULAR.test(m.text()))
+    await m.act(async () => { ref.bd.st.elibereaza({ data: { ok: true, raport_id: RAPORT_ID, zi: 'azi', manuale: [], aprovizionare: { stare: 'fara' },
+      avarii: [{ activ_id: 7, eticheta: 'EX01', tichet: 'nou', tichet_id: 901, numar_tichet: 'TKT-2026-0901', responsabil: true, problema: 'noua', stare: 'Nefunctional', stare_schimbata: true }] }, error: null }) })
+    await asteaptaIntoarcerea(m)                                      // fără gardă, aici ecranul nou ar fi fost închis de răspunsul vechi
+    expect(m.text()).toMatch(FORMULAR)
+    expect(m.text()).not.toContain('tichet deschis la Logistică')      // mesajul vechi nu apare pe ecranul nou
+    expect(m.text()).not.toContain('Reîncearcă tichetele')
+    expect(ref.bd.st.apeluri).toEqual([{ p_raport_id: RAPORT_ID }])
   })
 
   it('salvarea raportului refuzată → funcția de tichete NU e chemată (tichetele vin doar dintr-un raport salvat)', async () => {
