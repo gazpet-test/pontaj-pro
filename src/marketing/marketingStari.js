@@ -22,6 +22,7 @@ const MESAJE = [
   ['MARKETING_MEDIA_FORMA', 'Fișierele postării nu sunt bune. Adaugă din nou pozele sau clipul.'],
   ['MARKETING_SANTIER_NEPOSTABIL', 'Șantierul nu mai e bifat „postabil”.'],
   ['MARKETING_TRECERE_NEPERMISA', 'Acțiunea nu e permisă în starea în care e postarea.'],
+  ['MARKETING_CLIP_CUNOSCUT', 'Clipul are deja codul de la Facebook: nu se poate marca „nu a apărut”. Apasă „Verifică acum”.'],
   ['MARKETING_CAMP_SERVER', 'Acțiunea nu e permisă (câmpul se completează automat).'],
 ]
 // eroare de la baza de date (supabase-js) → text pentru om
