@@ -8,9 +8,9 @@
 // proiect + denumire + cantitate — leagă un rând de cerere; UM-ul nu face parte din ea). Altfel comanda mutată pe proiectul B ar fi „satisfăcut”
 // în continuare cererea proiectului A (status „comandată” / „finalizată” fără materialul cerut, prin fn_cerere_rollup_status). În acele cazuri
 // linia se desprinde (comanda_linie_id null) și omul e anunțat; în cerere reperul reapare nerepartizat, iar potrivirea automată nu-l mai poate
-// lega de rândul vechi (alt proiect sau altă denumire). Review r4 (jak r9, P1): schimbarea felului comenzii (materiale ↔ servicii) NU se poate
-// desprinde din ecran — potrivirea automată ar reface imediat legătura (același proiect, aceeași denumire, aceeași cantitate) → salvarea e refuzată
-// cât timp comanda are linii legate de cerere; pentru servicii se face o comandă nouă.
+// lega de rândul vechi (alt proiect sau altă denumire). Review r4 (jak r9 / r10, P1): schimbarea felului comenzii (materiale ↔ servicii) și a
+// UM-ului unei linii legate NU se pot desprinde din ecran — potrivirea automată ar reface imediat legătura (același proiect, aceeași denumire,
+// aceeași cantitate), iar legătura păstrată ar fi greșită (100 m ceruți ≠ 100 buc) → salvarea e refuzată (refuzSalvareLegatura); comandă nouă.
 
 const sortat = linii => (linii || []).slice().sort((a, b) => (a.display_order || 0) - (b.display_order || 0))
 const cheieMaterial = den => String(den || '').trim().toLowerCase()
@@ -19,7 +19,7 @@ const cheieMaterial = den => String(den || '').trim().toLowerCase()
 export function liniiFormularDinComanda(linii, cheie) {
   return sortat(linii).map(l => ({
     _k: cheie(), comanda_linie_id: l.comanda_linie_id ?? null,
-    _cerere: l.comanda_linie_id != null ? { denumire: l.denumire || '' } : null,
+    _cerere: l.comanda_linie_id != null ? { denumire: l.denumire || '', um: l.um || '' } : null,
     denumire: l.denumire || '', um: l.um || '', cantitate: l.cantitate ?? '', pret_unitar: l.pret_unitar ?? '',
     termen_livrare: l.termen_livrare || '', observatii: l.observatii || '',
   }))
@@ -40,14 +40,24 @@ export function motivDesprindere(l, ctx) {
 }
 
 /**
- * '' = se poate salva; altfel motivul refuzului: felul comenzii (materiale / servicii) schimbat cât timp are linii legate de cerere —
- * desprinderea din ecran ar fi refăcută de potrivirea automată din bază (vezi antetul), deci nu există cale corectă decât o comandă nouă.
+ * '' = se poate salva; altfel motivul refuzului. Două cazuri pe care desprinderea din ecran NU le poate rezolva (potrivirea automată din bază
+ * ar reface legătura: același proiect, aceeași denumire, aceeași cantitate), dar în care legătura păstrată ar fi semantic greșită:
+ *  - felul comenzii (materiale / servicii) schimbat cât timp are linii legate de cerere → comandă nouă;
+ *  - UM-ul unei linii legate schimbat față de deschidere (jak r10: cererea cere 100 m de țeavă, comanda ar livra 100 buc, iar cererea ar ajunge
+ *    „finalizată” prin recepția unor bucăți) → UM-ul rămâne cel al cererii; pentru alt UM se face o comandă nouă.
  */
 export function refuzSalvareLegatura(linii, ctx) {
-  if (!!ctx?.serviciiVechi === !!ctx?.serviciiNoi) return ''
-  const legate = (linii || []).filter(l => l.comanda_linie_id != null).map(l => `„${String(l.denumire || '').trim()}”`)
+  const legate = (linii || []).filter(l => l.comanda_linie_id != null)
   if (!legate.length) return ''
-  return `Comanda are repere din cererea internă (${legate.join(', ')}) și nu poate ${ctx.serviciiNoi ? 'deveni de servicii' : 'trece de la servicii la materiale'}: legătura cu cererea ar rămâne greșită. Pentru ${ctx.serviciiNoi ? 'servicii' : 'materiale'} fă o comandă nouă. Nimic salvat.`
+  const nume = l => `„${String(l.denumire || '').trim()}”`
+  if (!!ctx?.serviciiVechi !== !!ctx?.serviciiNoi) {
+    return `Comanda are repere din cererea internă (${legate.map(nume).join(', ')}) și nu poate ${ctx.serviciiNoi ? 'deveni de servicii' : 'trece de la servicii la materiale'}: legătura cu cererea ar rămâne greșită. Pentru ${ctx.serviciiNoi ? 'servicii' : 'materiale'} fă o comandă nouă. Nimic salvat.`
+  }
+  const umSchimbat = legate.filter(l => !l._cerere || String(l.um || '').trim().toLowerCase() !== String(l._cerere.um || '').trim().toLowerCase())
+  if (umSchimbat.length) {
+    return `UM-ul reperelor din cererea internă nu se schimbă în comandă: ${umSchimbat.map(l => `${nume(l)} (cererea: ${l._cerere?.um?.trim() || '—'}, scris: ${String(l.um || '').trim() || '—'})`).join(', ')}. Pune UM-ul cererii înapoi sau fă o comandă nouă pentru alt UM. Nimic salvat.`
+  }
+  return ''
 }
 
 /**

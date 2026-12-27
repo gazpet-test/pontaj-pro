@@ -37,7 +37,7 @@ describe('liniile comenzii furnizor prin formular: legătura cu cererea internă
     const f = liniiFormularDinComanda(comanda.linii, cheie)
     expect(f.map(l => l.denumire)).toEqual(['Țeavă', 'Robinet', 'Adaos manual'])   // ordinea de afișare
     expect(f.map(l => l.comanda_linie_id)).toEqual([501, 502, null])
-    expect(f[0]).toEqual({ _k: 'k1', comanda_linie_id: 501, _cerere: { denumire: 'Țeavă' }, denumire: 'Țeavă', um: 'm', cantitate: 100, pret_unitar: 12.5, termen_livrare: '2026-12-30', observatii: 'PE100' })
+    expect(f[0]).toEqual({ _k: 'k1', comanda_linie_id: 501, _cerere: { denumire: 'Țeavă', um: 'm' }, denumire: 'Țeavă', um: 'm', cantitate: 100, pret_unitar: 12.5, termen_livrare: '2026-12-30', observatii: 'PE100' })
     expect(f[1].pret_unitar).toBe('')   // null din bază → câmp gol
     expect(f[2]._cerere).toBeNull()     // fără legătură → nimic de comparat
     // omul schimbă prețul primului reper și adaugă un rând nou (ca LINIE_GOALA / import Excel: fără comanda_linie_id)
@@ -94,8 +94,15 @@ describe('liniile comenzii furnizor prin formular: legătura cu cererea internă
     expect(rows.map(r => r.comanda_linie_id)).toEqual([null, 502, null])
     expect(desprinse).toEqual([{ denumire: 'Transport țeavă', motiv: 'materialul s-a schimbat' }])
     expect(automatch(rows[0], 5, randuriCereri)).toBeNull()   // altă denumire → baza nu găsește rândul vechi
-    // identitatea materialului e denumirea (ca în potrivirea automată din bază): UM-ul schimbat singur NU desprinde (baza ar lega la loc oricum)
+    // identitatea materialului (pentru desprindere) e denumirea, ca în potrivirea automată din bază: UM-ul schimbat singur nu desprinde…
     expect(motivDesprindere({ ...f[0], um: 'buc' }, contextLegatura(comanda, formNeschimbat))).toBe('')
+    // …ci REFUZĂ salvarea (jak r10, P1): cererea cere 100 m, comanda ar livra 100 buc, baza ar reface legătura și cererea ar ajunge „finalizată” cu bucăți
+    const refuzUm = refuzSalvareLegatura([{ ...f[0], um: 'buc' }, f[1], f[2]], contextLegatura(comanda, formNeschimbat))
+    expect(refuzUm).toMatch(/UM-ul reperelor din cererea internă nu se schimbă în comandă: „Țeavă” \(cererea: m, scris: buc\)/)
+    expect(refuzUm).toMatch(/comandă nouă pentru alt UM\. Nimic salvat\./)
+    // UM-ul doar reformatat (spații / majuscule) e același UM; pe rândul fără legătură UM-ul se schimbă liber; o linie legată fără instantaneu = refuz
+    expect(refuzSalvareLegatura([{ ...f[0], um: ' M ' }, f[1], { ...f[2], um: 'kg' }], contextLegatura(comanda, formNeschimbat))).toBe('')
+    expect(refuzSalvareLegatura([{ comanda_linie_id: 7, denumire: 'X', um: 'buc' }], contextLegatura(comanda, formNeschimbat))).toMatch(/cererea: —, scris: buc/)
     // cantitatea / prețul / observațiile / termenul NU desprind
     expect(motivDesprindere({ ...f[0], cantitate: '50', pret_unitar: '99', observatii: 'alt STAS', termen_livrare: '2027-01-05' }, contextLegatura(comanda, formNeschimbat))).toBe('')
     // o linie cu legătură dar fără instantaneul materialului (nu vine din liniiFormularDinComanda) nu poate fi verificată → se desprinde
