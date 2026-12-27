@@ -62,6 +62,12 @@ CREATE TABLE public.tichete (
                                                            'in_lucru', 'rezolvat', 'confirmat', 'inchis', 'respins')),
   deschis_de uuid REFERENCES public.profiles(id), data_deschidere timestamptz, persoana_responsabila uuid REFERENCES public.profiles(id),
   atribuit_de uuid, data_atribuire timestamptz, metadata jsonb DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now());
+-- declansatorul REAL din productie: tipul de entitate necunoscut se goleste la salvare (ramane in metadata)
+CREATE FUNCTION public.fn_tichete_normalize_entitate_tip() RETURNS trigger LANGUAGE plpgsql AS \$n\$ BEGIN
+  IF NEW.entitate_tip IS NOT NULL AND NEW.entitate_tip <> ALL (ARRAY['activ','auto','echipament','cladire','persoana','altele','pagina','aplicatie','pagina_app']) THEN
+    NEW.metadata := COALESCE(NEW.metadata, '{}'::jsonb) || jsonb_build_object('entitate_tip_original', NEW.entitate_tip); NEW.entitate_tip := NULL;
+  END IF; RETURN NEW; END \$n\$;
+CREATE TRIGGER trg_tichete_normalize_entitate_tip BEFORE INSERT OR UPDATE ON public.tichete FOR EACH ROW EXECUTE FUNCTION public.fn_tichete_normalize_entitate_tip();
 CREATE TABLE public.tichete_asignati (tichet_id bigint REFERENCES public.tichete(id) ON DELETE CASCADE, profile_id uuid REFERENCES public.profiles(id),
   PRIMARY KEY (tichet_id, profile_id));
 ${responsabili ? `CREATE TABLE public.tichete_default_responsabili (departament text NOT NULL PRIMARY KEY, profile_id uuid NOT NULL REFERENCES public.profiles(id),
@@ -316,7 +322,7 @@ console.log('t2 fluxul (raportul de azi, santierul 1, M)')
   ok(c.avarii[2].stare === 'In service' && c.avarii[2].stare_schimbata === false && c.avarii[0].stare_schimbata === true, 'raspunsul spune starea ramasa (In service) si ce s-a schimbat')
   ok(egal(c.avarii.map(a => a.problema), ['noua', 'noua', 'noua']), 'R6: probleme noi in Probleme Parc pentru toate trei')
   ok(F.p7.legat && F.p7.sursa === 'raport' && F.p7.st === 'deschisa' && F.p7.sev === 'major' && F.p7.loc === 'Șantier 1' && F.p7.titlu === 'nu pornește' && F.p7.autor === ID.M && F.p7.dd, 'problema EX01: legata de tichetul creat acum, sursa raport, titlu = motivul, autor = cel logat')
-  ok(c.aprovizionare.stare === 'noua' && c.aprovizionare.responsabil === true && F.ta.dep === 'comercial' && F.ta.sub === 'aprovizionare_santier' && F.ta.etip === 'raport_aprovizionare' && F.ta.eid === String(F.R1), 'R7: cererea de aprovizionare = tichet comercial pe raport_aprovizionare / id-ul raportului')
+  ok(c.aprovizionare.stare === 'noua' && c.aprovizionare.responsabil === true && F.ta.dep === 'comercial' && F.ta.sub === 'aprovizionare_santier' && F.ta.etip === null && F.ta.eid === String(F.R1), 'R7: cererea de aprovizionare = tichet comercial pe raport_aprovizionare / id-ul raportului')
   ok(F.ta.autor === ID.M && F.ta.resp === ID.KOS && F.ta.st === 'atribuit' && F.ta.asig === 1 && F.ta.text && F.ta.nr && F.ta.titlu === 'Aprovizionare materiale — Șantier 1 (' + (await q1(db, "SELECT to_char((now() AT TIME ZONE 'Europe/Bucharest')::date, 'YYYY-MM-DD') AS z")).z + ')', 'cererea: autor M, responsabil achizitii, text cu materialele si seful de santier, titlu cu santierul si ziua')
   ok(egal(F.ev1, [['aprovizionare', null, true, false, false, true], ['avarie', 7, true, true, false, true], ['avarie', 8, true, true, false, true], ['avarie', 9, true, true, false, true]]), 'evidenta: un rand pe (raport, fel, utilaj), cu tichet / problema, creat_de = M')
   ok(egal(F.n1, { tichete: 6, asignati: 4, probleme: 3, note: 0, evidenta: 4, notificari: 4 }), 'numaratori: 4 tichete noi (+2 preexistente), 4 asignari, 3 probleme, 0 note, 4 randuri de evidenta, notificarile triggerului')
@@ -447,7 +453,7 @@ const MUTANTI = [
   ['UNIQUE scos din evidenta', s => s.replace('  CONSTRAINT raport_zilnic_tichete_unic UNIQUE NULLS NOT DISTINCT (raport_id, fel, activ_id)\n', '  CONSTRAINT raport_zilnic_tichete_unic CHECK (true)\n')],
   ['R9: responsabilul fara stegul de primire', s => s.replace("WHERE d.departament = 'logistica' AND (p.is_owner IS TRUE OR p.receive_tichete_logistica IS TRUE);", "WHERE d.departament = 'logistica';")],
   ['R8: cererea inchisa se rescrie', s => s.replace('IF v_ex.status = ANY (c_inchise) THEN', 'IF false THEN')],
-  ['R7: cererea veche nu e adoptata (dublura)', s => s.replace("SELECT t.id INTO v_tichet FROM public.tichete t WHERE t.entitate_tip = 'raport_aprovizionare' AND t.entitate_id::text = r.id::text ORDER BY t.id LIMIT 1;", 'v_tichet := NULL;')],
+  ['R7: cererea veche nu e adoptata (dublura)', s => s.replace("SELECT t.id INTO v_tichet FROM public.tichete t WHERE t.subcategorie = 'aprovizionare_santier' AND t.entitate_id::text = r.id::text ORDER BY t.id LIMIT 1;", 'v_tichet := NULL;')],
   ['R8: cererea stearsa se reface', s => s.replace("IF v_in_evidenta AND v_tichet IS NULL THEN\n      v_aprov := jsonb_build_object('stare', 'stearsa');", "IF false THEN\n      v_aprov := jsonb_build_object('stare', 'stearsa');")],
   ['R10: utilajul fara fisa primeste tichet (id inventat)', s => s.replace("IF NOT FOUND THEN v_manuale := v_manuale || to_jsonb(v_eticheta); CONTINUE; END IF;", '')],
   ['EXECUTE pentru PUBLIC', s => s.replace('GRANT EXECUTE ON FUNCTION public.fn_raport_zilnic_tichete(bigint) TO authenticated;', 'GRANT EXECUTE ON FUNCTION public.fn_raport_zilnic_tichete(bigint) TO authenticated, PUBLIC;')],

@@ -26,7 +26,7 @@
 --   R6 Probleme Parc: problema deschisa pe utilaj = o singura nota „Semnalat din raportul zilnic” pe zi; altfel problema noua, legata DOAR
 --      de tichetul creat ACUM (niciodata de un tichet sau o problema scrise de mana).
 --   R7 Aprovizionare: O cerere pe raport - cea din evidenta sau, pentru rapoartele de dinaintea acestei migrari, cea legata de raport
---      (entitate raport_aprovizionare); textul schimbat la reeditare actualizeaza descrierea cererii deschise.
+--      (subcategoria aprovizionare_santier + entitate_id; entitate_tip 'raport_aprovizionare' e golit la salvare de trg_tichete_normalize_entitate_tip); textul schimbat la reeditare actualizeaza descrierea cererii deschise.
 --   R8 Cererea inchisa (rezolvat / reparat / confirmat / inchis / respins) sau stearsa nu se redeschide si nu se dubleaza: raspunsul o spune,
 --      omul suna la Achizitii. Stearsa si INTRE citirea id-ului si lock-ul pe rand (alta sesiune) = tot „stearsa”, nimic refacut.
 --   R9 Responsabilul = implicitul departamentului din tichete_default_responsabili (logistica / comercial), daca are dreptul de a primi tichete
@@ -294,7 +294,7 @@ BEGIN
     SELECT g.tichet_id INTO v_tichet FROM public.raport_zilnic_tichete g WHERE g.raport_id = r.id AND g.fel = 'aprovizionare';
     v_in_evidenta := FOUND;
     IF NOT v_in_evidenta THEN
-      SELECT t.id INTO v_tichet FROM public.tichete t WHERE t.entitate_tip = 'raport_aprovizionare' AND t.entitate_id::text = r.id::text ORDER BY t.id LIMIT 1;
+      SELECT t.id INTO v_tichet FROM public.tichete t WHERE t.subcategorie = 'aprovizionare_santier' AND t.entitate_id::text = r.id::text ORDER BY t.id LIMIT 1;
     END IF;
     IF v_in_evidenta AND v_tichet IS NULL THEN
       v_aprov := jsonb_build_object('stare', 'stearsa');

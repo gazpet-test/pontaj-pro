@@ -85,6 +85,7 @@ DELETE FROM public.profile_sites WHERE profile_id = '$UID_P';
 DELETE FROM public.profiles WHERE id = '$UID_P';
 DELETE FROM auth.users WHERE id = '$UID_P';
 DELETE FROM public.logistica_active WHERE id IN ($ACTIVE);
+DELETE FROM public.executie_proiecte WHERE site_id IN ($SITES);
 DELETE FROM public.sites WHERE id IN ($SITES);
 DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('$VM', '$VR');
 SQL
@@ -159,7 +160,7 @@ grep -q "rc=0" "$J/i1_s2.out" || pica "I1: S2 a picat: $(cat "$J/i1_s2.out")"
 grep -q '"deja": true' "$J/i1_s2.out" || pica "I1: S2 nu a primit deja = true: $(head -c 600 "$J/i1_s2.out")"
 grep -q '"deja": true' "$J/i1_s1.out" && pica "I1: S1 (primul) a primit deja = true"
 [ "$($Q -c "SELECT count(*) FROM public.tichete WHERE deschis_de = '$UID_P' AND subcategorie = 'avarie_utilaj' AND entitate_id::text = '900921'")" = "1" ] || pica "I1: nu e exact un tichet de avarie"
-[ "$($Q -c "SELECT count(*) FROM public.tichete WHERE deschis_de = '$UID_P' AND entitate_tip = 'raport_aprovizionare'")" = "1" ] || pica "I1: nu e exact o cerere de aprovizionare"
+[ "$($Q -c "SELECT count(*) FROM public.tichete WHERE deschis_de = '$UID_P' AND subcategorie = 'aprovizionare_santier'")" = "1" ] || pica "I1: nu e exact o cerere de aprovizionare"
 [ "$($Q -c "SELECT count(*) FROM public.raport_zilnic_tichete WHERE raport_id = $R1")" = "2" ] || pica "I1: evidența nu are 2 rânduri"
 [ "$($Q -c "SELECT stare FROM public.logistica_active WHERE id = 900921")" = "Nefunctional" ] || pica "I1: utilajul nu e Nefunctional"
 log "   ok: un tichet de avarie, o cerere, evidența 2 rânduri, S2 = deja"
@@ -179,7 +180,7 @@ grep -q '"tichet": "exista"' "$J/i2_s2.out" && grep -q '"problema": "nota"' "$J/
 [ "$($Q -c "SELECT count(*) FROM public.logistica_probleme_jurnal j JOIN public.logistica_probleme p ON p.id = j.problema_id WHERE p.activ_id = 900922")" = "1" ] || pica "I2: nu e exact o notă"
 log "   ok: un tichet, o problemă, o notă; S2 = exista + nota"
 
-CER=$($Q -c "SELECT id FROM public.tichete WHERE deschis_de = '$UID_P' AND entitate_tip = 'raport_aprovizionare'")
+CER=$($Q -c "SELECT id FROM public.tichete WHERE deschis_de = '$UID_P' AND subcategorie = 'aprovizionare_santier'")
 log "== I3: cererea $CER a lui $R1 ștearsă (S1, ținută 4 s) în timp ce S2 cheamă fn($R1): S2 așteaptă pe rând, apoi aprovizionare = stearsa, fără cerere nouă"
 ( sterge_cerere proba_s5 "$CER" 4 | $Q > "$J/i3_s1.out" 2>&1; echo "rc=$?" >> "$J/i3_s1.out" ) & PS5=$!; sleep 1
 ( apel proba_s6 0 "$R1" | $Q > "$J/i3_s2.out" 2>&1; echo "rc=$?" >> "$J/i3_s2.out" ) & PS6=$!
@@ -189,7 +190,7 @@ wait $PS5 $PS6
 grep -q "rc=0" "$J/i3_s1.out" || pica "I3: S1 (ștergerea) a picat: $(cat "$J/i3_s1.out")"
 grep -q "rc=0" "$J/i3_s2.out" || pica "I3: S2 a picat: $(cat "$J/i3_s2.out")"
 grep -q '"stare": "stearsa"' "$J/i3_s2.out" || pica "I3: S2 nu a primit stearsa: $(head -c 600 "$J/i3_s2.out")"
-[ "$($Q -c "SELECT count(*) FROM public.tichete WHERE deschis_de = '$UID_P' AND entitate_tip = 'raport_aprovizionare'")" = "0" ] || pica "I3: a apărut o cerere nouă după ștergere"
+[ "$($Q -c "SELECT count(*) FROM public.tichete WHERE deschis_de = '$UID_P' AND subcategorie = 'aprovizionare_santier'")" = "0" ] || pica "I3: a apărut o cerere nouă după ștergere"
 [ "$($Q -c "SELECT count(*) FROM public.raport_zilnic_tichete WHERE raport_id = $R1 AND fel = 'aprovizionare' AND tichet_id IS NULL")" = "1" ] || pica "I3: evidența cererii nu e cu tichet_id NULL"
 log "   ok: stearsa, nicio cerere nouă, evidența păstrată cu tichet_id NULL"
 
