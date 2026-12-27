@@ -302,6 +302,8 @@ describe('mesajEroareCF — ui_eroare_client_vechi', () => {
     expect(mesajEroareCF({ code: 'P0001', message: 'CF_CURS_INGHETAT: cursul si moneda comenzii nu se mai schimba dupa prima receptie' })).toBe('Cursul și moneda comenzii nu se mai schimbă după prima recepție.')
     expect(mesajEroareCF({ code: 'P0001', message: 'CF_CURS_INUTIL: o comanda in lei nu are curs' })).toBe('O comandă în lei nu are curs — lăsați câmpul gol.')
     expect(mesajEroareCF({ code: '42501', message: 'CF_DREPT: cursul comenzii il scrie doar cine are dreptul Achizitii' })).toBe('Nu aveți drept pentru această operație.')
+    // protectia liniilor receptionate (trg_cfl_receptionata_protejata): mesaj propriu la stergerea unui reper cu receptie
+    expect(mesajEroareCF({ code: 'P0001', message: 'CF_LINIE_RECEPTIONATA: reperul 7 al comenzii 3 are receptie / intrare in stoc si nu se sterge' })).toMatch(/^Reperul are recepție sau intrare în stoc — nu se șterge/)
   })
 })
 

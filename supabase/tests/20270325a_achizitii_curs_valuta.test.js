@@ -7,8 +7,8 @@
 // Comportamentul pe BD: scripts/pglite/test_achizitii_curs_valuta_local.mjs (PGlite, local) si supabase/tests/..._clona.sql (clona, coordonatoarea).
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { md5, corpDin, corpStocAzi, corpStocNou, corpDovada, corpRegula, corpTrigger, corpAccesScriere, corpAccesModul, corpIdentitate, INLOCUIRI_STOC,
-  ANTET_STOC_OR, MD5_STOC_AZI, DEF_TRG_IDENTITATE, DEF_TRG_CURS, F_MIG, F_REV, F_CLONA, F_PREV, F_PGLITE, F_SCHELET_320, F_MIG_320 } from '../../scripts/achizitii/20270325a_corpuri.mjs'
+import { md5, corpDin, corpStocAzi, corpStocNou, corpDovada, corpRegula, corpTrigger, corpProtejata, corpAccesScriere, corpAccesModul, corpIdentitate, INLOCUIRI_STOC,
+  ANTET_STOC_OR, MD5_STOC_AZI, DEF_TRG_IDENTITATE, DEF_TRG_CURS, DEF_TRG_PROTEJATA, F_MIG, F_REV, F_CLONA, F_PREV, F_PGLITE, F_SCHELET_320, F_MIG_320 } from '../../scripts/achizitii/20270325a_corpuri.mjs'
 
 const brut = p => readFileSync(new URL('../../' + p, import.meta.url), 'utf8')
 const MIG = brut(F_MIG), REV = brut(F_REV), CLONA = brut(F_CLONA), PREV = brut(F_PREV)
@@ -26,6 +26,7 @@ const MD5_NOU = '6f873b96f17e15219ea2171a9ed81621'
 const MD5_DOVADA = '2668a484927efa08f716180701317422'
 const MD5_REGULA = '274305e113887010f8a622df6b1bb5a2'
 const MD5_TRIGGER = '90665117ef929c062df26142c7596f9a'
+const MD5_PROTEJATA = 'ce11d70238bb442f9b183954700fdc92'
 // 20270320a aplicata (corpurile din textul migrarii aplicate): preflight-ul le cere exact
 const MD5_ACCES_SCRIERE = 'e7568bb0b4b937b5697e34b91641f69f'
 const MD5_ACCES_MODUL = '78fb4c6f6b3b41851ff31f26d37787f8'
@@ -54,10 +55,29 @@ describe('20270325a: amprentele corpurilor, derivate din surse', () => {
     expect(md5(corpDovada())).toBe(MD5_DOVADA)
     expect(md5(corpRegula())).toBe(MD5_REGULA)
     expect(md5(corpTrigger())).toBe(MD5_TRIGGER)
-    for (const [c, v] of [['c_dovada_nou', MD5_DOVADA], ['c_regula', MD5_REGULA], ['c_trigger', MD5_TRIGGER]]) {
+    expect(md5(corpProtejata())).toBe(MD5_PROTEJATA)
+    for (const [c, v] of [['c_dovada_nou', MD5_DOVADA], ['c_regula', MD5_REGULA], ['c_trigger', MD5_TRIGGER], ['c_protejata', MD5_PROTEJATA]]) {
       expect(constanta(MIG, c)).toEqual([v])
       expect(constanta(REV, c)).toEqual([v])
     }
+  })
+  it('protectia liniilor receptionate (review r3): BEFORE DELETE pe comenzi_furnizor_linii, DEFINER doar citiri, refuz CF_LINIE_RECEPTIONATA pe dovada de pe linie; scoasa de revenire', () => {
+    const p = corpProtejata()
+    expect(p).toContain('IF OLD.cantitate_primita IS NOT NULL OR OLD.cantitate_intrata_stoc > 0\n     OR EXISTS (SELECT 1 FROM public.comenzi_furnizor_receptii r WHERE r.linie_id = OLD.id) THEN')
+    expect(p).toContain("RAISE EXCEPTION 'CF_LINIE_RECEPTIONATA:")
+    expect(p).toContain('RETURN OLD;')
+    expect(MIG).toContain('CREATE FUNCTION public.fn_cfl_receptionata_protejata() RETURNS trigger\nLANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$')
+    expect(MIG).toContain('REVOKE ALL ON FUNCTION public.fn_cfl_receptionata_protejata() FROM PUBLIC, anon, authenticated, service_role;')
+    expect(MIG).not.toMatch(/GRANT EXECUTE ON FUNCTION public\.fn_cfl_receptionata_protejata/)
+    expect(MIG).toContain('CREATE TRIGGER trg_cfl_receptionata_protejata BEFORE DELETE ON public.comenzi_furnizor_linii\n  FOR EACH ROW EXECUTE FUNCTION public.fn_cfl_receptionata_protejata();')
+    expect(MIG).toContain(`c_trg_protejata CONSTANT text := '${DEF_TRG_PROTEJATA}';`)
+    expect(MIG).toContain("t.tgrelid = v_cfl AND t.tgname = 'trg_cfl_receptionata_protejata' AND NOT t.tgisinternal AND t.tgfoid = v_protejata\n                   AND t.tgtype = 11")
+    expect(REV).toContain('DROP TRIGGER trg_cfl_receptionata_protejata ON public.comenzi_furnizor_linii;')
+    expect(REV).toContain('DROP FUNCTION public.fn_cfl_receptionata_protejata();')
+    // (fn_cf_dovada_receptie_intern din 20270110a are exact aceleasi trei conditii pe linie: paritate cu dovada regulii)
+    expect(brut(F_SCHELET_320)).toMatch(/SELECT coalesce\(p_l\.cantitate_primita IS NOT NULL\n\s+OR p_l\.cantitate_intrata_stoc > 0\n[\s\S]{0,200}OR EXISTS \(SELECT 1 FROM public\.comenzi_furnizor_receptii r WHERE r\.linie_id = p_l\.id\)/)
+    // mesajul din ecran
+    expect(brut('src/achizitiiRetur.js')).toContain("CF_LINIE_RECEPTIONATA: 'Reperul are recepție sau intrare în stoc — nu se șterge")
   })
   it('preflight-ul cere exact obiectele 20270320a de care depinde: predicatele / trigger-ul de identitate (corp din migrarea aplicata), definitia trigger-ului, politicile', () => {
     expect(md5(corpAccesScriere())).toBe(MD5_ACCES_SCRIERE)
@@ -167,7 +187,8 @@ describe('20270325a: pretul in valuta intra in lei la cursul comenzii; fara curs
       expect(t.split(`${ATR} = c_atr_stoc)`).length).toBeGreaterThanOrEqual(3)
       expect(t.match(/c_acl_stoc CONSTANT text\[\] := ARRAY\['authenticated\|postgres\|EXECUTE\|false', 'postgres\|postgres\|EXECUTE\|false'\];/g)).toHaveLength(2)
       expect(t.match(/IS DISTINCT FROM c_acl_stoc/g)).toHaveLength(2)
-      expect(t.match(/^LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS \$f\$$/gm)).toHaveLength(1)
+      // DEFINER doar fn_cf_intra_stoc (in MIG si REV) + protectia liniilor (doar in MIG, r3)
+      expect(t.match(/^LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS \$f\$$/gm)).toHaveLength(t === MIG ? 2 : 1)
     }
     const pre = MIG.slice(MIG.indexOf('DO $pre$'), MIG.indexOf('END $pre$;'))
     expect(pre).toContain("md5(replace(p.prosrc, chr(13), '')) = c_stoc_azi")
@@ -212,6 +233,9 @@ describe('20270325a: forma pentru runner', () => {
     expect(CLONA).toMatch(/PROBA C1b: schimbarea monedei % -> % fara curs a trecut/)
     expect(CLONA).toMatch(/PROBA C1c: comanda veche % cu statusul intors si campurile de receptie golite, marcajul inghetarii lipseste/)
     expect(CLONA).toContain("RAISE EXCEPTION USING ERRCODE = 'P0325', MESSAGE = 'C1c: anulez scrierea de proba';")
+    // r3: C1c doar cand dovada sta exclusiv in antet (fara marcaj, fara dovada pe linii); altfel NEACOPERIT C1c declarat
+    expect(CLONA).toContain('IF v_c.dovada_doar_antet THEN')
+    expect(CLONA).toMatch(/NEACOPERIT C1c: comanda veche % are marcaj sau dovada pe linii/)
     expect(CLONA).toMatch(/PROBA C2: comanda % are dovada de receptie, dar marcajul inghetarii lipseste/)
     // A: inghetarea permanenta (A5, cu NEACOPERIT declarat daca statusul nu se poate intoarce pe clona) si marcajul care nu se sterge de mana (A6)
     expect(CLONA).toMatch(/PROBA A5: schimbarea cursului dupa intoarcerea statusului la emisa a trecut/)

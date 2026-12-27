@@ -90,7 +90,7 @@ describe('Comanda furnizor: pragul de aprobare și editarea unei comenzi deschis
   it('editarea din formular: antetul se scrie cu CAS pe updated_at al comenzii deschise; 0 rânduri = eroare, reperele nu se ating', () => {
     expect(form).toMatch(/let qUpd = supabase\.from\('comenzi_furnizor'\)\.update\(header\)\.eq\('id', comandaId\)\n/)
     expect(form).toMatch(/qUpd = comanda\.updated_at \? qUpd\.eq\('updated_at', comanda\.updated_at\) : qUpd\.is\('updated_at', null\)/)
-    expect(form).toMatch(/const \{ data: upd, error: eUpd \} = await qUpd\.select\('id'\)\.maybeSingle\(\)/)
+    expect(form).toMatch(/const \{ data: upd, error: eUpd \} = await qUpd\.select\('id, updated_at'\)\.maybeSingle\(\)/)
     expect(form).toMatch(/if \(!upd\) throw new Error\('Comanda a fost modificată între timp/)
     // refuzul vine ÎNAINTE de citirea / ștergerea reperelor vechi
     expect(form.indexOf("if (!upd) throw new Error(")).toBeLessThan(form.indexOf(".from('comenzi_furnizor_linii').delete()"))
@@ -100,6 +100,9 @@ describe('Comanda furnizor: pragul de aprobare și editarea unei comenzi deschis
     // o salvare străină intercalată se spune explicit (nu se raportează „Comandă actualizată.”)
     const dupaRepere = form.slice(form.indexOf(".insert(rows)"), form.indexOf("showToast(editMode ? 'Comandă actualizată.'"))
     expect(dupaRepere).toMatch(/\.select\('updated_at'\)\.eq\('id', comandaId\)\.maybeSingle\(\)/)
-    expect(dupaRepere).toMatch(/if \(dupa\.updated_at !== header\.updated_at\) throw new Error\('Comanda a fost salvată și de altcineva în același timp/)
+    // review r3: comparatia ca TIMP, pe valoarea intoarsa de server (PostgREST da „+00:00”, clientul a trimis „Z”): fara conflict fals
+    expect(dupaRepere).toMatch(/if \(Date\.parse\(dupa\.updated_at\) !== Date\.parse\(upd\.updated_at\)\) throw new Error\('Comanda a fost salvată și de altcineva în același timp/)
+    expect(dupaRepere).not.toMatch(/dupa\.updated_at !== header\.updated_at/)
+    expect(Date.parse('2026-12-28T10:00:00.123Z')).toBe(Date.parse('2026-12-28T10:00:00.123+00:00'))
   })
 })

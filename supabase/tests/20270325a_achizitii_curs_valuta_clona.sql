@@ -172,7 +172,11 @@ BEGIN
   -- comanda veche eligibila: emisa in alta moneda, fara curs, cu o linie cu pret (nu 0) gata de intrare in stoc (aceleasi conditii ca
   -- fn_cf_linie_pregateste_intern, 20270110a); de preferat una CU dovada de receptie
   SELECT c.id, c.numar_comanda, c.moneda, l.id AS linie_id, l.pret_unitar,
-         (c.receptie_mp_la IS NOT NULL OR c.receptie_achizitii_la IS NOT NULL OR c.status IN ('receptionata', 'in_stoc') OR l.cantitate_primita IS NOT NULL OR l.cantitate_intrata_stoc > 0) AS dovada
+         (c.receptie_mp_la IS NOT NULL OR c.receptie_achizitii_la IS NOT NULL OR c.status IN ('receptionata', 'in_stoc') OR l.cantitate_primita IS NOT NULL OR l.cantitate_intrata_stoc > 0) AS dovada,
+         -- C1c are sens doar cand dovada sta EXCLUSIV in antet (status / campuri), marcajul lipseste si nicio linie nu poarta dovada
+         (c.curs_inghetat_la IS NULL AND (c.receptie_mp_la IS NOT NULL OR c.receptie_achizitii_la IS NOT NULL OR c.status IN ('receptionata', 'in_stoc'))
+          AND NOT EXISTS (SELECT 1 FROM public.comenzi_furnizor_linii l2 WHERE l2.comanda_furnizor_id = c.id
+                            AND (l2.cantitate_primita IS NOT NULL OR l2.cantitate_intrata_stoc > 0 OR EXISTS (SELECT 1 FROM public.comenzi_furnizor_receptii r WHERE r.linie_id = l2.id)))) AS dovada_doar_antet
     INTO v_c
     FROM public.comenzi_furnizor c JOIN public.comenzi_furnizor_linii l ON l.comanda_furnizor_id = c.id
    WHERE upper(btrim(coalesce(c.moneda, ''))) NOT IN ('RON', 'LEI') AND c.curs_ron IS NULL
@@ -203,9 +207,14 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE (CASE WHEN v_c.dovada THEN 'CF_CURS_INGHETAT:%' ELSE 'CF_CURS_LIPSA:%' END) THEN RAISE; END IF;
   END;
-  -- C1c: comanda veche cu dovada (receptionata INAINTEA migrarii, fara marcaj): prima scriere care ii intoarce statusul si ii goleste
-  -- campurile de receptie trebuie sa puna marcajul din dovada randului VECHI; scrierea se anuleaza apoi (sub-bloc), comanda ramane cum era
-  IF v_c.dovada THEN
+  -- C1c: comanda veche cu dovada DOAR in antet (receptionata INAINTEA migrarii, fara marcaj, fara dovada pe linii): prima scriere care ii
+  -- intoarce statusul si ii goleste campurile de receptie trebuie sa puna marcajul din dovada randului VECHI (cu dovada si pe linii, marcajul
+  -- s-ar pune oricum din randul nou si proba n-ar dovedi nimic: atunci NEACOPERIT C1c); scrierea se anuleaza apoi (sub-bloc), comanda ramane cum era
+  IF v_c.dovada AND NOT v_c.dovada_doar_antet THEN
+    PERFORM set_config('proba.neacoperit', (current_setting('proba.neacoperit')::int + 1)::text, true);
+    RAISE NOTICE 'NEACOPERIT C1c: comanda veche % are marcaj sau dovada pe linii; cazul "dovada doar in antet" nu se poate dovedi pe ea', v_c.numar_comanda;
+  END IF;
+  IF v_c.dovada_doar_antet THEN
     BEGIN
       UPDATE public.comenzi_furnizor SET status = 'emisa', receptie_mp_la = NULL, receptie_achizitii_la = NULL WHERE id = v_c.id;
       SELECT curs_inghetat_la INTO v_marcaj FROM public.comenzi_furnizor WHERE id = v_c.id;

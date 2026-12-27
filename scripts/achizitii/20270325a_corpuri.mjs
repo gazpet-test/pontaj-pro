@@ -101,6 +101,11 @@ export const corpIdentitate = () => corpDin(F_MIG_320, ANTET_IDENTITATE, '$fn$')
 // definitia exacta a trigger-ului de identitate din 20270320a (pg_get_triggerdef, fara calificarea schemei "public.")
 export const DEF_TRG_IDENTITATE = "CREATE TRIGGER trg_acces_identitate BEFORE INSERT OR UPDATE ON comenzi_furnizor FOR EACH ROW EXECUTE FUNCTION fn_acces_identitate_proprie('emisa_de', 'confirmare_juridica_de', 'receptie_mp_profile', 'receptie_achizitii_profile', 'predare_achizitii_profile', 'primire_magazioner_profile')"
 export const DEF_TRG_CURS = 'CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE ON comenzi_furnizor FOR EACH ROW EXECUTE FUNCTION fn_cf_curs_valuta()'
+// protectia liniilor receptionate (review r3): o linie cu dovada de receptie pe ea nu se sterge (ultima dovada a receptiei unei comenzi)
+export const ANTET_PROTEJATA = 'CREATE FUNCTION public.fn_cfl_receptionata_protejata() RETURNS trigger'
+export const SIG_PROTEJATA = 'public.fn_cfl_receptionata_protejata()'
+export const corpProtejata = () => corpDin(F_MIG, ANTET_PROTEJATA)
+export const DEF_TRG_PROTEJATA = 'CREATE TRIGGER trg_cfl_receptionata_protejata BEFORE DELETE ON comenzi_furnizor_linii FOR EACH ROW EXECUTE FUNCTION fn_cfl_receptionata_protejata()'
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const v = corpStocAzi(), n = corpStocNou(v)
@@ -111,6 +116,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try { const d = corpDovada(); console.log('fn_cf_curs_dovada_intern    ', md5(d), d.length, '(c_dovada_nou)') } catch (e) { console.log('(dovada inca nu exista)', e.message) }
   try { const r = corpRegula(); console.log('fn_cf_curs_regula_intern    ', md5(r), r.length, '(c_regula)') } catch (e) { console.log('(regula inca nu exista)', e.message) }
   try { const t = corpTrigger(); console.log('fn_cf_curs_valuta           ', md5(t), t.length, '(c_trigger)') } catch (e) { console.log('(trigger-ul inca nu exista)', e.message) }
+  try { const p = corpProtejata(); console.log('fn_cfl_receptionata_protejata', md5(p), p.length, '(c_protejata)') } catch (e) { console.log('(protectia liniilor inca nu exista)', e.message) }
   console.log('fn_acces_achizitii_scriere  ', md5(corpAccesScriere()), '(c_acces_scriere, 20270320a)')
   console.log('fn_acces_achizitii_modul    ', md5(corpAccesModul()), '(c_acces_modul, 20270320a)')
   console.log('fn_acces_identitate_proprie ', md5(corpIdentitate()), '(c_identitate, 20270320a)')

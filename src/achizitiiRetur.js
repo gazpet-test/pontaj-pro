@@ -164,6 +164,7 @@ const MESAJE_CF = {
   CF_CURS_LIPSA: 'Comanda e în altă monedă decât leul și nu are cursul completat — completați cursul (lei pentru 1 unitate) pe comandă; fără el nu se emite și nu intră în stoc.',
   CF_CURS_INGHETAT: 'Cursul și moneda comenzii nu se mai schimbă după prima recepție.',
   CF_CURS_INUTIL: 'O comandă în lei nu are curs — lăsați câmpul gol.',
+  CF_LINIE_RECEPTIONATA: 'Reperul are recepție sau intrare în stoc — nu se șterge; corectați prin retur sau ajustare de stoc.',
 }
 // codurile cu cifre în mesajul serverului: eticheta noastră + detaliul (ex. „în stoc sunt doar 5”)
 const MESAJE_CF_CU_DETALIU = {

@@ -13,7 +13,8 @@
 // Rulare (din radacina): npm install --prefix .tmp/pglite @electric-sql/pglite@0.4.6 && node scripts/pglite/test_achizitii_curs_valuta_local.mjs [t0..t6]
 import { citeste, bazaChat, caRunner } from '../../supabase/tests/pglite/20270312a_chat_web_baza.mjs'
 import { md5, corpStocNou, corpStocAzi, MD5_STOC_AZI, NUME, F_MIG, F_REV, F_CLONA, F_PREV, F_SCHELET_320, F_MIG_320, SIG_STOC, SIG_DOVADA, SIG_REGULA, SIG_TRIGGER,
-  ANTET_STOC_OR, ANTET_DOVADA, ANTET_REGULA, ANTET_TRIGGER, corpDovada, corpRegula, corpTrigger, DEF_TRG_CURS } from '../achizitii/20270325a_corpuri.mjs'
+  ANTET_STOC_OR, ANTET_DOVADA, ANTET_REGULA, ANTET_TRIGGER, corpDovada, corpRegula, corpTrigger, DEF_TRG_CURS,
+  SIG_PROTEJATA, ANTET_PROTEJATA, corpProtejata, DEF_TRG_PROTEJATA } from '../achizitii/20270325a_corpuri.mjs'
 
 process.on('uncaughtException', e => { console.log('EROARE NEASTEPTATA: ' + e.message); process.exit(1) })
 process.on('unhandledRejection', e => { console.log('EROARE NEASTEPTATA: ' + (e && e.message)); process.exit(1) })
@@ -37,7 +38,7 @@ const felie = (txt, de, pana) => {
 // protectia liniilor (20270110a, verbatim): cantitatile se scriu doar prin RPC; marcajul mostenirii il pune serverul
 const PROTECTIE_110 = felie(MIG_110, 'CREATE FUNCTION public.fn_cfl_protectie()', '-- trigger: retururile se schimb')
   + 'CREATE TRIGGER trg_cfl_protectie BEFORE INSERT OR UPDATE ON public.comenzi_furnizor_linii FOR EACH ROW EXECUTE FUNCTION public.fn_cfl_protectie();\n'
-const MD5_STOC_NOU = md5(corpStocNou()), MD5_DOVADA = md5(corpDovada()), MD5_REGULA = md5(corpRegula()), MD5_TRIGGER = md5(corpTrigger())
+const MD5_STOC_NOU = md5(corpStocNou()), MD5_DOVADA = md5(corpDovada()), MD5_REGULA = md5(corpRegula()), MD5_TRIGGER = md5(corpTrigger()), MD5_PROTEJATA = md5(corpProtejata())
 const SIG_TRANSFER_INTERN = 'public.fn_transfer_executa_intern(text, bigint, text, bigint, text, jsonb)'
 
 const U = i => `d0000000-0000-4000-8000-${String(i).padStart(12, '0')}`
@@ -97,6 +98,7 @@ async function stare(db) {
         FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = 'public.comenzi_furnizor'::regclass AND a.attnum > 0 AND NOT a.attisdropped) AS col,
     (SELECT string_agg(k.conname || ':' || pg_get_constraintdef(k.oid), ',' ORDER BY k.conname) FROM pg_constraint k WHERE k.conrelid = 'public.comenzi_furnizor'::regclass) AS con,
     (SELECT string_agg(t.tgname || ':' || pg_get_triggerdef(t.oid) || ':' || t.tgenabled::text, ',' ORDER BY t.tgname) FROM pg_trigger t WHERE t.tgrelid = 'public.comenzi_furnizor'::regclass AND NOT t.tgisinternal) AS trg,
+    (SELECT string_agg(t.tgname || ':' || pg_get_triggerdef(t.oid) || ':' || t.tgenabled::text, ',' ORDER BY t.tgname) FROM pg_trigger t WHERE t.tgrelid = 'public.comenzi_furnizor_linii'::regclass AND NOT t.tgisinternal) AS trgl,
     (SELECT string_agg(po.polname || ':' || po.polcmd::text || ':' || coalesce(pg_get_expr(po.polqual, po.polrelid), '-') || ':' || coalesce(pg_get_expr(po.polwithcheck, po.polrelid), '-'), ',' ORDER BY po.polname) FROM pg_policy po WHERE po.polrelid = 'public.comenzi_furnizor'::regclass) AS pol,
     (SELECT coalesce(c.relacl::text, '-') || ':' || c.relrowsecurity::text FROM pg_class c WHERE c.oid = 'public.comenzi_furnizor'::regclass) AS acl,
     (SELECT count(*)::text || ':' || md5(coalesce(string_agg(row(x.*)::text, chr(30) ORDER BY row(x.*)::text), '')) FROM public.comenzi_furnizor_linii x) || '|' ||
@@ -163,7 +165,8 @@ if (ruleaza('t0')) {
   console.log('t0 runner + preflight (refuzuri fara nicio schimbare)')
   ok(MIG.includes(`'${MD5_STOC_NOU}'`) && REV.includes(`'${MD5_STOC_NOU}'`) && CLONA.includes(MD5_STOC_NOU), `constanta c_stoc_nou = md5 al corpului nou (${MD5_STOC_NOU})`)
   ok(MIG.includes(`'${MD5_REGULA}'`) && REV.includes(`'${MD5_REGULA}'`) && MIG.includes(`'${MD5_TRIGGER}'`) && REV.includes(`'${MD5_TRIGGER}'`)
-    && MIG.includes(`'${MD5_DOVADA}'`) && REV.includes(`'${MD5_DOVADA}'`), 'constantele c_dovada_nou / c_regula / c_trigger = md5 ale corpurilor din migrare')
+    && MIG.includes(`'${MD5_DOVADA}'`) && REV.includes(`'${MD5_DOVADA}'`) && MIG.includes(`'${MD5_PROTEJATA}'`) && REV.includes(`'${MD5_PROTEJATA}'`),
+  'constantele c_dovada_nou / c_regula / c_trigger / c_protejata = md5 ale corpurilor din migrare')
   const db = await bazaAzi()
   const s0 = await functie(db)
   ok(s0.m === MD5_STOC_AZI && s0.d && s0.owner === 'postgres' && egal(s0.acl, ACL_STOC) && s0.atr === ATR_STOC, `baza "de azi": fn_cf_intra_stoc = corpul 20270320a (${s0.m}), DEFINER, postgres, ACL {postgres, authenticated}, atributele de azi`)
@@ -197,6 +200,8 @@ if (ruleaza('t0')) {
     ['coloana marcajului exista deja', 'ALTER TABLE public.comenzi_furnizor ADD COLUMN curs_inghetat_la timestamptz', /un obiect al migrarii exista deja/],
     // jak r2 P2: politicile exacte nu inseamna nimic cu RLS dezactivat
     ['RLS dezactivat pe comanda (politicile neschimbate)', 'ALTER TABLE public.comenzi_furnizor DISABLE ROW LEVEL SECURITY', /necesita 20270320a aplicata \(trigger-ul trg_acces_identitate si politicile comenzii, exact, cu RLS activ\)/],
+    ['o functie fn_cfl_receptionata_protejata exista deja', 'CREATE FUNCTION public.fn_cfl_receptionata_protejata() RETURNS trigger LANGUAGE plpgsql AS $x$ BEGIN RETURN OLD; END $x$', /un obiect al migrarii exista deja/],
+    ['un trigger trg_cfl_receptionata_protejata exista deja pe linii', 'CREATE TRIGGER trg_cfl_receptionata_protejata BEFORE DELETE ON public.comenzi_furnizor_linii FOR EACH ROW EXECUTE FUNCTION public.fn_cfl_protectie()', /un obiect al migrarii exista deja/],
   ]
   for (const [nume, sql, re] of REFUZURI) {
     const d = await bazaAzi(); await d.exec(sql)
@@ -226,8 +231,13 @@ if (ruleaza('t1')) {
   ok(trg && trg.m === MD5_TRIGGER && !trg.d && egal(trg.acl, ['postgres|EXECUTE']), `trigger-ul: INVOKER, EXECUTE doar postgres (${JSON.stringify(trg?.acl)})`)
   const def = (await db.query("SELECT regexp_replace(pg_get_triggerdef(t.oid), 'public\\.', '', 'g') AS d, t.tgenabled AS e FROM pg_trigger t WHERE t.tgrelid = 'public.comenzi_furnizor'::regclass AND t.tgname = 'trg_cf_curs_valuta'")).rows[0]
   ok(def && def.d === DEF_TRG_CURS && def.e === 'O', `trigger-ul pe TOATE coloanele (BEFORE INSERT OR UPDATE), activ (${def?.d})`)
+  // review r3: protectia liniilor receptionate (DEFINER, doar postgres o executa; BEFORE DELETE pe linii, activa)
+  const prot = await functie(db, SIG_PROTEJATA)
+  ok(prot && prot.m === MD5_PROTEJATA && prot.d && prot.v === 'v' && egal(prot.acl, ['postgres|EXECUTE']), `protectia liniilor: DEFINER, EXECUTE doar postgres (${JSON.stringify(prot?.acl)})`)
+  const defP = (await db.query("SELECT regexp_replace(pg_get_triggerdef(t.oid), 'public\\.', '', 'g') AS d, t.tgenabled AS e FROM pg_trigger t WHERE t.tgrelid = 'public.comenzi_furnizor_linii'::regclass AND t.tgname = 'trg_cfl_receptionata_protejata'")).rows[0]
+  ok(defP && defP.d === DEF_TRG_PROTEJATA && defP.e === 'O', `trigger-ul protectiei: BEFORE DELETE pe linii, activ (${defP?.d})`)
   const alte1 = (await db.query(`SELECT md5(string_agg(p.oid::regprocedure::text || md5(p.prosrc) || coalesce(p.proacl::text, '-'), ',' ORDER BY p.oid::regprocedure::text COLLATE "C")) AS a
-    FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid NOT IN (to_regprocedure('${SIG_STOC}'), to_regprocedure('${SIG_DOVADA}'), to_regprocedure('${SIG_REGULA}'), to_regprocedure('${SIG_TRIGGER}'))`)).rows[0].a
+    FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid NOT IN (to_regprocedure('${SIG_STOC}'), to_regprocedure('${SIG_DOVADA}'), to_regprocedure('${SIG_REGULA}'), to_regprocedure('${SIG_TRIGGER}'), to_regprocedure('${SIG_PROTEJATA}'))`)).rows[0].a
   ok(alte0 === alte1, 'restul functiilor din public neschimbate')
   const col = (await db.query("SELECT format_type(a.atttypid, a.atttypmod) AS t, a.attnotnull AS nn, col_description(a.attrelid, a.attnum) AS c FROM pg_attribute a WHERE a.attrelid = 'public.comenzi_furnizor'::regclass AND a.attname = 'curs_ron'")).rows[0]
   ok(col && col.t === 'numeric' && col.nn === false && /^20270325a: cursul comenzii/.test(col.c || ''), 'coloana curs_ron numeric, nullable, comentata')
@@ -345,6 +355,14 @@ if (ruleaza('t2')) {
   await db.exec(`INSERT INTO public.comenzi_furnizor_receptii (linie_id, tip, cantitate, cheie, moment, creat_de) VALUES (${j.linie}, 'receptie', 1, gen_random_uuid(), now(), '${ACH}')`)
   const j2 = await upd(db, ACH, j.id, 'curs_ron = 5.1')
   ok(refuz(j2, 'CF_CURS_INGHETAT'), `dovada din jurnalul receptiilor (status inca emisa): CF_CURS_INGHETAT (${j2.err})`)
+  // review r3: linia cu dovada de receptie pe ea (jurnal) nu se sterge - nici de client, nici de server; o linie fara receptie se sterge ca azi
+  const dl1 = await caRol(db, 'authenticated', ACH, `DELETE FROM public.comenzi_furnizor_linii WHERE id = ${j.linie} RETURNING id`)
+  ok(refuz(dl1, 'CF_LINIE_RECEPTIONATA', 'P0001') && (await db.query(`SELECT count(*)::int AS c FROM public.comenzi_furnizor_linii WHERE id = ${j.linie}`)).rows[0].c === 1, `stergerea unei linii cu receptie in jurnal (client Achizitii) = CF_LINIE_RECEPTIONATA, linia ramane (${dl1.err})`)
+  srv = null; try { await db.exec(`DELETE FROM public.comenzi_furnizor_linii WHERE id = ${j.linie}`) } catch (e) { srv = e.message }
+  ok(!!srv && srv.startsWith('CF_LINIE_RECEPTIONATA:'), `stergerea unei linii cu receptie de catre postgres = tot refuz (${srv})`)
+  const dd = await comandaNoua(db, ACH, { nr: 'D_STERGE', moneda: 'EUR' })
+  const dl3 = await caRol(db, 'authenticated', ACH, `DELETE FROM public.comenzi_furnizor_linii WHERE id = ${dd.linie} RETURNING id`)
+  ok(!dl3.err && dl3.rows.length === 1, `linia unei ciorne fara receptie se sterge ca azi (${dl3.err || 'ok'})`)
   const h4 = await upd(db, ACH, m2, "moneda = 'RON', curs_ron = NULL")
   ok(!h4.err && (await comanda(db, 'MOSTENIRE_EUR_2')).moneda === 'RON', 'fara dovada: moneda se poate corecta (EUR -> RON, fara curs)')
   // intrarea in stoc: scenariul 5.200 lei
@@ -375,6 +393,9 @@ if (ruleaza('t2')) {
   await upd(db, ACH, r1.id, "status = 'receptionata'")
   const r2 = await intraStoc(db, ACH, r1.linie, 3)
   ok(!r2.err && r2.pret === '16.6235' && r2.cost_mediu === '16.6235' && /- 3.3333 EUR x curs 4.9871 = 16.6235 lei$/.test(r2.motiv), `3.3333 EUR x 4.9871 = 16.62349... -> 16.6235 pe miscare si pe costul mediu (${r2.err || r2.pret + ' / ' + r2.cost_mediu})`)
+  // review r3: linia intrata in stoc (cantitate_intrata_stoc > 0) nu se sterge - protectia o prinde inaintea FK-urilor
+  const dl2 = await caRol(db, 'authenticated', ACH, `DELETE FROM public.comenzi_furnizor_linii WHERE id = ${r1.linie} RETURNING id`)
+  ok(refuz(dl2, 'CF_LINIE_RECEPTIONATA', 'P0001'), `linia intrata in stoc nu se sterge: CF_LINIE_RECEPTIONATA (${(dl2.err || 'A TRECUT').slice(0, 70)})`)
   // fara pret pe linie: fara cost, costul mediu neschimbat
   const n1 = await comandaNoua(db, ACH, { nr: 'E_FARA_PRET', moneda: 'EUR', status: 'emisa', curs: 5, cant: 2, pret: null, reper: 'MAT_ROT' })
   await upd(db, ACH, n1.id, "status = 'receptionata'")
@@ -431,12 +452,12 @@ if (ruleaza('t3')) {
     ['corpul intrarii in stoc schimbat dupa aplicare', MIG.slice(MIG.indexOf(ANTET_STOC_OR), MIG.indexOf('-- --- Postconditii')).replace("' = ' || trim_scale(v_pret_lei)::text || ' lei'", "' = ' || trim_scale(v_pret_lei)::text"), /fn_cf_intra_stoc nu e cea livrata/],
     ['drept in plus pe intrarea in stoc', `GRANT EXECUTE ON FUNCTION ${SIG_STOC} TO service_role`, /fn_cf_intra_stoc nu e cea livrata/],
     ['valoarea implicita p_transfer_proiect schimbata (corp identic)', MIG.slice(MIG.indexOf(ANTET_STOC_OR), MIG.indexOf('-- --- Postconditii')).replace('p_transfer_proiect boolean DEFAULT false', 'p_transfer_proiect boolean DEFAULT true'), /fn_cf_intra_stoc nu e cea livrata/],
-    ['regula cu alt corp', MIG.slice(MIG.indexOf(ANTET_REGULA), MIG.indexOf('-- trigger INVOKER')).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION').replace("'CF_CURS_INUTIL: o comanda in lei nu are curs'", "'CF_CURS_INUTIL: fara curs pe lei'"), /functiile \/ trigger-ul cursului nu sunt cele livrate/],
-    ['dovada cu alt corp', MIG.slice(MIG.indexOf(ANTET_DOVADA), MIG.indexOf('-- regula cursului')).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION').replace("p_cf.status IN ('receptionata', 'in_stoc')", "p_cf.status IN ('in_stoc')"), /functiile \/ trigger-ul cursului nu sunt cele livrate/],
-    ['regula cu drept in plus (anon)', `GRANT EXECUTE ON FUNCTION ${SIG_REGULA} TO anon`, /functiile \/ trigger-ul cursului nu sunt cele livrate/],
-    ['trigger-ul dezactivat', 'ALTER TABLE public.comenzi_furnizor DISABLE TRIGGER trg_cf_curs_valuta', /functiile \/ trigger-ul cursului nu sunt cele livrate/],
-    ['trigger-ul refacut doar pe coloanele cursului', 'DROP TRIGGER trg_cf_curs_valuta ON public.comenzi_furnizor; CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE OF curs_ron, moneda, status ON public.comenzi_furnizor FOR EACH ROW EXECUTE FUNCTION public.fn_cf_curs_valuta()', /functiile \/ trigger-ul cursului nu sunt cele livrate/],
-    ['functia trigger folosita si pe alt tabel', 'CREATE TRIGGER trg_alt BEFORE UPDATE ON public.comenzi_furnizor_linii FOR EACH ROW EXECUTE FUNCTION public.fn_cf_curs_valuta()', /functiile \/ trigger-ul cursului nu sunt cele livrate/],
+    ['regula cu alt corp', MIG.slice(MIG.indexOf(ANTET_REGULA), MIG.indexOf('-- trigger INVOKER')).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION').replace("'CF_CURS_INUTIL: o comanda in lei nu are curs'", "'CF_CURS_INUTIL: fara curs pe lei'"), /functiile \/ trigger-ele cursului si protectia liniilor nu sunt cele livrate/],
+    ['dovada cu alt corp', MIG.slice(MIG.indexOf(ANTET_DOVADA), MIG.indexOf('-- regula cursului')).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION').replace("p_cf.status IN ('receptionata', 'in_stoc')", "p_cf.status IN ('in_stoc')"), /functiile \/ trigger-ele cursului si protectia liniilor nu sunt cele livrate/],
+    ['regula cu drept in plus (anon)', `GRANT EXECUTE ON FUNCTION ${SIG_REGULA} TO anon`, /functiile \/ trigger-ele cursului si protectia liniilor nu sunt cele livrate/],
+    ['trigger-ul dezactivat', 'ALTER TABLE public.comenzi_furnizor DISABLE TRIGGER trg_cf_curs_valuta', /functiile \/ trigger-ele cursului si protectia liniilor nu sunt cele livrate/],
+    ['trigger-ul refacut doar pe coloanele cursului', 'DROP TRIGGER trg_cf_curs_valuta ON public.comenzi_furnizor; CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE OF curs_ron, moneda, status ON public.comenzi_furnizor FOR EACH ROW EXECUTE FUNCTION public.fn_cf_curs_valuta()', /functiile \/ trigger-ele cursului si protectia liniilor nu sunt cele livrate/],
+    ['functia trigger folosita si pe alt tabel', 'CREATE TRIGGER trg_alt BEFORE UPDATE ON public.comenzi_furnizor_linii FOR EACH ROW EXECUTE FUNCTION public.fn_cf_curs_valuta()', /functiile \/ trigger-ele cursului si protectia liniilor nu sunt cele livrate/],
     ['coloana cu valoare implicita', 'ALTER TABLE public.comenzi_furnizor ALTER COLUMN curs_ron SET DEFAULT 5', /coloanele curs_ron \/ curs_inghetat_la nu sunt cele livrate/],
     ['CHECK-ul schimbat', 'ALTER TABLE public.comenzi_furnizor DROP CONSTRAINT comenzi_furnizor_curs_ron_check; ALTER TABLE public.comenzi_furnizor ADD CONSTRAINT comenzi_furnizor_curs_ron_check CHECK (curs_ron IS NULL OR curs_ron > 0)', /coloanele curs_ron \/ curs_inghetat_la nu sunt cele livrate/],
     ['o vedere depinde de coloana', 'CREATE VIEW public.v_curs_test AS SELECT id, curs_ron FROM public.comenzi_furnizor', /coloanele curs_ron \/ curs_inghetat_la nu sunt cele livrate sau au alti dependenti/],
@@ -444,6 +465,10 @@ if (ruleaza('t3')) {
     ['marcajul cu valoare implicita', 'ALTER TABLE public.comenzi_furnizor ALTER COLUMN curs_inghetat_la SET DEFAULT now()', /coloanele curs_ron \/ curs_inghetat_la nu sunt cele livrate/],
     ['un index pe marcaj', 'CREATE INDEX idx_marcaj_test ON public.comenzi_furnizor (curs_inghetat_la)', /coloanele curs_ron \/ curs_inghetat_la nu sunt cele livrate sau au alti dependenti/],
     ['o vedere depinde de marcaj', 'CREATE VIEW public.v_marcaj_test AS SELECT id, curs_inghetat_la FROM public.comenzi_furnizor', /coloanele curs_ron \/ curs_inghetat_la nu sunt cele livrate sau au alti dependenti/],
+    // review r3: protectia liniilor
+    ['protectia liniilor dezactivata', 'ALTER TABLE public.comenzi_furnizor_linii DISABLE TRIGGER trg_cfl_receptionata_protejata', /functiile \/ trigger-ele cursului si protectia liniilor nu sunt cele livrate/],
+    ['protectia liniilor cu alt corp', MIG.slice(MIG.indexOf(ANTET_PROTEJATA), MIG.indexOf('REVOKE ALL ON FUNCTION public.fn_cfl_receptionata_protejata')).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION').replace('OLD.cantitate_intrata_stoc > 0', 'OLD.cantitate_intrata_stoc > 1'), /functiile \/ trigger-ele cursului si protectia liniilor nu sunt cele livrate/],
+    ['functia protectiei folosita si pe alt tabel', 'CREATE TRIGGER trg_alt2 BEFORE DELETE ON public.comenzi_furnizor_receptii FOR EACH ROW EXECUTE FUNCTION public.fn_cfl_receptionata_protejata()', /functiile \/ trigger-ele cursului si protectia liniilor nu sunt cele livrate/],
   ]
   for (const [nume, sql, re] of DERIVE) {
     const x = await bazaAzi(); await aplica(x); await x.exec(sql)
@@ -460,8 +485,9 @@ const amprente = sursa => ({
   dovada: md5(corpDinText(sursa, ANTET_DOVADA, '-- regula cursului')),
   regula: md5(corpDinText(sursa, ANTET_REGULA, '-- trigger INVOKER')),
   trigger: md5(corpDinText(sursa, ANTET_TRIGGER, 'REVOKE ALL ON FUNCTION public.fn_cf_curs_dovada_intern')),
+  protejata: md5(corpDinText(sursa, ANTET_PROTEJATA, 'REVOKE ALL ON FUNCTION public.fn_cfl_receptionata_protejata')),
 })
-const reamprenteaza = (t, sursa = t) => { const a = amprente(sursa); return t.split(`'${MD5_STOC_NOU}'`).join(`'${a.stoc}'`).split(`'${MD5_DOVADA}'`).join(`'${a.dovada}'`).split(`'${MD5_REGULA}'`).join(`'${a.regula}'`).split(`'${MD5_TRIGGER}'`).join(`'${a.trigger}'`) }
+const reamprenteaza = (t, sursa = t) => { const a = amprente(sursa); return t.split(`'${MD5_STOC_NOU}'`).join(`'${a.stoc}'`).split(`'${MD5_DOVADA}'`).join(`'${a.dovada}'`).split(`'${MD5_REGULA}'`).join(`'${a.regula}'`).split(`'${MD5_TRIGGER}'`).join(`'${a.trigger}'`).split(`'${MD5_PROTEJATA}'`).join(`'${a.protejata}'`) }
 const MUTANTI = [
   ['EUR trece pretul ca lei', s => s.replace("  IF upper(btrim(coalesce(v_cf.moneda, ''))) IN ('RON', 'LEI') THEN\n    v_pret_lei := v_l.pret_unitar;", "  IF upper(btrim(coalesce(v_cf.moneda, ''))) IN ('RON', 'LEI', 'EUR') THEN\n    v_pret_lei := v_l.pret_unitar;")],
   ['rotunjire la 2 zecimale', s => s.replace('v_pret_lei := round(v_l.pret_unitar * v_cf.curs_ron, 4);', 'v_pret_lei := round(v_l.pret_unitar * v_cf.curs_ron, 2);')],
@@ -486,6 +512,8 @@ const MUTANTI = [
   ['dreptul cursului neverificat', s => s.replace('  IF p_client AND v_curs_schimbat AND NOT coalesce(public.fn_cf_drept_achizitii_intern(p_uid), false) THEN', '  IF false THEN')],
   ['RON cu curs acceptat', s => s.replace("  IF v_lei AND p_new.curs_ron IS NOT NULL THEN\n    RETURN 'CF_CURS_INUTIL", "  IF false THEN\n    RETURN 'CF_CURS_INUTIL")],
   ['emiterea fara curs acceptata', s => s.replace('  IF v_emisa AND NOT v_lei AND p_new.curs_ron IS NULL AND NOT v_mostenire THEN', '  IF false THEN')],
+  // review r3: fara protectie, stergerea unei linii cu receptie (DELETE, in afara trigger-ului comenzii) ar scoate ultima dovada a receptiei
+  ['linia receptionata se poate sterge', s => s.replace('  IF OLD.cantitate_primita IS NOT NULL OR OLD.cantitate_intrata_stoc > 0\n     OR EXISTS (SELECT 1 FROM public.comenzi_furnizor_receptii r WHERE r.linie_id = OLD.id) THEN', '  IF false THEN')],
   ['trigger-ul doar pe coloanele cursului', s => s.replace('CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE ON public.comenzi_furnizor', 'CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE OF curs_ron, moneda, status ON public.comenzi_furnizor')],
   ['drept in plus dat de migrare (functia trigger pentru authenticated)', s => s.replace('CREATE TRIGGER trg_cf_curs_valuta', 'GRANT EXECUTE ON FUNCTION public.fn_cf_curs_valuta() TO authenticated;\nCREATE TRIGGER trg_cf_curs_valuta')],
   ['CHECK-ul coloanei fara limita de zecimale', s => s.replace('CHECK (curs_ron IS NULL OR (curs_ron > 0 AND curs_ron < 1000 AND curs_ron = round(curs_ron, 4)))', 'CHECK (curs_ron IS NULL OR (curs_ron > 0 AND curs_ron < 1000))')],
@@ -514,6 +542,7 @@ async function scenariiPrind(t) {
   const j = await comandaNoua(d, ACH, { nr: 'E_JURNAL', moneda: 'EUR', status: 'emisa', curs: 5 })
   await d.exec(`INSERT INTO public.comenzi_furnizor_receptii (linie_id, tip, cantitate, cheie, moment, creat_de) VALUES (${j.linie}, 'receptie', 1, gen_random_uuid(), now(), '${ACH}')`)
   const j2 = await upd(d, ACH, j.id, 'curs_ron = 5.1'); if (!refuz(j2, 'CF_CURS_INGHETAT')) return `inghetare din jurnal: ${j2.err || 'a trecut'}`
+  const dl1 = await caRol(d, 'authenticated', ACH, `DELETE FROM public.comenzi_furnizor_linii WHERE id = ${j.linie} RETURNING id`); if (!refuz(dl1, 'CF_LINIE_RECEPTIONATA')) return `stergerea liniei cu receptie: ${dl1.err || 'a trecut'}`
   const f1 = await upd(d, ACH, a2.id, "status = 'receptionata'"); if (f1.err) return `receptionata: ${f1.err}`
   const f2 = await upd(d, ACH, a2.id, 'curs_ron = 6'); if (!refuz(f2, 'CF_CURS_INGHETAT')) return `inghetare dupa receptie: ${f2.err || 'a trecut'}`
   // jak r1: inghetarea permanenta (statusul intors), marcajul de mana, moneda pe comanda veche, pretul 0 fara curs, receptie + curs in aceeasi scriere
@@ -586,7 +615,7 @@ if (ruleaza('t5')) {
     const rx = await ruleazaClona(x, reamprenteaza(text, tm))
     ok(!rx.err, 'limita declarata: proba pe clona NU prinde "rotunjire la 2 zecimale" pe datele ei (preturi fara zecimale); il prinde t4') }
   // limite declarate: C alege comanda veche CU dovada (acolo moneda e oricum inghetata) si doar linii cu pret <> 0 -> cei doi mutanti ii prinde t4
-  for (const nume of ['mostenirea permite schimbarea monedei', 'comanda veche fara curs intra in stoc cu pretul 0 sau NULL']) {
+  for (const nume of ['mostenirea permite schimbarea monedei', 'comanda veche fara curs intra in stoc cu pretul 0 sau NULL', 'linia receptionata se poate sterge']) {
     const tm = reamprenteaza(MUTANTI.find(m => m[0] === nume)[1](MIG)); const x = await bazaAzi(); await aplica(x, tm)
     const rx = await ruleazaClona(x, reamprenteaza(text, tm))
     ok(!rx.err, `limita declarata: proba pe clona NU prinde "${nume}" pe datele ei; il prinde t4`)

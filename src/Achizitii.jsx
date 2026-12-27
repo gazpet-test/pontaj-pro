@@ -679,7 +679,7 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
         // a schimbat comanda între deschiderea formularului și salvare, nu se scrie nimic (nici antetul, nici reperele) și omul reia pe datele noi.
         let qUpd = supabase.from('comenzi_furnizor').update(header).eq('id', comandaId)
         qUpd = comanda.updated_at ? qUpd.eq('updated_at', comanda.updated_at) : qUpd.is('updated_at', null)
-        const { data: upd, error: eUpd } = await qUpd.select('id').maybeSingle()
+        const { data: upd, error: eUpd } = await qUpd.select('id, updated_at').maybeSingle()
         if (eUpd) throw eUpd
         if (!upd) throw new Error('Comanda a fost modificată între timp (de altcineva sau din alt tab). Închide formularul, reîncarcă și salvează din nou.')
         // 04.10.2026 (audit Achiziții #5): citim reperele vechi înainte de ștergere, ca să le putem pune la loc
@@ -709,10 +709,11 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
       }
       if (editMode) {
         // antetul și reperele nu se scriu într-o singură tranzacție (propunerea pe server: docs/achizitii/SALVARE_COMANDA_SERVER.md); dacă
-        // între antetul nostru și reperele noastre altcineva a salvat comanda, o spunem explicit (antetul lui + reperele noastre = de verificat)
+        // între antetul nostru și reperele noastre altcineva a salvat comanda, o spunem explicit (antetul lui + reperele noastre = de verificat).
+        // Momentul se compară ca TIMP (serverul întoarce „+00:00”, noi am trimis „Z”), pe valoarea întoarsă de UPDATE, nu pe textul trimis.
         const { data: dupa, error: eDupa } = await supabase.from('comenzi_furnizor').select('updated_at').eq('id', comandaId).maybeSingle()
         if (eDupa || !dupa) throw new Error('Reperele au fost scrise, dar comanda nu a putut fi recitită. Reîncarcă și verifică antetul și reperele.')
-        if (dupa.updated_at !== header.updated_at) throw new Error('Comanda a fost salvată și de altcineva în același timp. Reîncarcă și verifică antetul (moneda, cursul) și reperele.')
+        if (Date.parse(dupa.updated_at) !== Date.parse(upd.updated_at)) throw new Error('Comanda a fost salvată și de altcineva în același timp. Reîncarcă și verifică antetul (moneda, cursul) și reperele.')
       }
       showToast(editMode ? 'Comandă actualizată.' : 'Comandă salvată ca draft.')
       onSaved(comandaId, apoiTrimite)
