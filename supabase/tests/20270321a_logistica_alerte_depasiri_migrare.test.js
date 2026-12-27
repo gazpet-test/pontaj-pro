@@ -1,0 +1,114 @@
+// 20270321a (Logistica: depasirile extreme de revizie nu mai dispar din alerte; „fara ore” = nu se stie): verificari statice ale livrarii.
+// (1) Forma fisierelor pentru runner: fara CR / BOM, fara BEGIN / COMMIT, garda cu marcajul exact, SET LOCAL search_path, versiunile.
+// (2) Lantul md5: preflight-ul migrarii cere definitiile de azi (20270302c / 20270229d), revenirea cere definitiile puse de migrare si
+//     verifica la final intoarcerea la md5-urile de azi (aceleasi constante in ambele fisiere).
+// (3) Revenirea repune EXACT textul view-ului de alerte din 20270302c si al declaratiei din 20270229d (comparatie pe textul SQL normalizat).
+// (4) Migrarea pastreaza filtrul „are plan pe trepte” in cele 3 CTE vechi si nu mai are limitele de jos; mesajele „de verificat” sunt 4.
+// (5) Ecranul: nivelurile folosite in Logistica.jsx raman critic / urgent / aproape (view-ul nu introduce altul).
+// Comportamentul pe BD: supabase/tests/pglite/20270321a_logistica_alerte_depasiri_local.mjs (PGlite, cu mutanti).
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+
+const brut = p => readFileSync(new URL('../../' + p, import.meta.url), 'utf8')
+const NUME = '20270321a_logistica_alerte_depasiri_extreme'
+const MIG = brut(`supabase/migrations/${NUME}.sql`)
+const REV = brut(`supabase/revenire/${NUME}_ROLLBACK.sql`)
+const TREPTE = brut('supabase/migrations/20270302c_logistica_mentenanta_trepte.sql')
+const ROVINIETA = brut('supabase/migrations/20270229d_logistica_rovinieta_peste_3_5t.sql')
+const NL = String.fromCharCode(10), CR = String.fromCharCode(13)
+const faraComentarii = t => t.split(NL).filter(l => !/^\s*--/.test(l)).join(NL)
+const MD5_ALERTE_VECHI = 'db2838940bd1921b49d3eee75cd9a1f4', MD5_DECL_VECHI = '8f6ccc095813657bf4345b5474b94ed4'
+// textul unui CREATE OR REPLACE VIEW … ; normalizat: fara comentarii, fara calificarea public., spatii stranse
+const viewText = (t0, nume) => {
+  const t = t0.replace(/\r/g, '') // migrarile vechi (20270229d) sunt CRLF in repo
+  const a = t.indexOf(`CREATE OR REPLACE VIEW public.${nume}`)
+  if (a < 0) throw new Error('view lipsa ' + nume)
+  const b = t.indexOf(';' + NL, a)
+  return faraComentarii(t.slice(a, b)).replace(/public\./g, '').replace(/security_invoker\s*=\s*'?on'?/g, 'security_invoker=on').replace(/\s+/g, ' ').trim()
+}
+
+describe('20270321a: forma pentru runner', () => {
+  for (const [nume, t, marcaj, versiune] of [['migrare', MIG, `${NUME}:`, '20270321100000'], ['revenire', REV, `${NUME}_ROLLBACK:`, '20270321100001']]) {
+    it(`${nume}: fara CR / BOM, fara BEGIN / COMMIT, garda cu marcajul exact, versiunea, search_path`, () => {
+      expect(t.includes(CR)).toBe(false)
+      expect(t.charCodeAt(0)).not.toBe(0xfeff)
+      expect(faraComentarii(t)).not.toMatch(/^\s*(BEGIN|COMMIT|ROLLBACK)\s*;/im)
+      expect(t).toContain(`current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '${marcaj}' || txid_current()`)
+      expect(t.split(`'${marcaj}' || txid_current()`).length).toBe(3) // garda de start + garda finala
+      expect(t.split(NL)[0]).toContain(versiune)
+      expect(t).toContain('SET LOCAL search_path = public, pg_temp;')
+      expect(t).toMatch(/^-- IZO_PORTI: neatins — .{10,}$/m)
+    })
+  }
+  it('fisierele probei: fara CR', () => {
+    for (const p of ['supabase/tests/pglite/20270321a_logistica_alerte_depasiri_local.mjs', 'supabase/tests/20270321a_logistica_alerte_depasiri_clona.sql']) {
+      expect(brut(p).includes(CR), p).toBe(false)
+    }
+    expect(brut('supabase/tests/20270321a_logistica_alerte_depasiri_clona.sql')).toMatch(/^[\x00-\x7f]*$/) // doar ASCII (psql pe orice codificare)
+  })
+})
+
+describe('20270321a: lantul md5 si lock-urile', () => {
+  it('preflight-ul cere definitiile de azi; revenirea le repune si verifica aceleasi md5', () => {
+    expect(MIG).toContain(`IF v_m1 IS DISTINCT FROM '${MD5_ALERTE_VECHI}' THEN`)
+    expect(MIG).toContain(`IF v_m2 IS DISTINCT FROM '${MD5_DECL_VECHI}' THEN`)
+    expect(REV).toContain(`IF v_m1 IS DISTINCT FROM '${MD5_ALERTE_VECHI}' THEN`)
+    expect(REV).toContain(`IF v_m2 IS DISTINCT FROM '${MD5_DECL_VECHI}' THEN`)
+    // constantele de azi sunt cele din migrarile aplicate (20270302c: md5 nou in revenirea ei; 20270229d: md5 nou in postconditii)
+    expect(brut('supabase/revenire/20270302c_logistica_mentenanta_trepte_ROLLBACK.sql')).toContain(`IS DISTINCT FROM '${MD5_ALERTE_VECHI}'`)
+    expect(ROVINIETA).toContain(`<> '${MD5_DECL_VECHI}'`)
+    // revenirea cere definitiile puse de migrare (md5 calculate pe PG17 / PGlite; proba PGlite le verifica fata de aplicarea reala)
+    const noi = [...REV.matchAll(/IF v_m[12] IS DISTINCT FROM '([0-9a-f]{32})' THEN\n    RAISE EXCEPTION '20270321a revenire: v_\w+ nu e definitia pusa de migrare/g)].map(m => m[1])
+    expect(noi.length).toBe(2)
+    expect(noi).not.toContain(MD5_ALERTE_VECHI)
+    expect(noi).not.toContain(MD5_DECL_VECHI)
+    expect(MIG).toContain(`md5(v_def) IN ('23e99915a1f99c1356e70260d041d10a', '${MD5_ALERTE_VECHI}')`)
+  })
+  it('lock-urile: doar cele doua view-uri, in aceeasi ordine (alerte, apoi declaratie) in migrare si revenire', () => {
+    for (const t of [MIG, REV]) {
+      const s = faraComentarii(t)
+      expect(s).not.toMatch(/LOCK TABLE/)
+      const a = s.indexOf('ALTER VIEW public.v_logistica_alerte_globale OWNER TO postgres;'), d = s.indexOf('ALTER VIEW public.v_declaratie_tehnica_status OWNER TO postgres;')
+      expect(a).toBeGreaterThan(0); expect(d).toBeGreaterThan(a)
+      expect(d).toBeLessThan(s.indexOf('DO $pre$'))
+      // doar CREATE OR REPLACE VIEW + temporare (ON COMMIT DROP): nimic din schema permanenta, nicio scriere de date, niciun drept schimbat
+      expect(s).not.toMatch(/\b(DROP (TABLE|VIEW|FUNCTION|POLICY|TRIGGER)|CREATE (TABLE|FUNCTION|POLICY|TRIGGER|INDEX)|ALTER TABLE|INSERT INTO|UPDATE public|DELETE FROM|GRANT |REVOKE )/)
+      expect(s.split('CREATE OR REPLACE VIEW public.').length).toBe(3)
+    }
+  })
+})
+
+describe('20270321a: continutul view-urilor', () => {
+  it('revenirea repune EXACT textul alertelor din 20270302c si al declaratiei din 20270229d', () => {
+    expect(viewText(REV, 'v_logistica_alerte_globale')).toBe(viewText(TREPTE, 'v_logistica_alerte_globale'))
+    expect(viewText(REV, 'v_declaratie_tehnica_status')).toBe(viewText(ROVINIETA, 'v_declaratie_tehnica_status'))
+  })
+  it('migrarea: filtrul „are plan pe trepte” in cele 3 CTE vechi, fara limitele de jos, 4 mesaje „de verificat”, fara_ore in trepte_service', () => {
+    const v = viewText(MIG, 'v_logistica_alerte_globale')
+    expect(v.split('NOT (EXISTS (SELECT 1 FROM pe_trepte pt WHERE pt.activ_id = a.id))').length).toBe(4)
+    expect(v).not.toContain('> (- (50000)::numeric)')
+    expect(v).not.toContain('> (- (5000)::numeric)')
+    expect(v).not.toContain("> '-365'::integer")
+    expect(v.split('de verificat').length).toBe(5)
+    expect(v).toContain("ARRAY['depasit'::text, 'aproape'::text, 'fara_ore'::text]")
+    // pragurile vechi raman
+    for (const p of ['< (500)::numeric', '< (1000)::numeric', '< (1500)::numeric', '< (50)::numeric', '< (100)::numeric', '< (200)::numeric', '< 7)', '< 14)', '< 30)']) expect(v).toContain(p)
+    // nivelurile ramân cele trei cunoscute de ecran (Logistica.jsx le bucheteaza doar pe acestea)
+    const niveluri = [...v.matchAll(/THEN '(\w+)'::text|ELSE '(\w+)'::text/g)].map(m => m[1] || m[2]).filter(x => ['critic', 'urgent', 'aproape', 'fara_ore', 'depasit'].includes(x) || /^[a-z_]+$/.test(x))
+    const nivelOut = [...v.matchAll(/(?:THEN|ELSE) '(critic|urgent|aproape|[a-z_]+)'::text(?=\s+(?:WHEN|ELSE|END AS nivel))/g)].map(m => m[1])
+    expect(new Set(nivelOut)).toEqual(new Set(['critic', 'urgent', 'aproape']))
+    expect(niveluri.length).toBeGreaterThan(0)
+    const ecran = brut('src/Logistica.jsx')
+    for (const n of ['critic', 'urgent', 'aproape']) expect(ecran).toContain(`a.nivel === '${n}'`)
+  })
+  it('declaratia: service_nec pe km_ramase NULL, service_ok cu trei stari, poate_emite cere lipsa ambelor', () => {
+    const d = viewText(MIG, 'v_declaratie_tehnica_status')
+    expect(d).toContain('service_nec AS ( SELECT DISTINCT g.asset_id AS activ_id FROM v_logistica_alerte_globale g WHERE')
+    expect(d).toContain('AND g.km_ramase IS NULL )')
+    expect(d).toContain('WHEN cat.fara_service THEN true WHEN sd.activ_id IS NOT NULL THEN false WHEN sn.activ_id IS NOT NULL THEN NULL::boolean ELSE true END AS service_ok')
+    expect(d.split('(cat.fara_service OR (sd.activ_id IS NULL AND sn.activ_id IS NULL))').length).toBe(3)
+    expect(d).toContain('LEFT JOIN service_nec sn ON sn.activ_id = cat.activ_id')
+    // ecranul trateaza NULL ca „nu se stie”
+    expect(brut('src/lib/declaratieTehnicaCerinte.js')).toContain('st.service_ok === null')
+  })
+})
