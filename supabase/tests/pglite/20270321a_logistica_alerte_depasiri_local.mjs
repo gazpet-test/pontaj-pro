@@ -60,6 +60,8 @@ const AZI = ziuaRO()
 // 205 ore -6000 (extrem) · 206 ore -4999 (critic vechi) · 207 zile -400 (extrem) · 208 zile -365 (limita: extrem) · 209 zile -364 (depășită, vechi)
 // 210 vândut / 211 la cerere / 212 deep_sleep cu km -60000 (nimic) · 213 plan pe trepte cu bază, fără ore + fișă km extremă (doar rândul „fără ore”)
 // 214 plan pe trepte, ore 1200 (ok: nimic) · 215 fără nimic, cu acte (declarație OK) · 216 fara_service_gazpet cu km -60000 (alerta da, declarația rămâne OK)
+// 217 plan pe trepte cu bază 500, RESTANȚĂ și ore necunoscute (r1 P1: avea deja rând critic „(ore necunoscute); restanțe: …” → rămâne identic)
+// 218 ore -5000 (limita: extrem, ascuns până azi)
 const DATE = `
 INSERT INTO public.profiles (id, name, is_owner) VALUES ('${U.owner}', 'OWNER_T', true), ('${U.editor}', 'EDITOR_T', false), ('${U.viewer}', 'VIEWER_T', false);
 INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('${U.editor}', 'logistica', 'editor'), ('${U.viewer}', 'logistica', 'viewer');
@@ -80,7 +82,9 @@ INSERT INTO public.logistica_active (id, cod_intern, nr_inmatriculare, categorie
   (213, 'T-213', NULL, 1, 'MARCA_T', 'M213', NULL, 90000, false, false, false, false),
   (214, 'T-214', NULL, 1, 'MARCA_T', 'M214', 1200, NULL, false, false, false, false),
   (215, 'T-215', NULL, 2, 'MARCA_T', 'M215', NULL, 1000, false, false, false, false),
-  (216, 'T-216', NULL, 2, 'MARCA_T', 'M216', NULL, 160000, false, false, false, true);
+  (216, 'T-216', NULL, 2, 'MARCA_T', 'M216', NULL, 160000, false, false, false, true),
+  (217, 'T-217', NULL, 1, 'MARCA_T', 'M217', NULL, NULL, false, false, false, false),
+  (218, 'T-218', NULL, 1, 'MARCA_T', 'M218', 6000, NULL, false, false, false, false);
 SELECT setval('public.logistica_active_id_seq', 500);
 INSERT INTO public.logistica_service_fise (activ_id, data_fisei, titlu, tip, status, urmatoarea_km, urmatoarea_ore, urmatoarea_data) VALUES
   (201, DATE '2025-01-10', 'revizie', 'mentenanta', 'finalizat', 100000, NULL, NULL),
@@ -96,7 +100,8 @@ INSERT INTO public.logistica_service_fise (activ_id, data_fisei, titlu, tip, sta
   (211, DATE '2025-01-10', 'revizie', 'mentenanta', 'finalizat', 100000, NULL, NULL),
   (212, DATE '2025-01-10', 'revizie', 'mentenanta', 'finalizat', 100000, NULL, NULL),
   (213, DATE '2025-01-10', 'revizie', 'mentenanta', 'finalizat', 1000, NULL, NULL),
-  (216, DATE '2025-01-10', 'revizie', 'mentenanta', 'finalizat', 100000, NULL, NULL);
+  (216, DATE '2025-01-10', 'revizie', 'mentenanta', 'finalizat', 100000, NULL, NULL),
+  (218, DATE '2025-01-10', 'revizie', 'mentenanta', 'finalizat', NULL, 1000, NULL);
 INSERT INTO public.logistica_service_itemi_preset (id, grupa, denumire, aplicabil_pt, cantitate_default, ordine) VALUES
   (1, '1. Mentenanță Periodică', 'Ulei motor', 'Utilaj', '25 L', 1), (2, '1. Mentenanță Periodică', 'Filtru ulei motor', 'Utilaj', '1 buc', 2);
 SELECT setval('public.logistica_service_itemi_preset_id_seq', 100);
@@ -147,10 +152,24 @@ async function bazaNoua() {
   await caRunner(db, N_TREPTE, MIG_TREPTE)
   await db.exec('RESET ROLE'); await db.exec(SABLON)
   const S = Number(await val(db, "SELECT id FROM public.logistica_ment_sabloane WHERE nume = 'SABLON_T'"))
-  for (const activ of [213, 214]) {
-    const a = await caRol(db, 'authenticated', U.editor, 'SELECT public.fn_ment_asignare_salveaza($1::integer, $2::bigint, $3::integer, $4::text, NULL::integer, NULL::integer) AS r', [activ, S, 1000, 'fisa de proba'])
+  for (const [activ, baza] of [[213, 1000], [214, 1000], [217, 500]]) {
+    const a = await caRol(db, 'authenticated', U.editor, 'SELECT public.fn_ment_asignare_salveaza($1::integer, $2::bigint, $3::integer, $4::text, NULL::integer, NULL::integer) AS r', [activ, S, baza, 'fisa de proba'])
     if (a.err || a.rows[0].r?.ok !== true) throw new Error(`bazaNoua: planul ${activ}: ${JSON.stringify(a)}`)
   }
+  // 217 (r1 P1): service pe trepte la 500 h cu o operație NEFĂCUTĂ (restanță) și ore necunoscute. RPC-ul fn_ment_service_finalizeaza scrie mereu
+  // orele pe fișă (ore_live n-ar mai fi NULL, iar fișa-dovadă nu se mai poate schimba), deci starea se construiește direct, ca postgres, în
+  // forma pe care o lasă RPC-ul: fișă finalizată fără ore + rândul de service + efectuarea 'nefacut' (treapta 500). v_ment_trepte_stare o
+  // vede ca 'depasit' (nr_restante > 0 se evaluează înaintea lui 'fara_ore'), cu ore_ramase NULL.
+  await db.exec('RESET ROLE')
+  await db.exec(`
+INSERT INTO public.logistica_service_fise (activ_id, data_fisei, titlu, tip, status) VALUES (217, DATE '${plusZile(AZI, -30)}', 'Service 500 h', 'mentenanta', 'finalizat');
+INSERT INTO public.logistica_ment_servicii (cheie, amprenta, activ_id, asignare_id, fisa_id, treapta_ore, eticheta_ore, baza_inainte, versiune_asignare, linii, ore_contor, data_service, creat_de)
+  SELECT gen_random_uuid(), md5('proba 217'), 217, x.id, f.id, 500, 500, 0, x.versiune, '{"1": "25 L"}'::jsonb, 520, DATE '${plusZile(AZI, -30)}', '${U.editor}'
+    FROM public.logistica_ment_asignari x, public.logistica_service_fise f WHERE x.activ_id = 217 AND x.activa AND f.activ_id = 217;
+INSERT INTO public.logistica_ment_efectuari (serviciu_id, asignare_id, activ_id, preset_id, stare, motiv, treapta_ore, intrare_id, ore_contor)
+  SELECT s.id, s.asignare_id, 217, 2, 'nefacut', 'treapta', 500, NULL, 520 FROM public.logistica_ment_servicii s WHERE s.activ_id = 217;`)
+  const st = await q1(db, 'SELECT nivel, ore_ramase, nr_restante, ore_live FROM public.v_ment_trepte_stare WHERE activ_id = 217')
+  if (!st || st.nivel !== 'depasit' || st.ore_ramase !== null || st.ore_live !== null || Number(st.nr_restante) !== 1) throw new Error('bazaNoua: 217 nu e „depășit cu ore necunoscute”: ' + JSON.stringify(st))
   return db
 }
 const alerte = async (db, activ) => (await caRol(db, 'authenticated', U.viewer, 'SELECT * FROM public.v_logistica_alerte_globale WHERE asset_id = $1 ORDER BY tip, mesaj', [activ])).rows || []
@@ -166,6 +185,13 @@ const STARE = async db => (await q1(db, `SELECT jsonb_build_object(
   'view', (SELECT md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)) || '/' || md5(pg_get_viewdef('public.v_declaratie_tehnica_status'::regclass, true))),
   'alerte', (SELECT coalesce(string_agg(g.tip || '|' || coalesce(g.asset_id::text, '-') || '|' || coalesce(g.km_ramase::text, '-') || '|' || g.nivel || '|' || g.mesaj, ';' ORDER BY g.asset_id NULLS LAST, g.tip, g.mesaj), '') FROM public.v_logistica_alerte_globale g),
   'decl', (SELECT coalesce(string_agg(d.activ_id || '|' || coalesce(d.service_ok::text, 'null') || '|' || d.poate_emite_declaratie::text, ';' ORDER BY d.activ_id), '') FROM public.v_declaratie_tehnica_status d)) AS s`)).s
+// un superuser (supabase_admin, cel autentificat în sesiune) mută view-ul pe un rol străin / îl aduce înapoi la postgres
+async function proprietarStrain(db, view, pune) {
+  await db.exec('RESET ROLE; SET SESSION AUTHORIZATION supabase_admin')
+  if (pune) await db.exec(`CREATE ROLE strain_t; GRANT CREATE ON SCHEMA public TO strain_t; ALTER VIEW public.${view} OWNER TO strain_t`)
+  else await db.exec(`ALTER VIEW public.${view} OWNER TO postgres; REVOKE CREATE ON SCHEMA public FROM strain_t; DROP ROLE strain_t`)
+  await db.exec('SET SESSION AUTHORIZATION postgres')
+}
 const md5Alerte = db => val(db, `SELECT md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)) AS m`)
 const md5Decl = db => val(db, `SELECT md5(pg_get_viewdef('public.v_declaratie_tehnica_status'::regclass, true)) AS m`)
 const MD5_REV = {
@@ -197,21 +223,27 @@ async function verifica(db, { inainte } = {}) {
   await unul(213, 'revizie_ore', 'urgent', null, /^Service 500 h: MARCA_T  \(ore necunoscute, de verificat\)$/, 'plan pe trepte fără ore = urgent, scadență necunoscută; fișa km extremă NU dă rând (regula celor 3 CTE)')
   await nimic(214, 'plan pe trepte la zi = nimic'); await nimic(215, 'fără fișe = nimic')
   await unul(216, 'revizie_km', 'critic', -60000, /^de verificat: revizie depășită sau kilometraj greșit — MARCA_T  \(60000 km peste 100000\)$/, 'fara_service_gazpet cu km extrem: alerta apare')
+  // r1 P1: depășit (restanță) cu ore necunoscute = rândul critic VECHI, cu mesajul vechi (fără „de verificat”), km_ramase NULL
+  await unul(217, 'revizie_ore', 'critic', null, /^Service 1000 h: MARCA_T  \(ore necunoscute\); restanțe: Filtru ulei motor$/, 'plan pe trepte depășit (restanță) cu ore necunoscute = critic, mesajul vechi neschimbat')
+  await unul(218, 'revizie_ore', 'critic', -5000, /^de verificat: revizie depășită sau contor de ore greșit — MARCA_T  \(5000 ore peste 1000\)$/, 'ore la limită (-5000, ascuns până azi) = critic, de verificat')
   const toate = await toateAlertele(db)
   cere(toate.every(x => NIVELURI.has(x.nivel)), `nivelurile rămân critic / urgent / aproape → ${[...new Set(toate.map(x => x.nivel))]}`)
-  cere(toate.length === 11, `11 rânduri în total → ${toate.length}`)
+  cere(toate.length === 13, `13 rânduri în total → ${toate.length}`)
   if (inainte) {
-    // înainte / după pe TOATE activele: nimic nu dispare, nimic vechi nu se schimbă, rândurile noi = exact cele 7 căutate
+    // înainte / după pe TOATE activele: nimic nu dispare, nimic vechi nu se schimbă (nici 217), rândurile noi = exact cele 8 căutate
     const cheie = x => `${x.tip}|${x.asset_id}|${x.km}|${x.nivel}|${x.mesaj}`
     const sI = new Set(inainte.map(cheie)), sD = new Set(toate.map(cheie))
     const disparute = [...sI].filter(k => !sD.has(k)), noi = toate.filter(x => !sI.has(cheie(x)))
     cere(disparute.length === 0, `niciun rând de dinainte nu dispare → ${disparute.join(' ; ').slice(0, 300)}`)
-    cere(noi.map(x => x.asset_id).sort((a, b) => a - b).join(',') === '201,202,205,207,208,213,216', `rândurile noi = 201,202,205,207,208,213,216 → ${noi.map(x => x.asset_id).sort((a, b) => a - b)}`)
+    cere(inainte.some(x => x.asset_id === 217 && sD.has(cheie(x))), 'rândul critic al lui 217 (restanță, ore necunoscute) e identic înainte și după')
+    cere(noi.map(x => x.asset_id).sort((a, b) => a - b).join(',') === '201,202,205,207,208,213,216,218', `rândurile noi = 201,202,205,207,208,213,216,218 → ${noi.map(x => x.asset_id).sort((a, b) => a - b)}`)
     cere(noi.every(x => (x.nivel === 'critic' && x.mesaj.startsWith('de verificat: revizie dep')) || (x.nivel === 'urgent' && x.km === null)), 'rândurile noi sunt doar de cele două feluri')
   }
   // declarația tehnică: false (critic) / NULL (necunoscut) / true; poate_emite_declaratie
   const d = {}
-  for (const a of [201, 203, 204, 207, 213, 215, 216]) d[a] = await declaratie(db, a)
+  for (const a of [201, 203, 204, 207, 213, 215, 216, 217, 218]) d[a] = await declaratie(db, a)
+  cere(d[217]?.service_ok === false && d[217].poate_emite_declaratie === false, `declarație 217 (critic vechi cu km_ramase NULL): false are prioritate față de „nu se știe” → ${JSON.stringify(d[217])}`)
+  cere(d[218]?.service_ok === false, `declarație 218 (ore la limită): false → ${d[218]?.service_ok}`)
   cere(d[201]?.service_ok === false && d[201].poate_emite_declaratie === false && d[201].itp_ok === true, `declarație 201 (km extrem, acte valabile): service_ok false, nu emite → ${JSON.stringify(d[201])}`)
   cere(d[203]?.service_ok === false, `declarație 203 (critic vechi): false → ${d[203]?.service_ok}`)
   cere(d[204]?.service_ok === true && d[204].poate_emite_declaratie === true, `declarație 204 (urgent, acte): true / emite → ${JSON.stringify(d[204])}`)
@@ -243,13 +275,23 @@ if (ruleaza('t0')) {
   ok(await md5Alerte(db) === MD5_ALERTE_VECHI, `v_logistica_alerte_globale după 20270302c dă pe PG17 md5 ${await md5Alerte(db)} = constanta din preflight`)
   ok(await md5Decl(db) === MD5_DECL_VECHI, `v_declaratie_tehnica_status (20270229d) dă md5 ${await md5Decl(db)} = constanta din preflight`)
   const inainte = await toateAlertele(db)
-  ok(inainte.map(x => x.asset_id).join(',') === '203,204,206,209',
-    `înainte de 20270321a: ${inainte.length} alerte (${inainte.map(x => x.asset_id).join(',')}): 201 / 202 / 205 / 207 / 208 / 216 ascunse, 213 „la zi”`)
-  ok(!inainte.some(x => [201, 202, 205, 207, 208, 213, 216].includes(x.asset_id)), 'înainte: depășirile extreme și utilajul fără ore NU apar (defectul D11 reprodus)')
+  ok(inainte.map(x => x.asset_id).join(',') === '203,204,206,209,217',
+    `înainte de 20270321a: ${inainte.length} alerte (${inainte.map(x => x.asset_id).join(',')}): 201 / 202 / 205 / 207 / 208 / 216 / 218 ascunse, 213 „la zi”, 217 critic`)
+  ok(!inainte.some(x => [201, 202, 205, 207, 208, 213, 216, 218].includes(x.asset_id)), 'înainte: depășirile extreme și utilajul fără ore NU apar (defectul D11 reprodus)')
+  ok(inainte.some(x => x.asset_id === 217 && x.nivel === 'critic' && x.km === null && /\(ore necunoscute\); restanțe/.test(x.mesaj)), 'înainte: 217 (restanță + ore necunoscute) are deja rând critic cu „(ore necunoscute)” (cazul r1 P1)')
   const dI = await declaratie(db, 201), dI13 = await declaratie(db, 213)
   ok(dI?.service_ok === true && dI.poate_emite_declaratie === true && dI13?.service_ok === true, `înainte: declarația dă service_ok = true la 201 (km -60000) și 213 (fără ore) — defectul`)
   const s0 = await STARE(db)
   ok(/garda start invalida/.test(await eroare(aplicaMig(db, MIG, { marcaj: false })) || ''), 'fără marcajul runnerului = refuz')
+  // r1 P2: proprietarul se verifică ÎNAINTE de ALTER VIEW … OWNER TO postgres (un superuser a mutat view-ul pe alt rol)
+  await proprietarStrain(db, 'v_logistica_alerte_globale', true)
+  ok(/proprietarul view-urilor nu e postgres — nimic schimbat/.test(await eroare(aplicaMig(db)) || ''), 'view cu alt proprietar = refuz înaintea ALTER-ului')
+  ok(await val(db, "SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = 'public.v_logistica_alerte_globale'::regclass") === 'strain_t', 'proprietarul străin NU a fost schimbat de migrarea refuzată')
+  await proprietarStrain(db, 'v_logistica_alerte_globale', false)
+  // r1 P2: fotografia unică cere funcții STABLE / IMMUTABLE în lanțul view-urilor
+  await db.exec('ALTER FUNCTION public.fn_ment_prag_ore() VOLATILE')
+  ok(/functii VOLATILE in lantul view-urilor \(fn_ment_prag_ore\(\)\)/.test(await eroare(aplicaMig(db)) || ''), 'funcție VOLATILE în lanțul view-urilor = refuz (numită)')
+  await db.exec('ALTER FUNCTION public.fn_ment_prag_ore() IMMUTABLE')
   const v = await val(db, `SELECT pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)`)
   await db.exec(`CREATE OR REPLACE VIEW public.v_logistica_alerte_globale WITH (security_invoker = on) AS ${v.replace("'urgent'::text", "'urgent2'::text")}`)
   ok(/definitia v_logistica_alerte_globale nu e cea revizuita/.test(await eroare(aplicaMig(db)) || ''), 'definiția view-ului de alerte schimbată = refuz')
@@ -274,7 +316,7 @@ if (ruleaza('t0')) {
   ok(lk.length === 2 && lk[0].r === 'v_declaratie_tehnica_status' && lk[1].r === 'v_logistica_alerte_globale', `lock-ul de preflight doar pe cele două view-uri: ${JSON.stringify(lk)}`)
   let j = null
   try { j = await aplicaMig(db) } catch (e) { console.log('     ' + e.message) }
-  ok(Array.isArray(j) && j.some(m => /^20270321a: 4 alerte inainte, 11 dupa; noi: 6 depasiri extreme \(critic, de verificat\), 1 scadente necunoscute \(urgent\); declaratia: 6 active cu service_ok schimbat$/.test(m)),
+  ok(Array.isArray(j) && j.some(m => /^20270321a: 5 alerte inainte, 13 dupa; noi: 7 depasiri extreme \(critic, de verificat\), 1 scadente necunoscute \(urgent\); declaratia: 7 active cu service_ok schimbat$/.test(m)),
     `aplicarea ca runnerul; NOTICE-ul cu bilanțul: ${JSON.stringify(j)}`)
   ok(/nu e cea revizuita/.test(await eroare(aplicaMig(db)) || ''), 'a doua aplicare = refuz')
   const n1 = await md5Alerte(db), n2 = await md5Decl(db)
@@ -301,6 +343,10 @@ if (ruleaza('t4')) {
   ok(/nu e definitia pusa de migrare/.test(await eroare(revino(db)) || ''), 'revenirea pe o bază fără migrare = refuz')
   await aplicaMig(db)
   ok(/garda start invalida/.test(await eroare(revino(db, REV, { marcaj: false })) || ''), 'revenirea fără marcaj = refuz')
+  await proprietarStrain(db, 'v_declaratie_tehnica_status', true)
+  ok(/proprietarul view-urilor nu e postgres; nimic schimbat/.test(await eroare(revino(db)) || ''), 'revenirea pe view cu alt proprietar = refuz înaintea ALTER-ului')
+  ok(await val(db, "SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = 'public.v_declaratie_tehnica_status'::regclass") === 'strain_t', 'revenirea refuzată nu a schimbat proprietarul')
+  await proprietarStrain(db, 'v_declaratie_tehnica_status', false)
   const v = await val(db, `SELECT pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)`)
   await db.exec(`CREATE OR REPLACE VIEW public.v_logistica_alerte_globale WITH (security_invoker = on) AS ${v.replace("'urgent'::text", "'urgent2'::text")}`)
   ok(/nu e definitia pusa de migrare/.test(await eroare(revino(db)) || ''), 'view schimbat după migrare = refuz al revenirii')
@@ -319,15 +365,23 @@ if (ruleaza('t4')) {
 
 if (ruleaza('t5')) {
   console.log('t5. MUTANȚI (comportament; postcondițiile rămân — un mutant refuzat la aplicare e tot prins)')
+  // [din, in_] = textul trebuie să fie UNIC; [din, in_, 'prima'] = apare și în definiția inlinată din postcondiții (textul vechi, în migrare;
+  // textul nou, în revenire) → se schimbă DOAR prima apariție (view-ul creat), inlinarea rămâne martor
   const aplica = (text, lista) => {
     let t = text
-    for (const [din, in_] of lista) {
-      if (t.split(din).length !== 2) throw new Error(`mutantul găsește textul de ${t.split(din).length - 1} ori: ` + din.slice(0, 90))
-      t = t.split(din).join(in_)
+    for (const [din, in_, mod] of lista) {
+      const n = t.split(din).length - 1
+      if (mod === 'prima' ? n < 2 : n !== 1) throw new Error(`mutantul găsește textul de ${n} ori${mod === 'prima' ? ' (aștepta ≥ 2)' : ''}: ` + din.slice(0, 90))
+      t = mod === 'prima' ? t.replace(din, in_) : t.split(din).join(in_)
     }
     return t
   }
   const MUT = [
+    // r1 P1: forma din runda 1 — „de verificat” la orice ore necunoscute, deci și la rândul critic vechi al lui 217 (mesajul se schimbă)
+    ['„de verificat” și la depășit cu ore necunoscute (forma r1: rândul critic vechi se schimbă)', [["                      WHEN (t.nivel = 'fara_ore'::text) THEN ' (ore necunoscute, de verificat)'::text\n                      WHEN (t.ore_ramase IS NULL) THEN ' (ore necunoscute)'::text\n", "                      WHEN (t.ore_ramase IS NULL) THEN ' (ore necunoscute, de verificat)'::text\n"]]],
+    ['pragul „de verificat” la ore strict (-5000 rămâne cu mesajul vechi)', [['WHEN (((uf.urm_ore)::numeric - (km.ore_live)::numeric) <= (- (5000)::numeric))', 'WHEN (((uf.urm_ore)::numeric - (km.ore_live)::numeric) < (- (5000)::numeric))']]],
+    // martorul inlinat (textul vechi) greșit: fotografia „înainte” n-ar mai fi cea reală → postcondițiile refuză
+    ['textul vechi inlinat în postcondiții greșit (limita de jos la km mutată)', [['AND (((uf.urm_km)::numeric - km.km_live) > (- (50000)::numeric)))', 'AND (((uf.urm_km)::numeric - km.km_live) > (- (40000)::numeric)))']]],
     ['limita de jos păstrată la km (extremele rămân ascunse)', [['AND (((uf.urm_km)::numeric - km.km_live) < (1500)::numeric))\n', 'AND (((uf.urm_km)::numeric - km.km_live) < (1500)::numeric) AND (((uf.urm_km)::numeric - km.km_live) > (- (50000)::numeric)))\n']]],
     ['limita de jos păstrată la ore', [['AND (((uf.urm_ore)::numeric - (km.ore_live)::numeric) < (200)::numeric))\n', 'AND (((uf.urm_ore)::numeric - (km.ore_live)::numeric) < (200)::numeric) AND (((uf.urm_ore)::numeric - (km.ore_live)::numeric) > (- (5000)::numeric)))\n']]],
     ['limita de jos păstrată la zile', [['AND ((uf.urm_data - CURRENT_DATE) < 30))\n', "AND ((uf.urm_data - CURRENT_DATE) < 30) AND ((uf.urm_data - CURRENT_DATE) > '-365'::integer))\n"]]],
@@ -339,9 +393,9 @@ if (ruleaza('t5')) {
     ['declarația ignoră scadența necunoscută (service_ok true la „fără ore”)', [['              WHEN sn.activ_id IS NOT NULL THEN NULL::boolean\n', '']]],
     ['declarația: utilajul fără ore poate emite', [["              WHEN 'utilaj'::text THEN (cat.fara_service OR (sd.activ_id IS NULL AND sn.activ_id IS NULL)) AND", "              WHEN 'utilaj'::text THEN (cat.fara_service OR sd.activ_id IS NULL) AND"]]],
     ['„necunoscut” = orice urgent (nu km_ramase NULL)', [["AND g.km_ramase IS NULL\n", "AND g.nivel = 'urgent'::text\n"]]],
-    ['filtrul vândut scos din revizii_km', [['WHERE ((uf.urm_km IS NOT NULL) AND (km.km_live IS NOT NULL) AND (a.vandut = false) AND (a.deep_sleep = false)', 'WHERE ((uf.urm_km IS NOT NULL) AND (km.km_live IS NOT NULL) AND (a.deep_sleep = false)']]],
+    ['filtrul vândut scos din revizii_km', [['WHERE ((uf.urm_km IS NOT NULL) AND (km.km_live IS NOT NULL) AND (a.vandut = false) AND (a.deep_sleep = false)', 'WHERE ((uf.urm_km IS NOT NULL) AND (km.km_live IS NOT NULL) AND (a.deep_sleep = false)', 'prima']]],
     ['filtrul „are plan pe trepte” scos din revizii_km (regula celor 3 CTE)', [["AND (((uf.urm_km)::numeric - km.km_live) < (1500)::numeric))\n              AND NOT (EXISTS (SELECT 1 FROM pe_trepte pt WHERE pt.activ_id = a.id))\n", "AND (((uf.urm_km)::numeric - km.km_live) < (1500)::numeric))\n"]]],
-    ['pragul critic la km 600 (rândurile vechi se schimbă)', [["WHEN (((uf.urm_km)::numeric - km.km_live) < (500)::numeric) THEN 'critic'::text", "WHEN (((uf.urm_km)::numeric - km.km_live) < (600)::numeric) THEN 'critic'::text"]]],
+    ['pragul critic la km 600 (rândurile vechi se schimbă)', [["WHEN (((uf.urm_km)::numeric - km.km_live) < (500)::numeric) THEN 'critic'::text", "WHEN (((uf.urm_km)::numeric - km.km_live) < (600)::numeric) THEN 'critic'::text", 'prima']]],
   ]
   for (const [nume, lista] of MUT) {
     let text
@@ -353,10 +407,12 @@ if (ruleaza('t5')) {
     ok(ab.length > 0, `mutantul „${nume}” e prins (${ab.length}): ${ab.join(' | ').slice(0, 200) || 'NIMIC'}`)
     await db.close()
   }
-  // mutanții revenirii: textul vechi repus greșit → md5-ul final diferă → refuz (nimic schimbat)
-  for (const [nume, lista] of [
-    ['revenirea repune alertele cu alt text', [["                      ELSE 'urgent'::text\n                  END AS nivel,\n              (((((((('Service '::text", "                      ELSE 'urgent2'::text\n                  END AS nivel,\n              (((((((('Service '::text"]]],
-    ['revenirea repune declarația cu alt text', [["      cat.fara_service OR sd.activ_id IS NULL AS service_ok,", "      cat.fara_service OR sd.activ_id IS NOT NULL AS service_ok,"]]],
+  // mutanții revenirii: textul vechi repus greșit → md5-ul final diferă → refuz (nimic schimbat); martorul inlinat (textul migrării) greșit →
+  // comparația pe date refuză
+  for (const [nume, lista, re] of [
+    ['revenirea repune alertele cu alt text', [["                      ELSE 'urgent'::text\n                  END AS nivel,\n              (((((((('Service '::text", "                      ELSE 'urgent2'::text\n                  END AS nivel,\n              (((((((('Service '::text"]], /difera de 2027/],
+    ['revenirea repune declarația cu alt text', [["      cat.fara_service OR sd.activ_id IS NULL AS service_ok,", "      cat.fara_service OR sd.activ_id IS NOT NULL AS service_ok,"]], /difera de 2027/],
+    ['revenirea compară cu alt text al migrării (martorul inlinat greșit)', [["'de verificat: revizie depășită sau kilometraj greșit — '::text", "'Revizie km (mult depășită): '::text"]], /alertele difera altfel decat prin randurile aduse de migrare/],
   ]) {
     let text
     try { text = aplica(REV, lista) } catch (e) { ok(false, `mutantul revenirii „${nume}”: ${e.message}`); continue }
@@ -365,7 +421,7 @@ if (ruleaza('t5')) {
     const s = await STARE(db)
     const e = await eroare(revino(db, text))
     const s2 = await STARE(db)
-    ok(/difera de 2027/.test(e || '') && JSON.stringify(s) === JSON.stringify(s2), `mutantul revenirii „${nume}” e prins: ${(e || 'A TRECUT').slice(0, 160)}`)
+    ok(re.test(e || '') && JSON.stringify(s) === JSON.stringify(s2), `mutantul revenirii „${nume}” e prins: ${(e || 'A TRECUT').slice(0, 160)}`)
     await db.close()
   }
 }
@@ -389,8 +445,8 @@ if (ruleaza('t6')) {
   const db = await bazaNoua()
   const s0 = await STARE(db)
   const r = await ruleazaClona(db, inlinat(CLONA))
-  ok(!r.err && r.note.some(m => m.startsWith('PROBA_20270321a_GATA')), `scriptul de clonă trece pe baza locală (4 ascunse + 2 extreme la limită, 1 fără ore): ${r.err || r.note.filter(m => /^OK /.test(m)).join(' / ').slice(0, 400)}`)
-  ok(r.note.some(m => /^OK inainte: 4 alerte; 6 depasiri extreme ascunse azi; 1 utilaje pe trepte fara ore$/.test(m)), `bilanțul „înainte” al scriptului: ${r.note.find(m => m.startsWith('OK inainte')) || '-'}`)
+  ok(!r.err && r.note.some(m => m.startsWith('PROBA_20270321a_GATA')), `scriptul de clonă trece pe baza locală (4 ascunse + 3 extreme la limită, 1 fără ore, 1 depășit cu ore necunoscute): ${r.err || r.note.filter(m => /^OK /.test(m)).join(' / ').slice(0, 400)}`)
+  ok(r.note.some(m => /^OK inainte: 5 alerte; 7 depasiri extreme ascunse azi; 1 utilaje pe trepte fara ore; 1 depasite cu ore necunoscute \(raman identice\)$/.test(m)), `bilanțul „înainte” al scriptului: ${r.note.find(m => m.startsWith('OK inainte')) || '-'}`)
   const s1 = await STARE(db)
   ok(JSON.stringify(s0) === JSON.stringify(s1), 'după scriptul de clonă (ROLLBACK): starea identică')
   // mutant al migrării sub scriptul de clonă: pragul strict lasă -50000 cu mesajul vechi → scriptul trebuie să pice (refuzul vine din postcondițiile migrării sau din verificările scriptului)

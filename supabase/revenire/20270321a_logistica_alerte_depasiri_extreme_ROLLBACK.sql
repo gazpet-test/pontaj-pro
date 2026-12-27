@@ -3,8 +3,10 @@
 -- v_declaratie_tehnica_status = textul din 20270229d (md5 8f6ccc095813657bf4345b5474b94ed4). CREATE OR REPLACE: aceleași coloane, drepturi,
 -- proprietar, dependenți. Fără date. Refuză dacă definițiile de acum nu sunt EXACT cele puse de 20270321a (md5 calculate pe PostgreSQL 17 /
 -- PGlite, reverificate în proba pe clonă) sau dacă drepturile / security_invoker diferă.
--- Ordinea lock-urilor (L06): alerte → declarație, ca în migrare (ALTER VIEW … OWNER TO postgres = fără efect, ia lock-ul doar pe view).
--- După revenire: niciun rând de alertă nu apare în plus, iar cele care dispar sunt DOAR cele două feluri aduse de migrare (verificat).
+-- Ordinea lock-urilor (L06): alerte → declarație, ca în migrare (ALTER VIEW … OWNER TO postgres = fără efect, ia lock-ul doar pe view);
+-- proprietarul postgres e verificat ÎNAINTE de ALTER și din nou sub lock (r1 P2).
+-- După revenire: niciun rând de alertă nu apare în plus, iar cele care dispar sunt DOAR cele două feluri aduse de migrare — verificat într-O
+-- SINGURĂ instrucțiune (definiția pusă de migrare inlinată ca CTE față de view-ul repus = o singură fotografie a datelor; r1 P2).
 -- IZO_PORTI: neatins — doar view-urile de Logistică (alerte, declarație tehnică); nimic din perimetrul Izometrie / magazie_bucati
 DO $garda$ BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
@@ -22,6 +24,11 @@ DO $garda$ BEGIN
      OR to_regclass('public.v_ment_trepte_stare') IS NULL OR to_regclass('public.v_active_km_ore') IS NULL THEN
     RAISE EXCEPTION '20270321a revenire: view-urile de Logistica lipsesc; nimic schimbat';
   END IF;
+  -- proprietarul se verifică ÎNAINTE de ALTER VIEW … OWNER TO postgres (altfel ALTER-ul l-ar schimba în tăcere; r1 P2)
+  IF (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = 'public.v_logistica_alerte_globale'::regclass) IS DISTINCT FROM 'postgres'
+     OR (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = 'public.v_declaratie_tehnica_status'::regclass) IS DISTINCT FROM 'postgres' THEN
+    RAISE EXCEPTION '20270321a revenire: proprietarul view-urilor nu e postgres; nimic schimbat';
+  END IF;
 END $garda$;
 SET LOCAL search_path = public, pg_temp;
 
@@ -29,11 +36,15 @@ ALTER VIEW public.v_logistica_alerte_globale OWNER TO postgres;
 ALTER VIEW public.v_declaratie_tehnica_status OWNER TO postgres;
 
 DO $pre$
-DECLARE v_m1 text; v_m2 text;
+DECLARE v_m1 text; v_m2 text; v_vol text;
 BEGIN
+  IF (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = 'public.v_logistica_alerte_globale'::regclass) IS DISTINCT FROM 'postgres'
+     OR (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = 'public.v_declaratie_tehnica_status'::regclass) IS DISTINCT FROM 'postgres' THEN
+    RAISE EXCEPTION '20270321a revenire: proprietarul view-urilor nu e postgres (sub lock); nimic schimbat';
+  END IF;
   v_m1 := md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true));
   v_m2 := md5(pg_get_viewdef('public.v_declaratie_tehnica_status'::regclass, true));
-  IF v_m1 IS DISTINCT FROM 'a575216300217df61467978dffff7ef3' THEN
+  IF v_m1 IS DISTINCT FROM 'f8a8c6915aa61f87f363d09c46adff87' THEN
     RAISE EXCEPTION '20270321a revenire: v_logistica_alerte_globale nu e definitia pusa de migrare (md5 %); nimic schimbat', v_m1;
   END IF;
   IF v_m2 IS DISTINCT FROM 'ce4ea3a0e0983f4548a408153d1465e2' THEN
@@ -52,7 +63,22 @@ BEGIN
      IS DISTINCT FROM 'anon=DELETE,anon=INSERT,anon=REFERENCES,anon=SELECT,anon=TRIGGER,anon=UPDATE,authenticated=DELETE,authenticated=INSERT,authenticated=REFERENCES,authenticated=SELECT,authenticated=TRIGGER,authenticated=UPDATE,postgres=DELETE,postgres=INSERT,postgres=MAINTAIN,postgres=REFERENCES,postgres=SELECT,postgres=TRIGGER,postgres=TRUNCATE,postgres=UPDATE,service_role=DELETE,service_role=INSERT,service_role=MAINTAIN,service_role=REFERENCES,service_role=SELECT,service_role=TRIGGER,service_role=TRUNCATE,service_role=UPDATE' THEN
     RAISE EXCEPTION '20270321a revenire: drepturile v_declaratie_tehnica_status difera de cele revizuite; nimic schimbat';
   END IF;
-  CREATE TEMP TABLE pg_temp.alerte_inainte ON COMMIT DROP AS SELECT * FROM public.v_logistica_alerte_globale;
+  -- fotografia unică din postcondiții cere funcții STABLE / IMMUTABLE în lanțul view-urilor (ca în migrare)
+  SELECT x.v INTO v_vol FROM (
+    WITH RECURSIVE dep(classid, objid) AS (
+        SELECT 'pg_class'::regclass::oid, c.oid FROM pg_class c
+         WHERE c.oid IN ('public.v_logistica_alerte_globale'::regclass, 'public.v_declaratie_tehnica_status'::regclass)
+      UNION
+        SELECT d.refclassid, d.refobjid
+          FROM dep JOIN pg_rewrite r ON dep.classid = 'pg_class'::regclass::oid AND r.ev_class = dep.objid
+          JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid
+         WHERE d.refclassid IN ('pg_class'::regclass::oid, 'pg_proc'::regclass::oid))
+    SELECT string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text) AS v
+      FROM dep JOIN pg_proc p ON dep.classid = 'pg_proc'::regclass::oid AND p.oid = dep.objid
+     WHERE p.provolatile = 'v') x;
+  IF v_vol IS NOT NULL THEN
+    RAISE EXCEPTION '20270321a revenire: functii VOLATILE in lantul view-urilor (%); nimic schimbat', v_vol;
+  END IF;
 END $pre$;
 
 -- ─── 1. v_logistica_alerte_globale: EXACT textul din 20270302c (secțiunea 8) ──────────────────────────────────────────────
@@ -305,17 +331,163 @@ BEGIN
      IS DISTINCT FROM 'anon=DELETE,anon=INSERT,anon=REFERENCES,anon=SELECT,anon=TRIGGER,anon=UPDATE,authenticated=DELETE,authenticated=INSERT,authenticated=REFERENCES,authenticated=SELECT,authenticated=TRIGGER,authenticated=UPDATE,postgres=DELETE,postgres=INSERT,postgres=MAINTAIN,postgres=REFERENCES,postgres=SELECT,postgres=TRIGGER,postgres=TRUNCATE,postgres=UPDATE,service_role=DELETE,service_role=INSERT,service_role=MAINTAIN,service_role=REFERENCES,service_role=SELECT,service_role=TRIGGER,service_role=TRUNCATE,service_role=UPDATE' THEN
     RAISE EXCEPTION '20270321a revenire: drepturile v_declaratie_tehnica_status s-au schimbat';
   END IF;
-  -- niciun rând nou după revenire; ce dispare = doar depășirile extreme „de verificat” și scadențele necunoscute
-  SELECT count(*) INTO v_noi FROM (
-    SELECT g.tip, g.asset_id, g.nr_inmatriculare, g.marca, g.model, g.km_ramase, g.nivel, g.mesaj FROM public.v_logistica_alerte_globale g
-    EXCEPT ALL
-    SELECT i.tip, i.asset_id, i.nr_inmatriculare, i.marca, i.model, i.km_ramase, i.nivel, i.mesaj FROM pg_temp.alerte_inainte i) x;
-  SELECT count(*) INTO v_straine FROM (
-    SELECT i.tip, i.asset_id, i.nr_inmatriculare, i.marca, i.model, i.km_ramase, i.nivel, i.mesaj FROM pg_temp.alerte_inainte i
-    EXCEPT ALL
-    SELECT g.tip, g.asset_id, g.nr_inmatriculare, g.marca, g.model, g.km_ramase, g.nivel, g.mesaj FROM public.v_logistica_alerte_globale g) d
-   WHERE NOT (d.mesaj LIKE 'de verificat: revizie dep%' AND d.nivel = 'critic')
-     AND NOT (d.tip = 'revizie_ore' AND d.nivel = 'urgent' AND d.km_ramase IS NULL AND d.mesaj LIKE 'Service %(ore necunoscute, de verificat)%');
+  -- într-O SINGURĂ instrucțiune (o singură fotografie a datelor, ca în migrare — r1 P2): alerte_migrare = textul pus de 20270321a, comparat cu
+  -- view-ul repus (20270302c): niciun rând în plus după revenire; ce dispare = DOAR depășirile extreme „de verificat” și scadențele necunoscute
+  SELECT x.* INTO v_noi, v_straine FROM (
+    WITH alerte_migrare AS (
+       WITH ultima_fisa_per_activ AS (
+               SELECT DISTINCT ON (f.activ_id) f.activ_id,
+                  f.urmatoarea_km AS urm_km,
+                  f.urmatoarea_ore AS urm_ore,
+                  f.urmatoarea_data AS urm_data,
+                  f.data_fisei AS ultima_fisa_data
+                 FROM public.logistica_service_fise f
+                WHERE ((f.urmatoarea_km IS NOT NULL) OR (f.urmatoarea_data IS NOT NULL) OR (f.urmatoarea_ore IS NOT NULL))
+                ORDER BY f.activ_id, f.data_fisei DESC, f.id DESC
+              ), pe_trepte AS (
+               SELECT x.activ_id
+                 FROM public.logistica_ment_asignari x
+                WHERE x.activa AND x.baza_treapta_ore IS NOT NULL
+              ), revizii_km AS (
+               SELECT 'revizie_km'::text AS tip,
+                  a.id AS asset_id,
+                  a.nr_inmatriculare,
+                  a.marca,
+                  a.model,
+                  ((uf.urm_km)::numeric - km.km_live) AS km_ramase,
+                      CASE
+                          WHEN (((uf.urm_km)::numeric - km.km_live) < (500)::numeric) THEN 'critic'::text
+                          WHEN (((uf.urm_km)::numeric - km.km_live) < (1000)::numeric) THEN 'urgent'::text
+                          ELSE 'aproape'::text
+                      END AS nivel,
+                      CASE
+                          WHEN (((uf.urm_km)::numeric - km.km_live) <= (- (50000)::numeric)) THEN (((((((('de verificat: revizie depășită sau kilometraj greșit — '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || abs(((uf.urm_km)::numeric - km.km_live))) || ' km peste '::text) || uf.urm_km) || ')'::text)
+                          ELSE (((((((('Revizie km: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || ((uf.urm_km)::numeric - km.km_live)) || ' km până la '::text) || uf.urm_km) || ')'::text)
+                      END AS mesaj
+                 FROM ((public.logistica_active a
+                   JOIN ultima_fisa_per_activ uf ON ((uf.activ_id = a.id)))
+                   JOIN public.v_active_km_ore km ON ((km.activ_id = a.id)))
+                WHERE ((uf.urm_km IS NOT NULL) AND (km.km_live IS NOT NULL) AND (a.vandut = false) AND (a.deep_sleep = false) AND (COALESCE(a.service_la_cerere, false) = false) AND (((uf.urm_km)::numeric - km.km_live) < (1500)::numeric))
+                  AND NOT (EXISTS (SELECT 1 FROM pe_trepte pt WHERE pt.activ_id = a.id))
+              ), revizii_ore AS (
+               SELECT 'revizie_ore'::text AS tip,
+                  a.id AS asset_id,
+                  a.nr_inmatriculare,
+                  a.marca,
+                  a.model,
+                  ((uf.urm_ore)::numeric - (km.ore_live)::numeric) AS km_ramase,
+                      CASE
+                          WHEN (((uf.urm_ore)::numeric - (km.ore_live)::numeric) < (50)::numeric) THEN 'critic'::text
+                          WHEN (((uf.urm_ore)::numeric - (km.ore_live)::numeric) < (100)::numeric) THEN 'urgent'::text
+                          ELSE 'aproape'::text
+                      END AS nivel,
+                      CASE
+                          WHEN (((uf.urm_ore)::numeric - (km.ore_live)::numeric) <= (- (5000)::numeric)) THEN (((((((('de verificat: revizie depășită sau contor de ore greșit — '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || abs(((uf.urm_ore)::numeric - (km.ore_live)::numeric))) || ' ore peste '::text) || uf.urm_ore) || ')'::text)
+                          ELSE (((((((('Revizie ore: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || ((uf.urm_ore)::numeric - (km.ore_live)::numeric)) || ' ore până la '::text) || uf.urm_ore) || ')'::text)
+                      END AS mesaj
+                 FROM ((public.logistica_active a
+                   JOIN ultima_fisa_per_activ uf ON ((uf.activ_id = a.id)))
+                   JOIN public.v_active_km_ore km ON ((km.activ_id = a.id)))
+                WHERE ((uf.urm_ore IS NOT NULL) AND (km.ore_live IS NOT NULL) AND (a.vandut = false) AND (a.deep_sleep = false) AND (COALESCE(a.service_la_cerere, false) = false) AND (((uf.urm_ore)::numeric - (km.ore_live)::numeric) < (200)::numeric))
+                  AND NOT (EXISTS (SELECT 1 FROM pe_trepte pt WHERE pt.activ_id = a.id))
+              ), revizii_data AS (
+               SELECT 'revizie_data'::text AS tip,
+                  a.id AS asset_id,
+                  a.nr_inmatriculare,
+                  a.marca,
+                  a.model,
+                  ((uf.urm_data - CURRENT_DATE))::numeric AS km_ramase,
+                      CASE
+                          WHEN ((uf.urm_data - CURRENT_DATE) < 7) THEN 'critic'::text
+                          WHEN ((uf.urm_data - CURRENT_DATE) < 14) THEN 'urgent'::text
+                          ELSE 'aproape'::text
+                      END AS nivel,
+                      CASE
+                          WHEN ((uf.urm_data - CURRENT_DATE) <= '-365'::integer) THEN (((((((('de verificat: revizie depășită sau dată greșită — '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' din '::text) || to_char((uf.urm_data)::timestamp with time zone, 'DD.MM.YYYY'::text)) || ' (acum '::text) || abs((uf.urm_data - CURRENT_DATE))) || ' zile)'::text)
+                          WHEN ((uf.urm_data - CURRENT_DATE) < 0) THEN (((((((('Revizie DEPĂȘITĂ: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' din '::text) || to_char((uf.urm_data)::timestamp with time zone, 'DD.MM.YYYY'::text)) || ' (acum '::text) || abs((uf.urm_data - CURRENT_DATE))) || ' zile)'::text)
+                          ELSE (((((((('Revizie programată: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' pe '::text) || to_char((uf.urm_data)::timestamp with time zone, 'DD.MM.YYYY'::text)) || ' ('::text) || (uf.urm_data - CURRENT_DATE)) || ' zile)'::text)
+                      END AS mesaj
+                 FROM (public.logistica_active a
+                   JOIN ultima_fisa_per_activ uf ON ((uf.activ_id = a.id)))
+                WHERE ((uf.urm_data IS NOT NULL) AND (a.vandut = false) AND (a.deep_sleep = false) AND (COALESCE(a.service_la_cerere, false) = false) AND ((uf.urm_data - CURRENT_DATE) < 30))
+                  AND NOT (EXISTS (SELECT 1 FROM pe_trepte pt WHERE pt.activ_id = a.id))
+              ), trepte_service AS (
+               SELECT 'revizie_ore'::text AS tip,
+                  a.id AS asset_id,
+                  a.nr_inmatriculare,
+                  a.marca,
+                  a.model,
+                  (LEAST(t.ore_ramase, t.rodaj_ramase_ore))::numeric AS km_ramase,
+                      CASE
+                          WHEN (t.nivel = 'depasit'::text) THEN 'critic'::text
+                          ELSE 'urgent'::text
+                      END AS nivel,
+                  (((((((('Service '::text || COALESCE((t.eticheta_ore)::text, '?'::text)) || ' h: '::text) || COALESCE(a.marca, ''::text)) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text))
+                    || CASE
+                          WHEN (t.nivel = 'fara_ore'::text) THEN ' (ore necunoscute, de verificat)'::text
+                          WHEN (t.ore_ramase IS NULL) THEN ' (ore necunoscute)'::text
+                          WHEN (t.ore_ramase < 0) THEN ((((' (depășit cu '::text || abs(t.ore_ramase)) || ' h, treapta '::text) || t.urmatoarea_treapta_ore) || ' h)'::text)
+                          ELSE ((((' ('::text || t.ore_ramase) || ' h până la '::text) || t.urmatoarea_treapta_ore) || ' h)'::text)
+                       END)
+                    || CASE
+                          WHEN (t.nr_restante > 0) THEN ('; restanțe: '::text || (SELECT string_agg((r.value ->> 'denumire'::text), ', '::text ORDER BY r.ordinality) FROM jsonb_array_elements(t.restante) WITH ORDINALITY r(value, ordinality)))
+                          ELSE ''::text
+                       END)
+                    || CASE
+                          WHEN (t.rodaj_ramase_ore < 0) THEN (('; rodaj depășit cu '::text || abs(t.rodaj_ramase_ore)) || ' h'::text)
+                          WHEN (t.rodaj_ramase_ore IS NOT NULL) THEN (('; rodaj în '::text || t.rodaj_ramase_ore) || ' h'::text)
+                          ELSE ''::text
+                       END) AS mesaj
+                 FROM (public.logistica_active a
+                   JOIN public.v_ment_trepte_stare t ON ((t.activ_id = a.id)))
+                WHERE ((t.nivel = ANY (ARRAY['depasit'::text, 'aproape'::text, 'fara_ore'::text])) AND (a.vandut = false) AND (a.deep_sleep = false) AND (COALESCE(a.service_la_cerere, false) = false))
+              ), telemetrie_veche AS (
+               SELECT 'telemetrie_veche'::text AS tip,
+                  NULL::integer AS asset_id,
+                  NULL::text AS nr_inmatriculare,
+                  NULL::text AS marca,
+                  NULL::text AS model,
+                  ((CURRENT_DATE - max(logistica_telemetrie_zilnica.data)))::numeric AS km_ramase,
+                      CASE
+                          WHEN ((CURRENT_DATE - max(logistica_telemetrie_zilnica.data)) > 14) THEN 'critic'::text
+                          WHEN ((CURRENT_DATE - max(logistica_telemetrie_zilnica.data)) > 7) THEN 'urgent'::text
+                          ELSE 'aproape'::text
+                      END AS nivel,
+                  (((('Ultima telemetrie EvoGPS: acum '::text || (CURRENT_DATE - max(logistica_telemetrie_zilnica.data))) || ' zile ('::text) || to_char((max(logistica_telemetrie_zilnica.data))::timestamp with time zone, 'DD.MM.YYYY'::text)) || ')'::text) AS mesaj
+                 FROM public.logistica_telemetrie_zilnica
+                WHERE (logistica_telemetrie_zilnica.sursa = 'evogps'::text)
+               HAVING ((CURRENT_DATE - max(logistica_telemetrie_zilnica.data)) > 7)
+              )
+       SELECT revizii_km.tip, revizii_km.asset_id, revizii_km.nr_inmatriculare, revizii_km.marca, revizii_km.model, revizii_km.km_ramase, revizii_km.nivel, revizii_km.mesaj
+         FROM revizii_km
+      UNION ALL
+       SELECT revizii_ore.tip, revizii_ore.asset_id, revizii_ore.nr_inmatriculare, revizii_ore.marca, revizii_ore.model, revizii_ore.km_ramase, revizii_ore.nivel, revizii_ore.mesaj
+         FROM revizii_ore
+      UNION ALL
+       SELECT revizii_data.tip, revizii_data.asset_id, revizii_data.nr_inmatriculare, revizii_data.marca, revizii_data.model, revizii_data.km_ramase, revizii_data.nivel, revizii_data.mesaj
+         FROM revizii_data
+      UNION ALL
+       SELECT trepte_service.tip, trepte_service.asset_id, trepte_service.nr_inmatriculare, trepte_service.marca, trepte_service.model, trepte_service.km_ramase, trepte_service.nivel, trepte_service.mesaj
+         FROM trepte_service
+      UNION ALL
+       SELECT telemetrie_veche.tip, telemetrie_veche.asset_id, telemetrie_veche.nr_inmatriculare, telemetrie_veche.marca, telemetrie_veche.model, telemetrie_veche.km_ramase, telemetrie_veche.nivel, telemetrie_veche.mesaj
+         FROM telemetrie_veche
+    ), alerte_acum AS (
+      SELECT g.tip, g.asset_id, g.nr_inmatriculare, g.marca, g.model, g.km_ramase, g.nivel, g.mesaj FROM public.v_logistica_alerte_globale g
+    ), noi AS (
+      SELECT a.tip, a.asset_id, a.nr_inmatriculare, a.marca, a.model, a.km_ramase, a.nivel, a.mesaj FROM alerte_acum a
+      EXCEPT ALL
+      SELECT m.tip, m.asset_id, m.nr_inmatriculare, m.marca, m.model, m.km_ramase, m.nivel, m.mesaj FROM alerte_migrare m
+    ), disparute AS (
+      SELECT m.tip, m.asset_id, m.nr_inmatriculare, m.marca, m.model, m.km_ramase, m.nivel, m.mesaj FROM alerte_migrare m
+      EXCEPT ALL
+      SELECT a.tip, a.asset_id, a.nr_inmatriculare, a.marca, a.model, a.km_ramase, a.nivel, a.mesaj FROM alerte_acum a
+    )
+    SELECT (SELECT count(*) FROM noi)::integer AS noi,
+           (SELECT count(*) FROM disparute d
+             WHERE NOT (d.mesaj LIKE 'de verificat: revizie dep%' AND d.nivel = 'critic')
+               AND NOT (d.tip = 'revizie_ore' AND d.nivel = 'urgent' AND d.km_ramase IS NULL AND d.mesaj LIKE 'Service %(ore necunoscute, de verificat)%'))::integer AS straine
+  ) x;
   IF v_noi <> 0 OR v_straine <> 0 THEN
     RAISE EXCEPTION '20270321a revenire: alertele difera altfel decat prin randurile aduse de migrare (noi=%, disparute straine=%)', v_noi, v_straine;
   END IF;

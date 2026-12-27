@@ -4,8 +4,9 @@
 --   migrarii si revenirii sunt LF prin .gitattributes; acest fisier e doar ASCII)
 -- Tot ce face e intr-O tranzactie ANULATA la final (ROLLBACK): clona ramane cum era. Ce dovedeste, pe DATELE clonei (toate activele):
 --   1. preconditii: 20270302c aplicata (md5 alerte db2838...), 20270229d (md5 declaratie 8f6ccc...), proprietarul postgres;
---   2. fotografia "inainte" + lista activelor ASCUNSE azi (depasire extrema cu service_ok = true) si a utilajelor pe trepte fara ore -
---      de comparat cu lista auditului (id-uri, fara numere de inmatriculare in iesire);
+--   2. fotografia "inainte" + lista activelor ASCUNSE azi (depasire extrema cu service_ok = true), a utilajelor pe trepte fara ore si a celor
+--      "depasit" cu ore necunoscute (randul lor critic trebuie sa ramana identic) - de comparat cu lista auditului (id-uri, fara numere de
+--      inmatriculare in iesire);
 --   3. migrarea (cu marcajul runner-ului legat de txid): trece preflight-ul si postconditiile ei (singurele diferente = cele cautate);
 --      dupa: fiecare activ ascuns are rand critic "de verificat", service_ok = false; utilajele fara ore au rand urgent cu km_ramase NULL si
 --      service_ok NULL; niciun alt activ nu si-a schimbat service_ok / poate_emite_declaratie; ecranul nu primeste alt nivel;
@@ -57,11 +58,20 @@ CREATE TEMP TABLE proba_ascunse ON COMMIT DROP AS
 CREATE TEMP TABLE proba_fara_ore ON COMMIT DROP AS
   SELECT t.activ_id FROM public.v_ment_trepte_stare t JOIN public.logistica_active a ON a.id = t.activ_id
    WHERE t.nivel = 'fara_ore' AND a.vandut = false AND a.deep_sleep = false AND coalesce(a.service_la_cerere, false) = false;
+-- cazul r1 P1: utilaje pe trepte "depasit" (restante) cu ore necunoscute - au deja rand critic "(ore necunoscute)"; trebuie sa ramana IDENTIC
+CREATE TEMP TABLE proba_depasit_fara_ore ON COMMIT DROP AS
+  SELECT t.activ_id FROM public.v_ment_trepte_stare t JOIN public.logistica_active a ON a.id = t.activ_id
+   WHERE t.nivel = 'depasit' AND t.ore_ramase IS NULL AND a.vandut = false AND a.deep_sleep = false AND coalesce(a.service_la_cerere, false) = false;
 DO $lista$
 DECLARE r record; v_n integer;
 BEGIN
   SELECT count(*) INTO v_n FROM proba_ascunse;
-  RAISE NOTICE 'OK inainte: % alerte; % depasiri extreme ascunse azi; % utilaje pe trepte fara ore', (SELECT count(*) FROM proba_alerte_0), v_n, (SELECT count(*) FROM proba_fara_ore);
+  RAISE NOTICE 'OK inainte: % alerte; % depasiri extreme ascunse azi; % utilaje pe trepte fara ore; % depasite cu ore necunoscute (raman identice)',
+    (SELECT count(*) FROM proba_alerte_0), v_n, (SELECT count(*) FROM proba_fara_ore), (SELECT count(*) FROM proba_depasit_fara_ore);
+  FOR r IN SELECT f.activ_id, g.mesaj FROM proba_depasit_fara_ore f LEFT JOIN proba_alerte_0 g ON g.asset_id = f.activ_id AND g.tip = 'revizie_ore' ORDER BY 1 LOOP
+    IF r.mesaj IS NULL OR r.mesaj NOT LIKE '%(ore necunoscute)%' THEN RAISE EXCEPTION 'PROBA: activul % (depasit, ore necunoscute) nu are randul critic asteptat: %', r.activ_id, r.mesaj; END IF;
+    RAISE NOTICE '   depasit cu ore necunoscute: activ % (randul ramane identic dupa migrare)', r.activ_id;
+  END LOOP;
   FOR r IN SELECT p.activ_id, p.tip, p.val, d.service_ok, d.poate_emite_declaratie,
                   EXISTS (SELECT 1 FROM proba_alerte_0 g WHERE g.asset_id = p.activ_id AND g.tip = p.tip) AS are_rand
              FROM proba_ascunse p LEFT JOIN proba_decl_0 d ON d.activ_id = p.activ_id ORDER BY p.activ_id, p.tip LOOP
@@ -76,11 +86,10 @@ END $lista$;
 -- 3. migrarea, ca runner-ul (marcajul legat de txid-ul acestei tranzactii)
 SELECT set_config('gazpet.livrare_migrare', '20270321a_logistica_alerte_depasiri_extreme:' || txid_current(), true);
 \ir ../migrations/20270321a_logistica_alerte_depasiri_extreme.sql
-DROP TABLE pg_temp.alerte_inainte, pg_temp.declaratie_inainte, pg_temp.alerte_noi;   -- temporarele migrarii (in runner mor la COMMIT)
 CREATE FUNCTION pg_temp.verifica_dupa(p_pas text) RETURNS void LANGUAGE plpgsql AS $f$
 DECLARE v_n integer; v_noi integer;
 BEGIN
-  IF md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)) IS DISTINCT FROM 'a575216300217df61467978dffff7ef3'
+  IF md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)) IS DISTINCT FROM 'f8a8c6915aa61f87f363d09c46adff87'
      OR md5(pg_get_viewdef('public.v_declaratie_tehnica_status'::regclass, true)) IS DISTINCT FROM 'ce4ea3a0e0983f4548a408153d1465e2' THEN
     RAISE EXCEPTION 'PROBA %: md5-urile de dupa migrare difera de cele din revenire (alerte %, declaratie %) - PG-ul clonei deparseaza altfel? de reverificat inainte de apply',
       p_pas, md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)), md5(pg_get_viewdef('public.v_declaratie_tehnica_status'::regclass, true));
@@ -103,6 +112,11 @@ BEGIN
   IF EXISTS (SELECT i.tip, i.asset_id, i.km_ramase, i.nivel, i.mesaj FROM proba_alerte_0 i EXCEPT ALL SELECT g.tip, g.asset_id, g.km_ramase, g.nivel, g.mesaj FROM public.v_logistica_alerte_globale g) THEN
     RAISE EXCEPTION 'PROBA %: randuri de dinainte au disparut', p_pas;
   END IF;
+  -- r1 P1: randul critic al utilajelor "depasit" cu ore necunoscute e identic (mesajul vechi, fara "de verificat")
+  SELECT count(*) INTO v_n FROM proba_depasit_fara_ore f
+   WHERE NOT EXISTS (SELECT 1 FROM public.v_logistica_alerte_globale g JOIN proba_alerte_0 i ON i.asset_id = g.asset_id AND i.tip = g.tip AND i.nivel = g.nivel AND i.mesaj = g.mesaj
+                      WHERE g.asset_id = f.activ_id AND g.tip = 'revizie_ore' AND g.nivel = 'critic' AND g.mesaj NOT LIKE '%de verificat%');
+  IF v_n <> 0 THEN RAISE EXCEPTION 'PROBA %: % utilaje depasite cu ore necunoscute nu mai au randul critic identic', p_pas, v_n; END IF;
   -- declaratia: nimic altceva schimbat
   SELECT count(*) INTO v_n FROM proba_decl_0 i FULL JOIN public.v_declaratie_tehnica_status d ON d.activ_id = i.activ_id
    WHERE i.activ_id IS NULL OR d.activ_id IS NULL OR (to_jsonb(i) - 'service_ok' - 'poate_emite_declaratie') IS DISTINCT FROM (to_jsonb(d) - 'service_ok' - 'poate_emite_declaratie')
@@ -119,7 +133,6 @@ SELECT pg_temp.verifica_dupa('dupa aplicare');
 -- 4. revenirea, cu marcajul ei
 SELECT set_config('gazpet.livrare_migrare', '20270321a_logistica_alerte_depasiri_extreme_ROLLBACK:' || txid_current(), true);
 \ir ../revenire/20270321a_logistica_alerte_depasiri_extreme_ROLLBACK.sql
-DROP TABLE pg_temp.alerte_inainte;
 DO $rev$ BEGIN
   IF md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)) IS DISTINCT FROM 'db2838940bd1921b49d3eee75cd9a1f4'
      OR md5(pg_get_viewdef('public.v_declaratie_tehnica_status'::regclass, true)) IS DISTINCT FROM '8f6ccc095813657bf4345b5474b94ed4' THEN
@@ -134,7 +147,6 @@ END $rev$;
 -- 5. re-aplicarea: determinism
 SELECT set_config('gazpet.livrare_migrare', '20270321a_logistica_alerte_depasiri_extreme:' || txid_current(), true);
 \ir ../migrations/20270321a_logistica_alerte_depasiri_extreme.sql
-DROP TABLE pg_temp.alerte_inainte, pg_temp.declaratie_inainte, pg_temp.alerte_noi;
 SELECT pg_temp.verifica_dupa('dupa re-aplicare');
 DO $fin$ BEGIN RAISE NOTICE 'PROBA_20270321a_GATA (urmeaza ROLLBACK: clona ramane neschimbata; aplicarea reala = runner-ul, apply -> revenire -> re-apply)'; END $fin$;
 ROLLBACK;
