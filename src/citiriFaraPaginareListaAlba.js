@@ -34,6 +34,8 @@ export const LISTA_ALBA = [
     semn: ".from('iot_citiri') .select('la, valori') .eq('dispozitiv_id', c.id) .gte('la', new Date(Date.now() - 24 * 3600e3).toISOString()) .order('la')" },
   { fisier: 'ConfirmareAITab.jsx', tabel: 'logistica_alimentari', motiv: 'DE PAGINAT: citire pe tot tabelul sau pe filtru larg — în afara acestui PR (modulul ConfirmareAITab)',
     semn: ".from('logistica_alimentari') .select(` id, data_alimentare, cantitate_litri, pret_total, pret_per_litru, statie_combustibil, numar_factura, observatii, ocr_data, ocr_status, ocr_tip_dovada, sursa_alo" },
+  { fisier: 'ConsumuriBonuriTab.jsx', tabel: 'magazie_bucati', motiv: 'paginat manual pe id desc (stocPentruBon): .lt(\'id\', ultim) stă într-un enunț separat, pe care scanerul nu-l vede; pasul = plafonul',
+    semn: ".from('magazie_bucati') .select('id, proiect_id, tip_material_id, serie, sarja, dimensiune, lungime_m, cantitate, um, stare, provenienta') .in('stare', ['receptionat', 'sosit']) .is('tip_cod', null) ." },
   { fisier: 'Executie.jsx', tabel: 'documente_proiect', motiv: 'pe un singur proiect (azi sub 1000 pe proiect; de paginat la următoarea trecere pe modul)',
     semn: ".from('documente_proiect') .select('id, nume_fisier, expeditor, subiect, data_mail, marime_bytes, storage_path, nas_synced') .eq('proiect_id', proiectId) .order('data_mail', { ascending: false })" },
   { fisier: 'executieOameniXlsx.js', tabel: 'pontaj_records', motiv: 'DE PAGINAT: citire pe tot tabelul sau pe filtru larg — în afara acestui PR (modulul executieOameniXlsx)',

@@ -8,8 +8,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import DocumenteBulkImportModal from './DocumenteBulkImportModal.jsx'
 import { compressFileBeforeUpload } from './utils/compressFile'
-import { citesteToate, mesajCitireIncompleta } from './lib/citireCompleta.js'   // audit 26.12.2026 D8: lista completă, nu ultimele 1000
-import { statusDocumentPersonal } from './lib/alerteBirou.js'                   // D8: ziua expirării ca în Alertele din Administrare
+import { citesteToate, mesajListaIncompleta } from './lib/citireCompleta.js'   // audit 26.12.2026 D8: lista completă, nu ultimele 1000
+import { statusDocumentPersonal, lipsaObligatorii, tipuriPrezentePeAngajat } from './lib/alerteBirou.js'   // D8: ziua expirării ca în Alertele din Administrare; lipsurile pe TOATE actele
 import { aziBucuresti } from './hrDeciziiUtil.js'
 
 // Theme (consistent cu HR.jsx)
@@ -745,7 +745,7 @@ export default function TabDocumentePersonale({ employees, canAccessPersonal, sh
         .is('deleted_at', null)))
         .sort((a, b) => String(b.uploadat_la || '').localeCompare(String(a.uploadat_la || '')) || b.id - a.id)
       setEroareLista(null)
-    } catch (e) { setEroareLista(mesajCitireIncompleta('Lista documentelor personale', e)) }
+    } catch (e) { setEroareLista(mesajListaIncompleta('Lista documentelor personale', e)) }
     const tipuriRes = await supabase.from('hr_documente_personale_tipuri').select('*').order('ordine')
 
     // Flatten join + calc status pe client (consistent cu view-ul); zilele = ziua României, ca în Alertele din Administrare (zileRamase):
@@ -882,14 +882,11 @@ export default function TabDocumentePersonale({ employees, canAccessPersonal, sh
       grp.tipuri_present.add(doc.tip_id)
     }
     
-    // Calcul missing obligatorii per persoană (depinde de cetățenie)
-    const obligTipuri = tipuri.filter(t => t.activ && !t.permite_multiple)
+    // Calcul missing obligatorii per persoană (depinde de cetățenie) — pe TOATE documentele active ale omului, nu pe cele rămase după
+    // filtrele ecranului: cu „🚨 EXPIRATE” ales, actele valide nu sunt „lipsă” (review #1530 Astra 6.3 P2)
+    const prezente = tipuriPrezentePeAngajat(documente)
     for (const grp of map.values()) {
-      const isNonUe = grp.cetatenie === 'non_ue'
-      grp.missing = obligTipuri.filter(t => 
-        ((isNonUe && t.obligatoriu_non_ue) || (!isNonUe && t.obligatoriu_ro)) &&
-        !grp.tipuri_present.has(t.id)
-      )
+      grp.missing = lipsaObligatorii(tipuri, grp.cetatenie, prezente.get(grp.employee_id))
       grp.missing_count = grp.missing.length
     }
     
@@ -904,7 +901,7 @@ export default function TabDocumentePersonale({ employees, canAccessPersonal, sh
         if (b.counts.expirate !== a.counts.expirate) return b.counts.expirate - a.counts.expirate
         return (a.employee_name || '').localeCompare(b.employee_name || '')
       })
-  }, [viewMode, filtered, employees, tipuri, search, catFilter, statusFilter])
+  }, [viewMode, filtered, documente, employees, tipuri, search, catFilter, statusFilter])
   
   const toggleExpanded = (empId) => {
     setExpandedEmp(prev => {
@@ -960,10 +957,13 @@ export default function TabDocumentePersonale({ employees, canAccessPersonal, sh
             </div>}
       </div>
 
-      {eroareLista && <div style={{padding:'10px 14px', marginBottom:14, background:G.redDim, border:`1px solid ${G.red}55`, borderRadius:8, fontSize:12, color:G.red}}>
-        ⚠ {eroareLista} Lista și cifrele de mai jos NU sunt complete. <button onClick={loadAll} style={{marginLeft:8, padding:'3px 10px', fontSize:11, background:G.surface, color:G.text, border:`1px solid ${G.border}`, borderRadius:6, cursor:'pointer'}}>↻ Reîncarcă</button>
+      {/* Review Astra 6.3 P2: la citire picată NU se arată nimic din listă (nici cifre, nici „lipsă obligatorii”, nici invitația la import) —
+          documentele NECITITE ar apărea drept LIPSĂ. Doar mesajul și butonul de reîncărcare. */}
+      {eroareLista && <div data-eroare-lista style={{padding:'10px 14px', marginBottom:14, background:G.redDim, border:`1px solid ${G.red}55`, borderRadius:8, fontSize:12, color:G.red}}>
+        ⚠ {eroareLista} Nimic din listă nu se arată până la o citire completă (altfel ar apărea acte „lipsă” care există). <button onClick={loadAll} style={{marginLeft:8, padding:'3px 10px', fontSize:11, background:G.surface, color:G.text, border:`1px solid ${G.border}`, borderRadius:6, cursor:'pointer'}}>↻ Reîncarcă</button>
       </div>}
 
+      {!eroareLista && <>
       {/* KPI Bar */}
       <div style={{display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(170px, 1fr))', gap:12, marginBottom:14}}>
         <KPICard icon="📁" label="Documente active" value={stats.total} color={G.text} />
@@ -1345,11 +1345,12 @@ export default function TabDocumentePersonale({ employees, canAccessPersonal, sh
       )}
       
       <div style={{marginTop:12, fontSize:11, color:G.muted, textAlign:'center'}}>
-        {viewMode === 'flat' 
+        {viewMode === 'flat'
           ? `💡 ${filtered.length} / ${documente.length} documente afișate · Click pe 👁 pentru preview PDF`
           : `🗂 ${groupedByEmployee.length} persoane · Click pe rând pentru a vedea documentele · Cele cu „lipsă obligatorii" sunt sus`}
       </div>
-      
+      </>}
+
       {/* Modale */}
       {showAdd && (
         <ModalAddDocument 

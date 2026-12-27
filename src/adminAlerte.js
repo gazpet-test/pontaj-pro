@@ -119,20 +119,22 @@ export function alerteFirma(rows, today) {
 /**
  * Audit 26.12.2026 D12: pe fiecare (entitate, activ, tip) rămâne UN singur document — cel cu data de expirare cea mai târzie — ca reînnoirea
  * (rând nou, rândul vechi rămâne) să nu lase ITP-ul / RCA-ul vechi să strige „Expirat de N zile” pe veci.
- * Rangul: un document DATAT bate orice document fără dată (între cele datate câștigă data cea mai târzie); „fără expirare” bate doar
- * documentele fără dată. Flagul `fara_expirare` NU închide perechea peste un document datat: până la 26.12.2026 „Citește orice” îl punea
- * automat când nu citea data (review #1530 r1 P1), deci nu e dovadă că un om a confirmat „fără termen”. Un document fără dată și fără flag
- * rămâne doar dacă perechea n-are nimic mai bun (atunci alerta „valabilitatea nu poate fi stabilită” are sens).
+ * Rangul: un document DATAT bate orice document fără dată (între cele datate câștigă data cea mai târzie). Între documentele FĂRĂ dată
+ * câștigă cel mai NOU (id-ul cel mai mare), indiferent de flagul `fara_expirare`: până la 26.12.2026 „Citește orice” punea flagul automat
+ * când nu citea data (review #1530 r1 P1), deci flagul unui document VECHI nu vorbește pentru un document nou fără dată — acela trebuie să
+ * strige „valabilitatea nu poate fi stabilită” (review Astra 6.3 P1: RCA nou nedatat, tăcut din cauza unui document vechi cu flag). Un
+ * document nou cu flagul bifat de om tace, ca înainte.
  */
-const rangDocument = d => d.data_expirare ? 2 : d.fara_expirare ? 1 : 0
+const idNr = d => Number(d.id) || 0
 export function ultimulDocumentPeTip(docs) {
   const perechi = new Map()
   for (const d of docs || []) {
     const cheie = `${d.entitate_tip || 'activ'}|${d.active_id ?? d.entitate_id}|${d.tip_id}`
     const cur = perechi.get(cheie)
     if (!cur) { perechi.set(cheie, d); continue }
-    const rd = rangDocument(d), rc = rangDocument(cur)
-    if (rd > rc || (rd === 2 && rc === 2 && d.data_expirare > cur.data_expirare)) perechi.set(cheie, d)
+    const dD = !!d.data_expirare, cD = !!cur.data_expirare
+    const maiBun = dD !== cD ? dD : dD ? d.data_expirare > cur.data_expirare : idNr(d) > idNr(cur)
+    if (maiBun) perechi.set(cheie, d)
   }
   return [...perechi.values()]
 }

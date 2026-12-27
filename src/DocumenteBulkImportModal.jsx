@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import { detectDocumentType, potrivesteAngajat, detectDate } from '../api/_hr_clasificare.js'
 import { citesteToate } from './lib/citireCompleta.js'   // audit 26.12.2026 D8: lista anti-dublură completă (nu primele 1000)
-import { marcheazaDubluri, MSG_DUBLURA } from './lib/hrImportDubluri.js'
+import { marcheazaDubluri, bazaRandului, MSG_MARIME } from './lib/hrImportDubluri.js'
 
 // Theme consistent cu TabDocumentePersonale.jsx
 const G = {
@@ -83,36 +83,21 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
   // lista completă a ajuns → rândurile alese între timp se remarchează (dublurile devin „skip”)
   useEffect(() => { if (existingDocs) setRows(prev => marcheazaDubluri(prev, existingDocs)) }, [existingDocs])
 
-  // Helper: verifică dacă un rând e duplicat (lista necitită = necunoscut, dar importul e oricum blocat)
-  const checkDuplicate = (employeeId, fileName) => {
-    if (!employeeId || !fileName || !existingDocs) return false
-    return existingDocs.has(`${employeeId}::${fileName}`)
-  }
   const importBlocat = loadingExisting || existingDocs == null
-  
-  // Auto-process la upload
+
+  // Auto-process la upload. Dublurile (față de BD și în lot) le pune DOAR marcheazaDubluri, din `baza` (ce ar fi rândul fără dublură):
+  // un rând cu încredere mică rămâne „⚠ Verifică” și după ce geamănul lui din lot e șters (review Astra 6.3 P1).
   const processFiles = (files) => {
     const newRows = Array.from(files).map((file, idx) => {
       const { tip, confidence: tipConf } = detectDocumentType(file.name, tipuri)
       const { employee: emp, confidence: empConf } = potrivesteAngajat(file.name, employees)
       const dataEmitere = detectDate(file.name)
-      const isDuplicate = emp ? checkDuplicate(emp.id, file.name) : false
-      
-      // Determinare action
-      let action = 'ready'
-      let errorMsg = null
-      if (isDuplicate) {
-        action = 'skip'
-        errorMsg = MSG_DUBLURA
-      } else if (!tip || !emp) {
-        action = 'review'
-      } else if (tipConf < 70 || empConf < 50) {
-        action = 'review'
-      }
-      
-      // Verificare mărime
-      if (file.size > 10485760) { action = 'skip'; errorMsg = '⏭ Peste 10 MB' }
-      
+
+      // Determinare action (fără dublură)
+      const baza = file.size > 10485760 ? { action: 'skip', errorMsg: MSG_MARIME }
+        : (!tip || !emp || tipConf < 70 || empConf < 50) ? { action: 'review', errorMsg: null }
+        : { action: 'ready', errorMsg: null }
+
       return {
         id: `${Date.now()}-${idx}-${Math.random()}`,
         file,
@@ -122,12 +107,13 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
         dataExpirare: '',
         faraExpirare: tip ? !tip.are_expirare : false,
         observatii: '',
-        action,
+        action: baza.action,
         confidenceEmp: empConf,
         confidenceTip: tipConf,
         statusFinal: null,
-        errorMsg,
-        isDuplicate,
+        errorMsg: baza.errorMsg,
+        isDuplicate: false,
+        baza,
       }
     })
     // dublurile din același lot (același fișier ales de două ori) se văd din prima; față de BD se remarchează când lista completă ajunge
@@ -149,24 +135,10 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
     setRows(prev => marcheazaDubluri(prev.map(r => {
       if (r.id !== id) return r
       const updated = { ...r, ...patch }
-      // Re-check duplicate dacă s-a schimbat employeeId
-      if (patch.employeeId !== undefined) {
-        updated.isDuplicate = checkDuplicate(updated.employeeId, updated.file.name)
-        if (updated.isDuplicate) {
-          updated.errorMsg = MSG_DUBLURA
-        } else if (updated.errorMsg === MSG_DUBLURA) {
-          updated.errorMsg = null
-        }
-      }
-      // Recalculează action după update
-      if (updated.action !== 'skip' || patch.employeeId !== undefined || patch.tipId !== undefined) {
-        if (updated.isDuplicate) {
-          updated.action = 'skip'
-        } else if (updated.employeeId && updated.tipId) {
-          updated.action = 'ready'
-        } else {
-          updated.action = 'review'
-        }
+      // Omul a ales angajatul / tipul → baza se recalculează (ready dacă ambele sunt alese, altfel review); „peste 10 MB” rămâne skip.
+      // Dublura (față de BD / în lot) o pune marcheazaDubluri pe toată lista, din baza nouă.
+      if ((patch.employeeId !== undefined || patch.tipId !== undefined) && bazaRandului(updated).errorMsg !== MSG_MARIME) {
+        updated.baza = { action: updated.employeeId && updated.tipId ? 'ready' : 'review', errorMsg: null }
       }
       // Auto-set faraExpirare bazat pe tip dacă nu e setat manual
       if (patch.tipId) {
@@ -191,7 +163,7 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
   
   const stats = useMemo(() => ({
     total: rows.length,
-    ready: rows.filter(r => r.action === 'ready').length,
+    ready: rows.filter(r => r.action === 'ready' && r.statusFinal !== 'success').length,   // exact ce ar intra la import (butonul „Import N”)
     review: rows.filter(r => r.action === 'review').length,
     skip: rows.filter(r => r.action === 'skip').length,
     duplicates: rows.filter(r => r.isDuplicate).length,
@@ -201,10 +173,12 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
   
   const doImport = async () => {
     if (importBlocat) return   // D8: fără lista anti-dublură completă nu se importă nimic (butonul e și el dezactivat)
-    // ultima reverificare a dublurilor pe lista completă, chiar înaintea importului (nu pe ce a decis rândul la alegerea fișierului)
+    // ultima reverificare a dublurilor pe lista completă, chiar înaintea importului (nu pe ce a decis rândul la alegerea fișierului).
+    // Review Astra 6.3 P1: se importă EXACT ce arată ecranul („Import N fișiere”) — dacă reverificarea schimbă ceva, lista se actualizează
+    // și omul apasă din nou, nu se inserează rânduri pe care nu le-a văzut „✓ Ready”.
     const verificate = marcheazaDubluri(rows, existingDocs)
-    if (verificate !== rows) setRows(verificate)
-    const toImport = verificate.filter(r => r.action === 'ready' && r.statusFinal !== 'success')
+    if (verificate !== rows) { setRows(verificate); showToast('Lista s-a reverificat față de documentele din BD — verifică rândurile marcate și apasă din nou Import', 'warn'); return }
+    const toImport = rows.filter(r => r.action === 'ready' && r.statusFinal !== 'success')
     if (toImport.length === 0) { showToast('Niciun fișier gata de import', 'warn'); return }
     
     setImporting(true)

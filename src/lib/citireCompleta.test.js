@@ -1,7 +1,7 @@
 // Ajutorul comun de citire completă (audit 26.12.2026 D1/D3/D5/D6/D8/D14): până la pagina goală, eroarea se aruncă, niciodată listă parțială tăcută.
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { citesteToate, citesteToateRange, ordinePontaj, ordineCantitati, mesajCitireIncompleta, generatieNoua } from './citireCompleta.js'
+import { citesteToate, citesteToateCheie, filtruDupaCheie, citesteCalendar, sarbatoriLegale, ordinePontaj, ordineCantitati, mesajCitireIncompleta, mesajListaIncompleta, generatieNoua } from './citireCompleta.js'
 
 // client fals: un tabel cu `n` rânduri (id 1..n), servit cu plafonul `plafon` pe cerere (ca max-rows din PostgREST), indiferent de limit
 function clientFals(randuri, { plafon = 1000, eroareLaPagina = null } = {}) {
@@ -47,15 +47,102 @@ describe('citesteToate (keyset pe id)', () => {
   })
 })
 
-describe('citesteToateRange (poziție, pentru vederi fără id)', () => {
-  it('citește până la pagina goală și avansează cu câte rânduri au venit', async () => {
-    const { fabrica, apeluri } = clientFals(tabel(1684), { plafon: 1000 })
-    expect((await citesteToateRange(fabrica)).length).toBe(1684)
-    expect(apeluri.map(a => a.range)).toEqual([[0, 999], [1000, 1999], [1684, 2683]])
+// client fals pe o VEDERE fără id, cu cheia compusă (sursa_record, record_id) — ca v_audit_split_detail; `.or(filtru)` e interpretat pe sintaxa
+// PostgREST pe care o produce filtruDupaCheie (termeni `col.eq.v` / `col.gt.v`, grupuri `and(...)`, texte între ghilimele). `intreCereri(n, randuri)`
+// rulează ÎNAINTE de a servi cererea n ≥ 2: simulează pe cineva care scrie în tabel în timpul citirii.
+function clientCheie(randuri, { plafon = 1000, intreCereri = null } = {}) {
+  const apeluri = []
+  const val = s => s.startsWith('"') ? JSON.parse(s) : Number(s)
+  const termen = t => { const m = /^(\w+)\.(eq|gt)\.(.+)$/.exec(t); if (!m) throw new Error('termen necunoscut: ' + t); return r => m[2] === 'eq' ? r[m[1]] === val(m[3]) : r[m[1]] > val(m[3]) }
+  const grupuri = s => { const out = []; let ad = 0, cur = ''; for (const ch of s) { if (ch === '(') ad++; if (ch === ')') ad--; if (ch === ',' && !ad) { out.push(cur); cur = '' } else cur += ch } out.push(cur); return out }
+  const or = s => { const alt = grupuri(s).map(g => { const m = /^and\((.*)\)$/.exec(g); const t = (m ? grupuri(m[1]) : [g]).map(termen); return r => t.every(f => f(r)) }); return r => alt.some(f => f(r)) }
+  const fabrica = () => {
+    const q = { _or: null, _orText: null, _ord: [], _limit: null }
+    q.or = s => { q._or = or(s); q._orText = s; return q }
+    q.order = (c, o) => { q._ord.push([c, o?.ascending !== false]); return q }
+    q.limit = n => { q._limit = n; return q }
+    q.then = (ok, ko) => {
+      apeluri.push({ or: q._orText, limit: q._limit })
+      if (intreCereri && apeluri.length > 1) intreCereri(apeluri.length, randuri)
+      let r = randuri.filter(x => !q._or || q._or(x))
+      r = [...r].sort((a, b) => { for (const [c, asc] of q._ord) { const d = a[c] < b[c] ? -1 : a[c] > b[c] ? 1 : 0; if (d) return asc ? d : -d } return 0 })
+      r = r.slice(0, Math.min(plafon, q._limit ?? Infinity))
+      return Promise.resolve({ data: r.map(x => ({ ...x })), error: null }).then(ok, ko)
+    }
+    return q
+  }
+  return { fabrica, apeluri }
+}
+const CHEI = ['sursa_record', 'record_id']
+const cheia = r => `${r.sursa_record}|${r.record_id}`
+// 1.500 alimentări + 184 cesiuni = 1.684 de rânduri (ca exportul ANAF al unui an), în ordine „fizică” amestecată
+const vedereAudit = () => [
+  ...Array.from({ length: 1500 }, (_, i) => ({ sursa_record: 'alimentare', record_id: i + 1, data_op: `2026-${String(1 + (i % 12)).padStart(2, '0')}-10` })),
+  ...Array.from({ length: 184 }, (_, i) => ({ sursa_record: 'cesiune', record_id: i + 1, data_op: '2026-06-01' })),
+].sort((a, b) => (a.record_id % 7) - (b.record_id % 7))
+
+describe('citesteToateCheie (keyset pe cheie compusă, pentru vederi fără id) — review Astra 6.3 P1', () => {
+  it('filtrul „tupla > ultim” în sintaxa PostgREST: textele între ghilimele, numerele ca atare', () => {
+    expect(filtruDupaCheie(CHEI, ['alimentare', 17])).toBe('sursa_record.gt."alimentare",and(sursa_record.eq."alimentare",record_id.gt.17)')
+    expect(filtruDupaCheie(['a', 'b', 'c'], [1, 2, 3])).toBe('a.gt.1,and(a.eq.1,b.gt.2),and(a.eq.1,b.eq.2,c.gt.3)')
+    expect(filtruDupaCheie(['s'], ['cu "ghilimele", virgulă (și) paranteze'])).toBe('s.gt."cu \\"ghilimele\\", virgulă (și) paranteze"')
   })
-  it('eroarea se aruncă; peste plafonul maxim se aruncă „trunchiat”', async () => {
-    await expect(citesteToateRange(clientFals(tabel(10), { eroareLaPagina: 1 }).fabrica)).rejects.toMatchObject({ message: 'timeout pagina 1' })
-    await expect(citesteToateRange(clientFals(tabel(30)).fabrica, 10, 15)).rejects.toThrow(/trunchiat/)
+  it('1.684 rânduri cu plafon de 1000: vin TOATE, o singură dată, în 3 cereri (ultima goală)', async () => {
+    const randuri = vedereAudit()
+    const { fabrica, apeluri } = clientCheie(randuri)
+    const r = await citesteToateCheie(fabrica, CHEI)
+    expect(r.length).toBe(1684)
+    expect(new Set(r.map(cheia)).size).toBe(1684)
+    expect(new Set(r.map(cheia))).toEqual(new Set(randuri.map(cheia)))
+    expect(apeluri.length).toBe(3)
+    expect(apeluri[0].or).toBeNull()
+    expect(apeluri[1].or).toBe('sursa_record.gt."alimentare",and(sursa_record.eq."alimentare",record_id.gt.1000)')
+  })
+  it('o alimentare INSERATĂ între două pagini (înaintea celor deja citite) nu dublează și nu sare niciun rând (paginarea pe poziție dădea 1.201 din 1.200 distincte)', async () => {
+    const randuri = vedereAudit()
+    const initiale = new Set(randuri.map(cheia))
+    const { fabrica } = clientCheie(randuri, { intreCereri: (n, rows) => { if (n === 2) rows.unshift({ sursa_record: 'alimentare', record_id: 0, data_op: '2026-12-27' }) } })
+    const r = await citesteToateCheie(fabrica, CHEI)
+    const chei = r.map(cheia)
+    expect(new Set(chei).size).toBe(chei.length)                 // niciun dublu
+    for (const k of initiale) expect(chei).toContain(k)          // niciun rând de la început sărit
+    expect(r.length).toBe(1684)                                   // rândul nou, cu cheia înaintea cursorului, rămâne pentru următoarea citire
+  })
+  it('o cheie văzută de două ori (sursa nu e unică pe cheie) sau o cheie NULL = eroare, nu listă cu dubluri', async () => {
+    const dublu = [{ sursa_record: 'alimentare', record_id: 1 }, { sursa_record: 'alimentare', record_id: 1 }]
+    await expect(citesteToateCheie(clientCheie(dublu).fabrica, CHEI)).rejects.toThrow(/rând dublu/)
+    const nul = [{ sursa_record: 'alimentare', record_id: null }]
+    await expect(citesteToateCheie(clientCheie(nul).fabrica, CHEI)).rejects.toThrow(/cheie lipsă/)
+    await expect(citesteToateCheie(clientCheie(vedereAudit()).fabrica, CHEI, 100, 500)).rejects.toThrow(/trunchiat/)
+  })
+  it('exportul ANAF citește pe cheie (nu pe poziție) și ordonează foaia în client', () => {
+    const log = readFileSync(new URL('../Logistica.jsx', import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
+    expect(log).not.toMatch(/citesteToateRange/)
+    expect((log.match(/citesteToateCheie\(\(\) => \{?\s*(let q = )?supabase\.from\('v_audit_split_detail'\)/g) || []).length).toBe(2)
+    expect(log).toMatch(/\}, CHEIE_AUDIT_SPLIT\)\)\.sort\(ordineDetaliuAudit\)/)
+    expect(log).toMatch(/const CHEIE_AUDIT_SPLIT = \['sursa_record', 'record_id'\]/)
+  })
+})
+
+describe('citesteCalendar — calendarul necitit e eroare, nu „fără sărbători” (review Astra 6.3 P1)', () => {
+  const client = raspuns => ({ from: t => ({ select: () => ({ gte: () => ({ lte: () => Promise.resolve(t === 'calendar_days' ? raspuns : { data: null, error: { message: 'tabel greșit' } }) }) }) }) })
+  it('eroarea se aruncă (codul vechi: `(calDat||[])` → legalSet gol → plata cu 23 diurne × 50 lei ieșea 1.150 în loc de 1.100, cu mesaj de succes)', async () => {
+    await expect(citesteCalendar(client({ data: null, error: { message: 'timeout' } }), '2026-12-01', '2026-12-31')).rejects.toMatchObject({ message: 'timeout' })
+    await expect(citesteCalendar(client({ data: null, error: null }), '2026-12-01', '2026-12-31')).rejects.toThrow(/neașteptat/)
+  })
+  it('rândurile vin ca atare; sarbatoriLegale ia doar type = legal', async () => {
+    const randuri = [{ date: '2026-12-01', type: 'legal' }, { date: '2026-12-24', type: 'holiday' }, { date: '2026-12-25', type: 'legal' }]
+    expect(await citesteCalendar(client({ data: randuri, error: null }), '2026-12-01', '2026-12-31')).toEqual(randuri)
+    expect(sarbatoriLegale(randuri)).toEqual(new Set(['2026-12-01', '2026-12-25']))
+  })
+  it('fluxurile cu bani din Pontaj (plata diurnelor, ordinul, exportul diurnelor, BT, Brut) și Pontajul Net citesc calendarul așa: eroare = oprire cu mesaj', () => {
+    const app = readFileSync(new URL('../App.jsx', import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
+    expect((app.match(/showToast\(mesajCitireIncompleta\('Calendarul sărbătorilor', e\),\s*'error'\)/g) || []).length).toBe(5)
+    expect(app).toMatch(/try \{ legalSetSave=sarbatoriLegale\(await citesteCalendar\(supabase,monthStart,monthEnd\)\) \}\n\s*catch\(e\)\{ showToast\(mesajCitireIncompleta\('Calendarul sărbătorilor', e\),'error'\); return \}/)
+    expect(app).toMatch(/const legalSet = sarbatoriLegale\(await citesteCalendar\(supabase, `\$\{y\}/)   // Pontaj Net: aruncă în try-ul funcției
+    // nicio citire veche a calendarului cu eroarea ignorată în fluxurile de plată / export
+    expect(app).not.toMatch(/const \{data:calDat\}=await supabase\.from\('calendar_days'\)/)
+    expect(app).not.toMatch(/const \{data:calData2?\}=await supabase\.from\('calendar_days'\)\.select\('date,type'\)/)
   })
 })
 
@@ -70,6 +157,11 @@ describe('ordini în client (în locul .order() din cererile vechi)', () => {
   })
   it('mesajul spune ce a picat și că nu s-a salvat nimic', () => {
     expect(mesajCitireIncompleta('Pontajul lunii', { message: 'timeout' })).toBe('Pontajul lunii nu s-a putut citi complet (timeout). Nimic nu a fost calculat sau salvat — reîncearcă.')
+  })
+  it('mesajul pentru LISTE nu promite „nimic salvat”; după o scriere reușită spune ce s-a scris (review Astra 6.3 P1: la Cantități omul repeta adăugarea)', () => {
+    expect(mesajListaIncompleta('Lista de cantități', { message: 'timeout' })).toBe('Lista de cantități nu s-a putut citi complet (timeout): ce vezi poate fi vechi sau incomplet — apasă Reîncarcă.')
+    expect(mesajListaIncompleta('Lista de cantități', { message: 'timeout' }, 'Rândul a fost adăugat')).toBe('Rândul a fost adăugat. Lista de cantități nu s-a putut reciti complet (timeout): ce vezi poate fi vechi sau incomplet — apasă Reîncarcă.')
+    expect(mesajListaIncompleta('X', { message: 'y' }, 'Z')).not.toMatch(/salvat/)
   })
 })
 
@@ -118,8 +210,8 @@ describe('generația încărcării (L24; review #1530 r2 P1/P2): răspunsul vech
     expect(app).toMatch(/const actuala=generatieNoua\(genRaport\)/)
     expect((app.match(/if\(!actuala\(\)\) return/g) || []).length).toBe(4)   // eroarea pontajului, pontajul citit, angajații, înainte de setData
     const cant = readFileSync(new URL('../OfertareCantitati.jsx', import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
-    expect(cant).toMatch(/const licCurenta = useRef\(licId\)\n\s*useLayoutEffect\(\(\) => \{ licCurenta\.current = licId \}, \[licId\]\)[^\n]*\n\s*useEffect\(\(\) => \(\) => \{ genLoad\.current\+\+ \}, \[\]\)[^\n]*\n\s*const load = async \(\) => \{\n\s*const id = licId\n\s*if \(!id \|\| id !== licCurenta\.current\) return\n\s*const gen = generatieNoua\(genLoad\)\n\s*const actuala = \(\) => gen\(\) && id === licCurenta\.current/)
+    expect(cant).toMatch(/const licCurenta = useRef\(licId\)\n\s*useLayoutEffect\(\(\) => \{ licCurenta\.current = licId \}, \[licId\]\)[^\n]*\n\s*useEffect\(\(\) => \(\) => \{ genLoad\.current\+\+ \}, \[\]\)[^\n]*\n(\s*\/\/[^\n]*\n)*\s*const load = async \(dupa = null\) => \{\n\s*const id = licId\n\s*if \(!id \|\| id !== licCurenta\.current\) return\n\s*const gen = generatieNoua\(genLoad\)\n\s*const actuala = \(\) => gen\(\) && id === licCurenta\.current/)
     expect((cant.match(/if \(!actuala\(\)\) return/g) || []).length).toBe(2)   // rezultat + eroare
-    expect(cant).toMatch(/useEffect\(\(\) => \{ setCant\(null\); setNrClar\(null\); load\(\) \}, \[licId\]\)/)
+    expect(cant).toMatch(/useEffect\(\(\) => \{ setCant\(null\); setNrClar\(null\); setEroareLista\(null\); load\(\) \}, \[licId\]\)/)
   })
 })

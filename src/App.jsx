@@ -75,7 +75,7 @@ import { oreLucratoareAngajat, oreNormaPeZi, oreSuplimentare } from './pontajOre
 import { NORME_TOTAL_EXPORT, coloaneBrut, coloaneNet, antetTotaluriBrut, antetTotaluriNet, numaraNorme, totaluriBrutIntrare, totaluriNetIntrare } from './pontajExportColoane.js'
 import { NORME, NORME_LABELS, NORME_ORE, codNorma, optiuniSelectorNorma } from './pontajNorme.js'
 import { deducereLaDeschidere, deducerePentruSalvare } from './lib/salariiDeducere.js'
-import { citesteToate, ordinePontaj, mesajCitireIncompleta, generatieNoua } from './lib/citireCompleta.js'   // audit 26.12.2026 D1/D6: citire completă sau eroare, niciodată listă tăiată
+import { citesteToate, ordinePontaj, mesajCitireIncompleta, generatieNoua, citesteCalendar, sarbatoriLegale } from './lib/citireCompleta.js'   // audit 26.12.2026 D1/D6: citire completă sau eroare, niciodată listă tăiată; calendarul necitit = eroare, nu „fără sărbători”
 import { aziBucuresti } from './hrDeciziiUtil.js'
 import { inceputSaptamanii, zileLucratoareInapoi, absentiInZilele, contracteDeAlertat, textContracte, textZileContract, adunaZile } from './lib/alerteBirou.js'   // audit 26.12.2026 D2/D13
 
@@ -2551,10 +2551,8 @@ function ReportsPage() {
       // 3. Fetch calendar legal pentru perioada brut-ului
       const y = brutEntry.period_year, m = brutEntry.period_month
       const days = new Date(y, m, 0).getDate()  // ultima zi a lunii
-      const { data: calData } = await supabase.from('calendar_days').select('date,type')
-        .gte('date', `${y}-${String(m).padStart(2,'0')}-01`)
-        .lte('date', `${y}-${String(m).padStart(2,'0')}-${String(days).padStart(2,'0')}`)
-      const legalSet = new Set((calData||[]).filter(c => c.type === 'legal').map(c => c.date))
+      // review Astra 6.3 P1: calendarul necitit aruncă (→ catch-ul funcției), nu devine „fără sărbători”
+      const legalSet = sarbatoriLegale(await citesteCalendar(supabase, `${y}-${String(m).padStart(2,'0')}-01`, `${y}-${String(m).padStart(2,'0')}-${String(days).padStart(2,'0')}`))
       const dayType = (d) => {
         const dt = new Date(y, m-1, d)
         const ds = `${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`
@@ -3174,8 +3172,10 @@ function ReportsPage() {
     // (diurneAlocare.js): C = zile lucr. − CO pe zile lucr., TOATE bifele consumă (și weekend), surplus → salariu.
     // Se salvează zile_diurnă / sumă_diurnă din alocare; ce e peste plafon nu intră aici.
     const monthStart=inceputLuna(df), monthEnd=sfarsitLuna(dt)   // lunile atinse de tranșă
-    const {data:calDat}=await supabase.from('calendar_days').select('date,type').gte('date',monthStart).lte('date',monthEnd)
-    const legalSetSave=new Set((calDat||[]).filter(d=>d.type==='legal').map(d=>d.date))
+    // review #1530 Astra 6.3 P1: calendarul necitit NU e „fără sărbători” (plata ieșea greșită, cu mesaj de succes) → nimic salvat, cu mesaj
+    let legalSetSave
+    try { legalSetSave=sarbatoriLegale(await citesteCalendar(supabase,monthStart,monthEnd)) }
+    catch(e){ showToast(mesajCitireIncompleta('Calendarul sărbătorilor', e),'error'); return }
 
     // Eligibili: activii + cei cu încetare de la începutul lunii încolo (au zile bifate înainte de plecare
     // și trebuie plătiți; cu active=true dispăreau din plată — Băiesu Darius, Tudurachi, Ioan Sorin, sept 2026)
@@ -3268,9 +3268,11 @@ function ReportsPage() {
       // Calendar legal days
       // Până la sfârșitul ultimei luni atinse de tranșă (alocaDiurneTransa are nevoie de lunile întregi)
       const rangeEnd = sfarsitLuna(periodTo) > monthEnd ? sfarsitLuna(periodTo) : monthEnd
-      const { data: calData } = await supabase.from('calendar_days')
-        .select('date,type,description').gte('date', monthStart).lte('date', rangeEnd)
-      const legalSet = new Set((calData || []).filter(x => x.type === 'legal').map(x => x.date))
+      // review Astra 6.3 P1: calendarul necitit = ordin neîntocmit, cu mesaj (nu „fără sărbători”)
+      let calData
+      try { calData = await citesteCalendar(supabase, monthStart, rangeEnd, 'date,type,description') }
+      catch (e) { showToast(mesajCitireIncompleta('Calendarul sărbătorilor', e), 'error'); setShowOrdGen(false); return }
+      const legalSet = sarbatoriLegale(calData)
       const legalNameMap = new Map((calData || []).filter(x => x.type === 'legal').map(x => [x.date, x.description || '']))
 
       // Calc work-day sets + counters
@@ -4714,9 +4716,10 @@ function ReportsPage() {
       const dayAbbr=['D','L','Ma','Mi','J','V','S']
       const FIXED=3 // Col A=Nume, B=Functia, C=Program de Lucru
 
-      // Load holidays (cu type ca să distingem legal vs holiday firmă)
-      const {data:calData}=await supabase.from('calendar_days').select('date,type').gte('date',`${y}-${String(m).padStart(2,'0')}-01`).lte('date',`${y}-${String(m).padStart(2,'0')}-${String(days).padStart(2,'0')}`)
-      const legalSet=new Set((calData||[]).filter(c=>c.type==='legal').map(c=>c.date))
+      // Load holidays (cu type ca să distingem legal vs holiday firmă) — review Astra 6.3 P1: calendarul necitit = export oprit, cu mesaj
+      let legalSet
+      try { legalSet=sarbatoriLegale(await citesteCalendar(supabase,`${y}-${String(m).padStart(2,'0')}-01`,`${y}-${String(m).padStart(2,'0')}-${String(days).padStart(2,'0')}`)) }
+      catch(e){ showToast(mesajCitireIncompleta('Calendarul sărbătorilor', e),'error'); return }
 
       // Zile lucrătoare lună = Mon-Fri minus sărbători legale (consistent cu AdminPage)
       let workDaysInMonth=0
@@ -4984,8 +4987,10 @@ function ReportsPage() {
     const monthStart=inceputLuna(df), monthEnd=sfarsitLuna(dt)
 
     // Sărbători legale din calendar (zile lucrătoare = Luni-Vineri minus acestea; calendarul stochează doar non-lucrătoarele)
-    const {data:calData}=await supabase.from('calendar_days').select('date,type').gte('date',monthStart).lte('date',monthEnd)
-    const legalSet=new Set((calData||[]).filter(d=>d.type==='legal').map(d=>d.date))
+    // review Astra 6.3 P1: calendarul necitit = export oprit, cu mesaj (nu „fără sărbători” cu cifre greșite)
+    let legalSet
+    try { legalSet=sarbatoriLegale(await citesteCalendar(supabase,monthStart,monthEnd)) }
+    catch(e){ showToast(mesajCitireIncompleta('Calendarul sărbătorilor', e),'error'); return }
     // Zile lucrătoare de la 1 ale lunii lui dt până la dt — doar informativ (antet + toast)
     const calWorkDays=zileLucratoareLuna(dt,legalSet).filter(d=>d<=dt).length
 
@@ -5290,8 +5295,10 @@ function ReportsPage() {
       const getSetting=(k,def)=>{const f=st?.find(x=>x.key===k);return f?f.value:def}
       const diurnaAmt=Number(getSetting('diurna_amount',50))
       const ibanFirma=getSetting('iban_firma','RO25BTRLRONCRT0T18017E01')
-      const {data:calData2}=await supabase.from('calendar_days').select('date,type').gte('date',monthStart).lte('date',monthEnd)
-      const legalSet=new Set((calData2||[]).filter(d=>d.type==='legal').map(d=>d.date))
+      // review Astra 6.3 P1: calendarul necitit = export BT oprit, cu mesaj
+      let legalSet
+      try { legalSet=sarbatoriLegale(await citesteCalendar(supabase,monthStart,monthEnd)) }
+      catch(e){ showToast(mesajCitireIncompleta('Calendarul sărbătorilor', e),'error'); return }
 
       // Alocare comună pe plafonul lunar (diurneAlocare.js) — identică cu savePayment și exportDiurne
       const alocare=alocaDiurneTransa({recsLuna:recs,df,dt,legalSet,diurnaAmt})

@@ -11,7 +11,7 @@ import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
 import { aplicaRegulaAprobare, aplicaRegulaUnitate, citestePaginat, descrieSchimbari, referinteDinIstoric } from './ofertareCantitatiInvalidare.js'
 import { ruleazaExtragere, mesajExtragere, reluareDupa } from './ofertareExtragereCantitati.js'
-import { citesteToate, ordineCantitati, mesajCitireIncompleta, generatieNoua } from './lib/citireCompleta.js'   // audit 26.12.2026 D3
+import { citesteToate, ordineCantitati, mesajListaIncompleta, generatieNoua } from './lib/citireCompleta.js'   // audit 26.12.2026 D3
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card:'#1C2128', border:'#30363D', border2:'#21262D',
@@ -36,6 +36,7 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
   const [licId, setLicId] = useState(initialLicId)
   const [cant, setCant] = useState(null)
   const [nrClar, setNrClar] = useState(null)   // doar numărul — lista e în ecranul ❓ Clarificări
+  const [eroareLista, setEroareLista] = useState(null)   // citirea completă a picat: mesaj + buton Reîncarcă (lista NU se arată parțial)
   // R5 (condiția 2): lista rândurilor nevalidate, trimisă aici de poarta graficului / H2 („lipsesc N rânduri nevalidate”)
   const [doarNevalidate, setDoarNevalidate] = useState(false)
 
@@ -53,7 +54,9 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
   const licCurenta = useRef(licId)
   useLayoutEffect(() => { licCurenta.current = licId }, [licId])   // în efect, nu la randare (o randare abandonată nu trebuie să mute identitatea)
   useEffect(() => () => { genLoad.current++ }, [])                  // la demontare, orice răspuns în zbor e ignorat
-  const load = async () => {
+  // `dupa` = ce s-a scris deja înaintea reîncărcării („Rândul a fost adăugat”): dacă recitirea pică, mesajul NU spune „nimic salvat” — omul ar
+  // repeta adăugarea și ar ieși alt rând (review #1530 Astra 6.3 P1)
+  const load = async (dupa = null) => {
     const id = licId
     if (!id || id !== licCurenta.current) return
     const gen = generatieNoua(genLoad)
@@ -69,16 +72,17 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
       if (eClar) throw eClar
       if (!actuala()) return
       // _orig = rândul cum e în BD (regula aprobării compară cu el; updated_at = garda de concurență)
-      setCant(c.sort(ordineCantitati).map(x => ({ ...x, _orig: x }))); setNrClar(nq ?? 0)
-    } catch (e) {   // L18: eroare ≠ listă goală — lista rămâne „se încarcă”, omul vede mesajul și reîncarcă
+      setCant(c.sort(ordineCantitati).map(x => ({ ...x, _orig: x }))); setNrClar(nq ?? 0); setEroareLista(null)
+    } catch (e) {   // L18: eroare ≠ listă goală — lista nu se arată, omul vede mesajul (cu ce s-a salvat deja) și butonul Reîncarcă
       if (!actuala()) return
-      setCant(null); setNrClar(null); showToast?.(mesajCitireIncompleta('Lista de cantități', e), 'error')
+      const msg = mesajListaIncompleta('Lista de cantități', e, dupa)
+      setCant(null); setNrClar(null); setEroareLista(msg); showToast?.(msg, 'err')
     }
   }
   // actualizările pe rânduri tolerează lista nulă (încărcare / eroare): nu aruncă și nu transformă „necunoscut” în „gol”
   const peRanduri = f => setCant(cs => cs && cs.map(f))
   // la schimbarea licitației lista veche dispare imediat („...”), apoi se încarcă cea nouă; o reîncărcare pe aceeași licitație nu golește lista
-  useEffect(() => { setCant(null); setNrClar(null); load() }, [licId])
+  useEffect(() => { setCant(null); setNrClar(null); setEroareLista(null); load() }, [licId])
 
   const lic = active.find(l => l.id === licId)
 
@@ -150,18 +154,19 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
     const { data, error } = await cuGarda(supabase.from('ofertare_cantitati').update({ status: nou, updated_at: new Date().toISOString() })
       .eq('id', c.id), o).select('id')
     if (error) { showToast('Eroare: ' + error.message, 'err'); return }
-    if (!data?.length) showToast('Rândul s-a schimbat între timp — l-am reîncărcat; verifică-l din nou înainte de ✓.', 'err')
-    await load()
+    if (!data?.length) { showToast('Rândul s-a schimbat între timp — l-am reîncărcat; verifică-l din nou înainte de ✓.', 'err'); await load(); return }
+    await load(nou === 'validat' ? 'Rândul a fost validat' : 'Rândul a fost redeschis')
   }
   const addC = async () => {
     const { error } = await supabase.from('ofertare_cantitati').insert({ licitatie_id: licId, denumire: 'Material/articol nou', status: 'extras', extras_de_ai: false })
     if (error) { showToast('Eroare: ' + error.message, 'err'); return }
-    await load()
+    await load('Rândul a fost adăugat')
   }
   const delC = async (c) => {
     if (!window.confirm(`Ștergi „${(c.denumire || '').slice(0, 60)}"?`)) return
-    await supabase.from('ofertare_cantitati').delete().eq('id', c.id)
-    await load()
+    const { error } = await supabase.from('ofertare_cantitati').delete().eq('id', c.id)
+    if (error) { showToast('Eroare la ștergere: ' + error.message, 'err'); return }
+    await load('Rândul a fost șters')
   }
 
   // 🤖 extragerea din documentație (ofertare-cantitati-extrage): funcția lucrează cu buget de timp
@@ -214,6 +219,11 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
           </select>
         </div>
       </div>
+
+      {eroareLista && <div data-eroare-lista style={{ ...S.card, padding:'10px 14px', marginBottom:12, borderColor:G.red + '66', color:G.red, fontSize:12.5, display:'flex', gap:10, alignItems:'center', flexWrap:'wrap' }}>
+        <span style={{ flex:1 }}>⚠ {eroareLista}</span>
+        <button style={{ ...S.btnS, padding:'5px 12px', fontSize:12 }} onClick={() => load()}>↻ Reîncarcă</button>
+      </div>}
 
       {/* Cantități */}
       <div style={{ ...S.card, padding:14, marginBottom:12 }}>

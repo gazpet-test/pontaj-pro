@@ -43,13 +43,14 @@ export function absentiInZilele(angajati, recs, zile) {
 }
 
 /**
- * Contractele de arătat pe Panou: rânduri employee_salaries cu employees(name, active); se păstrează doar angajații ACTIVI și contractele
- * care expiră în cel mult `zileInainte` zile SAU au expirat deja (zile < 0), ordonate de la cel mai urgent (expirate primele).
+ * Contractele de arătat pe Panou: rânduri employee_salaries cu employees(name, active); se păstrează doar angajații ACTIVI (relația
+ * `employees` prezentă și `active === true` — un rând fără angajat identificat nu e „contract EXPIRAT (angajat activ)”, review Astra 6.3 P2)
+ * și contractele care expiră în cel mult `zileInainte` zile SAU au expirat deja (zile < 0), ordonate de la cel mai urgent (expirate primele).
  * Fiecare rând primește `zile` (zileRamase, ziua României) și `expirat`.
  */
 export function contracteDeAlertat(rows, azi, zileInainte = 30) {
   return (rows || [])
-    .filter(r => r.contract_expiry && r.employees?.active !== false)
+    .filter(r => r.contract_expiry && r.employees?.active === true)
     .map(r => ({ ...r, zile: zileRamase(r.contract_expiry, azi) }))
     .filter(r => r.zile != null && r.zile <= zileInainte)
     .map(r => ({ ...r, expirat: r.zile < 0 }))
@@ -88,6 +89,25 @@ export function statusDocumentPersonal(doc, tipAreExpirare, azi) {
   const zile = zileRamase(doc?.data_expirare, azi)
   if (zile == null) return { status: 'fara_data', zile: null }
   return { status: zile < 0 ? 'expirat' : zile < 30 ? 'expira_30z' : zile < 60 ? 'expira_60z' : 'valid', zile }
+}
+
+/**
+ * Tipurile OBLIGATORII (după cetățenie) pe care angajatul nu le are deloc. `prezente` = Set(tip_id) din TOATE documentele lui active, nu din
+ * cele rămase după filtrele ecranului: un filtru pe stare / categorie nu înseamnă acte lipsă (review #1530 Astra 6.3 P2).
+ */
+export function lipsaObligatorii(tipuri, cetatenie, prezente) {
+  const nonUe = cetatenie === 'non_ue'
+  return (tipuri || []).filter(t => t.activ && !t.permite_multiple && (nonUe ? t.obligatoriu_non_ue : t.obligatoriu_ro) && !(prezente || new Set()).has(t.id))
+}
+/** Map(employee_id → Set(tip_id)) din documentele ACTIVE (activ ≠ false), indiferent de filtrele ecranului. */
+export function tipuriPrezentePeAngajat(documente) {
+  const m = new Map()
+  for (const d of documente || []) {
+    if (d.activ === false) continue
+    if (!m.has(d.employee_id)) m.set(d.employee_id, new Set())
+    m.get(d.employee_id).add(d.tip_id)
+  }
+  return m
 }
 
 // D12 (documentele flotei: doar ULTIMUL document pe (activ, tip)) stă în adminAlerte.js — ultimulDocumentPeTip — lângă alerteFlota, ca să nu

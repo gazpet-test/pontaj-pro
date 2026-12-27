@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import { ID } from '../supabase/functions/_shared/modele.mjs'   // ID-urile de model Claude (22.12.2026)
-import { citesteToate, mesajCitireIncompleta } from './lib/citireCompleta.js'   // audit 26.12.2026 D5
+import { citesteToate, mesajListaIncompleta } from './lib/citireCompleta.js'   // audit 26.12.2026 D5
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card:'#161B22', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681',
@@ -58,8 +58,14 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
   // mic, comparat cu Opus pe aceleasi documente, inainte de a-l pune pe tot.
   const [model, setModel] = useState(ID.OPUS_5)
   const [toate, setToate] = useState(null)
+  const [eroare, setEroare] = useState(null)   // citirea completă a picat: nimic de procesat până la o reîncărcare reușită
   const opresc = useRef(false)
 
+  // Review Astra 6.3 P1: showToast vine din HR.jsx și se recreează la FIECARE randare → nu intră în dependențele lui reload (eroare → toast →
+  // randare → reload nou → eroare … la nesfârșit); se ține într-un ref. Și: la eșec NU rămân listele vechi — un document legat între timp ar
+  // părea „necitit” și s-ar reciti pe bani.
+  const toastRef = useRef(showToast)
+  useEffect(() => { toastRef.current = showToast })
   const reload = useCallback(async () => {
     setLoad(true)
     try {
@@ -77,9 +83,13 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
       setDocs(docs)
       setProp(prop.sort((a, b) => b.id - a.id))   // cele mai noi primele, ca înainte
       setLegate(new Set(legaturi.map(r => r.document_personal_id)))
-    } catch (err) { showToast?.(mesajCitireIncompleta('Documentele și propunerile', err), 'error') }
+      setEroare(null)
+    } catch (err) {
+      const msg = mesajListaIncompleta('Documentele și propunerile', err)
+      setDocs([]); setProp([]); setLegate(new Set()); setEroare(msg); toastRef.current?.(msg, 'error')
+    }
     setLoad(false)
-  }, [showToast])
+  }, [])
   useEffect(() => { reload() }, [reload])
 
   // Un document cu propunere deschisă sau deja acceptată nu se recitește singur.
@@ -103,6 +113,7 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
     potrivesteText(d.emp?.name) || potrivesteText(d.observatii) || potrivesteText(d.tip?.denumire)), [necitite, q])
 
   const citeste = async (lista) => {
+    if (eroare) { showToast?.('Lista nu e citită complet — apasă Reîncarcă înainte de a citi documente (altfel s-ar putea plăti citiri pe documente deja legate).', 'warn'); return }
     if (!lista.length) { showToast?.('Nimic de citit', 'warn'); return }
     // 0,07 $/document e media MĂSURATĂ pe Opus, pe primele 25 de citiri reale ale recomandărilor
     // (1,74 $ / 25). Haiku 4.5 costă a cincea parte pe token (1/5 $ vs 5/25 $ pe milion), deci
@@ -186,7 +197,7 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
               <span style={{ fontSize:12, color:G.yellow, fontWeight:700 }}>🤖 citesc… {toate.facute}/{toate.din}</span>
               <button onClick={() => { opresc.current = true }} style={{ ...S.btnS, color:G.orange, borderColor:G.orange+'55' }}>Oprește</button>
             </>
-          : <button onClick={() => citeste(necititeAfisate)} disabled={!necititeAfisate.length}
+          : <button onClick={() => citeste(necititeAfisate)} disabled={!necititeAfisate.length || !!eroare}
               style={{ ...S.btnS, color:G.purple, borderColor:G.purple+'55', fontWeight:600, opacity: necititeAfisate.length ? 1 : .45 }}
               title="AI deschide fiecare document și spune dacă e o autorizație, care anume și cu ce valabilitate. Costă — îți spune câte și cât înainte.">
               🤖 Citește documentele ({necititeAfisate.length})
@@ -197,7 +208,12 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
         Nimic nu ajunge în Autorizații fără să apeși tu — acolo rulează alertele de expirare, iar o autorizație cu date greșite arată în regulă și nu mai atrage atenția nimănui.
       </div>
 
-      {load ? <div style={{ color:G.muted, padding:20 }}>Se încarcă…</div> : vedere === 'necitite' ? (
+      {load ? <div style={{ color:G.muted, padding:20 }}>Se încarcă…</div> : eroare ? (
+        <div data-eroare-lista style={{ ...S.card, padding:'12px 14px', color:G.red, fontSize:12.5, display:'flex', gap:10, alignItems:'center', flexWrap:'wrap' }}>
+          <span style={{ flex:1 }}>⚠ {eroare} Nimic nu se arată și nu se citește cu AI până la o citire completă.</span>
+          <button onClick={reload} style={{ ...S.btnS, padding:'5px 12px', fontSize:12 }}>↻ Reîncarcă</button>
+        </div>
+      ) : vedere === 'necitite' ? (
         <div style={{ ...S.card, overflow:'auto' }}>
           <table style={{ width:'100%', borderCollapse:'collapse' }}>
             <thead><tr style={{ borderBottom:`1px solid ${G.border}` }}>

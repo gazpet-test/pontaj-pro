@@ -4,10 +4,10 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
   adunaZile, ziAnterioara, inceputSaptamanii, zileLucratoareInapoi, absentiInZilele, contracteDeAlertat, textContracte, textZileContract,
-  expirareEfectivaPolita, zilePolita, statusDocumentPersonal,
+  expirareEfectivaPolita, zilePolita, statusDocumentPersonal, lipsaObligatorii, tipuriPrezentePeAngajat,
 } from './alerteBirou.js'
 import { alerteFlota, ultimulDocumentPeTip } from '../adminAlerte.js'
-import { marcheazaDubluri, MSG_DUBLURA, MSG_DUBLURA_LOT } from './hrImportDubluri.js'
+import { marcheazaDubluri, bazaRandului, MSG_DUBLURA, MSG_DUBLURA_LOT, MSG_MARIME } from './hrImportDubluri.js'
 
 const sursa = cale => readFileSync(new URL(cale, import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
 
@@ -53,8 +53,11 @@ describe('D13 — contractele cu termen pe Panou', () => {
     { employee_id: 4, contract_expiry: '2027-03-01', employees: { name: 'TÂRZIU', active: true } },         // > 30 zile: nu
     { employee_id: 5, contract_expiry: null, employees: { name: 'NEDETERMINAT', active: true } },
     { employee_id: 6, contract_expiry: '2026-12-26', employees: { name: 'AZI', active: true } },
+    // review Astra 6.3 P2: fără angajat identificat (relația null / fără `active`) nu e „contract EXPIRAT (angajat activ)”
+    { employee_id: 7, contract_expiry: '2026-12-20', employees: null },
+    { employee_id: 8, contract_expiry: '2026-12-20', employees: { name: 'FĂRĂ ACTIVE' } },
   ]
-  it('păstrează și contractele EXPIRATE ale activilor (codul vechi: .gte(contract_expiry, azi) le pierdea a doua zi), scoate plecații', () => {
+  it('păstrează și contractele EXPIRATE ale activilor (codul vechi: .gte(contract_expiry, azi) le pierdea a doua zi), scoate plecații și rândurile fără angajat', () => {
     const l = contracteDeAlertat(rows, '2026-12-26')
     expect(l.map(c => [c.employee_id, c.zile, c.expirat])).toEqual([[1, -6, true], [6, 0, false], [3, 15, false]])
     expect(textContracte(l)).toBe('1 contract EXPIRAT (angajat activ) · 2 contracte expiră în următoarele 30 zile')
@@ -82,7 +85,9 @@ describe('D13 — contractele cu termen pe Panou', () => {
 })
 
 describe('D8 — anti-dublura importului în masă se reverifică pe lista COMPLETĂ (review r1 P1)', () => {
-  const rand = (id, employeeId, nume, extra = {}) => ({ id, employeeId, tipId: 2, file: { name: nume }, action: 'ready', isDuplicate: false, errorMsg: null, statusFinal: null, ...extra })
+  const BAZA_READY = { action: 'ready', errorMsg: null }, BAZA_REVIEW = { action: 'review', errorMsg: null }
+  const rand = (id, employeeId, nume, extra = {}) => ({ id, employeeId, tipId: 2, file: { name: nume }, action: 'ready', isDuplicate: false, errorMsg: null, statusFinal: null, baza: BAZA_READY, ...extra })
+  const incert = (id, employeeId, nume, extra = {}) => rand(id, employeeId, nume, { action: 'review', baza: BAZA_REVIEW, ...extra })
   it('fișierele alese cât lista se încărca devin „skip” când lista ajunge; cele deja importate nu se ating; lista necitită = neschimbat', () => {
     const rows = [rand(1, 7, 'ci.pdf'), rand(2, 7, 'nou.pdf'), rand(3, 8, 'ci.pdf', { statusFinal: 'success' })]
     expect(marcheazaDubluri(rows, null)).toBe(rows)
@@ -90,9 +95,26 @@ describe('D8 — anti-dublura importului în masă se reverifică pe lista COMPL
     expect(dupa.map(r => [r.id, r.action, r.isDuplicate, r.errorMsg])).toEqual([[1, 'skip', true, MSG_DUBLURA], [2, 'ready', false, null], [3, 'ready', false, null]])
     expect(marcheazaDubluri(dupa, new Set(['7::ci.pdf', '8::ci.pdf']))).toBe(dupa)   // nimic nou = același tablou (fără re-randare)
   })
-  it('un rând marcat dublură greșit (angajat schimbat) revine pe „ready” / „review”', () => {
-    const rows = [rand(1, 9, 'ci.pdf', { action: 'skip', isDuplicate: true, errorMsg: MSG_DUBLURA }), rand(2, 9, 'x.pdf', { tipId: '', action: 'skip', isDuplicate: true, errorMsg: MSG_DUBLURA })]
-    expect(marcheazaDubluri(rows, new Set(['7::ci.pdf'])).map(r => [r.action, r.isDuplicate, r.errorMsg])).toEqual([['ready', false, null], ['review', false, null]])
+  it('un rând marcat dublură greșit (angajat schimbat) revine la BAZA lui („ready” / „review” / „peste 10 MB”), nu la ce ar ieși din employeeId && tipId', () => {
+    const rows = [
+      rand(1, 9, 'ci.pdf', { action: 'skip', isDuplicate: true, errorMsg: MSG_DUBLURA }),
+      incert(2, 9, 'x.pdf', { action: 'skip', isDuplicate: true, errorMsg: MSG_DUBLURA }),                                    // încredere mică: rămâne „⚠ Verifică”
+      rand(3, 9, 'mare.pdf', { action: 'skip', isDuplicate: true, errorMsg: MSG_DUBLURA, baza: { action: 'skip', errorMsg: MSG_MARIME } }),
+      rand(4, 9, 'vechi.pdf', { action: 'skip', isDuplicate: true, errorMsg: MSG_DUBLURA, baza: undefined }),                 // fără baza (rând vechi): nu se promovează
+    ]
+    expect(marcheazaDubluri(rows, new Set(['7::ci.pdf'])).map(r => [r.action, r.isDuplicate, r.errorMsg]))
+      .toEqual([['ready', false, null], ['review', false, null], ['skip', false, MSG_MARIME], ['review', false, null]])
+    expect(bazaRandului({ action: 'review', errorMsg: null, isDuplicate: false })).toEqual(BAZA_REVIEW)
+  })
+  it('review Astra 6.3 P1: două exemplare ale aceluiași fișier cu angajat INCERT + un document bun → „Import 1”; șterg primul exemplar → al doilea rămâne „⚠ Verifică”, tot „Import 1” (codul vechi îl făcea „ready” și intrau DOUĂ)', () => {
+    const lista = new Set()
+    const lot = marcheazaDubluri([incert(1, 7, 'ci.pdf'), incert(2, 7, 'ci.pdf'), rand(3, 7, 'ok.pdf')], lista)
+    expect(lot.map(r => [r.id, r.action, r.errorMsg])).toEqual([[1, 'review', null], [2, 'skip', MSG_DUBLURA_LOT], [3, 'ready', null]])
+    const gata = l => l.filter(r => r.action === 'ready' && r.statusFinal !== 'success').map(r => r.id)
+    expect(gata(lot)).toEqual([3])
+    const dupaStergere = marcheazaDubluri(lot.filter(r => r.id !== 1), lista)   // exact ce face removeRow
+    expect(dupaStergere.map(r => [r.id, r.action, r.isDuplicate, r.errorMsg])).toEqual([[2, 'review', false, null], [3, 'ready', false, null]])
+    expect(gata(dupaStergere)).toEqual([3])
   })
   it('același fișier de două ori în lot: primul rămâne, al doilea „skip”; după un rând importat din lot, geamănul lui e dublură „în BD” (review r2)', () => {
     const rows = [rand(1, 7, 'ci.pdf'), rand(2, 7, 'ci.pdf'), rand(3, 7, 'Ci.pdf')]   // numele diferă prin majusculă = alt fișier (ca în BD)
@@ -107,7 +129,10 @@ describe('D8 — anti-dublura importului în masă se reverifică pe lista COMPL
     const m = sursa('../DocumenteBulkImportModal.jsx')
     expect(m).toMatch(/setRows\(prev => marcheazaDubluri\(\[\.\.\.prev, \.\.\.newRows\], existingDocs\)\)/)
     expect(m).toMatch(/useEffect\(\(\) => \{ if \(existingDocs\) setRows\(prev => marcheazaDubluri\(prev, existingDocs\)\) \}, \[existingDocs\]\)/)
-    expect(m).toMatch(/const verificate = marcheazaDubluri\(rows, existingDocs\)\n[^\n]*\n\s*const toImport = verificate\.filter\(/)
+    // review Astra 6.3 P1: se importă EXACT rândurile arătate „✓ Ready”; dacă reverificarea schimbă ceva, lista se actualizează și importul NU pornește
+    expect(m).toMatch(/const verificate = marcheazaDubluri\(rows, existingDocs\)\n\s*if \(verificate !== rows\) \{ setRows\(verificate\); showToast\([^\n]*\); return \}\n\s*const toImport = rows\.filter\(r => r\.action === 'ready' && r\.statusFinal !== 'success'\)/)
+    expect(m).toMatch(/ready: rows\.filter\(r => r\.action === 'ready' && r\.statusFinal !== 'success'\)\.length/)
+    expect(m).not.toMatch(/checkDuplicate/)   // dublura o decide doar marcheazaDubluri, din baza rândului
     // review r3 P2: și după ștergerea unui rând / schimbarea angajatului (altfel geamănul rămas singur stătea „skip” cu importul blocat)
     expect(m).toMatch(/const removeRow = \(id\) => setRows\(prev => marcheazaDubluri\(prev\.filter\(r => r\.id !== id\), existingDocs\)\)/)
     expect(m).toMatch(/setRows\(prev => marcheazaDubluri\(prev\.map\(r => \{\n[\s\S]*?\n\s*return updated\n\s*\}\), existingDocs\)\)/)
@@ -169,6 +194,36 @@ describe('D8 — starea documentului personal, pe ziua României', () => {
   })
 })
 
+describe('D8 — „lipsă obligatorii” pe persoană se calculează pe TOATE actele active, nu pe cele rămase după filtre (review Astra 6.3 P2)', () => {
+  const tipuri = [
+    { id: 1, activ: true, obligatoriu_ro: true, obligatoriu_non_ue: true },
+    { id: 2, activ: true, obligatoriu_ro: true, permite_multiple: true },     // multiple: nu intră la „lipsă”
+    { id: 3, activ: true, obligatoriu_non_ue: true },
+    { id: 4, activ: false, obligatoriu_ro: true },                            // tip dezactivat: nu
+  ]
+  const documente = [
+    { employee_id: 7, tip_id: 1, status: 'valid', activ: true },
+    { employee_id: 7, tip_id: 3, status: 'expirat', activ: false },            // în istoric: nu contează ca prezent
+    { employee_id: 8, tip_id: 3, status: 'expirat', activ: true },
+  ]
+  it('cu filtrul „EXPIRATE” ales, actul VALID al omului nu devine „lipsă”', () => {
+    const prezente = tipuriPrezentePeAngajat(documente)
+    expect([...prezente.get(7)]).toEqual([1])
+    expect(lipsaObligatorii(tipuri, 'roman', prezente.get(7))).toEqual([])
+    expect(lipsaObligatorii(tipuri, 'non_ue', prezente.get(7)).map(t => t.id)).toEqual([3])
+    expect(lipsaObligatorii(tipuri, 'roman', prezente.get(9)).map(t => t.id)).toEqual([1])   // fără documente: lipsă tot ce e obligatoriu
+    // regula veche: prezența din lista FILTRATĂ (doar expiratele) → tipul 1 lipsea fals
+    const filtrate = documente.filter(d => d.status === 'expirat')
+    expect(lipsaObligatorii(tipuri, 'roman', tipuriPrezentePeAngajat(filtrate).get(7)).map(t => t.id)).toEqual([1])
+  })
+  it('ecranul folosește regula pe `documente` (toate) și nu arată nimic din listă cât citirea e picată', () => {
+    const s = sursa('../TabDocumentePersonale.jsx')
+    expect(s).toMatch(/const prezente = tipuriPrezentePeAngajat\(documente\)\n\s*for \(const grp of map\.values\(\)\) \{\n\s*grp\.missing = lipsaObligatorii\(tipuri, grp\.cetatenie, prezente\.get\(grp\.employee_id\)\)/)
+    expect(s).toMatch(/\{!eroareLista && <>\n\s*\{\/\* KPI Bar \*\/\}/)
+    expect(s).toMatch(/Cele cu „lipsă obligatorii" sunt sus`\}\n\s*<\/div>\n\s*<\/>\}/)
+  })
+})
+
 describe('D12 — documentele flotei', () => {
   const azi = '2026-12-26'
   const activ = [{ id: 7, nr_inmatriculare: 'PH 01 TST' }]
@@ -194,12 +249,22 @@ describe('D12 — documentele flotei', () => {
     expect(ultimulDocumentPeTip([rcaExpirat, vechiFaraData]).map(d => d.id)).toEqual([1])
     expect(ultimulDocumentPeTip([vechiFaraData, rcaExpirat]).map(d => d.id)).toEqual([1])
     expect(alerteFlota([vechiFaraData, rcaExpirat], activ, tipuri, azi).map(a => [a.id, a.priority])).toEqual([['flota:1', 'critical']])
-    // fără niciun document datat: „fără expirare” bate „fără dată” → perechea tace (ca înainte), nu strigă „de stabilit”
-    const doarFaraData = [{ id: 3, active_id: 7, tip_id: 4, data_expirare: null, fara_expirare: false }, vechiFaraData]
-    expect(ultimulDocumentPeTip(doarFaraData).map(d => d.id)).toEqual([2])
-    expect(alerteFlota(doarFaraData, activ, tipuri, azi)).toEqual([])
     // două datate: data cea mai târzie, indiferent de ordinea rândurilor
     expect(ultimulDocumentPeTip([{ id: 5, active_id: 7, tip_id: 4, data_expirare: '2027-01-01' }, rcaExpirat]).map(d => d.id)).toEqual([5])
+  })
+  it('review Astra 6.3 P1: între documentele FĂRĂ dată câștigă cel mai nou — un document vechi cu flagul pus automat nu amuțește un RCA nou necitit', () => {
+    const vechiFlag = { id: 2, active_id: 7, tip_id: 4, data_expirare: null, fara_expirare: true }
+    const nouFaraData = { id: 5, active_id: 7, tip_id: 4, data_expirare: null, fara_expirare: false }
+    expect(ultimulDocumentPeTip([vechiFlag, nouFaraData]).map(d => d.id)).toEqual([5])
+    expect(ultimulDocumentPeTip([nouFaraData, vechiFlag]).map(d => d.id)).toEqual([5])
+    expect(alerteFlota([vechiFlag, nouFaraData], activ, tipuri, azi).map(a => [a.id, a.priority])).toEqual([['flota:5', 'missing']])   // „valabilitatea nu poate fi stabilită”
+    // același caz pe TV (alerteDinDocumente trece prin alerteFlota): alerta apare
+    // documentul NOU cu flagul bifat de om tace, ca înainte; cel vechi fără dată nu-l contrazice
+    const nouFlagOm = { id: 6, active_id: 7, tip_id: 4, data_expirare: null, fara_expirare: true }
+    expect(ultimulDocumentPeTip([nouFaraData, nouFlagOm]).map(d => d.id)).toEqual([6])
+    expect(alerteFlota([nouFaraData, nouFlagOm], activ, tipuri, azi)).toEqual([])
+    // un document DATAT bate orice document fără dată, oricât de nou ar fi acela
+    expect(ultimulDocumentPeTip([{ id: 9, active_id: 7, tip_id: 4, data_expirare: null }, { id: 1, active_id: 7, tip_id: 4, data_expirare: '2026-12-20' }]).map(d => d.id)).toEqual([1])
   })
   it('„Citește orice” nu mai transformă data lipsă în „fără expirare” (codul vechi: fara_expirare: !dataExp → documentul tăcea pe veci)', () => {
     const s = sursa('../CitesteOricePanel.jsx')

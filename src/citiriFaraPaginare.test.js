@@ -17,7 +17,12 @@ describe('citiri fără paginare pe tabelele mari (plafonul PostgREST de 1000 de
     const s = "const x = await supabase.from('pontaj_records').select('a, b(c)') // notă\n  .gte('date', `${d}`).in('employee_id', ids).limit(50000)\nconst y = 1"
     expect(normalizeaza(lantDeLa(s, s.indexOf('.from')))).toBe(".from('pontaj_records') .select('a, b(c)') .gte('date', `${d}`) .in('employee_id', ids) .limit(50000)")
     expect(clasifica(".from('t').select('*').limit(50000)", '')).toBe('nepaginat')
-    expect(clasifica(".from('t').select('*').limit(1000)", '')).toBe('delimitat')
+    // review Astra 6.3 P2: o cerere pe poziții FIXE nu e paginare; exact plafonul (1000) = „vreau tot”, tăiat de server → nepaginat; sub plafon = delimitat
+    expect(clasifica(".from('t').select('*').limit(1000)", '')).toBe('nepaginat')
+    expect(clasifica(".from('t').select('*').limit(999)", '')).toBe('delimitat')
+    expect(clasifica(".from('t').select('*').order('id').range(0, 999)", '')).toBe('nepaginat')
+    expect(clasifica(".from('t').select('*').order('id').range(0, 4999)", '')).toBe('nepaginat')
+    expect(clasifica(".from('t').select('*').order('id').range(0, 49)", '')).toBe('delimitat')
     expect(clasifica(".from('t').select('*').eq('id', 3)", '')).toBe('delimitat')
     expect(clasifica(".from('t').select('id', { count: 'exact', head: true })", '')).toBe('delimitat')
     expect(clasifica(".from('t').select('*').order('id').range(a, b)", '')).toBe('paginat')
@@ -29,7 +34,7 @@ describe('citiri fără paginare pe tabelele mari (plafonul PostgREST de 1000 de
 
   it('„paginat prin ajutor” doar dacă .from stă ÎN apelul ajutorului; un ajutor chemat și închis mai devreme în același enunț nu contează (review r1 P2)', () => {
     expect(inAjutor('const r = await citesteToate(() => supabase')).toBe(true)
-    expect(inAjutor('const r = await citesteToateRange(() => supabase.from("x").select("a")')).toBe(true)   // alt .from, tot în ajutor
+    expect(inAjutor('const r = await citesteToateCheie(() => supabase.from("x").select("a")')).toBe(true)   // alt .from, tot în ajutor
     expect(inAjutor('const a = await citesteToate(() => q(1)), b = await supabase')).toBe(false)      // ajutorul s-a închis
     expect(inAjutor('const r = await altceva(() => supabase')).toBe(false)
     expect(clasifica(".from('t').select('*')", 'const a = await citesteToate(() => q(1)), b = await supabase')).toBe('nepaginat')

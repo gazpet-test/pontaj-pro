@@ -25,7 +25,7 @@ export const TABELE_MARI = [
 
 // Ajutoare de paginare din repo: un lanț construit în interiorul unui apel la ele e considerat paginat (ajutorul pune order / range / gt).
 export const AJUTOARE = [
-  'citesteToate', 'citesteToateRange', 'paginareKeyset', 'citestePaginat', 'citesteTot', 'toatePaginile', 'citesteToateKeyset', 'citestePagini',
+  'citesteToate', 'citesteToateCheie', 'paginareKeyset', 'citestePaginat', 'citesteTot', 'toatePaginile', 'citesteToateKeyset', 'citestePagini',
   'pagini', 'citesteSoldPaginat', 'citesteOTrecere', 'citesteArhivaCompleta', 'citesteCompletDupaId', 'citesteOTrecereDupaId', 'incarcaTransporturi',
   'incarcaFiseService', 'incarcaDateService', 'citesteRezervoare', 'citesteQrRezervor', 'incarcaPinuri', 'inBucati',
 ]
@@ -43,6 +43,7 @@ export function inAjutor(inainte) {
   return adanc > 0
 }
 
+export const PLAFON = 1000   // max-rows al serverului PostgREST
 export const LUNGIME_SEMN = 200
 export const normalizeaza = s => s.replace(/\s+/g, ' ').trim()
 export const semnatura = lant => normalizeaza(lant).slice(0, LUNGIME_SEMN)
@@ -101,8 +102,13 @@ export function clasifica(lant, inainte) {
   if (/\bhead\s*:\s*true\b/.test(lant)) return 'delimitat'
   if (metode.includes('single') || metode.includes('maybeSingle')) return 'delimitat'
   if (/\.(eq|in)\(\s*['"]id['"]/.test(lant)) return 'delimitat'
+  // o limită SUB plafon = „vreau primele N” (delimitat); exact plafonul (1000) sau peste = „vreau tot” tăiat de server (nepaginat)
   const limita = /\.limit\(\s*(\d+)\s*\)/.exec(lant)
-  if (limita && Number(limita[1]) <= 1000) return 'delimitat'
+  if (limita) return Number(limita[1]) < PLAFON ? 'delimitat' : 'nepaginat'
+  // .range(a, b) cu numere FIXE = o singură cerere pe poziții, nu o buclă de paginare (review Astra 6.3 P2: .range(0, 999) trecea drept paginat
+  // deși e exact trunchierea urmărită) → se judecă precum .limit(b - a + 1); .range(variabile) = pagină dintr-o buclă
+  const rangeFix = /\.range\(\s*(\d+)\s*,\s*(\d+)\s*\)/.exec(lant)
+  if (rangeFix) return Number(rangeFix[2]) - Number(rangeFix[1]) + 1 < PLAFON ? 'delimitat' : 'nepaginat'
   if (metode.includes('range')) return 'paginat'
   if (/\.(gt|lt)\(\s*['"]id['"]/.test(lant)) return 'paginat'
   if (inAjutor(inainte)) return 'paginat'
