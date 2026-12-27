@@ -508,7 +508,7 @@ async function aprovizionareAchizitii(op, aprov, contId) {
  * Mesajul de pe ecran după salvare. avert = ceva NU a plecat (sau nu e confirmat): mesajul rămâne pe ecran până îl închide omul.
  * → { ok, avert, text }
  */
-export function mesajDupaSalvare({ actualizat, reluare = false, info = [], esecuri = [] }) {
+export function mesajDupaSalvare({ actualizat, reluare = false, info = [], esecuri = [], butonReluare = 'Reîncearcă tichetele' }) {
   const cap = reluare ? '✅ Gata: tichetele raportului sunt trimise.' : actualizat ? '✅ Raport actualizat!' : '✅ Raport trimis cu succes!'
   if (!esecuri.length) return { ok: true, avert: false, text: [cap, ...info].join(' ') }
   const sigure = esecuri.filter(e => e.cert).map(e => e.text)
@@ -516,6 +516,7 @@ export function mesajDupaSalvare({ actualizat, reluare = false, info = [], esecu
   const randuri = [actualizat ? '✅ Raportul e salvat (actualizat).' : '✅ Raportul e salvat.', ...info]
   if (sigure.length) randuri.push(`⚠️ NU au plecat: ${sigure.join('; ')}.`)
   if (neconf.length) randuri.push(`⚠️ Neconfirmate (poate au plecat, poate nu): ${neconf.join('; ')}.`)
-  randuri.push('Apasă „Reîncearcă tichetele” (nu se dublează nimic) sau anunță telefonic.')
+  // butonul care reia tichetele: „Reîncearcă tichetele” (doar tichetele) sau, când ecranul rămâne cu modificări netrimise, „Actualizează raportul”
+  randuri.push(`Apasă „${butonReluare}” (nu se dublează nimic) sau anunță telefonic.`)
   return { ok: false, avert: true, text: randuri.join('\n') }
 }

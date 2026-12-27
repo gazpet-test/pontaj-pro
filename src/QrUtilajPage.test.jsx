@@ -579,6 +579,22 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(p.buton(/Trimite alimentarea/)).toBeTruthy()
   })
 
+  // verificarea 6.3 (P1): mesajul rezervorului („nu se dublează” — adevărat doar cu cheia lui de cerere) nu trebuie să rămână pe formularul
+  // Rompetrol, unde nu există cheie și o a doua trimitere POATE dubla alimentarea
+  it('T4: Rezervor → semnal căzut → Înapoi → Rompetrol: mesajul rezervorului („nu se dublează”) NU rămâne pe formularul Rompetrol', async () => {
+    const p = await monteaza(['retea'])
+    await formular_rezervor(p)
+    await p.apasa(/Trimite alimentarea/)
+    expect(p.text()).toMatch(/nu se dublează/)                                  // la rezervor promisiunea e adevărată (cheie de cerere)
+    await p.apasa(/← Înapoi/)
+    await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+    await p.apasa(/Doar acest utilaj/)
+    expect(p.text()).not.toMatch(/nu se dublează/)
+    expect(p.text()).not.toMatch(/problemă de conexiune/)
+    expect(p.buton(/Trimite din nou/)).toBeFalsy()
+    expect(p.buton(/Trimite alimentarea/)).toBeTruthy()
+  })
+
   // un 4xx fără corp JSON (pagină de eroare a unui proxy) nu e un refuz al funcției noastre: tot necunoscut (review r1 P2)
   for (const status of [502, 403]) it(`T4 Rompetrol: răspuns ${status} fără JSON = necunoscut (nu „refuzat”), tot în formular`, async () => {
     const p = await monteaza([{ status, corp: null }])

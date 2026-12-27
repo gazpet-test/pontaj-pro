@@ -46,7 +46,7 @@ import ConcediiDeAprobat from './ConcediiDeAprobat.jsx'
 // Ziua de lucru în ora României (audit teren 26.12.2026, T8): după miezul nopții „azi” nu mai e ziua de ieri (UTC); același helper ca HR
 import { aziBucuresti } from './hrDeciziiUtil.js'
 // Ciorna raportului pe telefon (T3 / T10): textul scris se păstrează pe cheia cont + lucrare + zi până la salvarea confirmată
-import { cheiaCiorna, citesteCiorna, scrieCiorna, stergeCiorna, curataCiorneVechi, egalCiorna, etichetaMoment, scrieTrimis, citesteTrimis, stergeTrimis, marcheazaEsuat } from './raportCiorna.js'
+import { cheiaCiorna, citesteCiorna, scrieCiorna, stergeCiorna, curataCiorneVechi, egalCiorna, deciziaCiorna, etichetaMoment } from './raportCiorna.js'
 
 const G = {
   bg: '#0D1117', surface: '#161B22', surface2: '#1C2230', border: '#21262D', border2: '#30363D',
@@ -307,10 +307,11 @@ function RaportZilnic({ profile, sites, onBack }) {
   const [dupaSalvare, setDupaSalvare] = useState(null)
   const [personalSursa, setPersonalSursa] = useState(null)   // T7: 'raport' | 'azi' | 'ieri' | 'gol' | 'eroare' — de unde vin cifrele de personal
   const [ciornaReluata, setCiornaReluata] = useState(null)   // T3: { la } = formularul a pornit din ciorna de pe telefon (nu de pe server)
-  const [trimisInCurs, setTrimisInCurs] = useState(null)     // { la } = formularul a pornit dintr-o trimitere plecată din alt ecran, neconfirmată încă
-  const formularRef = useRef(null)                            // ultima stare a formularului (la fiecare redare), pentru comparația de după confirmare
+  const [ciornaVeche, setCiornaVeche] = useState(null)       // T3: ciorna de pe telefon e pe ALTĂ versiune a raportului (salvat între timp): omul alege
+  const formularRef = useRef(null)                            // ultima stare a formularului (la fiecare redare): { semn, continut } — ce s-a schimbat după apăsare
+  const versiuneRef = useRef(0)                               // versiunea citită, pentru ciorna scrisă după întârziere
   const urcateRef = useRef(new Map())                        // T2: poza nouă (File) → { path, gata }: calea se alege o dată, urcarea picată se reia pe ea
-  const bazaRef = useRef(null)                               // T3: { cheie, continut } = ce e pe server (sau gol) pentru lucrarea + ziua încărcate
+  const bazaRef = useRef(null)                               // T3: { cheie, server } = ce e pe server (sau gol) pentru lucrarea + ziua încărcate
   const ultimRef = useRef(null)                              // T3: ciorna care așteaptă să fie scrisă (întârzierea scurtă de după tastare)
   const inapoiRef = useRef(null)                            // întoarcerea automată în meniu după o salvare reușită
   // ecranul încă e deschis (L24): după ieșire (← sau alt ecran), o salvare / reluare care se termină abia acum nu mai atinge ecranul și nu mai
@@ -322,33 +323,24 @@ function RaportZilnic({ profile, sites, onBack }) {
   const siteName = sites.find(s => s.id === siteId)?.name || ''
   const uid = profile?.id || null
 
-  // T3: după încărcare, formularul pornește din ciorna de pe telefon DACĂ există și diferă de ce e pe server (baza); altfel ciorna se șterge.
-  // Cheia e cont + lucrare + zi, deci textul unei lucrări nu ajunge niciodată pe alta (T10).
+  // T3: după încărcare, formularul pornește din ciorna de pe telefon DACĂ există, diferă de ce e pe server și e pe aceeași versiune a raportului
+  // (src/raportCiorna.js, deciziaCiorna): identică = se șterge; altă versiune (raportul a fost salvat între timp, de pe alt telefon sau de aici)
+  // = NU se aplică singură peste ce e salvat, omul alege. Cheia e cont + lucrare + zi, deci textul unei lucrări nu ajunge niciodată pe alta (T10).
   const puneInFormular = (k) => {
     setLucrari(k.lucrari); setMasini(k.masini); setProbleme(k.probleme); setSubcontractori(k.subcontractori); setAprovizionare(k.aprovizionare); setPlanMaine(k.planMaine)
-    if (k.personal) setPersonal(k.personal)
     if (k.blocuri.length) setBlocuri(k.blocuri.map(b => ({ ...blocNou(b.unitateId), valori: b.valori, toate: b.toate })))
   }
-  const aplicaCiorna = (sid, zi, bazaServer) => {
+  const aplicaCiorna = (sid, zi, bazaServer, versiuneServer) => {
     const cheie = uid ? cheiaCiorna(uid, sid, zi) : null
-    ultimRef.current = null
-    setCiornaReluata(null); setTrimisInCurs(null)
-    if (!cheie) { bazaRef.current = null; return }
+    setCiornaReluata(null); setCiornaVeche(null)
+    bazaRef.current = cheie ? { cheie, server: bazaServer } : null
+    if (!cheie) return
     const st = storageCiorna()
-    // o trimitere plecată din alt ecran (omul a ieșit cât serverul confirma) și neconfirmată încă: formularul și baza pornesc din ce a trimis
-    // (review r2 P1); un marcaj prea vechi (niciun răspuns) redevine ciornă față de server, ca textul să nu se piardă
-    let baza = bazaServer, dinMarcaj = null
-    const mk = citesteTrimis(st, cheie)
-    // marcaj prea vechi (niciun răspuns) sau al unei trimiteri picate într-un ecran închis: conținutul trimis redevine ciornă față de server
-    if (mk?.expirat || mk?.esuat) { stergeTrimis(st, cheie, mk.id); if (!citesteCiorna(st, cheie)) scrieCiorna(st, cheie, mk.continut, bazaServer, mk.la) }
-    else if (mk) { baza = mk.continut; dinMarcaj = mk.id; puneInFormular(mk.continut); setTrimisInCurs({ la: mk.la }) }
-    // continut = baza față de care se judecă ciorna; server = ce e pe server; dinMarcaj = baza vine dintr-o trimitere încă neconfirmată
-    bazaRef.current = { cheie, continut: baza, server: bazaServer, dinMarcaj }
     const c = citesteCiorna(st, cheie)
-    if (!c) return
-    if (egalCiorna(c.continut, baza)) { stergeCiorna(st, cheie); return }
-    puneInFormular(c.continut)
-    setCiornaReluata({ la: c.la })
+    const decizie = deciziaCiorna(c, bazaServer, versiuneServer)
+    if (decizie === 'sterge') stergeCiorna(st, cheie)
+    else if (decizie === 'aplica') { puneInFormular(c.continut); setCiornaReluata({ la: c.la }) }
+    else if (decizie === 'veche') setCiornaVeche(c)
   }
 
   const loadSiteData = useCallback(async (sid, dataSel) => {
@@ -363,8 +355,9 @@ function RaportZilnic({ profile, sites, onBack }) {
     setRaportSalvat(null)
     // T10: nimic din formularul altei lucrări / altei zile nu rămâne (textele și pozele noi se goleau doar când exista raport salvat)
     setLucrari(''); setMasini(''); setProbleme(''); setSubcontractori(''); setAprovizionare(''); setPlanMaine('')
-    setPoze([]); setPozeExistente([]); setExistingId(null); setPersonal(null); setPersonalSursa(null); setCiornaReluata(null); setTrimisInCurs(null)
-    urcateRef.current = new Map(); bazaRef.current = null; ultimRef.current = null
+    setPoze([]); setPozeExistente([]); setExistingId(null); setPersonal(null); setPersonalSursa(null); setCiornaReluata(null); setCiornaVeche(null)
+    scrieUltima()   // ce aștepta să fie scris pentru lucrarea / ziua de dinainte se scrie acum (nu se pierde la schimbare)
+    urcateRef.current = new Map(); bazaRef.current = null
     // ── Activitățile proiectului legat de lucrare (Faza 5 pas 3) ──
     const { data: siteRow } = await supabase.from('sites').select('proiect_id, name, adresa').eq('id', sid).maybeSingle()
     if (!viu()) return
@@ -466,7 +459,7 @@ function RaportZilnic({ profile, sites, onBack }) {
       setPozeExistente(urls)
       setPoze([])
       aplicaCiorna(sid, zi, { lucrari: existing.lucrari_efectuate || '', masini: existing.masini || '', probleme: existing.probleme || '', subcontractori: existing.subcontractori || '',
-        aprovizionare: existing.aprovizionare || '', planMaine: existing.plan_maine || '', personal: perEx, blocuri: blocuriBaza })
+        aprovizionare: existing.aprovizionare || '', planMaine: existing.plan_maine || '', blocuri: blocuriBaza }, cit.versiune)
       setIncarcat(`${sid}|${zi}`)
       setLoadingData(false)
       return
@@ -546,38 +539,48 @@ function RaportZilnic({ profile, sites, onBack }) {
     // starea de plecare (Logistica / raportul anterior): ce e deja nefuncțional aici nu e o avarie declarată acum de manager
     for (const u of lista) u.stareInitiala = u.stare === 'nefunctional' ? 'nefunctional' : 'functional'
     setUtilaje(lista)
-    aplicaCiorna(sid, zi, { lucrari: '', masini: '', probleme: '', subcontractori: '', aprovizionare: '', planMaine: '', personal: perNou, blocuri: blocuriBaza })
+    aplicaCiorna(sid, zi, { lucrari: '', masini: '', probleme: '', subcontractori: '', aprovizionare: '', planMaine: '', blocuri: blocuriBaza }, cit.versiune)
     setIncarcat(`${sid}|${zi}`)
     setLoadingData(false)
   }, [uid])
 
   useEffect(() => { if (siteId) loadSiteData(siteId, dataRaport) }, [siteId, dataRaport, loadSiteData])
 
-  // T3: ciorna se scrie la fiecare schimbare (după o întârziere scurtă), DOAR pentru lucrarea + ziua încărcate și doar când diferă de bază
+  // T3: ciorna se scrie la fiecare schimbare (după o întârziere scurtă), DOAR pentru lucrarea + ziua încărcate (src/raportCiorna.js: rămâne
+  // până o închide omul, până e recitită identic de pe server sau până e identică cu ce s-a salvat — nimic altceva nu o șterge)
   const cheieCiorna = uid && siteId && incarcat === `${siteId}|${dataRaport}` ? cheiaCiorna(uid, siteId, dataRaport) : null
-  const continutCurent = () => ({ lucrari, masini, probleme, subcontractori, aprovizionare, planMaine, personal, blocuri })
-  const scrieUltima = () => { const u = ultimRef.current; if (u) { scrieCiorna(storageCiorna(), u.cheie, u.continut, u.baza); ultimRef.current = null } }
-  // baza venită dintr-o trimitere neconfirmată (din alt ecran) nu mai e valabilă dacă acea trimitere a picat între timp: înapoi la ce e pe server
-  const bazaActuala = () => {
-    const b = bazaRef.current
-    if (b?.dinMarcaj) {
-      const st = storageCiorna(), mk = citesteTrimis(st, b.cheie)
-      if (mk?.esuat && mk.id === b.dinMarcaj) { stergeTrimis(st, b.cheie, mk.id); bazaRef.current = { ...b, continut: b.server, dinMarcaj: null } }
-    }
-    return bazaRef.current
-  }
+  const continutCurent = () => ({ lucrari, masini, probleme, subcontractori, aprovizionare, planMaine, blocuri })
+  // semnătura ÎNTREGULUI formular (și ce nu intră în ciornă: personal, utilaje, distribuție, poze): „s-a schimbat ceva după apăsare?”
+  const semnFormular = () => JSON.stringify({ lucrari, utilaje, personal, masini, probleme, subcontractori, aprovizionare, planMaine, distributie, dAntet, dRanduri,
+    blocuri: blocuri.map(b => [b.unitateId, b.valori, b.toate]), pozeEx: pozeExistente.map(x => x.path), poze: poze.map(f => [f.name, f.size, f.lastModified]) })
+  const scrieUltima = () => { const u = ultimRef.current; if (u) { scrieCiorna(storageCiorna(), u.cheie, u.continut, u.versiune); ultimRef.current = null } }
   const semnCiorna = JSON.stringify(continutCurent())
-  formularRef.current = continutCurent()
+  formularRef.current = { semn: semnFormular(), continut: continutCurent() }
+  versiuneRef.current = versiune
   useEffect(() => {
-    const b = bazaActuala()
+    const b = bazaRef.current
     if (!cheieCiorna || b?.cheie !== cheieCiorna) return
-    ultimRef.current = { cheie: cheieCiorna, continut: continutCurent(), baza: b.continut }
+    const continut = continutCurent()
+    const c = citesteCiorna(storageCiorna(), cheieCiorna)
+    // ciorna de pe telefon e deja exact asta (de ex. tocmai a fost reluată) = nu se rescrie (își păstrează momentul); nimic schimbat față de ce e
+    // pe server și (nicio ciornă și nimic în așteptare, SAU o ciornă pe altă versiune care își așteaptă omul) = nimic de păstrat (altfel orice
+    // deschidere ar lăsa o ciornă, iar ciorna de dinaintea salvării colegului ar fi suprascrisă cu textul lui înainte ca omul să aleagă)
+    const neschimbat = egalCiorna(continut, b.server)
+    if (c ? (egalCiorna(continut, c.continut) || (neschimbat && ciornaVeche)) : (neschimbat && !ultimRef.current)) { ultimRef.current = null; return }
+    ultimRef.current = { cheie: cheieCiorna, continut, versiune: versiuneRef.current }
     const t = setTimeout(scrieUltima, 300)
     return () => clearTimeout(t)
   }, [cheieCiorna, semnCiorna])   // eslint-disable-line react-hooks/exhaustive-deps
   // la plecarea de pe lucrare / zi sau din ecran, ce aștepta să fie scris se scrie imediat (o schimbare rapidă nu pierde ultimele litere)
   useEffect(() => scrieUltima, [cheieCiorna])   // eslint-disable-line react-hooks/exhaustive-deps
   const renuntaCiorna = () => { if (cheieCiorna) stergeCiorna(storageCiorna(), cheieCiorna); ultimRef.current = null; loadSiteData(siteId, dataRaport) }
+  // ciorna de pe altă versiune a raportului, aleasă de om peste ce e salvat: devine formularul și ciornă pe versiunea de acum (același moment)
+  const folosesteCiorna = () => {
+    const c = ciornaVeche
+    if (!c) return
+    if (cheieCiorna) scrieCiorna(storageCiorna(), cheieCiorna, c.continut, versiune, c.la)
+    setCiornaVeche(null); puneInFormular(c.continut); setCiornaReluata({ la: c.la })
+  }
 
   const setPers = (k, v) => setPersonal(p => ({ ...p, [k]: Math.max(0, parseInt(v) || 0) }))
   const setUtil = (idx, patch) => setUtilaje(list => list.map((u, i) => i === idx ? { ...u, ...patch } : u))
@@ -604,8 +607,10 @@ function RaportZilnic({ profile, sites, onBack }) {
   }
 
   const onPoze = async (e) => {
+    const gen = genRef.current   // T10 / L24: pozele alese pe o lucrare nu ajung pe alta dacă omul schimbă lucrarea cât se comprimă
     const files = Array.from(e.target.files || [])
     const comprimate = await Promise.all(files.map(comprimaPoza))
+    if (gen !== genRef.current || !montatRef.current) return
     setPoze(p => [...p, ...comprimate].slice(0, Math.max(0, 12 - pozeExistente.length)))
   }
   const stergePoza = (i) => setPoze(p => p.filter((_, idx) => idx !== i))
@@ -630,17 +635,17 @@ function RaportZilnic({ profile, sites, onBack }) {
     if (versiune == null) { setMsg({ ok: false, text: 'Raportul salvat deja pe această zi nu s-a putut citi — alege din nou data ca să-l reîncarci, apoi salvează.' }); return }
     if (!pozeOk) { setMsg({ ok: false, text: `Raportul se trimite cu minim ${MIN_POZE} poze de pe șantier (ai ${nrPoze}). Pozele ajung pe pagina firmei — fă-le cu lucrarea executată corect.` }); return }
     setSaving(true); setMsg(null)
-    // formularul pentru care se salvează (L24): un rezultat întârziat nu se aplică peste altă lucrare / altă zi încărcată între timp
+    // formularul pentru care se salvează (L24): un rezultat întârziat nu se aplică peste altă lucrare / altă zi încărcată între timp.
+    // Salvarea pornită merge până la capăt și dacă ecranul se închide între timp (pozele urcă, raportul se scrie o singură dată, cu cheia lui);
+    // doar ecranul nu se mai atinge. Cât durează, „←”, lucrarea și ziua sunt blocate (omul nu poate ieși din greșeală cu raportul pe jumătate).
     const genSalvare = genRef.current
-    // ce pleacă acum spre server (valorile din formular la apăsare): după confirmare, ciorna se șterge DOAR dacă formularul mai e tot așa
+    // ce pleacă acum spre server (valorile din formular la apăsare): după confirmare, ciorna de pe telefon se șterge DOAR dacă e identică cu asta
     const continutTrimis = continutCurent()
-    const bazaTrimis = bazaRef.current?.continut ?? null
+    const semnTrimis = semnFormular()
     const cheieSalv = uid ? cheiaCiorna(uid, siteId, dataRaport) : null
-    let marcajId = null, confirmat = false   // marcajul „trimis, neconfirmat” de pe telefon (review r2 P1) și dacă serverul a confirmat
     try {
       // aceeași intenție (nimic schimbat în formular după o eroare de rețea) = aceeași cheie și același conținut, fără a reurca pozele (L04 / L05)
-      const semn = JSON.stringify({ siteId, dataRaport, versiune, lucrari, utilaje, personal, masini, probleme, subcontractori, aprovizionare, planMaine,
-        distributie, dAntet, dRanduri, blocuri: blocuri.map(b => [b.unitateId, b.valori]), pozeEx: pozeExistente.map(x => x.path), poze: poze.map(f => [f.name, f.size, f.lastModified]) })
+      const semn = JSON.stringify({ siteId, dataRaport, versiune, formular: semnTrimis })
       let intentie = intentieRef.current?.semn === semn ? intentieRef.current : null
       // T2 (audit teren): pozele noi se urcă TOATE înaintea salvării; fiecare primește calea o singură dată (ținută pe fișier), iar o urcare
       // picată (semnal slab) se reia pe aceeași cale la următoarea apăsare — cele urcate nu se mai urcă. Cu poze picate raportul NU se salvează
@@ -658,8 +663,6 @@ function RaportZilnic({ profile, sites, onBack }) {
           const { error } = await supabase.storage.from(BUCKET).upload(u.path, f, { contentType: f.type || 'image/jpeg', upsert: false })
           if (!error || eDejaUrcata(error)) u.gata = true; else picate.push(f)
         } catch { picate.push(f) }
-        // L24: ecranul s-a închis sau s-a încărcat altă lucrare / altă zi cât urca poza → nu se mai urcă nimic și nu se salvează
-        if (!montatRef.current || genSalvare !== genRef.current) return
       }
       if (picate.length) {
         if (montatRef.current && genSalvare === genRef.current) setMsg({ ok: false, text: `${picate.length} din ${poze.length} poze nu au urcat (semnal slab). Raportul NU s-a salvat. Când ai semnal, apasă din nou „Trimite”: se urcă doar pozele rămase, apoi raportul.` })
@@ -679,7 +682,6 @@ function RaportZilnic({ profile, sites, onBack }) {
         // TKT-0135: meteo_cache tine DOAR vremea curenta — pe un raport backdatat ar fi o dovada falsa, deci il sarim.
         if (dataRaport === azi())
         try { const { data: mc } = await supabase.from('meteo_cache').select('curent, alerte, actualizat_la').eq('site_id', siteId).maybeSingle(); if (mc?.curent) meteoSnap = { ...mc.curent, alerte: (mc.alerte || []).map(a => a.titlu), sursa_la: mc.actualizat_la } } catch { /* fără meteo */ }
-        if (!montatRef.current || genSalvare !== genRef.current) return   // L24
         intentie = {
           semn, cheie: crypto.randomUUID(), site: siteId, data: dataRaport, versiune,
           antet: {
@@ -705,12 +707,6 @@ function RaportZilnic({ profile, sites, onBack }) {
         }
         intentieRef.current = intentie
       }
-      // cât serverul confirmă, ce pleacă stă pe telefon ca „trimis, neconfirmat” (dacă omul iese și redeschide ecranul, pornește de aici) și
-      // devine baza ciornei: orice alegere de după apăsare — text nou SAU revenirea la textul vechi — diferă de ea și se păstrează (review r3 P1)
-      if (cheieSalv) {
-        marcajId = intentie.cheie; scrieTrimis(storageCiorna(), cheieSalv, marcajId, continutTrimis)
-        if (genSalvare === genRef.current && bazaRef.current) bazaRef.current = { ...bazaRef.current, continut: continutTrimis, dinMarcaj: marcajId }
-      }
       // ── antetul + cantitățile pe obiecte (20261208a): o singură tranzacție pe server, CAS pe versiune, cheie per intenție ──
       const { data: rs, error: rsErr } = await supabase.rpc('fn_raport_zilnic_salveaza', {
         p_site: intentie.site, p_data: intentie.data, p_antet: intentie.antet, p_linii: intentie.linii, p_distributie: intentie.distributie,
@@ -730,30 +726,20 @@ function RaportZilnic({ profile, sites, onBack }) {
         if (genSalvare === genRef.current) loadSiteData(intentie.site, intentie.data)
         throw new Error('Salvarea fusese deja înregistrată, dar între timp altcineva a modificat raportul. L-am reîncărcat: verifică și completează.')
       }
-      confirmat = true
-      if (genSalvare === genRef.current) { setVersiune(rs.versiune); setExistingId(rs.raport_id) }
-      // T3: salvarea e confirmată de server → ce s-a trimis e pe server. Ciorna se șterge DOAR dacă omul nu a schimbat nimic după apăsare
-      // (review r1 P1, r2 P1, r3 P1): ecran deschis = formularul de acum (ultima lui stare) față de ce s-a trimis — se face la CAPĂT (după
-      // tichete, cât mai poate scrie); ecran închis / altă lucrare = ciorna de pe telefon, și numai dacă marcajul e încă al acestei trimiteri
-      // (o trimitere mai nouă din alt ecran deține acum ciorna: răspunsul vechi nu-i atinge alegerile).
-      const reconciliaza = (viuAici) => {
-        if (!cheieSalv) return null
-        const st = storageCiorna()
-        if (!viuAici) {
-          if (citesteTrimis(st, cheieSalv)?.id !== marcajId) return null
-          const c = citesteCiorna(st, cheieSalv)?.continut
-          if (!c || egalCiorna(c, continutTrimis)) stergeCiorna(st, cheieSalv)
-          stergeTrimis(st, cheieSalv, marcajId)
-          return null
-        }
-        const ulterior = formularRef.current
-        const pastrat = egalCiorna(ulterior, continutTrimis) ? (stergeCiorna(st, cheieSalv), null) : scrieCiorna(st, cheieSalv, ulterior, continutTrimis)
-        ultimRef.current = null
-        stergeTrimis(st, cheieSalv, marcajId)
-        bazaRef.current = { ...bazaRef.current, continut: continutTrimis, server: continutTrimis, dinMarcaj: null }
-        return pastrat   // null = nimic schimbat; 'scris' = schimbarea e pe telefon; 'fara' = schimbată, dar telefonul n-a putut-o păstra
+      if (genSalvare === genRef.current) {
+        setVersiune(rs.versiune); setExistingId(rs.raport_id)
+        if (bazaRef.current?.cheie === cheieSalv) bazaRef.current = { ...bazaRef.current, server: continutTrimis }   // de acum, „ce e pe server” = ce s-a salvat
       }
-      if (!(montatRef.current && genSalvare === genRef.current)) reconciliaza(false)
+      // T3: salvarea e confirmată de server → ce s-a trimis e pe server. Ciorna de pe telefon se șterge DOAR dacă e identică cu ce s-a salvat
+      // (întâi se scrie ce aștepta la întârziere); altfel — omul a modificat după apăsare, sau alt ecran a scris-o între timp — rămâne și,
+      // dacă ecranul e tot al acestei lucrări, i se spune. Nimic altceva nu se compară și nu se mută (review r1–r3 + verificarea 6.3).
+      const ciornaRamasa = (() => {
+        if (!cheieSalv) return false
+        scrieUltima()
+        const st = storageCiorna(), c = citesteCiorna(st, cheieSalv)
+        if (!c || egalCiorna(c.continut, continutTrimis)) { stergeCiorna(st, cheieSalv); return false }
+        return true
+      })()
       // (distribuția gaze s-a salvat deja, în aceeași tranzacție cu antetul și cantitățile)
       // ── Tichetele automate: utilaj defect → Logistica + mecanic + Probleme Parc; aprovizionare → Achiziții (src/raportZilnicTichete.js) ──
       // Din conținutul SALVAT (intenția), nu din formularul de acum. Raportul e deja salvat: o eroare aici NU îl blochează, dar se spune pe
@@ -766,14 +752,14 @@ function RaportZilnic({ profile, sites, onBack }) {
       }
       const actualizat = !!existingId
       const rez = await trimiteTicheteRaport(supabase, ctxTichete)
-      if (!montatRef.current || genSalvare !== genRef.current) { reconciliaza(false); return }   // L24: ecran închis / între timp altă lucrare sau altă zi
-      const schimbat = reconciliaza(true)
-      const m = mesajDupaSalvare({ actualizat, ...rez })
-      // ce a modificat omul după apăsare NU a plecat: i se spune (și dacă telefonul n-a putut păstra), ecranul rămâne cu butonul de actualizare
-      // (fără întoarcere automată, fără „Reîncearcă tichetele”: actualizarea reia și tichetele, fără dubluri)
+      if (!montatRef.current || genSalvare !== genRef.current) return   // L24: ecran închis / între timp altă lucrare sau altă zi
+      // ce a modificat omul după apăsare (text — păstrat ca ciornă — sau personal / utilaje / distribuție / poze) NU a plecat: i se spune,
+      // ecranul rămâne cu butonul de actualizare (fără întoarcere automată, fără „Reîncearcă tichetele”: actualizarea reia și tichetele, fără dubluri)
+      const schimbat = ciornaRamasa || formularRef.current.semn !== semnTrimis
+      const m = mesajDupaSalvare({ actualizat, ...rez, ...(schimbat ? { butonReluare: 'Actualizează raportul' } : {}) })
       if (schimbat) {
-        const nota = schimbat === 'scris' ? ' Ce ai modificat între timp NU a plecat (e păstrat pe telefon): apasă din nou „Actualizează raportul”.'
-          : ' Ce ai modificat între timp NU a plecat și telefonul nu l-a putut păstra: nu ieși din ecran, apasă din nou „Actualizează raportul”.'
+        const nota = ciornaRamasa ? ' Ce ai modificat între timp NU a plecat (e păstrat pe telefon): apasă din nou „Actualizează raportul”.'
+          : ' Ce ai modificat între timp (personal, utilaje, poze…) NU a plecat: nu ieși din ecran, apasă din nou „Actualizează raportul”.'
         setMsg({ ...m, text: m.text + nota })
         return
       }
@@ -782,17 +768,9 @@ function RaportZilnic({ profile, sites, onBack }) {
       setDupaSalvare({ ctx: ctxTichete, actualizat, gata: !m.avert })
       if (!m.avert) inapoiRef.current = setTimeout(onBack, rez.info.length ? 4000 : 1200)   // cu tichete plecate: destul cât să se citească
     } catch (e) {
-      if (montatRef.current) setMsg({ ok: false, text: 'Eroare: ' + (e.message || e) })
+      // eroare / refuz: nimic de făcut cu ciorna (textul e deja pe telefon, scris la fiecare schimbare); omul vede eroarea și poate reîncerca
+      if (montatRef.current && genSalvare === genRef.current) setMsg({ ok: false, text: 'Eroare: ' + (e.message || e) })
     } finally {
-      // trimiterea s-a terminat fără confirmare (eroare / refuz): baza redevine ce era la apăsare; fără ciornă pe telefon, ce s-a trimis
-      // redevine ciornă. Ecran deschis: marcajul dispare. Ecran închis: marcajul rămâne „picat”, ca ecranul redeschis între timp (pornit din
-      // conținutul trimis) să revină la baza de pe server (bazaActuala) sau să-l preia ca ciornă la următoarea deschidere.
-      if (marcajId && !confirmat) {
-        const st = storageCiorna(), viuAici = montatRef.current && genSalvare === genRef.current
-        if (viuAici && bazaRef.current) bazaRef.current = { ...bazaRef.current, continut: bazaTrimis, dinMarcaj: null }
-        const alMeu = viuAici ? stergeTrimis(st, cheieSalv, marcajId) : marcheazaEsuat(st, cheieSalv, marcajId)
-        if (alMeu && !citesteCiorna(st, cheieSalv)) scrieCiorna(st, cheieSalv, continutTrimis, bazaTrimis)
-      }
       if (montatRef.current) setSaving(false)
     }
   }
@@ -813,13 +791,15 @@ function RaportZilnic({ profile, sites, onBack }) {
 
   return (
     <Shell>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: saving ? 8 : 20 }}>
         <button onClick={onBack} style={{ background: G.surface, border: `1px solid ${G.border}`, color: G.text, borderRadius: 10, width: 40, height: 40, fontSize: 18, cursor: 'pointer' }}>←</button>
         <div>
           <div style={{ fontSize: 20, fontWeight: 800, color: G.text }}>📋 Raport zilnic</div>
           <div style={{ fontSize: 13, color: G.muted }}>{fmtDate(dataRaport)}{dataRaport !== azi() ? ' · zi anterioară' : ''}</div>
         </div>
       </div>
+      {/* salvarea pornită merge până la capăt și dacă omul iese (verificarea 6.3: ieșirea cu pozele pe jumătate urcate lăsa raportul netrimis, fără niciun cuvânt) */}
+      {saving && <div role="status" style={{ ...notaWarn, marginBottom: 14 }}>⏳ Se salvează raportul (pozele urcă, apoi raportul). Dacă ieși din ecran, salvarea merge mai departe; verifică apoi că raportul apare salvat.</div>}
 
       {/* TKT-0135: ziua raportului (implicit azi, max ZILE_INAPOI zile în urmă, fără viitor) */}
       <div style={{ marginBottom: 18 }}>
@@ -855,15 +835,21 @@ function RaportZilnic({ profile, sites, onBack }) {
               {`✏️ Există deja raport pe ${fmtDate(dataRaport)} pentru această lucrare — îl editezi (nu se creează duplicat).`}
             </div>
           )}
-          {/* trimiterea plecată din alt ecran nu era confirmată când omul a ieșit: formularul pornește din ea, nu din ce e (încă) pe server */}
-          {trimisInCurs && (
-            <div role="status" style={notaWarn}>⏳ Raportul trimis la {etichetaMoment(trimisInCurs.la)} încă se confirma când ai ieșit din ecran. Ce vezi e ce ai trimis; ce modifici acum se păstrează pe telefon.</div>
-          )}
           {/* T3: formularul a pornit din ciorna păstrată pe telefon (nu din ce e pe server) — omul vede asta și poate renunța la ea */}
           {ciornaReluata && (
             <div role="status" style={{ ...notaWarn, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-              <span>✍️ Am reluat ce scriseseși la {etichetaMoment(ciornaReluata.la)} și nu apucaseși să trimiți (păstrat pe telefon).</span>
-              <button onClick={renuntaCiorna} disabled={saving} style={{ background: 'transparent', border: `1px solid ${G.yellow}66`, color: G.yellow, borderRadius: 8, padding: '5px 10px', fontSize: 12, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' }}>Renunț la ciornă</button>
+              <span>✍️ Am reluat ce scriseseși la {etichetaMoment(ciornaReluata.la)} și nu apucaseși să trimiți (păstrat pe telefon: textele și cantitățile; personalul și utilajele sunt cele de acum).</span>
+              <button onClick={renuntaCiorna} disabled={saving} style={butonNota}>Renunț la ciornă</button>
+            </div>
+          )}
+          {/* ciorna e pe ALTĂ versiune a raportului (salvat între timp de pe alt telefon sau de aici): nu se pune singură peste ce e salvat — omul alege */}
+          {ciornaVeche && (
+            <div role="status" style={notaWarn}>
+              <div>✍️ Ai pe telefon o ciornă de la {etichetaMoment(ciornaVeche.la)}, dar raportul a fost salvat între timp (de pe alt telefon sau de tine). Ce vezi acum e ce e salvat.</div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                <button onClick={folosesteCiorna} disabled={saving} style={butonNota}>Folosește ciorna</button>
+                <button onClick={renuntaCiorna} disabled={saving} style={butonNota}>Renunț la ciornă</button>
+              </div>
             </div>
           )}
           {/* rezumatul raportului salvat (20261216a): de copiat pe WhatsApp; o corectură mărește versiunea, deci formularul o preia (CAS) */}
@@ -1012,7 +998,7 @@ function RaportZilnic({ profile, sites, onBack }) {
                 {pozeExistente.map((p, i) => (
                   <div key={p.path} style={{ position: 'relative', aspectRatio: '1', borderRadius: 10, overflow: 'hidden', border: `1px solid ${G.border2}` }}>
                     {/* N2: poza salvată rămâne în raport și când previzualizarea nu s-a putut încărca (semnal slab) */}
-                    {p.url ? <img src={p.url} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    {p.url ? <img src={p.url} alt="" onError={() => setPozeExistente(list => list.map(x => (x.path === p.path ? { ...x, url: null } : x)))} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                       : <div title={p.path} style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 6, boxSizing: 'border-box', background: G.surface2, color: G.muted, fontSize: 11, lineHeight: 1.3 }}>📷 poză salvată (previzualizarea nu s-a încărcat)</div>}
                     <button onClick={() => setPozeExistente(list => list.filter((_, idx) => idx !== i))} style={{ position: 'absolute', top: 4, right: 4, background: 'rgba(0,0,0,.7)', color: 'white', border: 'none', borderRadius: '50%', width: 24, height: 24, fontSize: 14, cursor: 'pointer', lineHeight: 1 }}>×</button>
                   </div>
@@ -1078,6 +1064,7 @@ function RaportZilnic({ profile, sites, onBack }) {
 // ── Un obiect al raportului (20261208a): activitățile principale cu țintă pe obiect, „rest: X”, la nod contorul din schemă ──
 const notaErr = { fontSize: 12.5, color: G.red, background: G.red + '14', border: `1px solid ${G.red}44`, borderRadius: 8, padding: '8px 10px', marginBottom: 10 }
 const notaWarn = { ...notaErr, color: G.yellow, background: G.yellow + '14', border: `1px solid ${G.yellow}44` }
+const butonNota = { background: 'transparent', border: `1px solid ${G.yellow}66`, color: G.yellow, borderRadius: 8, padding: '5px 10px', fontSize: 12, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap', fontFamily: 'inherit' }
 function BlocObiect({ bloc, activitati, unitati, tinte, nodZi, ocupate, poateSterge, onChange, onSterge }) {
   const u = unitati.find(x => Number(x.id) === bloc.unitateId) || null
   const lista = activitatiBloc({ activitati, tinte, unitateId: bloc.unitateId, toate: bloc.toate, valori: bloc.valori })

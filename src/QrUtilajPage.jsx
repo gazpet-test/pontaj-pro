@@ -784,7 +784,7 @@ export default function QrUtilajPage() {
               </div>
             )}
             <button
-              onClick={() => { setSursa('rompetrol'); setStep('bon_tip') }}
+              onClick={() => { setSursa('rompetrol'); setEroareRezervor(null); setStep('bon_tip') }}
               style={{
                 padding: 20, background: P.rompetrol, color: '#fff', border: 'none',
                 borderRadius: 12, fontWeight: 800, fontSize: 16, cursor: 'pointer',
@@ -798,7 +798,7 @@ export default function QrUtilajPage() {
               </div>
             </button>
             <button
-              onClick={() => { setSursa('benzinarie'); setStep('bon_tip') }}
+              onClick={() => { setSursa('benzinarie'); setEroareRezervor(null); setStep('bon_tip') }}
               style={{
                 padding: 20, background: P.benzinarie, color: '#fff', border: 'none',
                 borderRadius: 12, fontWeight: 800, fontSize: 16, cursor: 'pointer',
@@ -1319,7 +1319,9 @@ export default function QrUtilajPage() {
               </>
             )
           })()}
-          <button onClick={() => setStep(sursa === 'oscar' ? 'sursa' : 'bon_tip')} style={{
+          {/* T4: mesajul unei trimiteri (refuz / necunoscut) e al acestei surse — la „Înapoi” dispare, ca să nu apară la Rompetrol mesajul rezervorului
+              („nu se dublează” e adevărat doar cu cheia de cerere a rezervorului; verificarea 6.3). Cheia cererii rămâne în registrul ei. */}
+          <button onClick={() => { setEroareRezervor(null); setStep(sursa === 'oscar' ? 'sursa' : 'bon_tip') }} style={{
             width: '100%', marginTop: 8, padding: 10, background: 'transparent',
             color: P.muted, border: 'none', fontSize: 13, cursor: 'pointer',
           }}>← Înapoi</button>
