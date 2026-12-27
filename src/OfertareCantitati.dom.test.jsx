@@ -5,7 +5,7 @@
 import React from 'react'
 import { afterEach, it, expect, vi } from 'vitest'
 
-const st = vi.hoisted(() => ({ tabele: {}, cereri: [], erori: {}, inserturi: [], laInsert: null }))
+const st = vi.hoisted(() => ({ tabele: {}, cereri: [], erori: {}, inserturi: [], laInsert: null, respinge: {} }))
 vi.mock('./lib/supabase.js', async () => {
   const { creeazaClientFals } = await import('./lib/supabaseFalsPlafon.js')
   const baza = creeazaClientFals(st)
@@ -13,6 +13,9 @@ vi.mock('./lib/supabase.js', async () => {
     from: t => {
       const q = baza.from(t)
       q.insert = p => { st.inserturi.push({ tabel: t, ...p }); st.laInsert?.(); return { then: (ok, ko) => Promise.resolve({ data: null, error: null }).then(ok, ko) } }
+      // st.respinge[tabel] = mesaj: cererea e RESPINSĂ (ca o eroare de rețea din fetch), nu rezolvată cu { error }
+      const raspunde = q.then
+      q.then = (ok, ko) => st.respinge[t] ? Promise.reject(new Error(st.respinge[t])).then(ok, ko) : raspunde(ok, ko)
       return q
     },
     functions: { invoke: async () => ({ data: null, error: { message: 'nu în test' } }) },
@@ -21,7 +24,7 @@ vi.mock('./lib/supabase.js', async () => {
 import CantitatiPanel from './OfertareCantitati.jsx'
 import { domObligatoriu, monteaza, curataTot } from './restDecontat/restDecontat.testutil.jsx'
 
-afterEach(() => { curataTot(); st.tabele = {}; st.cereri = []; st.erori = {}; st.inserturi = []; st.laInsert = null })
+afterEach(() => { curataTot(); st.tabele = {}; st.cereri = []; st.erori = {}; st.inserturi = []; st.laInsert = null; st.respinge = {} })
 const licitatii = [{ id: 1, nr_anunt: 'A-1', obiect: 'Conductă de test', status: 'go', termen_depunere: '2027-01-15' }]
 
 domObligatoriu('Ofertare > Cantități (jsdom + react-dom)', () => {
@@ -61,6 +64,18 @@ domObligatoriu('Ofertare > Cantități (jsdom + react-dom)', () => {
     expect(u.text()).toContain('Clarificările s-au mutat în ecranul lor —')          // fără „(N pe licitația asta)”: numărul nu e 0, e necunoscut
     expect(u.text()).not.toMatch(/\(\d+ pe licitația asta\)/)
     expect(toasturi.some(([, m]) => /Numărul clarificărilor nu s-a putut citi \(cazut\)/.test(m))).toBe(true)
+    expect(toasturi.some(([, m]) => /Lista de cantități nu s-a putut/.test(m))).toBe(false)
+  })
+
+  it('Jakarinos r7 P2: numărarea clarificărilor e RESPINSĂ (eroare de rețea, nu { error }) → tot lista se arată, numărul necunoscut, cu mesaj', async () => {
+    st.tabele = { ofertare_cantitati: [{ id: 1, licitatie_id: 1, denumire: 'Țeavă DN100', status: 'extras', ordine: 1 }], ofertare_clarificari: [] }
+    st.respinge = { ofertare_clarificari: 'Failed to fetch' }
+    const toasturi = []
+    const u = await monteaza(<CantitatiPanel licitatii={licitatii} profile={{ id: 'p1' }} showToast={(m, k) => toasturi.push([k, m])} initialLicId={1} />)
+    await u.pana(() => u.d.querySelectorAll('tbody tr').length === 1)   // codul din r7: respingerea cădea în catch-ul întregii liste → lista ascunsă
+    expect(u.d.querySelector('[data-eroare-lista]')).toBeNull()
+    expect(u.text()).not.toMatch(/\(\d+ pe licitația asta\)/)
+    expect(toasturi.some(([, m]) => /Numărul clarificărilor nu s-a putut citi \(Failed to fetch\)/.test(m))).toBe(true)
     expect(toasturi.some(([, m]) => /Lista de cantități nu s-a putut/.test(m))).toBe(false)
   })
 })

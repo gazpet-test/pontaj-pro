@@ -152,8 +152,12 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
       // review Jakarinos #1530 r63 P1: lista e cea de la pornirea citirii; o reîncărcare intercalată (omul acceptă o propunere cât rulează
       // citirea) poate lega între timp un document din ea → înaintea FIECĂRUI apel plătit se verifică în BAZĂ că documentul nu e deja
       // legat / cu propunere în curs. Verificare picată = citirea se oprește (nu se plătește „pe încredere”).
-      try { if (await documentDecis(d.id)) { sarite++; if (demontat.current) return; setToate(t => t ? { ...t, facute: ok + erori + sarite } : t); continue } }
-      catch (e) { verificarePicata = e; break }
+      let decis
+      try { decis = await documentDecis(d.id) }
+      catch (e) { if (demontat.current) return; verificarePicata = e; break }
+      if (demontat.current) return                 // (Jakarinos r7) părăsit în timpul verificării: niciun apel plătit, niciun setState
+      if (opresc.current) break                    // (Jakarinos r7) „Oprește” apăsat în timpul verificării: documentul nu se mai plătește
+      if (decis) { sarite++; setToate(t => t ? { ...t, facute: ok + erori + sarite } : t); continue }
       try {
         const { data, error } = await supabase.functions.invoke('hr-autorizatie-citeste', { body: { document_id: d.id, model } })
         if (error || data?.error || data?.eroare) erori++

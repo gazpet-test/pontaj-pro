@@ -67,7 +67,8 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
         // de poziții și 69 lipseau din ecran (dar apăreau în Grafic / Propunere, care citesc paginat). Ordinea veche (ordine, NULL la sfârșit,
         // apoi id) se dă în client.
         citesteToate(() => supabase.from('ofertare_cantitati').select('*').eq('licitatie_id', licId)),
-        supabase.from('ofertare_clarificari').select('id', { count: 'exact', head: true }).eq('licitatie_id', licId),
+        // (Jakarinos r7 P2) și o promisiune RESPINSĂ (eroare de rețea, nu doar { error }) rămâne a numărului, nu a listei
+        Promise.resolve(supabase.from('ofertare_clarificari').select('id', { count: 'exact', head: true }).eq('licitatie_id', licId)).catch(e => ({ error: e })),
       ])
       if (!actuala()) return
       // _orig = rândul cum e în BD (regula aprobării compară cu el; updated_at = garda de concurență)

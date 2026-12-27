@@ -134,7 +134,9 @@ export function ultimulDocumentPeTip(docs) {
   for (const d of docs || []) {
     const cheie = `${d.entitate_tip || 'activ'}|${d.active_id ?? d.entitate_id}|${d.tip_id}`
     const p = perechi.get(cheie) || { datat: null, nedatat: null }
-    if (d.data_expirare) { if (!p.datat || d.data_expirare > p.datat.data_expirare) p.datat = d }
+    // (Jakarinos r7 P2) la aceeași dată de expirare câștigă id-ul mai mare, indiferent de ordinea rândurilor — altfel un document nedatat
+    // intermediar putea rămâne vizibil deși exista o reînnoire datată mai nouă
+    if (d.data_expirare) { if (!p.datat || d.data_expirare > p.datat.data_expirare || (d.data_expirare === p.datat.data_expirare && idNr(d) > idNr(p.datat))) p.datat = d }
     else if (!p.nedatat || idNr(d) > idNr(p.nedatat)) p.nedatat = d
     perechi.set(cheie, p)
   }

@@ -298,6 +298,15 @@ describe('D12 — documentele flotei', () => {
     // același caz pe TV (alerteDinDocumente trece prin alerteFlota)
     expect(alerteDinDocumente([vechiValabil, nouFaraData], activ, tipuri, azi).map(a => [a.id, a.prioritate])).toEqual([['flota:9', 'attention']])   // TV: „missing” se arată galben
   })
+  it('Jakarinos r7 P2: două documente datate cu ACEEAȘI expirare → câștigă id-ul mai mare (în orice ordine), deci un document nedatat intermediar e ascuns de reînnoirea datată mai nouă', () => {
+    const vechi = { id: 1, active_id: 7, tip_id: 4, data_expirare: '2027-06-01' }
+    const intermediar = { id: 5, active_id: 7, tip_id: 4, data_expirare: null, fara_expirare: false }
+    const reinnoit = { id: 9, active_id: 7, tip_id: 4, data_expirare: '2027-06-01' }   // aceeași dată ca „vechi”
+    for (const ordine of [[vechi, intermediar, reinnoit], [reinnoit, intermediar, vechi], [intermediar, reinnoit, vechi]]) {
+      expect(ultimulDocumentPeTip(ordine).map(d => d.id), ordine.map(d => d.id).join(',')).toEqual([9])   // codul din r7: la egalitate rămânea primul întâlnit → [1, 5] într-una din ordini
+      expect(alerteFlota(ordine, activ, tipuri, azi)).toEqual([])
+    }
+  })
   it('„Citește orice” nu mai transformă data lipsă în „fără expirare” (codul vechi: fara_expirare: !dataExp → documentul tăcea pe veci)', () => {
     const s = sursa('../CitesteOricePanel.jsx')
     expect(s).not.toMatch(/fara_expirare: !dataExp/)

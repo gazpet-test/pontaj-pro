@@ -184,6 +184,48 @@ domObligatoriu('HR > Citire autorizații (jsdom + react-dom)', () => {
     expect(toasturi.at(-1)[0]).toBe('warn')
   })
 
+  it('Jakarinos r7 P1 (partea de ecran): „Oprește” apăsat CÂT verificarea „e deja legat?” e în zbor → documentul nu se mai plătește; demontarea în timpul verificării → nimic', async () => {
+    // (a) Oprește în timpul verificării documentului 2
+    st.tabele = { hr_documente_personale: [doc(1), doc(2)], hr_autorizatii_propuneri: [], hr_autorizatii: [] }
+    const toasturi = []
+    const u = await monteaza(<HrAutorizatiiCitire profile={{ id: 'p1' }} canEdit showToast={(m, k) => toasturi.push([k, m])} />)
+    await u.pana(() => u.text().includes('Necitite (2)'))
+    u.j.window.confirm = () => true
+    const ai = amana()
+    st.asteaptaAI = ai.p
+    await u.apasa(u.buton('Citește documentele'))
+    await u.pana(() => st.invocari === 1)
+    const verif = amana()
+    st.asteapta = { hr_autorizatii: verif.p }                      // verificarea pentru documentul 2 rămâne în zbor
+    ai.res(); st.asteaptaAI = null
+    await u.pana(() => st.inZbor >= 1)
+    await u.apasa(u.buton('Oprește'))                               // omul oprește cât verificarea e în zbor
+    verif.res(); st.asteapta = {}
+    await u.pana(() => toasturi.some(([, m]) => /Citite/.test(m)))
+    expect(st.invocari).toBe(1)                                     // codul din r7: verificarea „nu e legat” → apelul plătit pornea deși omul oprise
+    expect(toasturi.at(-1)[1]).toMatch(/Citite 1 din 2 \(oprit de tine\)/)
+    curataTot()
+    // (b) demontare în timpul verificării: niciun apel, niciun toast
+    st.cereri = []; st.invocari = 0; st.tabele = { hr_documente_personale: [doc(1), doc(2)], hr_autorizatii_propuneri: [], hr_autorizatii: [] }
+    const t2 = []
+    const u2 = await monteaza(<HrAutorizatiiCitire profile={{ id: 'p1' }} canEdit showToast={(m, k) => t2.push([k, m])} />)
+    await u2.pana(() => u2.text().includes('Necitite (2)'))
+    u2.j.window.confirm = () => true
+    const ai2 = amana()
+    st.asteaptaAI = ai2.p
+    await u2.apasa(u2.buton('Citește documentele'))
+    await u2.pana(() => st.invocari === 1)
+    const verif2 = amana()
+    st.asteapta = { hr_autorizatii: verif2.p }
+    ai2.res(); st.asteaptaAI = null
+    await u2.pana(() => st.inZbor >= 1)
+    await u2.demonteaza()
+    verif2.res(); st.asteapta = {}
+    await u2.asteapta(8)
+    expect(st.invocari).toBe(1)
+    expect(t2.filter(([, m]) => /Citite/.test(m))).toEqual([])
+  })
+
   it('sub React.StrictMode (main.jsx; în dezvoltare montare → curățenie → montare) ecranul se încarcă normal: semnalele de demontare se resetează la remontare', async () => {
     st.tabele = { hr_documente_personale: [doc(1)], hr_autorizatii_propuneri: [], hr_autorizatii: [] }
     const u = await monteaza(<React.StrictMode><HrAutorizatiiCitire profile={{ id: 'p1' }} canEdit showToast={() => {}} /></React.StrictMode>)
