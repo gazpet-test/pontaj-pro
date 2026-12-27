@@ -13,6 +13,11 @@
 --   4. revenirea (cu marcajul ei): md5-urile revin la cele de azi, alertele si declaratia = fotografia "inainte", octet cu octet;
 --   5. re-aplicarea: acelasi rezultat ca la 3 (determinism).
 -- Iesirea: randuri "OK ..." si, la final, "PROBA_20270321a_GATA"; orice abatere = EXCEPTION (ON_ERROR_STOP) si ROLLBACK.
+-- LIMITA (Jakarinos r3, P2): fotografia "inainte", listele si verificarile de dupa sunt instructiuni SEPARATE la READ COMMITTED (migrarea
+--   cere READ COMMITTED, deci proba nu poate fi REPEATABLE READ): o scriere concurenta in tabelele de Logistica intre ele ar da un refuz FALS
+--   al probei (nu al migrarii, ale carei postconditii sunt o singura instructiune). De rulat pe o clona FARA alte sesiuni care scriu; scriptul
+--   avertizeaza (NOTICE) daca vede alte sesiuni active pe baza. Un refuz al probei se reia dupa ce clona e linistita, nu se interpreteaza
+--   automat ca defect al migrarii.
 \set ON_ERROR_STOP 1
 BEGIN;
 SET LOCAL lock_timeout = '3s';
@@ -23,6 +28,13 @@ SET LOCAL search_path = public, pg_temp;
 DO $pre$ BEGIN
   IF current_user IS DISTINCT FROM 'postgres' THEN RAISE EXCEPTION 'PROBA: ruleaza ca postgres (ca runner-ul)'; END IF;
   IF to_regclass('public.v_ment_trepte_stare') IS NULL THEN RAISE EXCEPTION 'PROBA: 20270302c nu e aplicata pe clona'; END IF;
+  -- r3 P2: proba citeste in instructiuni separate; alte sesiuni care scriu pe clona ar putea da un refuz fals (se semnaleaza, nu se refuza)
+  IF EXISTS (SELECT 1 FROM pg_stat_activity s WHERE s.datname = current_database() AND s.pid <> pg_backend_pid()
+              AND s.backend_type = 'client backend' AND s.state IS DISTINCT FROM 'idle') THEN
+    RAISE NOTICE 'ATENTIE: % alte sesiuni active pe baza - o scriere concurenta in Logistica poate da un refuz FALS al probei; reia pe clona linistita',
+      (SELECT count(*) FROM pg_stat_activity s WHERE s.datname = current_database() AND s.pid <> pg_backend_pid()
+         AND s.backend_type = 'client backend' AND s.state IS DISTINCT FROM 'idle');
+  END IF;
   IF md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)) IS DISTINCT FROM 'db2838940bd1921b49d3eee75cd9a1f4' THEN
     RAISE EXCEPTION 'PROBA: v_logistica_alerte_globale nu e definitia 20270302c (md5 %) - 20270321a deja aplicata sau alta definitie',
       md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true));
