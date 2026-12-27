@@ -552,7 +552,7 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
   })
 
   // ── Jakarinos r3 P1: alt telefon salvează între salvarea confirmată de aici și apelul de tichete → tichetele s-au făcut pe conținutul lui ──
-  it('alt telefon salvează raportul (50 kg) cât apelul de tichete pentru salvarea mea (5 kg) e în aer → NU „succes” cu 5 kg pe ecran: mesaj „altcineva a salvat”, fără închidere, fără reluare, starea de pe server reîncărcată; la fel la „Reîncearcă tichetele”', async () => {
+  it('alt telefon salvează raportul (50 kg) cât apelul de tichete pentru salvarea mea (5 kg) e în aer → NU „succes” cu 5 kg pe ecran: mesaj „altcineva a salvat”, fără închidere, fără reluare, ecranul neatins; la fel la „Reîncearcă tichetele”', async () => {
     ref.bd = bd({ tichete: [{ amanat: true }] })
     const m = await deschideRaport()
     await m.scrie(aprovInput(m), 'electrozi - 5 kg')
@@ -565,7 +565,8 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     expect(m.text()).not.toContain('Cererea de aprovizionare a plecat')
     expect(areButon(m, 'Reîncearcă tichetele')).toBe(false)
     expect(m.text()).not.toContain('Înapoi la meniu (raportul e salvat)')
-    await m.pana(() => aprovInput(m)?.value === 'electrozi - 50 kg')  // reîncărcat de pe server: omul vede ce e salvat cu adevărat
+    expect(m.text()).toContain('Alege din nou data ca să vezi ce e salvat acum')
+    expect(aprovInput(m).value).toBe('electrozi - 5 kg')              // r5: fără reîncărcare automată — ecranul rămâne cum l-a lăsat omul
     await asteaptaIntoarcerea(m)
     expect(m.text()).toMatch(FORMULAR)                                // nu se închide
     expect(ref.bd.st.salvari).toHaveLength(1); expect(ref.bd.st.apeluri).toHaveLength(1)
@@ -591,7 +592,7 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     Object.assign(ref.bd.t.rapoarte_zilnice[0], { aprovizionare: 'electrozi - 50 kg', versiune_salvare: 2 })
     await m3.act(async () => { ref.bd.st.elibereaza({ data: { ok: true, raport_id: RAPORT_ID, zi: 'azi', avarii: [], manuale: [], aprovizionare: { stare: 'noua', numar_tichet: 'TKT-2026-0950', responsabil: true } }, error: null }) })
     await m3.pana(() => m3.text().includes('altcineva a salvat acest raport'))
-    expect(m3.text()).toContain('NU a plecat și a rămas pe ecran')
+    expect(m3.text()).toContain('Ce ai modificat după apăsare NU a plecat')
     expect(lucrariInput(m3).value).toBe('scris cât se trimitea')       // păstrat, nu șters de o reîncărcare
     expect(aprovInput(m3).value).toBe('electrozi - 5 kg')               // formularul local, nu cel al celuilalt telefon
     expect(areButon(m3, 'Reîncearcă tichetele')).toBe(false)
@@ -599,6 +600,31 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     await asteaptaIntoarcerea(m3)
     expect(m3.text()).toMatch(FORMULAR); expect(lucrariInput(m3).value).toBe('scris cât se trimitea')
     expect(ref.bd.st.salvari).toHaveLength(1)
+  })
+
+  it('r5 (Astra 6.3 P1): omul scrie CÂT se recitește raportul (după răspunsul tichetelor), iar alt telefon a salvat → textul rămâne; la versiune identică nu se închide peste el', async () => {
+    for (const strain of [true, false]) {
+      curataTot(); ref.bd = bd()
+      const m = await deschideRaport()
+      await m.scrie(aprovInput(m), 'electrozi - 5 kg')
+      const fromVechi = ref.bd.client.from; let elibereaza = null
+      ref.bd.client.from = tabel => {
+        if (tabel !== 'rapoarte_zilnice' || ref.bd.st.apeluri.length !== 1) return fromVechi(tabel)
+        const q = { select: () => q, eq: () => q, maybeSingle: () => new Promise(ok => { elibereaza = () => ok({ data: { ...ref.bd.t.rapoarte_zilnice[0], versiune_salvare: strain ? 2 : 1 }, error: null }) }) }
+        return q
+      }
+      await m.apasa(m.buton('Trimite raportul'))
+      await m.pana(() => !!elibereaza)
+      await m.scrie(lucrariInput(m), 'Montat 120 m')
+      ref.bd.client.from = fromVechi
+      await m.act(async () => { elibereaza() })
+      await m.pana(() => m.text().includes('NU a plecat'))
+      await asteaptaIntoarcerea(m)
+      expect(m.text()).toMatch(FORMULAR)
+      expect(lucrariInput(m).value).toBe('Montat 120 m')
+      expect(m.text().includes('altcineva a salvat acest raport')).toBe(strain)
+      expect(ref.bd.st.salvari).toHaveLength(1)
+    }
   })
 
   it('recitirea raportului după tichete pică (rețea) → neconfirmat: „NU sunt confirmate”, „Reîncearcă tichetele”, fără închidere', async () => {

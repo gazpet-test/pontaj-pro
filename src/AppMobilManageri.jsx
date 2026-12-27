@@ -338,14 +338,14 @@ function RaportZilnic({ profile, sites, onBack }) {
     catch (e) { rasp = { data: null, error: { message: e?.message || String(e) } } }
     if (!montatRef.current || gen !== genRef.current) return
     const { data, error } = rasp || {}
-    const schimbat = formularRef.current !== semnTrimis
-    const nota = schimbat ? ' Ce ai modificat între timp (personal, utilaje, poze…) NU a plecat: nu ieși din ecran, apasă din nou „Actualizează raportul”.' : ''
+    let schimbat = formularRef.current !== semnTrimis   // se recalculează după recitirea de mai jos (r5: editare cât se recitea)
+    const notaPt = () => schimbat ? ' Ce ai modificat între timp (personal, utilaje, poze…) NU a plecat: nu ieși din ecran, apasă din nou „Actualizează raportul”.' : ''
     const m = error ? null : mesajTichete(data)
     // eroare SAU răspuns incomplet (ex. { ok: true, zi: 'azi' } fără liste — r63 P2) = necunoscut (L05 / L18), nu succes: raportul e salvat,
     // tichetele poate da, poate nu; reluarea = același apel idempotent
     const neconfirmat = (motiv) => {
       setDupaSalvare(schimbat ? null : { raportId, prefix, semn: semnTrimis, versiune: versiuneSalvata, gata: false })
-      setMsg({ ok: false, text: `${prefix} Dar tichetele automate (utilaje defecte, aprovizionare) NU sunt confirmate: ${motiv}. Apasă „${schimbat ? 'Actualizează raportul' : 'Reîncearcă tichetele'}”; dacă tot nu merge, sună la mecanic (utilaje) / la Achiziții (materiale).${nota}` })
+      setMsg({ ok: false, text: `${prefix} Dar tichetele automate (utilaje defecte, aprovizionare) NU sunt confirmate: ${motiv}. Apasă „${schimbat ? 'Actualizează raportul' : 'Reîncearcă tichetele'}”; dacă tot nu merge, sună la mecanic (utilaje) / la Achiziții (materiale).${notaPt()}` })
     }
     if (error || m.neasteptat) return neconfirmat(error ? (error.message || 'eroare de rețea') : 'răspuns neașteptat de la server')
     // Funcția a lucrat pe raportul SALVAT în acel moment. Dacă ALT telefon a salvat între salvarea confirmată de aici și apel, tichetele s-au
@@ -357,22 +357,18 @@ function RaportZilnic({ profile, sites, onBack }) {
     try { const r = await supabase.from('rapoarte_zilnice').select('id, versiune_salvare, rezumat_text, rezumat_sursa, rezumat_la, rezumat_de, rezumat_eroare, updated_at').eq('id', raportId).maybeSingle(); if (!r.error) rand = r.data }
     catch { rand = null }
     if (!montatRef.current || gen !== genRef.current) return
+    schimbat = formularRef.current !== semnTrimis
     if (!rand || rand.id !== raportId || !Number.isInteger(rand.versiune_salvare)) return neconfirmat('raportul salvat nu s-a putut reciti')
     if (rand.versiune_salvare !== versiuneSalvata) {
-      // nimic nu se confirmă și nu se închide. Formularul e EXACT ce s-a trimis și s-a confirmat aici (nimic de pierdut) → se reîncarcă starea de
-      // pe server (generație nouă), ca la „duplicat + altă versiune”; dacă omul a modificat ceva după apăsare (sau are poze în comprimare), NU
-      // se reîncarcă peste editările lui (Jakarinos r4 P1): rămân pe ecran, nesalvate, iar „Actualizează raportul” va lovi CAS-ul (reîncarcă el
-      // când vrea). Salvarea străină poate fi și de DUPĂ citirea funcției (între T1 și T2), de aceea mesajul nu afirmă cert pe ce a lucrat (r4 P2)
+      // nimic nu se confirmă, nu se închide și NU se reîncarcă singur (r5, Astra 6.3 P1 + Jakarinos): o reîncărcare automată ar putea trece peste
+      // ce scrie omul chiar atunci sau peste poze. Ecranul rămâne cum e; omul alege din nou data când vrea starea de pe server, iar „Actualizează
+      // raportul” peste versiunea străină e refuzat de CAS. Salvarea străină poate fi și de după citirea funcției, deci mesajul nu afirmă cert.
       setDupaSalvare(null)
-      const pastreaza = schimbat || pozeInLucruRef.current > 0
-      if (!pastreaza) loadSiteData(siteId, dataRaport)
-      setMsg({ ok: false, text: `${prefix} Dar între timp altcineva a salvat acest raport (alt telefon): tichetele automate e posibil să se fi făcut pe ce a salvat el, nu pe ce vedeai aici — nu le pot confirma. ${pastreaza
-        ? 'Ce ai modificat după apăsare NU a plecat și a rămas pe ecran (nesalvat). Alege din nou data ca să vezi ce e salvat acum (modificările de pe ecran se pierd), apoi completează și salvează din nou.'
-        : 'L-am reîncărcat — verifică ce e salvat, completează dacă e cazul și apasă „Actualizează raportul”.'}` })
+      setMsg({ ok: false, text: `${prefix} Dar între timp altcineva a salvat acest raport (alt telefon): tichetele automate e posibil să se fi făcut pe ce a salvat el, nu pe ce vezi aici — nu le pot confirma. Nimic nu s-a schimbat pe ecran.${schimbat ? ' Ce ai modificat după apăsare NU a plecat.' : ''} Alege din nou data ca să vezi ce e salvat acum (ce e nesalvat pe ecran se pierde), apoi completează și salvează din nou.` })
       return
     }
     setRaportSalvat(r => ({ ...(r || {}), ...rand }))   // doar rubrica; versiunea din stare e deja cea confirmată (identică)
-    setMsg({ ok: !m.avert && !schimbat, avert: m.avert || schimbat, text: prefix + (m.text ? ' ' + m.text : '') + nota })
+    setMsg({ ok: !m.avert && !schimbat, avert: m.avert || schimbat, text: prefix + (m.text ? ' ' + m.text : '') + notaPt() })
     if (schimbat) { setDupaSalvare(null); return }   // formularul rămâne cu „Actualizează raportul” (salvează modificările și reia tichetele)
     setDupaSalvare({ raportId, prefix, semn: semnTrimis, versiune: versiuneSalvata, gata: true })
     // salvat și confirmat fără avertismente: întoarcere automată în meniu (ca înainte); cu avertisment ecranul rămâne, ca omul să citească
@@ -748,8 +744,8 @@ function RaportZilnic({ profile, sites, onBack }) {
       // reluarea unei salvări deja înregistrate, după care altcineva a salvat raportul: NU se mai scrie nimic peste (distribuția, tichetele);
       // se reîncarcă starea de pe server (L05; review r2 P1-3). Dacă nimeni n-a salvat între timp, se continuă restul aceleiași intenții.
       if (rs.duplicat === true && rs.versiune_curenta !== rs.versiune) {
-        if (genSalvare === genRef.current) loadSiteData(intentie.site, intentie.data)
-        throw new Error('Salvarea fusese deja înregistrată, dar între timp altcineva a modificat raportul. L-am reîncărcat: verifică și completează.')
+        // fără reîncărcare automată (r5): ce e pe ecran rămâne; versiunea veche din stare = „Actualizează” e refuzat de CAS până la reîncărcare
+        throw new Error('Salvarea fusese deja înregistrată, dar între timp altcineva a modificat raportul. Nimic nu s-a schimbat pe ecran: alege din nou data ca să vezi ce e salvat acum, apoi completează.')
       }
       if (genSalvare === genRef.current) {
         setVersiune(rs.versiune); setExistingId(rs.raport_id)
