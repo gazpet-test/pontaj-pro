@@ -94,9 +94,16 @@ SQL
   [ "$ramase" = "0" ] || { log "CURĂȚENIE EȘUATĂ: $ramase rânduri de probă au rămas (vezi jurnalul)"; return 1; }
   log "curățenie: fixture-ul șters complet (0 rânduri rămase)"
 }
-# tot fixture-ul + urmele lui, numărate la un loc (0 = nimic de-al probei în clonă)
+# tot fixture-ul + urmele lui, numărate la un loc (0 = nimic de-al probei în clonă). Tabelele OPȚIONALE (evidența, care lipsește înainte de
+# migrare și după revenire; conturi_tip) se interoghează DOAR dacă există, hotărât în shell: o referință la o relație inexistentă pică la
+# parsare chiar și într-o ramură CASE neevaluată (review r3). Orice eroare psql = cod nenul (apelantul pică).
 fixture_ramas(){
-  $Q -c "SELECT (SELECT count(*) FROM public.sites WHERE id IN ($SITES)) + (SELECT count(*) FROM public.logistica_active WHERE id IN ($ACTIVE))
+  local e optional="" rez
+  e=$($Q -c "SELECT (to_regclass('public.raport_zilnic_tichete') IS NOT NULL)::text") || return 1
+  [ "$e" = "true" ] && optional="$optional + (SELECT count(*) FROM public.raport_zilnic_tichete g JOIN public.rapoarte_zilnice r ON r.id = g.raport_id WHERE r.site_id IN ($SITES))"
+  e=$($Q -c "SELECT (to_regclass('public.conturi_tip') IS NOT NULL)::text") || return 1
+  [ "$e" = "true" ] && optional="$optional + (SELECT count(*) FROM public.conturi_tip WHERE auth_user_id = '$UID_P')"
+  rez=$($Q -c "SELECT (SELECT count(*) FROM public.sites WHERE id IN ($SITES)) + (SELECT count(*) FROM public.logistica_active WHERE id IN ($ACTIVE))
     + (SELECT count(*) FROM public.profiles WHERE id = '$UID_P') + (SELECT count(*) FROM auth.users WHERE id = '$UID_P')
     + (SELECT count(*) FROM public.profile_sites WHERE profile_id = '$UID_P')
     + (SELECT count(*) FROM public.tichete WHERE deschis_de = '$UID_P')
@@ -104,10 +111,9 @@ fixture_ramas(){
     + (SELECT count(*) FROM public.rapoarte_zilnice WHERE site_id IN ($SITES))
     + (SELECT count(*) FROM public.logistica_probleme WHERE activ_id IN ($ACTIVE))
     + (SELECT count(*) FROM public.logistica_probleme_jurnal j JOIN public.logistica_probleme p ON p.id = j.problema_id WHERE p.activ_id IN ($ACTIVE))
-    + (SELECT CASE WHEN to_regclass('public.raport_zilnic_tichete') IS NULL THEN 0 ELSE
-         (SELECT count(*) FROM public.raport_zilnic_tichete g JOIN public.rapoarte_zilnice r ON r.id = g.raport_id WHERE r.site_id IN ($SITES)) END)
-    + (SELECT CASE WHEN to_regclass('public.conturi_tip') IS NULL THEN 0 ELSE (SELECT count(*) FROM public.conturi_tip WHERE auth_user_id = '$UID_P') END)
-    + (SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version IN ('$VM', '$VR'))"
+    + (SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version IN ('$VM', '$VR'))$optional") || return 1
+  [ -n "$rez" ] || return 1
+  echo "$rez"
 }
 [ "$(exista)" = "false" ] || pica "start: obiectele 20270323a există deja pe clonă"
 # niciun id de probă folosit deja (altfel curățenia ar șterge rânduri străine): refuz ÎNAINTE de orice scriere (aceeași numărătoare ca la final)
