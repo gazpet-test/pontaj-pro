@@ -16,6 +16,8 @@ import { citesteTronsoane, cheieTronson, aplicaTronsonFisa, textRespinseTronson,
 import LitriTronsonLuna from './LitriTronsonLuna.jsx'
 import LogisticaAlocari from './logisticaAlocari/LogisticaAlocari.jsx'  // 13.12: alocări utilaje pe șantier (prelungire în masă, alocare, închidere, anulare)
 import { paginareKeyset } from './hrDeciziiUtil.js'
+import { citesteToateCheie, mesajListaIncompleta } from './lib/citireCompleta.js'   // audit 26.12.2026 D14: auditul split ANAF citit până la capăt, pe cheie
+import { construiesteRegistruAuditSplit } from './lib/auditSplitExport.js'   // review #1530 r63 P2: foile exportului ANAF, funcție pură testată
 import { STATUS_DESCHIS, FILTRU_BLOCATE, esteTransportBlocat, incarcaTransporturi, filtreazaTransporturi, cautaTransporturi } from './lib/logisticaTransporturi.js'
 import { ziBucuresti } from './adminAlerte.js'
 import { ziUtc, adunaZile, dataRo, litri as fmtLitri, litriCuSemn, lipsesteFactura, avizDinObservatii, dataFacturiiDinObservatii, observatiiLibere, observatiiCuAviz, filtruDubluriServer, cautaDubluri, textAvertizareDubluri, valideazaFactura, construiesteCompletare, aplicaCas, ordoneazaIntrari, MESAJ_RAND_SCHIMBAT } from './lib/intrariVrac.js'  // 10.12.2026: intrările vrac + factura pe același rând
@@ -10358,6 +10360,9 @@ function QrReconciliereTab({ profile, showToast }) {
 // 3 perspective: lunar / trimestrial / anual
 // 3 categorii: firmă proprie / comodat / cesiune subcontractor
 // ============================================================
+// v_audit_split_detail = alimentări ∪ cesiuni, fără coloană id: identitatea unui rând = (sursa_record, record_id); foaia Detaliu: data desc, apoi cheia
+const CHEIE_AUDIT_SPLIT = ['sursa_record', 'record_id']
+const ordineDetaliuAudit = (a, b) => String(b.data_op || '').localeCompare(String(a.data_op || '')) || String(a.sursa_record).localeCompare(String(b.sursa_record)) || (Number(a.record_id) - Number(b.record_id))
 function AuditAnafSplitPage({ profile, showToast }) {
   const [subTab, setSubTab] = useState('lunar')  // lunar | trim | anual
   const [rows, setRows] = useState([])
@@ -10396,12 +10401,14 @@ function AuditAnafSplitPage({ profile, showToast }) {
     let cancelled = false
     async function loadStatii() {
       const oneYearAgo = new Date(Date.now() - 365*24*3600*1000).toISOString().slice(0,10)
-      const { data } = await supabase
-        .from('v_audit_split_detail')
-        .select('statie_combustibil')
-        .gte('data_op', oneYearAgo)
-        .limit(1000)
-      if (cancelled || !data) return
+      // audit 26.12.2026 D14: toate operațiunile anului, nu primele 1000; pe CHEIA (sursa_record, record_id) a vederii (n-are id), nu pe poziție —
+      // o alimentare inserată între două pagini deplasa pozițiile și dubla rânduri (review Astra 6.3 P1)
+      let data
+      try {
+        data = await citesteToateCheie(() => supabase.from('v_audit_split_detail').select('statie_combustibil, sursa_record, record_id').gte('data_op', oneYearAgo),
+          CHEIE_AUDIT_SPLIT)
+      } catch (e) { if (!cancelled) showToast?.(mesajListaIncompleta('Lista stațiilor', e), 'error'); return }
+      if (cancelled) return
       const setS = new Set()
       data.forEach(r => r.statie_combustibil && setS.add(r.statie_combustibil))
       setStatiiList([...setS].sort())
@@ -10426,101 +10433,21 @@ function AuditAnafSplitPage({ profile, showToast }) {
   async function exportExcel() {
     try {
       const XLSX = await import('xlsx-js-style')
-      const wb = XLSX.utils.book_new()
-      
-      // SHEET 1: Centralizator pe perioadă
-      const headerRow = subTab === 'lunar' ? 'Luna' : (subTab === 'trim' ? 'Trimestru' : 'An')
-      const cfg = VIEW_MAP[subTab]
-      const centralizator = [
-        [`Audit Split ANAF — ${subTab === 'lunar' ? 'Lunar 12 luni' : (subTab === 'trim' ? 'Trimestrial' : 'Anual')}`],
-        [`Generat: ${new Date().toLocaleString('ro-RO')} | Operator: ${profile?.name || 'N/A'}`],
-        [],
-        [headerRow, 'Firmă proprie L', 'Firmă proprie Lei', 'Op firmă',
-         'Comodat L', 'Comodat Lei', 'Op comodat',
-         'Cesiune L', 'Cesiune Lei', 'Op cesiune',
-         'TOTAL L', 'TOTAL Lei', 'TOTAL Op'],
-      ]
-      let sumL = 0, sumLei = 0, sumOp = 0, sumFirL = 0, sumFirLei = 0, sumComL = 0, sumComLei = 0, sumCesL = 0, sumCesLei = 0
-      rows.forEach(r => {
-        const label = subTab === 'lunar' ? r.luna_label : (subTab === 'trim' ? r.trim_label : r.year_num)
-        centralizator.push([
-          label,
-          Number(r.litri_firma) || 0, Number(r.lei_firma) || 0, r.nr_op_firma,
-          Number(r.litri_comodat) || 0, Number(r.lei_comodat) || 0, r.nr_op_comodat,
-          Number(r.litri_cesiune) || 0, Number(r.lei_cesiune) || 0, r.nr_op_cesiune,
-          Number(r.litri_total) || 0, Number(r.lei_total) || 0, r.nr_op_total,
-        ])
-        sumFirL += Number(r.litri_firma) || 0
-        sumFirLei += Number(r.lei_firma) || 0
-        sumComL += Number(r.litri_comodat) || 0
-        sumComLei += Number(r.lei_comodat) || 0
-        sumCesL += Number(r.litri_cesiune) || 0
-        sumCesLei += Number(r.lei_cesiune) || 0
-        sumL += Number(r.litri_total) || 0
-        sumLei += Number(r.lei_total) || 0
-        sumOp += r.nr_op_total || 0
-      })
-      centralizator.push(['TOTAL', sumFirL, sumFirLei, '—', sumComL, sumComLei, '—', sumCesL, sumCesLei, '—', sumL, sumLei, sumOp])
-      
-      const ws1 = XLSX.utils.aoa_to_sheet(centralizator)
-      ws1['!cols'] = [{wch:20},{wch:14},{wch:14},{wch:10},{wch:14},{wch:14},{wch:10},{wch:14},{wch:14},{wch:10},{wch:14},{wch:14},{wch:10}]
-      // Style title
-      if (ws1['A1']) ws1['A1'].s = { font: { bold: true, sz: 14 }, alignment: { horizontal: 'left' } }
-      if (ws1['A2']) ws1['A2'].s = { font: { italic: true, sz: 10, color: { rgb: '666666' } } }
-      // Header row style (row 4 in Excel terms, index 3)
-      const headerCols = ['A','B','C','D','E','F','G','H','I','J','K','L','M']
-      headerCols.forEach(col => {
-        const cell = ws1[`${col}4`]
-        if (cell) cell.s = { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '2563EB' } }, alignment: { horizontal: 'center' } }
-      })
-      // Total row style
-      const lastRow = centralizator.length
-      headerCols.forEach(col => {
-        const cell = ws1[`${col}${lastRow}`]
-        if (cell) cell.s = { font: { bold: true }, fill: { fgColor: { rgb: 'FEF3C7' } } }
-      })
-      XLSX.utils.book_append_sheet(wb, ws1, 'Centralizator')
-      
       // SHEET 2: Detaliu cu toate operațiunile (cu filtru stație opțional)
       const earliest = rows.length > 0 ? (rows[rows.length-1].luna || rows[rows.length-1].trimestru || rows[rows.length-1].an) : new Date().toISOString().slice(0,10)
-      let detailQuery = supabase.from('v_audit_split_detail')
-        .select('*')
-        .gte('data_op', earliest)
-        .order('data_op', { ascending: false })
-        .limit(5000)
-      if (statieFilter !== 'Toate') {
-        detailQuery = detailQuery.eq('statie_combustibil', statieFilter)
-      }
-      const { data: detail } = await detailQuery
-      
-      if (detail && detail.length > 0) {
-        const detailRows = [
-          ['Data', 'Sursa', 'Categorie ANAF', 'Stație', 'Vehicul/Subcontractor', 'Nr înmatr', 'Litri', 'Preț/L', 'Valoare Lei', 'Nr factură', 'Observații']
-        ]
-        detail.forEach(d => {
-          detailRows.push([
-            d.data_op, d.sursa_record,
-            d.categorie === 'firma_proprie' ? 'Firmă proprie' : (d.categorie === 'comodat' ? 'Comodat' : 'Cesiune subcontractor'),
-            d.statie_combustibil || '—',
-            d.vehicul || d.subcontractor_nume || '—',
-            d.nr_inmatriculare || '—',
-            Number(d.cantitate_litri) || 0,
-            Number(d.pret_per_litru) || 0,
-            Number(d.valoare_lei) || 0,
-            d.numar_factura || '—',
-            (d.observatii || '').slice(0, 100),
-          ])
-        })
-        const ws2 = XLSX.utils.aoa_to_sheet(detailRows)
-        ws2['!cols'] = [{wch:12},{wch:12},{wch:20},{wch:25},{wch:30},{wch:14},{wch:10},{wch:10},{wch:14},{wch:16},{wch:40}]
-        // Header style
-        ['A','B','C','D','E','F','G','H','I','J','K'].forEach(col => {
-          const cell = ws2[`${col}1`]
-          if (cell) cell.s = { font: { bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '2563EB' } } }
-        })
-        XLSX.utils.book_append_sheet(wb, ws2, `Detaliu (${detail.length} op)`)
-      }
-      
+      // audit 26.12.2026 D14: TOATE operațiunile perioadei; .limit(5000) nu trecea de plafonul PostgREST (1000) și foaia Detaliu nu mai bătea cu
+      // Centralizatorul. Citire pe CHEIA vederii (sursa_record, record_id), cu verificare de unicitate — paginarea pe poziție dădea 1.201 rânduri din
+      // 1.200 distincte când intra o alimentare în timpul exportului (review Astra 6.3 P1). Ordinea foii (data_op desc) se dă aici. Eroare = fără fișier.
+      const detail = (await citesteToateCheie(() => {
+        let q = supabase.from('v_audit_split_detail').select('*').gte('data_op', earliest)
+        if (statieFilter !== 'Toate') q = q.eq('statie_combustibil', statieFilter)
+        return q
+      }, CHEIE_AUDIT_SPLIT)).sort(ordineDetaliuAudit)
+
+      // foile (Centralizator + Detaliu) se construiesc în lib/auditSplitExport.js — review Jakarinos #1530 r63 P2: foaia Detaliu pica la
+      // `forEach` din lipsa separatorului după atribuirea lățimilor coloanelor (linia următoare începea cu `[`); acum funcție pură, testată cu librăria reală
+      const wb = construiesteRegistruAuditSplit(XLSX, { subTab, rows, detail, operator: profile?.name })
+
       const fileName = `audit_split_anaf_${subTab}_${new Date().toISOString().slice(0,10)}.xlsx`
       XLSX.writeFile(wb, fileName)
       showToast?.(`Export gata: ${fileName}`, 'success')

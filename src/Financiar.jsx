@@ -21,6 +21,7 @@ import { norm } from './lib/diacritice.js'
 import { grupeazaSlFaraFactura, sorteazaCronologic, decidePrecompletare, citesteDateGenerareSL } from './financiarSlGrupare.js'
 import { TVA_IMPLICIT, citesteCotaTva, cotaRand, cotaFactura, cotaComunaRanduri, cotaFacturaDeSalvat, articoleCuCota, valoareRand, fmtCota, analizeazaCoteTva, textConfirmareTva } from './facturaCoteTva.js'
 import { urcaSiLeagaPdf, versiuneSalvata } from './facturaPdfNas.js'
+import { liniiExpertToate, sumarExpert, completitudineExpert, PLAFON_DETALIU } from './financiarExpertSumar.js'
 import * as XLSX from 'xlsx-js-style'
 
 const G = {
@@ -1270,45 +1271,63 @@ function ContabilitateWMTab() {
   const [sumar, setSumar] = useState([])
   const [drill, setDrill] = useState(null)      // { cheie, nume, linii }
   const [loading, setLoading] = useState(true)
+  // audit 26.12: toate liniile lunii (nu doar primele 1.000 date de server), comparate cu numărul din import;
+  // o citire picată = eroare vizibilă, nu „Venit 0”; rezultatul unei luni vechi nu suprascrie luna aleasă între timp (L24)
+  const [eroare, setEroare] = useState('')
+  const [nrCitite, setNrCitite] = useState(null)   // null = luna nu e încă citită complet
+  const gen = useRef(0)
+  const drillGen = useRef(0)                        // ultimul click pe un șantier (detaliile pot răspunde în altă ordine)
+  const [eroareDrill, setEroareDrill] = useState('')
   const fmtL = v => (Number(v) || 0).toLocaleString('ro-RO', { maximumFractionDigits: 0 })
 
   useEffect(() => { (async () => {
-    const { data } = await supabase.from('contab_expert_importuri').select('*').order('luna', { ascending: false })
+    const { data, error } = await supabase.from('contab_expert_importuri').select('*').order('luna', { ascending: false })
+    if (error) setEroare('Nu am putut citi lista importurilor: ' + error.message)
     setImporturi(data || [])
     if (data?.length) setLunaSel(data[0].id)
     setLoading(false)
   })() }, [])
 
   useEffect(() => { if (lunaSel) { (async () => {
-    const { data } = await supabase.from('contab_expert_linii')
-      .select('proiect_id, santier_text, venit, cheltuiala, proiect:executie_proiecte(nume, cod_intern)')
-      .eq('import_id', lunaSel)
-    const agg = new Map()
-    for (const l of (data || [])) {
-      const cheie = l.proiect_id ? `p${l.proiect_id}` : `t:${l.santier_text || '(gol)'}`
-      const nume = l.proiect?.cod_intern || l.proiect?.nume || l.santier_text || '(fără șantier)'
-      if (!agg.has(cheie)) agg.set(cheie, { cheie, nume, mapat: !!l.proiect_id, venit: 0, chelt: 0, doc: 0 })
-      const a = agg.get(cheie)
-      a.venit += Number(l.venit) || 0; a.chelt += Number(l.cheltuiala) || 0; a.doc++
+    const g = ++gen.current
+    setSumar([]); setNrCitite(null); setDrill(null); setEroare(''); setEroareDrill('')
+    try {
+      const linii = await liniiExpertToate(supabase, lunaSel)
+      if (g !== gen.current) return
+      setSumar(sumarExpert(linii)); setNrCitite(linii.length)
+    } catch (e) {
+      if (g !== gen.current) return
+      setEroare('Nu am putut citi documentele lunii: ' + (e?.message || e) + '. Sumele nu se afișează.')
     }
-    setSumar([...agg.values()].sort((a, b) => (b.venit - b.chelt) - (a.venit - a.chelt)))
-    setDrill(null)
   })() } }, [lunaSel])
 
+  // detaliul unui șantier: doar ultimul click contează (două șantiere deschise repede pot răspunde în ordine inversă), iar eroarea lui
+  // se arată lângă detaliu, fără să ascundă sumarul lunii și fără să lase detaliul precedent pe ecran (review 26.12)
   const deschideDrill = async (row) => {
+    const g = gen.current, dg = ++drillGen.current
+    setDrill(null); setEroareDrill('')
     let q = supabase.from('contab_expert_linii')
       .select('document_nr, document_data, partener, articol, gestiune, persoana_nume, venit, cheltuiala, cont')
-      .eq('import_id', lunaSel).order('cheltuiala', { ascending: false }).limit(300)
+      .eq('import_id', lunaSel).order('cheltuiala', { ascending: false }).order('id', { ascending: true }).limit(PLAFON_DETALIU + 1)
     q = row.cheie.startsWith('p') ? q.eq('proiect_id', Number(row.cheie.slice(1))) : q.eq('santier_text', row.cheie.slice(2))
-    const { data } = await q
-    setDrill({ ...row, linii: data || [] })
+    const { data, error } = await q
+    if (g !== gen.current || dg !== drillGen.current) return
+    if (error) { setEroareDrill(`Nu am putut citi documentele pentru „${row.nume}”: ${error.message}`); return }
+    const toate = data || []
+    setDrill({ ...row, linii: toate.slice(0, PLAFON_DETALIU), taiat: toate.length > PLAFON_DETALIU })
   }
 
   const imp = importuri.find(i => i.id === lunaSel)
   const totV = sumar.reduce((s, x) => s + x.venit, 0), totC = sumar.reduce((s, x) => s + x.chelt, 0)
   const nemapate = sumar.filter(s => !s.mapat)
+  const compl = nrCitite == null ? null : completitudineExpert(nrCitite, imp?.nr_linii)
+  // eroare / „peste” (nepotrivire cu importul) = fără sume; „parțial” (ex. liniile salariale ascunse celor fără drept de salarii) = sumele
+  // se afișează marcate „(parțial)”, cu mesajul roșu de mai jos — comportament intenționat, nu „total complet”
+  const sumeVizibile = !eroare && compl != null && compl.stare !== 'peste'
+  const etPartial = compl && compl.stare !== 'complet' ? ' (parțial)' : ''
 
   if (loading) return <div style={{ padding: 40, color: G.muted }}>Se încarcă...</div>
+  if (eroare && !importuri.length) return <div style={{ padding: 40, color: G.red }}>{eroare}</div>
   if (!importuri.length) return (
     <div style={{ padding: 40, color: G.muted, textAlign: 'center' }}>
       Niciun import încă. Analiza descriptivă lunară de la contabilitate (WinMentor Expert) apare aici după importul mailului Mirelei.
@@ -1324,12 +1343,22 @@ function ContabilitateWMTab() {
         <div style={{ fontSize: 12.5, color: G.muted }}>
           {imp?.nr_linii} documente · importat {imp?.importat_la ? new Date(imp.importat_la).toLocaleDateString('ro-RO') : '—'} din „{imp?.fisier_nume}"
         </div>
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: 14, fontSize: 13, fontWeight: 800 }}>
-          <span style={{ color: G.green }}>Venit: {fmtL(totV)} lei</span>
-          <span style={{ color: G.red }}>Cheltuieli: {fmtL(totC)} lei</span>
-          <span style={{ color: totV - totC >= 0 ? G.green : G.red }}>Rezultat: {fmtL(totV - totC)} lei</span>
-        </div>
+        {sumeVizibile ? (
+          <div style={{ marginLeft: 'auto', display: 'flex', gap: 14, fontSize: 13, fontWeight: 800 }}>
+            <span style={{ color: G.green }}>Venit{etPartial}: {fmtL(totV)} lei</span>
+            <span style={{ color: G.red }}>Cheltuieli{etPartial}: {fmtL(totC)} lei</span>
+            <span style={{ color: totV - totC >= 0 ? G.green : G.red }}>Rezultat{etPartial}: {fmtL(totV - totC)} lei</span>
+          </div>
+        ) : !eroare && nrCitite == null && (
+          <div style={{ marginLeft: 'auto', fontSize: 13, color: G.muted }}>Se citesc toate documentele lunii…</div>
+        )}
       </div>
+
+      {(eroare || (compl && compl.stare !== 'complet')) && (
+        <div style={{ background: G.red + '14', border: `1px solid ${G.red}66`, borderRadius: 10, padding: '9px 14px', marginBottom: 12, fontSize: 13, fontWeight: 700, color: G.red }}>
+          ⛔ {eroare || compl.mesaj}
+        </div>
+      )}
 
       {nemapate.length > 0 && (
         <div style={{ background: G.orange + '12', border: `1px solid ${G.orange}55`, borderRadius: 10, padding: '9px 14px', marginBottom: 12, fontSize: 12.5, color: G.orange }}>
@@ -1339,9 +1368,9 @@ function ContabilitateWMTab() {
 
       <div style={{ background: G.surface, border: `1px solid ${G.border}`, borderRadius: 12, overflow: 'hidden' }}>
         <table>
-          <thead><tr><th>Șantier / Proiect</th><th style={{ textAlign: 'right' }}>Venit</th><th style={{ textAlign: 'right' }}>Cheltuieli</th><th style={{ textAlign: 'right' }}>Rezultat</th><th style={{ textAlign: 'right' }}>Doc.</th></tr></thead>
+          <thead><tr><th>Șantier / Proiect</th><th style={{ textAlign: 'right' }}>Venit{etPartial}</th><th style={{ textAlign: 'right' }}>Cheltuieli{etPartial}</th><th style={{ textAlign: 'right' }}>Rezultat{etPartial}</th><th style={{ textAlign: 'right' }}>Doc.</th></tr></thead>
           <tbody>
-            {sumar.map(r => {
+            {sumeVizibile && sumar.map(r => {
               const rez = r.venit - r.chelt
               return (
                 <tr key={r.cheie} onClick={() => deschideDrill(r)} style={{ cursor: 'pointer' }} title="Click pentru documente">
@@ -1357,10 +1386,15 @@ function ContabilitateWMTab() {
         </table>
       </div>
 
+      {eroareDrill && (
+        <div style={{ marginTop: 16, background: G.red + '14', border: `1px solid ${G.red}66`, borderRadius: 10, padding: '9px 14px', fontSize: 13, fontWeight: 700, color: G.red }}>
+          ⛔ {eroareDrill}
+        </div>
+      )}
       {drill && (
         <div style={{ marginTop: 16 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-            <div style={{ fontSize: 14, fontWeight: 800 }}>📄 {drill.nume} — top documente ({drill.linii.length}{drill.linii.length === 300 ? '+' : ''})</div>
+            <div style={{ fontSize: 14, fontWeight: 800 }}>📄 {drill.nume} — top documente ({drill.linii.length}{drill.taiat ? ` din mai multe — afișate primele ${PLAFON_DETALIU}, după cheltuială` : ''})</div>
             <button onClick={() => setDrill(null)} style={{ background: 'transparent', border: `1px solid ${G.border}`, color: G.muted, borderRadius: 6, padding: '3px 10px', fontSize: 12, cursor: 'pointer' }}>închide</button>
           </div>
           <div style={{ background: G.surface, border: `1px solid ${G.border}`, borderRadius: 12, overflow: 'auto', maxHeight: 420 }}>

@@ -596,7 +596,9 @@ export default function CitesteOricePanel({ open, onClose, profile, modul = 'exe
         employee_id: angajatId, tip_id: tipRow.id,
         numar_document: dd.numar || null, emitent: dd.emitent || null,
         data_emitere: dd.data_emitere || null, data_expirare: dataExp,
-        fara_expirare: !dataExp,
+        // audit 26.12.2026 D12: fără dată citită = „dată necunoscută” (alertă „valabilitatea nu poate fi stabilită” / stare „fără dată”),
+        // NU „fără expirare” (tăcere pe veci la un RCA / ITP / aviz); „fără expirare” o bifează doar omul, din ecranul documentului
+        fara_expirare: false,
         // nume + mărime + tip = exact ale rândului (fisierDinRand, fără fallback 'application/pdf'): garda BD le cere egale
         fisier_path: destPath, ...fisierDinRand(row),
         // proveniența = coloana (unică, nemodificabilă); observațiile = doar titlul AI, ca pe main
@@ -727,7 +729,9 @@ export default function CitesteOricePanel({ open, onClose, profile, modul = 'exe
         tip_id: tipRow.id,
         numar_document: dd.numar || null, emitent: dd.emitent || null,
         data_emitere: dd.data_emitere || null, data_expirare: dataExp,
-        fara_expirare: !dataExp,
+        // audit 26.12.2026 D12: fără dată citită = „dată necunoscută” (alertă „valabilitatea nu poate fi stabilită” / stare „fără dată”),
+        // NU „fără expirare” (tăcere pe veci la un RCA / ITP / aviz); „fără expirare” o bifează doar omul, din ecranul documentului
+        fara_expirare: false,
         pdf_url: destPath, pdf_locatie: 'supabase',
         observatii: row.payload_ai?.titlu_scurt || null, created_by: profile.id,
       }).select('id').single()

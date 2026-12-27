@@ -7,10 +7,11 @@
 // Regula fluxului (Razvan, 28.08): tranșa 1 RFQ pe cantitățile certe,
 // tranșa 2 după răspunsurile la clarificări.
 // ════════════════════════════════════════════════════════════════
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
 import { aplicaRegulaAprobare, aplicaRegulaUnitate, citestePaginat, descrieSchimbari, referinteDinIstoric } from './ofertareCantitatiInvalidare.js'
 import { ruleazaExtragere, mesajExtragere, reluareDupa } from './ofertareExtragereCantitati.js'
+import { citesteToate, ordineCantitati, mesajListaIncompleta, generatieNoua } from './lib/citireCompleta.js'   // audit 26.12.2026 D3
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card:'#1C2128', border:'#30363D', border2:'#21262D',
@@ -35,6 +36,7 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
   const [licId, setLicId] = useState(initialLicId)
   const [cant, setCant] = useState(null)
   const [nrClar, setNrClar] = useState(null)   // doar numărul — lista e în ecranul ❓ Clarificări
+  const [eroareLista, setEroareLista] = useState(null)   // citirea completă a picat: mesaj + buton Reîncarcă (lista NU se arată parțial)
   // R5 (condiția 2): lista rândurilor nevalidate, trimisă aici de poarta graficului / H2 („lipsesc N rânduri nevalidate”)
   const [doarNevalidate, setDoarNevalidate] = useState(false)
 
@@ -46,23 +48,50 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
     }
   }, [licitatii])
 
-  const load = async () => {
-    if (!licId) return
-    const [{ data: c }, { count: nq }] = await Promise.all([
-      // .limit explicit: fără el PostgREST taie tăcut la 1000 de rânduri, iar Domnești
-      // are 1069 de poziții — 69 dispăreau din ecran fără niciun semn.
-      supabase.from('ofertare_cantitati').select('*').eq('licitatie_id', licId).order('ordine', { nullsFirst: false }).order('id').limit(20000),
-      supabase.from('ofertare_clarificari').select('id', { count: 'exact', head: true }).eq('licitatie_id', licId),
-    ])
-    // _orig = rândul cum e în BD (regula aprobării compară cu el; updated_at = garda de concurență)
-    setCant((c || []).map(x => ({ ...x, _orig: x }))); setNrClar(nq ?? 0)
+  // generația + identitatea încărcării (L24; review #1530 r1 P2 / r2 P2): răspunsul unei încărcări mai vechi sau al unei licitații părăsite
+  // nu suprascrie lista curentă; un load() pornit dintr-o închidere veche (salvare cu conflict pe licitația A după trecerea la B) nu face nimic
+  const genLoad = useRef(0)
+  const licCurenta = useRef(licId)
+  useLayoutEffect(() => { licCurenta.current = licId }, [licId])   // în efect, nu la randare (o randare abandonată nu trebuie să mute identitatea)
+  useEffect(() => () => { genLoad.current++ }, [])                  // la demontare, orice răspuns în zbor e ignorat
+  // `dupa` = ce s-a scris deja înaintea reîncărcării („Rândul a fost adăugat”): dacă recitirea pică, mesajul NU spune „nimic salvat” — omul ar
+  // repeta adăugarea și ar ieși alt rând (review #1530 Astra 6.3 P1)
+  const load = async (dupa = null) => {
+    const id = licId
+    if (!id || id !== licCurenta.current) return
+    const gen = generatieNoua(genLoad)
+    const actuala = () => gen() && id === licCurenta.current
+    try {
+      const [c, clar] = await Promise.all([
+        // audit 26.12.2026 D3: citire COMPLETĂ pe pagini — plafonul PostgREST de 1000 nu ține cont de .limit(20000): Domnești are 1069
+        // de poziții și 69 lipseau din ecran (dar apăreau în Grafic / Propunere, care citesc paginat). Ordinea veche (ordine, NULL la sfârșit,
+        // apoi id) se dă în client.
+        citesteToate(() => supabase.from('ofertare_cantitati').select('*').eq('licitatie_id', licId)),
+        // (Jakarinos r7 P2) și o promisiune RESPINSĂ (eroare de rețea, nu doar { error }) rămâne a numărului, nu a listei
+        Promise.resolve(supabase.from('ofertare_clarificari').select('id', { count: 'exact', head: true }).eq('licitatie_id', licId)).catch(e => ({ error: e })),
+      ])
+      if (!actuala()) return
+      // _orig = rândul cum e în BD (regula aprobării compară cu el; updated_at = garda de concurență)
+      setCant(c.sort(ordineCantitati).map(x => ({ ...x, _orig: x }))); setEroareLista(null)
+      // review Jakarinos #1530 r63 P2: numărul clarificărilor e doar informativ — eroarea lui NU ascunde cantitățile citite complet (ca pe main);
+      // numărul rămâne necunoscut (nu „0”), cu mesaj
+      if (clar.error) { setNrClar(null); showToast?.(`Numărul clarificărilor nu s-a putut citi (${clar.error.message || clar.error}); lista de cantități e completă.`, 'err') }
+      else setNrClar(clar.count ?? 0)
+    } catch (e) {   // L18: eroare ≠ listă goală — lista nu se arată, omul vede mesajul (cu ce s-a salvat deja) și butonul Reîncarcă
+      if (!actuala()) return
+      const msg = mesajListaIncompleta('Lista de cantități', e, dupa)
+      setCant(null); setNrClar(null); setEroareLista(msg); showToast?.(msg, 'err')
+    }
   }
-  useEffect(() => { load() }, [licId])
+  // actualizările pe rânduri tolerează lista nulă (încărcare / eroare): nu aruncă și nu transformă „necunoscut” în „gol”
+  const peRanduri = f => setCant(cs => cs && cs.map(f))
+  // la schimbarea licitației lista veche dispare imediat („...”), apoi se încarcă cea nouă; o reîncărcare pe aceeași licitație nu golește lista
+  useEffect(() => { setCant(null); setNrClar(null); setEroareLista(null); load() }, [licId])
 
   const lic = active.find(l => l.id === licId)
 
   // ── cantități ──
-  const setC = (id, k, v) => setCant(cs => cs.map(c => c.id === id ? { ...c, [k]: v, _mod: true } : c))
+  const setC = (id, k, v) => peRanduri(c => c.id === id ? { ...c, [k]: v, _mod: true } : c)
   // R5 (Copilot 26.09.2026, condiția 1): pe un rând VALIDAT, o schimbare relevantă (unitate, Dn / material / SDR în denumire sau
   // specificații, obiect = tronson / etapă, categorie, sursă, cifră) face aprobarea veche nevalabilă => rândul trece pe ⚠ diferență,
   // cu aprobarea veche numită în notă (în BD, trigger-ul propus o păstrează și în istoric). Omul e întrebat ÎNAINTE; refuzul
@@ -73,7 +102,7 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
     const { data: f } = await supabase.from('ofertare_cantitati').select('*').eq('id', id).maybeSingle()
     if (!f) { await load(); return }
     // doar câmpurile scrise de server (statusul, nota, cifra din planșă, categoria din dicționar); editările în curs rămân
-    setCant(cs => cs.map(x => x.id === id ? { ...x, status: f.status, diferenta_nota: f.diferenta_nota, cantitate_plansa: f.cantitate_plansa, categorie: f.categorie, updated_at: f.updated_at, _orig: f } : x))
+    peRanduri(x => x.id === id ? { ...x, status: f.status, diferenta_nota: f.diferenta_nota, cantitate_plansa: f.cantitate_plansa, categorie: f.categorie, updated_at: f.updated_at, _orig: f } : x)
   }
   // R5 runda 5 (verificator, MAJOR 2): pragul se măsoară față de valoarea APROBATĂ (de la ultima validare, din istoric), nu față de
   // valoarea de dinainte: altfel 5 editări de câte 0,99 m mutau cifra fără ca rândul să iasă din „validat”. Istoric indisponibil
@@ -103,20 +132,20 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
     const ra = o.status === 'validat' ? await referintaAprobare(c.id) : { ref: null, eroare: null }
     if (ra.eroare && !window.confirm(`Nu putem verifica valoarea APROBATĂ a rândului (istoricul aprobărilor indisponibil: ${ra.eroare}).\n\n` +
       'Compar modificarea cu rândul de acum; în baza de date regula se aplică oricum față de valoarea aprobată. Salvezi totuși?')) {
-      setCant(cs => cs.map(x => x.id === c.id ? { ...o, _orig: o } : x)); return
+      peRanduri(x => x.id === c.id ? { ...o, _orig: o } : x); return
     }
     const r = aplicaRegulaAprobare(o, aplicaRegulaUnitate(o, patch).patch, ra.ref)
     if (r.invalidat && !window.confirm(`Rândul e VALIDAT. Modificarea schimbă ce s-a aprobat: ${descrieSchimbari(r.schimbari)}.
 
 ` +
       'Aprobarea veche nu mai e valabilă: rândul trece pe ⚠ diferență și trebuie revalidat (✓). Valoarea veche rămâne în notă (și în istoric). Continui?')) {
-      setCant(cs => cs.map(x => x.id === c.id ? { ...o, _orig: o } : x)); return
+      peRanduri(x => x.id === c.id ? { ...o, _orig: o } : x); return
     }
     const { data, error } = await cuGarda(supabase.from('ofertare_cantitati').update({ ...r.patch, updated_at: new Date().toISOString() })
       .eq('id', c.id), o).select('id')
     if (error) { showToast('Eroare la salvare: ' + error.message, 'err'); return }
     if (!data?.length) { showToast('Rândul s-a schimbat între timp (transfer din planșă sau alt utilizator) — l-am reîncărcat; refă modificarea.', 'err'); await load(); return }
-    setCant(cs => cs.map(x => x.id === c.id ? { ...x, _mod: false } : x))
+    peRanduri(x => x.id === c.id ? { ...x, _mod: false } : x)
     await reimprospateaza(c.id)
     if (r.invalidat) showToast('Rândul a ieșit din „validat”: revalidează-l (✓) după verificare.', 'err')
   }
@@ -129,18 +158,19 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
     const { data, error } = await cuGarda(supabase.from('ofertare_cantitati').update({ status: nou, updated_at: new Date().toISOString() })
       .eq('id', c.id), o).select('id')
     if (error) { showToast('Eroare: ' + error.message, 'err'); return }
-    if (!data?.length) showToast('Rândul s-a schimbat între timp — l-am reîncărcat; verifică-l din nou înainte de ✓.', 'err')
-    await load()
+    if (!data?.length) { showToast('Rândul s-a schimbat între timp — l-am reîncărcat; verifică-l din nou înainte de ✓.', 'err'); await load(); return }
+    await load(nou === 'validat' ? 'Rândul a fost validat' : 'Rândul a fost redeschis')
   }
   const addC = async () => {
     const { error } = await supabase.from('ofertare_cantitati').insert({ licitatie_id: licId, denumire: 'Material/articol nou', status: 'extras', extras_de_ai: false })
     if (error) { showToast('Eroare: ' + error.message, 'err'); return }
-    await load()
+    await load('Rândul a fost adăugat')
   }
   const delC = async (c) => {
     if (!window.confirm(`Ștergi „${(c.denumire || '').slice(0, 60)}"?`)) return
-    await supabase.from('ofertare_cantitati').delete().eq('id', c.id)
-    await load()
+    const { error } = await supabase.from('ofertare_cantitati').delete().eq('id', c.id)
+    if (error) { showToast('Eroare la ștergere: ' + error.message, 'err'); return }
+    await load('Rândul a fost șters')
   }
 
   // 🤖 extragerea din documentație (ofertare-cantitati-extrage): funcția lucrează cu buget de timp
@@ -193,6 +223,11 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
           </select>
         </div>
       </div>
+
+      {eroareLista && <div data-eroare-lista style={{ ...S.card, padding:'10px 14px', marginBottom:12, borderColor:G.red + '66', color:G.red, fontSize:12.5, display:'flex', gap:10, alignItems:'center', flexWrap:'wrap' }}>
+        <span style={{ flex:1 }}>⚠ {eroareLista}</span>
+        <button style={{ ...S.btnS, padding:'5px 12px', fontSize:12 }} onClick={() => load()}>↻ Reîncarcă</button>
+      </div>}
 
       {/* Cantități */}
       <div style={{ ...S.card, padding:14, marginBottom:12 }}>
