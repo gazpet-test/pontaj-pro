@@ -1,0 +1,59 @@
+// mesajTichete: textul de pe ecran din răspunsul fn_raport_zilnic_tichete (20270323a). Așteptările vin din regulile R1–R10 (docs/RAPORT_ZILNIC_TICHETE.md):
+// ce a plecat se spune; ce cere omul (fără responsabil, cerere închisă, utilaj fără fișă) e avertisment; o zi trecută nu trimite nimic.
+import { describe, it, expect } from 'vitest'
+import { mesajTichete } from './raportZilnicTichete.js'
+
+const av = (x = {}) => ({ activ_id: 7, eticheta: 'EX01', tichet: 'nou', tichet_id: 901, numar_tichet: 'TKT-2026-0901', responsabil: true,
+  problema: 'noua', problema_id: 300, stare: 'Nefunctional', stare_schimbata: true, ...x })
+const rasp = (x = {}) => ({ ok: true, raport_id: 55, zi: 'azi', avarii: [], manuale: [], aprovizionare: { stare: 'fara' }, ...x })
+
+describe('mesajTichete', () => {
+  it('tichet nou + problemă nouă + cerere nouă: totul a plecat, fără avertisment', () => {
+    const m = mesajTichete(rasp({ avarii: [av()], aprovizionare: { stare: 'noua', numar_tichet: 'TKT-2026-0902', responsabil: true } }))
+    expect(m.avert).toBe(false)
+    expect(m.text).toContain('1 tichet deschis la Logistică pt. utilaje defecte (TKT-2026-0901)')
+    expect(m.text).toContain('1 problemă nouă în Probleme Parc')
+    expect(m.text).toContain('Cererea de aprovizionare a plecat la Achiziții (TKT-2026-0902)')
+  })
+  it('zi trecută: un singur rând informativ, fără avertisment', () => {
+    const m = mesajTichete(rasp({ zi: 'trecuta', aprovizionare: { stare: 'zi_trecuta' } }))
+    expect(m).toEqual({ text: expect.stringContaining('Zi anterioară'), avert: false })
+  })
+  it('tichet existent (R5) și notă la problema deschisă (R6): spuse ca atare, nu ca „nou”', () => {
+    const m = mesajTichete(rasp({ avarii: [av({ tichet: 'exista', problema: 'nota', responsabil: false })] }))
+    expect(m.avert).toBe(false)
+    expect(m.text).toContain('EX01: avaria era deja la mecanic')
+    expect(m.text).toContain('Notă adăugată la problema deja deschisă (EX01)')
+    expect(m.text).not.toContain('tichet deschis la Logistică')
+    expect(m.text).not.toContain('FĂRĂ responsabil')     // „responsabil: false” pe un tichet existent nu e problema noastră
+  })
+  it('fără responsabil implicit (R9) și stare rămasă „In service” (R4): avertismente, cu ce are omul de făcut', () => {
+    const m = mesajTichete(rasp({ avarii: [av({ responsabil: false, stare: 'In service', stare_schimbata: false })] }))
+    expect(m.avert).toBe(true)
+    expect(m.text).toContain('FĂRĂ responsabil')
+    expect(m.text).toContain('sună la mecanic')
+    expect(m.text).toContain('EX01 rămâne „In service” în Logistica')
+  })
+  it('utilaj fără fișă (R10) → avertisment cu calea manuală', () => {
+    const m = mesajTichete(rasp({ manuale: ['Generator vechi'] }))
+    expect(m.avert).toBe(true)
+    expect(m.text).toContain('„Generator vechi”: utilaj fără fișă')
+    expect(m.text).toContain('Raportare problemă')
+  })
+  it('cerere închisă / ștearsă (R8) → avertisment „sună la Achiziții”; actualizată / neschimbată → informativ', () => {
+    expect(mesajTichete(rasp({ aprovizionare: { stare: 'inchisa' } }))).toMatchObject({ avert: true, text: expect.stringContaining('ÎNCHISĂ la Achiziții') })
+    expect(mesajTichete(rasp({ aprovizionare: { stare: 'stearsa' } }))).toMatchObject({ avert: true, text: expect.stringContaining('ștearsă') })
+    expect(mesajTichete(rasp({ aprovizionare: { stare: 'actualizata', responsabil: true } }))).toEqual({ avert: false, text: '🛒 Cererea de aprovizionare a fost actualizată la Achiziții.' })
+    expect(mesajTichete(rasp({ aprovizionare: { stare: 'neschimbata', responsabil: true } }))).toEqual({ avert: false, text: '' })
+    expect(mesajTichete(rasp({ aprovizionare: { stare: 'noua', responsabil: false } }))).toMatchObject({ avert: true, text: expect.stringContaining('FĂRĂ responsabil') })
+  })
+  it('reluare (R2): ce era deja trimis se spune o dată, nu ca tichet nou', () => {
+    const m = mesajTichete(rasp({ avarii: [av({ deja: true }), av({ activ_id: 8, eticheta: 'PH 01 ABC', numar_tichet: 'TKT-2026-0903' })] }))
+    expect(m.text).toContain('1 utilaj era deja trimis din acest raport')
+    expect(m.text).toContain('1 tichet deschis la Logistică pt. utilaje defecte (TKT-2026-0903)')
+  })
+  it('răspuns lipsă / neașteptat → avertisment, nu „succes”', () => {
+    expect(mesajTichete(null).avert).toBe(true)
+    expect(mesajTichete({ ok: false }).avert).toBe(true)
+  })
+})
