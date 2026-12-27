@@ -1,10 +1,12 @@
 -- REVENIRE 20270325a_achizitii_curs_valuta. Versiunea 20270325100001. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard).
--- Scoate trigger-ul trg_cf_curs_valuta, functiile fn_cf_curs_valuta / fn_cf_curs_regula_intern si coloana comenzi_furnizor.curs_ron (cu
---   CHECK-ul si comentariul ei) si pune la loc public.fn_cf_intra_stoc = corpul scris de 20270320a, verbatim (md5 fara CR =
---   77172ed34bf52dbd229784ffdc5dafd3), prin CREATE OR REPLACE: acelasi oid, aceleasi drepturi.
+-- Scoate trigger-ul trg_cf_curs_valuta, functiile fn_cf_curs_valuta / fn_cf_curs_regula_intern / fn_cf_curs_dovada_intern si coloanele
+--   comenzi_furnizor.curs_ron (cu CHECK-ul si comentariul ei) si comenzi_furnizor.curs_inghetat_la (marcajul inghetarii, derivat) si pune la loc
+--   public.fn_cf_intra_stoc = corpul scris de 20270320a, verbatim (md5 fara CR = 77172ed34bf52dbd229784ffdc5dafd3), prin CREATE OR REPLACE:
+--   acelasi oid, aceleasi drepturi.
 -- Refuza daca: (a) obiectele NU sunt exact cele livrate de 20270325a (corp, atribute, DEFINER / INVOKER, proprietar, search_path, drepturi,
---   definitia trigger-ului, tipul / CHECK-ul coloanei): o schimbare facuta intre timp nu se rescrie orb; (b) vreo comanda are deja un curs
---   scris (curs_ron IS NOT NULL): coloana nu se sterge cu date in ea - se exporta / se decide intai, la om.
+--   definitia trigger-ului, tipul / CHECK-ul coloanelor): o schimbare facuta intre timp nu se rescrie orb; (b) vreo comanda are deja un curs
+--   scris (curs_ron IS NOT NULL): coloana nu se sterge cu date in ea - se exporta / se decide intai, la om. Marcajul curs_inghetat_la e derivat
+--   (prima dovada de receptie vazuta) si pleaca odata cu coloana, fara refuz: fara regula cursului nu mai are ce ingheta.
 -- Datele NU se ating: miscarile de stoc scrise cu pretul convertit (marcaj "x curs" in motiv) raman asa, sunt preturi corecte in lei.
 -- Ordinea lock-urilor (L06): LOCK TABLE comenzi_furnizor ACCESS EXCLUSIVE la inceput (lock_timeout 2 s), apoi catalogul si datele.
 -- IZO_PORTI: neatins - doar Achizitii (comenzi_furnizor + intrarea in stoc); fara izo / executie_*, fara SQL dinamic, fara storage
@@ -27,19 +29,22 @@ LOCK TABLE public.comenzi_furnizor IN ACCESS EXCLUSIVE MODE;
 DO $pre$
 DECLARE
   -- C_REV inceput (md5 pe prosrc fara CR al corpurilor livrate de 20270325a; scripts/achizitii/20270325a_corpuri.mjs)
-  c_stoc_nou CONSTANT text := '69342c67dc61996d9011df0ce4e0944a';
-  c_regula CONSTANT text := '02ac9d18eaa7aca6e6012d4b1bb8bf82';
-  c_trigger CONSTANT text := '07f6f7c96f2717093d9b232483357cf2';
+  c_stoc_nou CONSTANT text := '6f873b96f17e15219ea2171a9ed81621';
+  c_dovada_nou CONSTANT text := '2668a484927efa08f716180701317422';
+  c_regula CONSTANT text := '274305e113887010f8a622df6b1bb5a2';
+  c_trigger CONSTANT text := '845fee0c278bfa14e14e4fa9e5e70fbb';
   -- C_REV sfarsit
   c_acl_stoc CONSTANT text[] := ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false'];
   c_atr_stoc CONSTANT text := 'p_cheie uuid, p_linie_id bigint, p_cantitate numeric, p_transfer_proiect boolean DEFAULT false|jsonb|f|u|f|100|0';
+  c_trg_curs CONSTANT text := 'CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE ON comenzi_furnizor FOR EACH ROW EXECUTE FUNCTION fn_cf_curs_valuta()';
   v_cf CONSTANT oid := 'public.comenzi_furnizor'::regclass;
   v_stoc oid := to_regprocedure('public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean)');
+  v_dovada oid := to_regprocedure('public.fn_cf_curs_dovada_intern(public.comenzi_furnizor)');
   v_regula oid := to_regprocedure('public.fn_cf_curs_regula_intern(text, public.comenzi_furnizor, public.comenzi_furnizor, uuid, boolean)');
   v_trigger oid := to_regprocedure('public.fn_cf_curs_valuta()');
   v text; v_n bigint;
 BEGIN
-  IF v_stoc IS NULL OR v_regula IS NULL OR v_trigger IS NULL THEN
+  IF v_stoc IS NULL OR v_dovada IS NULL OR v_regula IS NULL OR v_trigger IS NULL THEN
     RAISE EXCEPTION '20270325a revenire: obiectele livrate de 20270325a lipsesc; nimic schimbat';
   END IF;
   -- exact functia de intrare livrata (corp, atribute, drepturi); altfel nu se rescrie
@@ -60,31 +65,38 @@ BEGIN
                           || ':' || coalesce(p.proconfig::text, '-') || ':' || (SELECT string_agg(q.x, ',' ORDER BY q.x COLLATE "C") FROM (
                                SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type AS x
                                  FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a) q), ' ' ORDER BY p.proname COLLATE "C")
-          FROM pg_proc p WHERE p.oid IN (v_regula, v_trigger));
-  IF v IS DISTINCT FROM 'fn_cf_curs_regula_intern=' || c_regula || ':true:s:postgres:{"search_path=public, pg_temp"}:authenticated|EXECUTE,postgres|EXECUTE,service_role|EXECUTE'
+          FROM pg_proc p WHERE p.oid IN (v_dovada, v_regula, v_trigger));
+  IF v IS DISTINCT FROM 'fn_cf_curs_dovada_intern=' || c_dovada_nou || ':true:s:postgres:{"search_path=public, pg_temp"}:authenticated|EXECUTE,postgres|EXECUTE,service_role|EXECUTE'
+                     || ' fn_cf_curs_regula_intern=' || c_regula || ':true:s:postgres:{"search_path=public, pg_temp"}:authenticated|EXECUTE,postgres|EXECUTE,service_role|EXECUTE'
                      || ' fn_cf_curs_valuta=' || c_trigger || ':false:v:postgres:{"search_path=public, pg_temp"}:postgres|EXECUTE'
-     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_cf_curs_valuta', 'fn_cf_curs_regula_intern')) <> 2
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_cf_curs_valuta', 'fn_cf_curs_regula_intern', 'fn_cf_curs_dovada_intern')) <> 3
      OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = v_cf AND t.tgname = 'trg_cf_curs_valuta' AND NOT t.tgisinternal AND t.tgfoid = v_trigger
                       AND t.tgtype = 23 AND t.tgenabled = 'O' AND t.tgqual IS NULL AND t.tgnargs = 0
-                      AND (SELECT array_agg(a.attname::text ORDER BY a.attname COLLATE "C") FROM unnest(t.tgattr) n JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = n)
-                          = ARRAY['curs_ron', 'moneda', 'status'])
+                      AND (SELECT count(*) FROM unnest(t.tgattr)) = 0
+                      AND regexp_replace(pg_get_triggerdef(t.oid), 'public\.', '', 'g') = c_trg_curs)
      OR (SELECT count(*) FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgfoid = v_trigger) <> 1
-     OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.refobjid IN (v_regula, v_trigger) AND d.deptype = 'n' AND d.classid <> 'pg_trigger'::regclass) THEN
+     OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.refobjid IN (v_dovada, v_regula, v_trigger) AND d.deptype = 'n' AND d.classid <> 'pg_trigger'::regclass) THEN
     RAISE EXCEPTION '20270325a revenire: functiile / trigger-ul cursului nu sunt cele livrate sau au alti dependenti; nimic schimbat: %', coalesce(v, 'NULL');
   END IF;
-  -- exact coloana livrata (tip, CHECK, fara implicit, fara NOT NULL) si fara alti dependenti (vederi, indecsi); singurii dependenti
-  -- acceptati: CHECK-ul ei si trigger-ul livrat (UPDATE OF curs_ron), amandoi scosi mai jos
+  -- exact coloanele livrate (cursul: numeric, CHECK-ul lui, fara implicit, fara NOT NULL; marcajul: timestamptz, fara CHECK / implicit / NOT NULL)
+  -- si fara alti dependenti (vederi, indecsi, alte constrangeri); singurul dependent acceptat: CHECK-ul cursului, scos odata cu coloana
   IF (SELECT format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text || ':' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-')
         FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
        WHERE a.attrelid = v_cf AND a.attname = 'curs_ron' AND NOT a.attisdropped) IS DISTINCT FROM 'numeric:false:-'
      OR (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = v_cf AND k.conname = 'comenzi_furnizor_curs_ron_check')
         IS DISTINCT FROM 'CHECK (((curs_ron IS NULL) OR ((curs_ron > (0)::numeric) AND (curs_ron < (1000)::numeric) AND (curs_ron = round(curs_ron, 4)))))'
      OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.refobjid = v_cf AND d.refobjsubid = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = v_cf AND a.attname = 'curs_ron')
-                  AND d.deptype IN ('n', 'a') AND d.classid NOT IN ('pg_constraint'::regclass)
-                  AND NOT (d.classid = 'pg_trigger'::regclass AND d.objid = (SELECT t.oid FROM pg_trigger t WHERE t.tgrelid = v_cf AND t.tgname = 'trg_cf_curs_valuta' AND NOT t.tgisinternal)))
+                  AND d.deptype IN ('n', 'a') AND d.classid NOT IN ('pg_constraint'::regclass))
      OR EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = v_cf AND k.conname <> 'comenzi_furnizor_curs_ron_check'
-                  AND (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = v_cf AND a.attname = 'curs_ron') = ANY (k.conkey)) THEN
-    RAISE EXCEPTION '20270325a revenire: coloana curs_ron nu e cea livrata sau are alti dependenti; nimic schimbat';
+                  AND (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = v_cf AND a.attname = 'curs_ron') = ANY (k.conkey))
+     OR (SELECT format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text || ':' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-')
+        FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+       WHERE a.attrelid = v_cf AND a.attname = 'curs_inghetat_la' AND NOT a.attisdropped) IS DISTINCT FROM 'timestamp with time zone:false:-'
+     OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.refobjid = v_cf AND d.refobjsubid = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = v_cf AND a.attname = 'curs_inghetat_la')
+                  AND d.deptype IN ('n', 'a'))
+     OR EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = v_cf
+                  AND (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = v_cf AND a.attname = 'curs_inghetat_la') = ANY (k.conkey)) THEN
+    RAISE EXCEPTION '20270325a revenire: coloanele curs_ron / curs_inghetat_la nu sunt cele livrate sau au alti dependenti; nimic schimbat';
   END IF;
   -- (b) date: niciun curs scris (tabela e deja blocata ACCESS EXCLUSIVE)
   SELECT count(*) INTO v_n FROM public.comenzi_furnizor c WHERE c.curs_ron IS NOT NULL;
@@ -95,7 +107,7 @@ BEGIN
   PERFORM set_config('gazpet.f325r_alte', (SELECT 'f' || count(*) || ':' || coalesce(md5(string_agg(concat_ws(':', p.oid::regprocedure::text, md5(p.prosrc), p.prosecdef,
         coalesce(p.proconfig::text, '-'), coalesce(p.proacl::text, '-'), pg_get_userbyid(p.proowner), p.provolatile, p.prokind, p.proisstrict, p.proparallel,
         pg_get_function_arguments(p.oid)), ',' ORDER BY p.oid::regprocedure::text COLLATE "C")), '-')
-        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid NOT IN (v_stoc, v_regula, v_trigger)), true);
+        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid NOT IN (v_stoc, v_dovada, v_regula, v_trigger)), true);
   PERFORM set_config('gazpet.f325r_cf', (SELECT 'p' || count(*) || ':' || coalesce(md5(string_agg(po.polname || ':' || po.polcmd::text || ':' || po.polpermissive::text || ':'
         || array_to_string(po.polroles, '+') || ':' || coalesce(pg_get_expr(po.polqual, po.polrelid), '-') || ':' || coalesce(pg_get_expr(po.polwithcheck, po.polrelid), '-'),
         ',' ORDER BY po.polname COLLATE "C")), '-') FROM pg_policy po WHERE po.polrelid = v_cf)
@@ -173,11 +185,13 @@ BEGIN
   RETURN v_rez;
 END $f$;
 
--- 2. trigger-ul si functiile cursului, apoi coloana (CHECK-ul si comentariul pleaca odata cu ea)
+-- 2. trigger-ul si functiile cursului, apoi coloanele (CHECK-ul si comentariile pleaca odata cu ele)
 DROP TRIGGER trg_cf_curs_valuta ON public.comenzi_furnizor;
 DROP FUNCTION public.fn_cf_curs_valuta();
 DROP FUNCTION public.fn_cf_curs_regula_intern(text, public.comenzi_furnizor, public.comenzi_furnizor, uuid, boolean);
+DROP FUNCTION public.fn_cf_curs_dovada_intern(public.comenzi_furnizor);
 ALTER TABLE public.comenzi_furnizor DROP COLUMN curs_ron;
+ALTER TABLE public.comenzi_furnizor DROP COLUMN curs_inghetat_la;
 
 DO $post$
 DECLARE
@@ -200,8 +214,8 @@ BEGIN
           FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = v_stoc) q) IS DISTINCT FROM c_acl_stoc THEN
     RAISE EXCEPTION '20270325a revenire: postconditia fn_cf_intra_stoc (corpul din 20270320a, acelasi oid, aceleasi drepturi) nu e indeplinita';
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = v_cf AND a.attname = 'curs_ron' AND NOT a.attisdropped)
-     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_cf_curs_valuta', 'fn_cf_curs_regula_intern'))
+  IF EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = v_cf AND a.attname IN ('curs_ron', 'curs_inghetat_la') AND NOT a.attisdropped)
+     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_cf_curs_valuta', 'fn_cf_curs_regula_intern', 'fn_cf_curs_dovada_intern'))
      OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = v_cf AND t.tgname = 'trg_cf_curs_valuta')
      OR EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = v_cf AND k.conname = 'comenzi_furnizor_curs_ron_check') THEN
     RAISE EXCEPTION '20270325a revenire: a ramas un obiect al migrarii';

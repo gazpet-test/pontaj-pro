@@ -85,9 +85,15 @@ describe('Comanda furnizor: pragul de aprobare și editarea unei comenzi deschis
     expect(form).toMatch(/\{total > 0 && cursCunoscut && \(/)
     expect(form).toMatch(/!cursCunoscut \? '🚀 Trimite' : vaSariAprobarea \?/)
   })
-  // salvarea comenzii (antet + linii + legătura cu cererea + versiune) rămâne ca pe main: propunerea pe server e în docs/achizitii/SALVARE_COMANDA_SERVER.md
-  it('salvarea comenzii nu a fost atinsă (fără CAS pe antet / legătură în client): ecranul scrie antetul și liniile ca înainte', () => {
-    expect(form).toMatch(/\.update\(header\)\.eq\('id', comandaId\)\n/)
+  // salvarea comenzii (antet + linii + legătura cu cererea + versiune pe server) rămâne în docs/achizitii/SALVARE_COMANDA_SERVER.md;
+  // 20270325a (review r1): antetul din formular (care acum poartă și curs_ron) se scrie cu CAS pe updated_at, ca celelalte scrieri de antet (L01)
+  it('editarea din formular: antetul se scrie cu CAS pe updated_at al comenzii deschise; 0 rânduri = eroare, reperele nu se ating', () => {
+    expect(form).toMatch(/let qUpd = supabase\.from\('comenzi_furnizor'\)\.update\(header\)\.eq\('id', comandaId\)\n/)
+    expect(form).toMatch(/qUpd = comanda\.updated_at \? qUpd\.eq\('updated_at', comanda\.updated_at\) : qUpd\.is\('updated_at', null\)/)
+    expect(form).toMatch(/const \{ data: upd, error: eUpd \} = await qUpd\.select\('id'\)\.maybeSingle\(\)/)
+    expect(form).toMatch(/if \(!upd\) throw new Error\('Comanda a fost modificată între timp/)
+    // refuzul vine ÎNAINTE de citirea / ștergerea reperelor vechi
+    expect(form.indexOf("if (!upd) throw new Error(")).toBeLessThan(form.indexOf(".from('comenzi_furnizor_linii').delete()"))
     expect(form).not.toMatch(/\.eq\('status', comanda\.status\)/)
     expect(form).not.toMatch(/comanda_linie_id/)
   })

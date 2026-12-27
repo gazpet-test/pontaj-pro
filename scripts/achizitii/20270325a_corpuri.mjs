@@ -3,6 +3,8 @@
 // Corpul de AZI al fn_cf_intra_stoc = cel scris de 20270320a (aplicata pe productie 27.12.2026), pastrat ca fixtura verbatim in
 // supabase/tests/fixtures/20270325a_migrare_320.sql (md5(prosrc) 77172ed34bf52dbd229784ffdc5dafd3, acelasi cu postconditia 20270320a).
 // Corpul NOU = corpul de azi cu 4 inlocuiri NUMARATE (fiecare exact o data); restul ramane verbatim.
+// Tot de aici vin amprentele obiectelor 20270320a pe care preflight-ul le cere exact (predicatele fn_acces_achizitii_*, trigger-ul de identitate):
+// corpurile lor sunt textul migrarii 20270320a aplicate (fixtura verbatim), deci md5(replace(prosrc, chr(13), '')) e cel din productie.
 // Folosit si de supabase/tests/20270325a_achizitii_curs_valuta.test.js (leaga constantele de surse) si de proba PGlite.
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -43,20 +45,21 @@ export const INLOCUIRI_STOC = [
    '  -- 20270325a: pretul in LEI al miscarii (NULL = fara pret) si marcajul din motiv cand pretul liniei e convertit cu cursul comenzii\n' +
    "  v_pret_lei numeric; v_marcaj text := '';\n"],
   ["  SET LOCAL app.cf_cantitati = '1';\n  INSERT INTO public.stocuri_miscari",
-   '  -- 20270325a: stocul tine costul in LEI, pretul liniei e in moneda comenzii. Pretul explicit 0 (reper gratuit) ramane 0 in orice moneda\n' +
-   '  -- (intra in costul mediu ca zero lei); fara pret = fara cost (NULL, costul mediu nu se schimba); RON / LEI = pretul liniei; alta moneda =\n' +
-   '  -- pretul x cursul scris pe comanda (curs_ron = lei pentru o unitate), rotunjit O SINGURA DATA aici, la 4 zecimale, pe pretul unitar al\n' +
-   '  -- miscarii (costul mediu il calculeaza trigger-ul de stoc din acest pret). O comanda in alta moneda FARA curs nu intra in stoc: refuz\n' +
-   '  -- CF_CURS_LIPSA (se completeaza cursul pe comanda, apoi se reia). Niciodata un pret in valuta trecut drept lei.\n' +
-   '  IF v_l.pret_unitar = 0 THEN\n' +
-   '    v_pret_lei := 0;\n' +
-   '  ELSIF v_l.pret_unitar IS NULL THEN\n' +
-   '    v_pret_lei := NULL;\n' +
-   "  ELSIF upper(btrim(coalesce(v_cf.moneda, ''))) IN ('RON', 'LEI') THEN\n" +
+   '  -- 20270325a: stocul tine costul in LEI, pretul liniei e in moneda comenzii. RON / LEI = pretul liniei (0 / NULL raman 0 / NULL). Alta moneda\n' +
+   '  -- FARA curs = refuz CF_CURS_LIPSA inaintea oricarei scrieri, oricare ar fi pretul liniei (si 0, si NULL: o comanda veche in valuta nu intra\n' +
+   '  -- tacit in stoc; se completeaza cursul pe comanda, apoi se reia). Cu curs: fara pret = fara cost (NULL, costul mediu nu se schimba); pretul\n' +
+   '  -- explicit 0 (reper gratuit) ramane 0 (intra in costul mediu ca zero lei); altfel pretul x cursul scris pe comanda (curs_ron = lei pentru o\n' +
+   '  -- unitate), rotunjit O SINGURA DATA aici, la 4 zecimale, pe pretul unitar al miscarii (costul mediu il calculeaza trigger-ul de stoc din\n' +
+   '  -- acest pret). Niciodata un pret in valuta trecut drept lei.\n' +
+   "  IF upper(btrim(coalesce(v_cf.moneda, ''))) IN ('RON', 'LEI') THEN\n" +
    '    v_pret_lei := v_l.pret_unitar;\n' +
    '  ELSIF v_cf.curs_ron IS NULL THEN\n' +
    "    RAISE EXCEPTION 'CF_CURS_LIPSA: comanda % in % nu are cursul in lei; completati cursul pe comanda inainte de intrarea in stoc',\n" +
    "      v_cf.numar_comanda, coalesce(nullif(btrim(v_cf.moneda), ''), 'moneda necunoscuta') USING ERRCODE = 'P0001';\n" +
+   '  ELSIF v_l.pret_unitar IS NULL THEN\n' +
+   '    v_pret_lei := NULL;\n' +
+   '  ELSIF v_l.pret_unitar = 0 THEN\n' +
+   '    v_pret_lei := 0;\n' +
    '  ELSE\n' +
    '    v_pret_lei := round(v_l.pret_unitar * v_cf.curs_ron, 4);\n' +
    "    v_marcaj := ' - ' || trim_scale(v_l.pret_unitar)::text || ' ' || btrim(v_cf.moneda) || ' x curs ' || trim_scale(v_cf.curs_ron)::text\n" +
@@ -77,13 +80,27 @@ export function corpStocNou(azi = corpStocAzi()) {
   return s
 }
 
-// functiile NOI (trigger-ul cursului + regula lui): corpul exact din migrare (amprentele din postconditii / revenire / proba)
+// functiile NOI (dovada receptiei, regula cursului, trigger-ul): corpul exact din migrare (amprentele din postconditii / revenire / proba)
+export const ANTET_DOVADA = 'CREATE FUNCTION public.fn_cf_curs_dovada_intern(p_cf public.comenzi_furnizor) RETURNS boolean'
 export const ANTET_REGULA = 'CREATE FUNCTION public.fn_cf_curs_regula_intern(p_op text, p_old public.comenzi_furnizor, p_new public.comenzi_furnizor, p_uid uuid, p_client boolean) RETURNS text'
 export const ANTET_TRIGGER = 'CREATE FUNCTION public.fn_cf_curs_valuta() RETURNS trigger'
+export const SIG_DOVADA = 'public.fn_cf_curs_dovada_intern(public.comenzi_furnizor)'
 export const SIG_REGULA = 'public.fn_cf_curs_regula_intern(text, public.comenzi_furnizor, public.comenzi_furnizor, uuid, boolean)'
 export const SIG_TRIGGER = 'public.fn_cf_curs_valuta()'
+export const corpDovada = () => corpDin(F_MIG, ANTET_DOVADA)
 export const corpRegula = () => corpDin(F_MIG, ANTET_REGULA)
 export const corpTrigger = () => corpDin(F_MIG, ANTET_TRIGGER)
+
+// 20270320a aplicata: corpurile predicatelor Achizitii si ale trigger-ului de identitate, verbatim din migrarea aplicata (fixtura), delimitator $fn$
+export const ANTET_ACCES_SCRIERE = 'CREATE FUNCTION public.fn_acces_achizitii_scriere() RETURNS boolean'
+export const ANTET_ACCES_MODUL = 'CREATE FUNCTION public.fn_acces_achizitii_modul() RETURNS boolean'
+export const ANTET_IDENTITATE = 'CREATE FUNCTION public.fn_acces_identitate_proprie() RETURNS trigger'
+export const corpAccesScriere = () => corpDin(F_MIG_320, ANTET_ACCES_SCRIERE, '$fn$')
+export const corpAccesModul = () => corpDin(F_MIG_320, ANTET_ACCES_MODUL, '$fn$')
+export const corpIdentitate = () => corpDin(F_MIG_320, ANTET_IDENTITATE, '$fn$')
+// definitia exacta a trigger-ului de identitate din 20270320a (pg_get_triggerdef, fara calificarea schemei "public.")
+export const DEF_TRG_IDENTITATE = "CREATE TRIGGER trg_acces_identitate BEFORE INSERT OR UPDATE ON comenzi_furnizor FOR EACH ROW EXECUTE FUNCTION fn_acces_identitate_proprie('emisa_de', 'confirmare_juridica_de', 'receptie_mp_profile', 'receptie_achizitii_profile', 'predare_achizitii_profile', 'primire_magazioner_profile')"
+export const DEF_TRG_CURS = 'CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE ON comenzi_furnizor FOR EACH ROW EXECUTE FUNCTION fn_cf_curs_valuta()'
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const v = corpStocAzi(), n = corpStocNou(v)
@@ -91,6 +108,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   console.log('fn_cf_intra_stoc nou        ', md5(n), n.length, '(c_stoc_nou)')
   try { const c = corpDin(F_MIG, ANTET_STOC_OR + ' RETURNS jsonb'); console.log('corpul din migrare          ', md5(c), c.length, md5(c) === md5(n) ? '= nou' : '!= nou') } catch (e) { console.log('(migrarea inca nu exista)', e.message) }
   try { const r = corpDin(F_REV, ANTET_STOC_OR + ' RETURNS jsonb'); console.log('revenirea pune corpul       ', md5(r), r.length, md5(r) === md5(v) ? '= azi' : '!= azi') } catch (e) { console.log('(revenirea inca nu exista)', e.message) }
+  try { const d = corpDovada(); console.log('fn_cf_curs_dovada_intern    ', md5(d), d.length, '(c_dovada_nou)') } catch (e) { console.log('(dovada inca nu exista)', e.message) }
   try { const r = corpRegula(); console.log('fn_cf_curs_regula_intern    ', md5(r), r.length, '(c_regula)') } catch (e) { console.log('(regula inca nu exista)', e.message) }
   try { const t = corpTrigger(); console.log('fn_cf_curs_valuta           ', md5(t), t.length, '(c_trigger)') } catch (e) { console.log('(trigger-ul inca nu exista)', e.message) }
+  console.log('fn_acces_achizitii_scriere  ', md5(corpAccesScriere()), '(c_acces_scriere, 20270320a)')
+  console.log('fn_acces_achizitii_modul    ', md5(corpAccesModul()), '(c_acces_modul, 20270320a)')
+  console.log('fn_acces_identitate_proprie ', md5(corpIdentitate()), '(c_identitate, 20270320a)')
 }

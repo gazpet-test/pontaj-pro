@@ -3,33 +3,44 @@
 -- Fapte (productie, 26.12.2026): 64 de comenzi EUR au intrat in stoc cu pretul in euro scris ca lei (cost mediu / valoarea stocului gresite).
 --   Istoricul NU se atinge aici (previzualizare doar-citire: supabase/tests/20270325a_previzualizare_curs_valuta.sql).
 -- Ce face (o tranzactie; o deschide runner-ul, fisierul nu are BEGIN / COMMIT):
---   1. comenzi_furnizor.curs_ron numeric (lei pentru o unitate de moneda; NULL permis pentru istoric; CHECK > 0, < 1000, cel mult 4 zecimale).
---   2. trigger BEFORE INSERT OR UPDATE OF curs_ron, moneda, status pe comenzi_furnizor (fn_cf_curs_valuta, INVOKER: deosebeste clientul de
---      server pe current_user, lista explicita service_role / postgres, ca 20270320a; fara JWT = 42501) cu regula in fn_cf_curs_regula_intern
---      (DEFINER: citeste liniile / jurnalul receptiilor fara RLS si dreptul Achizitii; intoarce NULL sau codul refuzului):
+--   1. comenzi_furnizor.curs_ron numeric (lei pentru o unitate de moneda; NULL permis pentru istoric; CHECK > 0, < 1000, cel mult 4 zecimale)
+--      + comenzi_furnizor.curs_inghetat_la timestamptz = marcajul primei dovezi de receptie vazute pe rand (il pune doar trigger-ul, nimeni nu-l
+--      sterge / muta): inghetarea cursului si a monedei e PERMANENTA, nu depinde de un status care se poate intoarce sau de un camp care se
+--      poate goli. NULL pe comenzile vechi pana la prima scriere pe rand (pana atunci dovada se citeste din campuri / status / linii / jurnal).
+--   2. trigger BEFORE INSERT OR UPDATE (toate coloanele) pe comenzi_furnizor (fn_cf_curs_valuta, INVOKER: deosebeste clientul de server pe
+--      current_user, lista explicita service_role / postgres, ca 20270320a; fara JWT = 42501) cu regula in fn_cf_curs_regula_intern (DEFINER,
+--      STABLE: dreptul Achizitii + dovada; intoarce NULL sau codul refuzului) si dovada in fn_cf_curs_dovada_intern (DEFINER, STABLE: campurile
+--      comenzii, statusul, liniile / jurnalul prin fn_cf_dovada_receptie_intern din 20270110a; fara id = dovada, fail-closed):
 --        CF_DREPT         cursul il scrie (pune / schimba) doar cine are dreptul Achizitii (fn_cf_drept_achizitii_intern, ca la creare);
 --        CF_CURS_INUTIL   o comanda in RON / LEI nu are curs;
---        CF_CURS_INGHETAT dupa prima dovada de receptie (fn_cf_dovada_receptie_intern pe linii + campurile comenzii) cursul scris si moneda
---                         nu se mai schimba; completarea unui curs LIPSA ramane permisa oricand (comenzile vechi);
+--        CF_CURS_INGHETAT dupa prima dovada de receptie (marcajul SAU dovada pe randul vechi SAU pe cel nou) cursul scris si moneda nu se mai
+--                         schimba; completarea unui curs LIPSA ramane permisa oricand (comenzile vechi); marcajul nu se scrie de mana (nici server);
 --        CF_CURS_LIPSA    emiterea (status emisa / in_tranzit / ajunsa / receptionata / in_stoc) in alta moneda cere cursul; o comanda VECHE,
---                         deja emisa in valuta fara curs, poate merge mai departe (receptie, statusuri), dar nu intra in stoc (pct. 3).
+--                         deja emisa in valuta fara curs, poate merge mai departe (receptie, statusuri) DOAR cu aceeasi moneda - schimbarea
+--                         monedei in alta valuta fara curs e refuzata -, dar nu intra in stoc (pct. 3).
+--      Dupa regula, trigger-ul pune marcajul curs_inghetat_la = now() daca randul NOU are dovada si marcajul lipseste.
 --      Serverul (service_role / postgres) e scutit DOAR de verificarea dreptului (CF_DREPT); regulile de date se aplica tuturor (L07).
 --   3. public.fn_cf_intra_stoc(...): CREATE OR REPLACE cu corpul de AZI (cel scris de 20270320a, verificat pe md5) + 4 inlocuiri numarate
---      (scripts/achizitii/20270325a_corpuri.mjs): pretul 0 ramane 0 in orice moneda; fara pret = fara cost; RON / LEI = pretul liniei; alta
---      moneda = pret x curs_ron rotunjit O SINGURA DATA, la 4 zecimale, pe pretul unitar al miscarii (costul mediu il calculeaza trigger-ul de
---      stoc din acest pret); fara curs = refuz CF_CURS_LIPSA (nimic scris). Marcajul conversiei ramane in motivul miscarii. Oid / ACL neschimbate.
+--      (scripts/achizitii/20270325a_corpuri.mjs): RON / LEI = pretul liniei; alta moneda FARA curs = refuz CF_CURS_LIPSA inaintea oricarei
+--      scrieri, oricare ar fi pretul liniei (si 0, si NULL); cu curs: fara pret = fara cost, pretul 0 ramane 0, altfel pret x curs_ron rotunjit
+--      O SINGURA DATA, la 4 zecimale, pe pretul unitar al miscarii (costul mediu il calculeaza trigger-ul de stoc din acest pret). Marcajul
+--      conversiei ramane in motivul miscarii. Oid / ACL neschimbate.
 -- NU face: nicio scriere de date la aplicare, nicio corectare a istoricului, nicio schimbare de politici / drepturi pe tabele / alte functii.
--- Fisa de securitate a-e: (a) nu citeste continut extern; (b) scrie curs_ron (prin ecran, sub trigger) si stocuri_miscari ca azi, cu pretul in
---   lei convertit; (c) trigger INVOKER + regula DEFINER postgres (doar citiri), fn_cf_intra_stoc DEFINER ca azi; (d) aceiasi apelanti ca azi
---   (ACL fn_cf_intra_stoc neschimbat; regula are EXECUTE pentru authenticated / service_role, ca predicatele 20270320a: e doar o citire);
---   (e) nicio actiune noua fara om.
+-- Fisa de securitate a-e: (a) nu citeste continut extern; (b) scrie curs_ron (prin ecran, sub trigger), curs_inghetat_la (doar trigger-ul) si
+--   stocuri_miscari ca azi, cu pretul in lei convertit; (c) trigger INVOKER + regula / dovada DEFINER postgres (doar citiri), fn_cf_intra_stoc
+--   DEFINER ca azi; (d) aceiasi apelanti ca azi (ACL fn_cf_intra_stoc neschimbat; regula si dovada au EXECUTE pentru authenticated /
+--   service_role, ca predicatele 20270320a: sunt doar citiri); (e) nicio actiune noua fara om.
 -- Ordinea lock-urilor (L06): LOCK TABLE comenzi_furnizor ACCESS EXCLUSIVE la inceput (ALTER TABLE il cere oricum; lock_timeout 2 s), apoi
 --   catalogul. In fn_cf_intra_stoc ordinea ramane cea din 20270110a; refuzul CF_CURS_LIPSA vine dupa lock-uri, inaintea oricarei scrieri.
 -- Dependente (L15, amprente pe md5(replace(prosrc, chr(13), ''))): fn_cf_intra_stoc = corpul 20270320a (77172ed3...); fn_cf_drept_achizitii_intern
---   si fn_cf_dovada_receptie_intern = 20270110a; fn_stocuri_aplica_miscare = productie; fn_transfer_executa_intern + trg_acces_identitate +
---   politica cf_creare = 20270320a aplicata. Revenirea 20270320a refuza cat timp 20270325a e aplicata (corpul fn_cf_intra_stoc difera): se
---   revine intai 20270325a.
--- Revenire: supabase/revenire/20270325a_achizitii_curs_valuta_ROLLBACK.sql (refuza daca vreo comanda are deja curs scris: se exporta intai).
+--   si fn_cf_dovada_receptie_intern = 20270110a; fn_stocuri_aplica_miscare = productie; din 20270320a aplicata: fn_acces_achizitii_scriere /
+--   fn_acces_achizitii_modul / fn_acces_identitate_proprie (corp exact, din textul migrarii aplicate), trigger-ul trg_acces_identitate (definitie
+--   exacta, activ), cele 4 politici ale comenzii (text exact), fn_transfer_executa_intern (forma: semnatura, DEFINER, proprietar, drepturi doar
+--   postgres, search_path; corpul lui e cel dinaintea 20270320a si nu e in niciun export citit de mine - amprenta exacta o poate adauga
+--   coordonatoarea din productie). Revenirea 20270320a refuza cat timp 20270325a e aplicata (corpul fn_cf_intra_stoc difera): se revine intai
+--   20270325a.
+-- Revenire: supabase/revenire/20270325a_achizitii_curs_valuta_ROLLBACK.sql (refuza daca vreo comanda are deja curs scris: se exporta intai;
+--   marcajul curs_inghetat_la e derivat si pleaca odata cu coloana).
 --   Proba pe clona: supabase/tests/20270325a_achizitii_curs_valuta_clona.sql. Proba locala PGlite: scripts/pglite/test_achizitii_curs_valuta_local.mjs.
 -- IZO_PORTI: neatins - doar Achizitii (comenzi_furnizor + intrarea in stoc); fara izo / executie_*, fara SQL dinamic, fara storage
 DO $garda$ BEGIN
@@ -55,7 +66,15 @@ DECLARE
   c_drept CONSTANT text := '4199571f0ae2403ff4ee871358b8ec7f';
   c_dovada CONSTANT text := 'ded162f2b6bdfd5db27635108b96568d';
   c_aplica CONSTANT text := 'b56c13c686ad49f4c641eb461be371b5';
+  -- 20270320a aplicata: corpurile din textul migrarii aplicate (fixtura verbatim; scripts/achizitii/20270325a_corpuri.mjs)
+  c_acces_scriere CONSTANT text := 'e7568bb0b4b937b5697e34b91641f69f';
+  c_acces_modul CONSTANT text := '78fb4c6f6b3b41851ff31f26d37787f8';
+  c_identitate CONSTANT text := '7937b5abb7c287f3de75594ed636b350';
   -- C_PRE sfarsit
+  -- 20270320a aplicata: trigger-ul de identitate (pg_get_triggerdef fara "public.") si cele 4 politici ale comenzii (nume:cmd:permisiva:roluri:using:check)
+  c_trg_identitate CONSTANT text := 'CREATE TRIGGER trg_acces_identitate BEFORE INSERT OR UPDATE ON comenzi_furnizor FOR EACH ROW EXECUTE FUNCTION fn_acces_identitate_proprie(''emisa_de'', ''confirmare_juridica_de'', ''receptie_mp_profile'', ''receptie_achizitii_profile'', ''predare_achizitii_profile'', ''primire_magazioner_profile'')';
+  c_politici CONSTANT text := 'cf_creare:a:true:authenticated:-:fn_acces_achizitii_scriere() cf_modificare:w:true:authenticated:fn_acces_achizitii_modul():fn_acces_achizitii_modul()'
+                           || ' cf_select:r:true:authenticated:true:- cf_stergere:d:true:authenticated:fn_acces_achizitii_scriere():-';
   -- drepturile de azi pe fn_cf_intra_stoc, exacte: beneficiar|cine a dat|drept|transmisibil (ordine COLLATE "C")
   c_acl_stoc CONSTANT text[] := ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false'];
   -- atributele care NU sunt in prosrc si pe care CREATE OR REPLACE le rescrie: exact cele de azi
@@ -69,12 +88,35 @@ BEGIN
   IF v_stoc IS NULL THEN
     RAISE EXCEPTION '20270325a: fn_cf_intra_stoc lipseste - nimic schimbat';
   END IF;
-  -- 20270320a aplicata (functia de transfer interna, trigger-ul de identitate, politica de creare pe drept)
-  IF to_regprocedure('public.fn_transfer_executa_intern(text, bigint, text, bigint, text, jsonb)') IS NULL
-     OR to_regprocedure('public.fn_acces_identitate_proprie()') IS NULL
-     OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = v_cf AND t.tgname = 'trg_acces_identitate' AND NOT t.tgisinternal)
-     OR NOT EXISTS (SELECT 1 FROM pg_policy po WHERE po.polrelid = v_cf AND po.polname = 'cf_creare') THEN
-    RAISE EXCEPTION '20270325a: necesita 20270320a aplicata (fn_transfer_executa_intern / trg_acces_identitate / cf_creare) - nimic schimbat';
+  -- 20270320a aplicata, exact: predicatele Achizitii si functia trigger-ului de identitate (corp, DEFINER / INVOKER, proprietar, drepturi),
+  -- functia de transfer interna (forma: semnatura, DEFINER, proprietar, drepturi doar postgres, search_path, plpgsql)
+  v := (SELECT string_agg(p.proname || '=' || md5(replace(p.prosrc, chr(13), '')) || ':' || p.prosecdef::text || ':' || pg_get_userbyid(p.proowner)
+                          || ':' || (SELECT string_agg(q.x, ',' ORDER BY q.x COLLATE "C") FROM (
+                               SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type AS x
+                                 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a) q), ' ' ORDER BY p.proname COLLATE "C")
+          FROM pg_proc p WHERE p.oid IN (to_regprocedure('public.fn_acces_achizitii_scriere()'), to_regprocedure('public.fn_acces_achizitii_modul()'),
+                                         to_regprocedure('public.fn_acces_identitate_proprie()')));
+  IF v IS DISTINCT FROM 'fn_acces_achizitii_modul=' || c_acces_modul || ':true:postgres:authenticated|EXECUTE,postgres|EXECUTE,service_role|EXECUTE'
+                     || ' fn_acces_achizitii_scriere=' || c_acces_scriere || ':true:postgres:authenticated|EXECUTE,postgres|EXECUTE,service_role|EXECUTE'
+                     || ' fn_acces_identitate_proprie=' || c_identitate || ':false:postgres:postgres|EXECUTE'
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_transfer_executa_intern(text, bigint, text, bigint, text, jsonb)')
+                      AND p.prosecdef AND pg_get_userbyid(p.proowner) = 'postgres' AND p.prorettype = 'bigint'::regtype AND NOT p.proretset
+                      AND p.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql') AND p.proconfig = ARRAY['search_path=public, pg_temp']
+                      AND pg_get_function_arguments(p.oid) = 'p_de_la_tip text, p_de_la_id bigint, p_la_tip text, p_la_id bigint, p_obs text, p_linii jsonb'
+                      AND (SELECT string_agg(q.x, ',' ORDER BY q.x COLLATE "C") FROM (
+                             SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type AS x
+                               FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a) q) = 'postgres|EXECUTE') THEN
+    RAISE EXCEPTION '20270325a: necesita 20270320a aplicata (fn_acces_achizitii_* / fn_acces_identitate_proprie cu corpul exact, fn_transfer_executa_intern in forma ei) - nimic schimbat: %', coalesce(v, 'NULL');
+  END IF;
+  -- 20270320a aplicata, exact: trigger-ul de identitate (definitie, activ) si politicile comenzii (textul tuturor celor 4)
+  IF (SELECT regexp_replace(pg_get_triggerdef(t.oid), 'public\.', '', 'g') || CASE WHEN t.tgenabled = 'O' THEN '' ELSE ':' || t.tgenabled::text END
+        FROM pg_trigger t WHERE t.tgrelid = v_cf AND t.tgname = 'trg_acces_identitate' AND NOT t.tgisinternal) IS DISTINCT FROM c_trg_identitate
+     OR (SELECT string_agg(po.polname || ':' || po.polcmd::text || ':' || po.polpermissive::text || ':'
+                           || coalesce((SELECT string_agg(r.rolname, '+' ORDER BY r.rolname COLLATE "C") FROM pg_roles r WHERE r.oid = ANY (po.polroles)), 'PUBLIC') || ':'
+                           || coalesce(regexp_replace(pg_get_expr(po.polqual, po.polrelid), 'public\.', '', 'g'), '-') || ':'
+                           || coalesce(regexp_replace(pg_get_expr(po.polwithcheck, po.polrelid), 'public\.', '', 'g'), '-'), ' ' ORDER BY po.polname COLLATE "C")
+           FROM pg_policy po WHERE po.polrelid = v_cf) IS DISTINCT FROM c_politici THEN
+    RAISE EXCEPTION '20270325a: necesita 20270320a aplicata (trigger-ul trg_acces_identitate si politicile comenzii, exact) - nimic schimbat';
   END IF;
   -- fn_cf_intra_stoc: corpul si atributele de azi, exact (o functie schimbata intre timp nu se rescrie orb)
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_stoc
@@ -123,11 +165,11 @@ BEGIN
     RAISE EXCEPTION '20270325a: lista statusurilor comenzii (comenzi_furnizor_status_check) nu e cea asteptata - nimic schimbat';
   END IF;
   -- obiectele noi nu exista inca (nume libere)
-  IF EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = v_cf AND a.attname = 'curs_ron' AND NOT a.attisdropped)
-     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_cf_curs_valuta', 'fn_cf_curs_regula_intern'))
+  IF EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = v_cf AND a.attname IN ('curs_ron', 'curs_inghetat_la') AND NOT a.attisdropped)
+     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_cf_curs_valuta', 'fn_cf_curs_regula_intern', 'fn_cf_curs_dovada_intern'))
      OR EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = v_cf AND t.tgname = 'trg_cf_curs_valuta')
      OR EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = v_cf AND k.conname = 'comenzi_furnizor_curs_ron_check') THEN
-    RAISE EXCEPTION '20270325a: un obiect al migrarii exista deja (curs_ron / fn_cf_curs_* / trg_cf_curs_valuta) - nimic schimbat';
+    RAISE EXCEPTION '20270325a: un obiect al migrarii exista deja (curs_ron / curs_inghetat_la / fn_cf_curs_* / trg_cf_curs_valuta) - nimic schimbat';
   END IF;
   -- fotografia INAINTE (postconditiile o compara): oid-ul functiei de intrare, restul functiilor din public, politicile si trigger-ele comenzii
   PERFORM set_config('gazpet.f325_stoc_oid', v_stoc::text, true);
@@ -148,8 +190,25 @@ ALTER TABLE public.comenzi_furnizor ADD COLUMN curs_ron numeric
   CONSTRAINT comenzi_furnizor_curs_ron_check CHECK (curs_ron IS NULL OR (curs_ron > 0 AND curs_ron < 1000 AND curs_ron = round(curs_ron, 4)));
 COMMENT ON COLUMN public.comenzi_furnizor.curs_ron IS
   '20270325a: cursul comenzii in alta moneda decat leul = lei pentru o unitate de moneda, scris de cine emite comanda (ecranul Achizitii). NULL = necompletat (comenzile vechi): comanda nu intra in stoc pana nu e completat. Nu se schimba dupa prima receptie. Pentru RON / LEI ramane NULL. Nu apare pe PDF-ul comenzii.';
+ALTER TABLE public.comenzi_furnizor ADD COLUMN curs_inghetat_la timestamptz;
+COMMENT ON COLUMN public.comenzi_furnizor.curs_inghetat_la IS
+  '20270325a: momentul primei dovezi de receptie vazute pe comanda (status receptionata / in_stoc, campurile de receptie, linii primite, jurnal). Il scrie doar trigger-ul trg_cf_curs_valuta; de atunci cursul scris si moneda nu se mai schimba, oricum s-ar intoarce statusul sau s-ar goli campurile. NULL = nicio dovada vazuta inca.';
 
--- --- 2. Regula cursului (DEFINER: citeste liniile / jurnalul receptiilor si dreptul Achizitii; STABLE; NULL = ok, altfel codul refuzului) -------
+-- --- 2. Dovada receptiei, regula cursului si trigger-ul ----------------------------------------------------------------------------------------
+-- dovada de receptie a unei comenzi (DEFINER: citeste liniile / jurnalul fara RLS; STABLE): campurile de receptie, statusul, liniile prin
+-- fn_cf_dovada_receptie_intern (20270110a). Fara id / status = dovada (fail-closed).
+CREATE FUNCTION public.fn_cf_curs_dovada_intern(p_cf public.comenzi_furnizor) RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
+BEGIN
+  IF p_cf.id IS NULL OR p_cf.status IS NULL THEN
+    RETURN true;
+  END IF;
+  IF p_cf.receptie_mp_la IS NOT NULL OR p_cf.receptie_achizitii_la IS NOT NULL OR p_cf.status IN ('receptionata', 'in_stoc') THEN
+    RETURN true;
+  END IF;
+  RETURN EXISTS (SELECT 1 FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = p_cf.id AND public.fn_cf_dovada_receptie_intern(l, p_cf));
+END $f$;
+-- regula cursului (DEFINER: dreptul Achizitii + dovada; STABLE; NULL = ok, altfel codul refuzului)
 CREATE FUNCTION public.fn_cf_curs_regula_intern(p_op text, p_old public.comenzi_furnizor, p_new public.comenzi_furnizor, p_uid uuid, p_client boolean) RETURNS text
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE
@@ -161,10 +220,15 @@ BEGIN
   IF p_op NOT IN ('INSERT', 'UPDATE') THEN
     RETURN 'CF_INVARIANT: regula cursului chemata pentru ' || coalesce(p_op, 'NULL');
   END IF;
+  -- 0. marcajul inghetarii il scrie doar trigger-ul, dupa aceasta regula: de mana (client sau server) nu se pune, nu se muta, nu se sterge
+  IF (CASE WHEN v_update THEN p_new.curs_inghetat_la IS DISTINCT FROM p_old.curs_inghetat_la ELSE p_new.curs_inghetat_la IS NOT NULL END) THEN
+    RETURN 'CF_CURS_INGHETAT: marcajul inghetarii cursului il scrie doar serverul, la prima receptie';
+  END IF;
   v_curs_schimbat := CASE WHEN v_update THEN p_new.curs_ron IS DISTINCT FROM p_old.curs_ron ELSE p_new.curs_ron IS NOT NULL END;
   v_moneda_schimbata := v_update AND p_new.moneda IS DISTINCT FROM p_old.moneda;
-  -- comanda veche: deja emisa in alta moneda, fara curs - merge mai departe fara curs (dar nu intra in stoc: fn_cf_intra_stoc refuza)
-  v_mostenire := v_update AND p_old.status IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc')
+  -- comanda veche: deja emisa in alta moneda, fara curs - merge mai departe fara curs, DOAR cu aceeasi moneda (dar nu intra in stoc:
+  -- fn_cf_intra_stoc refuza); schimbarea monedei pe ea cade pe regulile 3 / 4
+  v_mostenire := v_update AND NOT v_moneda_schimbata AND p_old.status IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc')
                  AND upper(btrim(coalesce(p_old.moneda, ''))) NOT IN ('RON', 'LEI') AND p_old.curs_ron IS NULL;
   -- 1. cursul il pune / schimba doar cine are dreptul Achizitii (clientul; serverul e scutit doar aici)
   IF p_client AND v_curs_schimbat AND NOT coalesce(public.fn_cf_drept_achizitii_intern(p_uid), false) THEN
@@ -174,10 +238,10 @@ BEGIN
   IF v_lei AND p_new.curs_ron IS NOT NULL THEN
     RETURN 'CF_CURS_INUTIL: o comanda in lei nu are curs';
   END IF;
-  -- 3. dupa prima dovada de receptie, cursul scris si moneda nu se mai schimba (completarea unui curs lipsa ramane permisa)
+  -- 3. dupa prima dovada de receptie, cursul scris si moneda nu se mai schimba (completarea unui curs lipsa ramane permisa): marcajul
+  --    permanent de pe rand SAU dovada pe randul vechi (campuri golite in aceeasi scriere) SAU pe cel nou (receptia si schimbarea in aceeasi scriere)
   IF v_update AND (v_moneda_schimbata OR (p_old.curs_ron IS NOT NULL AND v_curs_schimbat)) THEN
-    v_dovada := p_old.receptie_mp_la IS NOT NULL OR p_old.receptie_achizitii_la IS NOT NULL OR p_old.status IN ('receptionata', 'in_stoc')
-                OR EXISTS (SELECT 1 FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = p_old.id AND public.fn_cf_dovada_receptie_intern(l, p_old));
+    v_dovada := p_old.curs_inghetat_la IS NOT NULL OR public.fn_cf_curs_dovada_intern(p_old) OR public.fn_cf_curs_dovada_intern(p_new);
     IF coalesce(v_dovada, true) THEN
       RETURN 'CF_CURS_INGHETAT: cursul si moneda comenzii nu se mai schimba dupa prima receptie';
     END IF;
@@ -189,7 +253,7 @@ BEGIN
   RETURN NULL;
 END $f$;
 -- trigger INVOKER: clientul (orice rol in afara listei serverului) are nevoie de JWT; serverul (service_role / postgres) trece de dreptul
--- cursului, dar regulile de date (2-4) se aplica tuturor
+-- cursului, dar regulile de date (0, 2-4) se aplica tuturor; dupa regula, prima dovada de receptie vazuta pe rand pune marcajul permanent
 CREATE FUNCTION public.fn_cf_curs_valuta() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $f$
 DECLARE v_uid uuid := auth.uid(); v_client boolean := current_user NOT IN ('service_role', 'postgres'); v_err text;
@@ -204,12 +268,18 @@ BEGIN
     END IF;
     RAISE EXCEPTION '%', v_err USING ERRCODE = 'P0001';
   END IF;
+  IF NEW.curs_inghetat_la IS NULL AND public.fn_cf_curs_dovada_intern(NEW) THEN
+    NEW.curs_inghetat_la := now();
+  END IF;
   RETURN NEW;
 END $f$;
-REVOKE ALL ON FUNCTION public.fn_cf_curs_regula_intern(text, public.comenzi_furnizor, public.comenzi_furnizor, uuid, boolean), public.fn_cf_curs_valuta()
+REVOKE ALL ON FUNCTION public.fn_cf_curs_dovada_intern(public.comenzi_furnizor),
+  public.fn_cf_curs_regula_intern(text, public.comenzi_furnizor, public.comenzi_furnizor, uuid, boolean), public.fn_cf_curs_valuta()
   FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.fn_cf_curs_regula_intern(text, public.comenzi_furnizor, public.comenzi_furnizor, uuid, boolean) TO authenticated, service_role;
-CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE OF curs_ron, moneda, status ON public.comenzi_furnizor
+GRANT EXECUTE ON FUNCTION public.fn_cf_curs_dovada_intern(public.comenzi_furnizor),
+  public.fn_cf_curs_regula_intern(text, public.comenzi_furnizor, public.comenzi_furnizor, uuid, boolean) TO authenticated, service_role;
+-- pe TOATE coloanele: dovada poate veni din campurile de receptie, iar marcajul trebuie pus la prima scriere care o vede
+CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE ON public.comenzi_furnizor
   FOR EACH ROW EXECUTE FUNCTION public.fn_cf_curs_valuta();
 
 -- --- 3. Intrarea in stoc: pretul in valuta intra in lei prin cursul comenzii; fara curs = refuz ----------------------------------------------------
@@ -266,20 +336,21 @@ BEGIN
       trim_scale(greatest(v_l.cantitate_primita - v_l.cantitate_intrata_stoc, 0)) USING ERRCODE = 'P0001';
   END IF;
   IF v_loc_err IS NOT NULL THEN RAISE EXCEPTION '%', v_loc_err USING ERRCODE = 'P0001'; END IF;
-  -- 20270325a: stocul tine costul in LEI, pretul liniei e in moneda comenzii. Pretul explicit 0 (reper gratuit) ramane 0 in orice moneda
-  -- (intra in costul mediu ca zero lei); fara pret = fara cost (NULL, costul mediu nu se schimba); RON / LEI = pretul liniei; alta moneda =
-  -- pretul x cursul scris pe comanda (curs_ron = lei pentru o unitate), rotunjit O SINGURA DATA aici, la 4 zecimale, pe pretul unitar al
-  -- miscarii (costul mediu il calculeaza trigger-ul de stoc din acest pret). O comanda in alta moneda FARA curs nu intra in stoc: refuz
-  -- CF_CURS_LIPSA (se completeaza cursul pe comanda, apoi se reia). Niciodata un pret in valuta trecut drept lei.
-  IF v_l.pret_unitar = 0 THEN
-    v_pret_lei := 0;
-  ELSIF v_l.pret_unitar IS NULL THEN
-    v_pret_lei := NULL;
-  ELSIF upper(btrim(coalesce(v_cf.moneda, ''))) IN ('RON', 'LEI') THEN
+  -- 20270325a: stocul tine costul in LEI, pretul liniei e in moneda comenzii. RON / LEI = pretul liniei (0 / NULL raman 0 / NULL). Alta moneda
+  -- FARA curs = refuz CF_CURS_LIPSA inaintea oricarei scrieri, oricare ar fi pretul liniei (si 0, si NULL: o comanda veche in valuta nu intra
+  -- tacit in stoc; se completeaza cursul pe comanda, apoi se reia). Cu curs: fara pret = fara cost (NULL, costul mediu nu se schimba); pretul
+  -- explicit 0 (reper gratuit) ramane 0 (intra in costul mediu ca zero lei); altfel pretul x cursul scris pe comanda (curs_ron = lei pentru o
+  -- unitate), rotunjit O SINGURA DATA aici, la 4 zecimale, pe pretul unitar al miscarii (costul mediu il calculeaza trigger-ul de stoc din
+  -- acest pret). Niciodata un pret in valuta trecut drept lei.
+  IF upper(btrim(coalesce(v_cf.moneda, ''))) IN ('RON', 'LEI') THEN
     v_pret_lei := v_l.pret_unitar;
   ELSIF v_cf.curs_ron IS NULL THEN
     RAISE EXCEPTION 'CF_CURS_LIPSA: comanda % in % nu are cursul in lei; completati cursul pe comanda inainte de intrarea in stoc',
       v_cf.numar_comanda, coalesce(nullif(btrim(v_cf.moneda), ''), 'moneda necunoscuta') USING ERRCODE = 'P0001';
+  ELSIF v_l.pret_unitar IS NULL THEN
+    v_pret_lei := NULL;
+  ELSIF v_l.pret_unitar = 0 THEN
+    v_pret_lei := 0;
   ELSE
     v_pret_lei := round(v_l.pret_unitar * v_cf.curs_ron, 4);
     v_marcaj := ' - ' || trim_scale(v_l.pret_unitar)::text || ' ' || btrim(v_cf.moneda) || ' x curs ' || trim_scale(v_cf.curs_ron)::text
@@ -306,14 +377,17 @@ END $f$;
 DO $post$
 DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR al corpurilor de mai sus; scripts/achizitii/20270325a_corpuri.mjs)
-  c_stoc_nou CONSTANT text := '69342c67dc61996d9011df0ce4e0944a';
-  c_regula CONSTANT text := '02ac9d18eaa7aca6e6012d4b1bb8bf82';
-  c_trigger CONSTANT text := '07f6f7c96f2717093d9b232483357cf2';
+  c_stoc_nou CONSTANT text := '6f873b96f17e15219ea2171a9ed81621';
+  c_dovada_nou CONSTANT text := '2668a484927efa08f716180701317422';
+  c_regula CONSTANT text := '274305e113887010f8a622df6b1bb5a2';
+  c_trigger CONSTANT text := '845fee0c278bfa14e14e4fa9e5e70fbb';
   -- C_POST sfarsit
   c_acl_stoc CONSTANT text[] := ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false'];
   c_atr_stoc CONSTANT text := 'p_cheie uuid, p_linie_id bigint, p_cantitate numeric, p_transfer_proiect boolean DEFAULT false|jsonb|f|u|f|100|0';
+  c_trg_curs CONSTANT text := 'CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE ON comenzi_furnizor FOR EACH ROW EXECUTE FUNCTION fn_cf_curs_valuta()';
   v_cf CONSTANT oid := 'public.comenzi_furnizor'::regclass;
   v_stoc oid := to_regprocedure('public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean)');
+  v_dovada oid := to_regprocedure('public.fn_cf_curs_dovada_intern(public.comenzi_furnizor)');
   v_regula oid := to_regprocedure('public.fn_cf_curs_regula_intern(text, public.comenzi_furnizor, public.comenzi_furnizor, uuid, boolean)');
   v_trigger oid := to_regprocedure('public.fn_cf_curs_valuta()');
   v text;
@@ -340,34 +414,40 @@ BEGIN
                           || ':' || coalesce(p.proconfig::text, '-') || ':' || (SELECT string_agg(q.x, ',' ORDER BY q.x COLLATE "C") FROM (
                                SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type AS x
                                  FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a) q), ' ' ORDER BY p.proname COLLATE "C")
-          FROM pg_proc p WHERE p.oid IN (v_regula, v_trigger));
-  IF v_regula IS NULL OR v_trigger IS NULL
-     OR v IS DISTINCT FROM 'fn_cf_curs_regula_intern=' || c_regula || ':true:s:postgres:{"search_path=public, pg_temp"}:authenticated|EXECUTE,postgres|EXECUTE,service_role|EXECUTE'
+          FROM pg_proc p WHERE p.oid IN (v_dovada, v_regula, v_trigger));
+  IF v_dovada IS NULL OR v_regula IS NULL OR v_trigger IS NULL
+     OR v IS DISTINCT FROM 'fn_cf_curs_dovada_intern=' || c_dovada_nou || ':true:s:postgres:{"search_path=public, pg_temp"}:authenticated|EXECUTE,postgres|EXECUTE,service_role|EXECUTE'
+                        || ' fn_cf_curs_regula_intern=' || c_regula || ':true:s:postgres:{"search_path=public, pg_temp"}:authenticated|EXECUTE,postgres|EXECUTE,service_role|EXECUTE'
                         || ' fn_cf_curs_valuta=' || c_trigger || ':false:v:postgres:{"search_path=public, pg_temp"}:postgres|EXECUTE'
-     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_cf_curs_valuta', 'fn_cf_curs_regula_intern')) <> 2 THEN
+     OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_cf_curs_valuta', 'fn_cf_curs_regula_intern', 'fn_cf_curs_dovada_intern')) <> 3 THEN
     RAISE EXCEPTION '20270325a post: functiile cursului nu sunt cele livrate: %', coalesce(v, 'NULL');
   END IF;
-  -- trigger-ul: BEFORE INSERT OR UPDATE OF (curs_ron, moneda, status), FOR EACH ROW, fara WHEN, fara argumente, activ
+  -- trigger-ul: BEFORE INSERT OR UPDATE pe toate coloanele, FOR EACH ROW, fara WHEN, fara argumente, activ (definitia exacta)
   IF NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = v_cf AND t.tgname = 'trg_cf_curs_valuta' AND NOT t.tgisinternal AND t.tgfoid = v_trigger
                    AND t.tgtype = 23 AND t.tgenabled = 'O' AND t.tgqual IS NULL AND t.tgnargs = 0
-                   AND (SELECT array_agg(a.attname::text ORDER BY a.attname COLLATE "C") FROM unnest(t.tgattr) n JOIN pg_attribute a ON a.attrelid = t.tgrelid AND a.attnum = n)
-                       = ARRAY['curs_ron', 'moneda', 'status']) THEN
+                   AND (SELECT count(*) FROM unnest(t.tgattr)) = 0
+                   AND regexp_replace(pg_get_triggerdef(t.oid), 'public\.', '', 'g') = c_trg_curs) THEN
     RAISE EXCEPTION '20270325a post: trigger-ul trg_cf_curs_valuta nu e cel livrat';
   END IF;
-  -- coloana si CHECK-ul ei, comentariul
+  -- coloanele (cursul cu CHECK-ul lui, marcajul fara CHECK / implicit), comentariile
   IF (SELECT format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text || ':' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-')
         FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
        WHERE a.attrelid = v_cf AND a.attname = 'curs_ron' AND NOT a.attisdropped) IS DISTINCT FROM 'numeric:false:-'
      OR (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = v_cf AND k.conname = 'comenzi_furnizor_curs_ron_check')
         IS DISTINCT FROM 'CHECK (((curs_ron IS NULL) OR ((curs_ron > (0)::numeric) AND (curs_ron < (1000)::numeric) AND (curs_ron = round(curs_ron, 4)))))'
-     OR col_description(v_cf, (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = v_cf AND a.attname = 'curs_ron')) NOT LIKE '20270325a: cursul comenzii%' THEN
-    RAISE EXCEPTION '20270325a post: coloana curs_ron / CHECK-ul / comentariul nu sunt cele livrate';
+     OR col_description(v_cf, (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = v_cf AND a.attname = 'curs_ron')) NOT LIKE '20270325a: cursul comenzii%'
+     OR (SELECT format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull::text || ':' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-')
+        FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+       WHERE a.attrelid = v_cf AND a.attname = 'curs_inghetat_la' AND NOT a.attisdropped) IS DISTINCT FROM 'timestamp with time zone:false:-'
+     OR EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = v_cf AND (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = v_cf AND a.attname = 'curs_inghetat_la') = ANY (k.conkey))
+     OR col_description(v_cf, (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = v_cf AND a.attname = 'curs_inghetat_la')) NOT LIKE '20270325a: momentul primei dovezi%' THEN
+    RAISE EXCEPTION '20270325a post: coloanele curs_ron / curs_inghetat_la, CHECK-ul sau comentariile nu sunt cele livrate';
   END IF;
   -- restul functiilor din public, politicile, drepturile si celelalte trigger-e ale comenzii: neschimbate
   IF (SELECT 'f' || count(*) || ':' || coalesce(md5(string_agg(concat_ws(':', p.oid::regprocedure::text, md5(p.prosrc), p.prosecdef,
         coalesce(p.proconfig::text, '-'), coalesce(p.proacl::text, '-'), pg_get_userbyid(p.proowner), p.provolatile, p.prokind, p.proisstrict, p.proparallel,
         pg_get_function_arguments(p.oid)), ',' ORDER BY p.oid::regprocedure::text COLLATE "C")), '-')
-        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid NOT IN (v_stoc, v_regula, v_trigger)) IS DISTINCT FROM current_setting('gazpet.f325_alte', true) THEN
+        FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid NOT IN (v_stoc, v_dovada, v_regula, v_trigger)) IS DISTINCT FROM current_setting('gazpet.f325_alte', true) THEN
     RAISE EXCEPTION '20270325a post: alte functii din public s-au schimbat';
   END IF;
   IF (SELECT 'p' || count(*) || ':' || coalesce(md5(string_agg(po.polname || ':' || po.polcmd::text || ':' || po.polpermissive::text || ':'

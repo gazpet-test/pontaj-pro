@@ -88,6 +88,12 @@ describe('schimbarea cursului în ecran (aproximația dovezii de recepție; serv
     expect(poateSchimbaCursul({ ...baza, status: 'receptionata', curs_ron: null })).toBe(true)
     expect(poateSchimbaCursul({ ...baza, status: 'anulata', curs_ron: null })).toBe(false)
   })
+  it('marcajul înghețării (curs_inghetat_la, scris de server) e definitiv: cu statusul întors la „emisă” cursul nu se mai schimbă; cursul LIPSĂ se completează', () => {
+    expect(poateSchimbaCursul({ ...baza, curs_inghetat_la: '2026-12-27T10:00:00+02:00' })).toBe(false)
+    expect(poateSchimbaCursul({ ...baza, status: 'emisa', receptie_mp_la: null, curs_inghetat_la: '2026-12-27T10:00:00+02:00' })).toBe(false)
+    expect(poateSchimbaCursul({ ...baza, curs_ron: null, curs_inghetat_la: '2026-12-27T10:00:00+02:00' })).toBe(true)
+    expect(poateSchimbaCursul({ ...baza, curs_inghetat_la: null })).toBe(true)
+  })
 })
 
 describe('PDF-ul comenzii: prețul în moneda comenzii, cursul NU apare', () => {

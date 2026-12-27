@@ -6,14 +6,17 @@
 -- (rol authenticated + JWT de owner), pe calea ecranelor (INSERT / UPDATE pe tabele, RPC fn_cf_intra_stoc).
 -- Ce dovedeste (orice abatere = EXCEPTION, ON_ERROR_STOP, ROLLBACK):
 --   A. regula serverului: emiterea in EUR fara curs = refuz CF_CURS_LIPSA (la INSERT si la trecerea draft -> emisa); cu curs = trece; RON cu
---      curs = refuz CF_CURS_INUTIL; dupa dovada de receptie, schimbarea cursului / monedei = refuz CF_CURS_INGHETAT.
+--      curs = refuz CF_CURS_INUTIL; dupa dovada de receptie, schimbarea cursului / monedei = refuz CF_CURS_INGHETAT; inghetarea e permanenta
+--      (marcajul curs_inghetat_la ramane si daca statusul se intoarce la emisa; marcajul nu se sterge de mana).
 --   B. scenariul 5.200 lei pe ACELASI reper nou: 100 buc x 10 EUR la curs 5 -> miscare 50 lei, stoc 100 buc, cost 50, valoare 5.000;
 --      + 1 buc x 200 RON -> 101 buc, valoare 5.200 (nu 20.200); + 100 buc gratuite (0 EUR) -> 201 buc, valoare tot 5.200, cost 5200/201.
 --      Valorile asteptate sunt aritmetica (nu codul); costul mediu se compara cu 4 zecimale, valoarea cu 2.
---   C. comenzile VECHI (emise in alta moneda, fara curs), daca exista pe clona: completarea cursului e permisa (si dupa receptie); apoi
---      schimbarea lui = refuz CF_CURS_INGHETAT daca are dovada de receptie; o linie a ei gata de intrare: fara curs = refuz CF_CURS_LIPSA
---      (nimic scris), cu cursul completat = pretul miscarii = pretul liniei x curs, rotunjit la 4 zecimale. Lipsa unei astfel de comenzi =
---      "NEACOPERIT C" (nu esec); A si B sunt pe date proprii si nu pot fi neacoperite.
+--   C. comenzile VECHI (emise in alta moneda, fara curs), daca exista pe clona: schimbarea monedei in alta valuta fara curs = refuz (CF_CURS_LIPSA,
+--      sau CF_CURS_INGHETAT daca are dovada de receptie); completarea cursului e permisa (si dupa receptie; cu dovada, marcajul inghetarii se
+--      pune atunci); apoi schimbarea lui = refuz CF_CURS_INGHETAT daca are dovada de receptie; o linie a ei gata de intrare: fara curs = refuz
+--      CF_CURS_LIPSA (nimic scris), cu cursul completat = pretul miscarii = pretul liniei x curs, rotunjit la 4 zecimale. Lipsa unei astfel de
+--      comenzi = "NEACOPERIT C" (nu esec); A si B sunt pe date proprii si nu pot fi neacoperite (A5 e neacoperit doar daca statusul nu se poate
+--      intoarce pe clona din alt motiv, spus in NOTICE).
 -- Iesirea: NOTICE "OK ..." / "NEACOPERIT ..." si, la final, "PROBA_20270325a_GATA neacoperite=<n>"; n > 0 inseamna ca sectiunea C NU a fost
 -- dovedita pe clona (se spune in raport, nu se trece sub tacere).
 \set ON_ERROR_STOP 1
@@ -25,7 +28,7 @@ SET LOCAL search_path = public, pg_temp;
 -- 0. preconditii: migrarea aplicata (corpul livrat, coloana, trigger-ul), owner pentru JWT
 DO $pre$
 BEGIN
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean)')) IS DISTINCT FROM '69342c67dc61996d9011df0ce4e0944a'
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_cf_intra_stoc(uuid, bigint, numeric, boolean)')) IS DISTINCT FROM '6f873b96f17e15219ea2171a9ed81621'
      OR NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.comenzi_furnizor'::regclass AND a.attname = 'curs_ron' AND NOT a.attisdropped)
      OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.comenzi_furnizor'::regclass AND t.tgname = 'trg_cf_curs_valuta') THEN
     RAISE EXCEPTION 'PROBA: 20270325a nu e aplicata pe clona (corpul livrat / coloana / trigger-ul lipsesc)';
@@ -45,7 +48,7 @@ SELECT set_config('request.jwt.claims', jsonb_build_object('role', 'authenticate
 
 -- A. regula serverului pe comenzi create de proba (ca utilizator logat)
 DO $a$
-DECLARE v_s text := current_setting('proba.sufix'); v_id bigint; v_lid bigint; v_curs numeric;
+DECLARE v_s text := current_setting('proba.sufix'); v_id bigint; v_lid bigint; v_curs numeric; v_marcaj timestamptz; v_a5 text := 'inghetarea ramane si cu statusul intors la emisa;';
 BEGIN
   SET LOCAL ROLE authenticated;
   -- A1: INSERT emisa in EUR fara curs = refuz
@@ -89,10 +92,36 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE 'CF_CURS_INGHETAT:%' THEN RAISE; END IF;
   END;
-  SELECT curs_ron INTO v_curs FROM public.comenzi_furnizor WHERE id = v_id;
+  SELECT curs_ron, curs_inghetat_la INTO v_curs, v_marcaj FROM public.comenzi_furnizor WHERE id = v_id;
   IF (v_curs = 4.9) IS NOT TRUE THEN RAISE EXCEPTION 'PROBA A4: cursul s-a schimbat totusi (%)', coalesce(v_curs::text, 'NULL'); END IF;
+  IF v_marcaj IS NULL THEN RAISE EXCEPTION 'PROBA A4: marcajul inghetarii (curs_inghetat_la) lipseste dupa receptie'; END IF;
+  -- A5: inghetarea e permanenta: daca statusul se poate intoarce la emisa (alte reguli ale clonei pot refuza intoarcerea - atunci A5 e
+  -- neacoperit, spus), cursul tot nu se mai schimba (marcajul ramane)
+  BEGIN
+    UPDATE public.comenzi_furnizor SET status = 'emisa' WHERE id = v_id;
+  EXCEPTION WHEN OTHERS THEN
+    v_a5 := 'A5 NEACOPERIT (statusul nu se poate intoarce pe clona: ' || left(SQLERRM, 80) || ');';
+    PERFORM set_config('proba.neacoperit', (current_setting('proba.neacoperit')::int + 1)::text, true);
+  END;
+  IF v_a5 NOT LIKE 'A5 NEACOPERIT%' THEN
+    BEGIN
+      UPDATE public.comenzi_furnizor SET curs_ron = 6 WHERE id = v_id;
+      RAISE EXCEPTION 'PROBA A5: schimbarea cursului dupa intoarcerea statusului la emisa a trecut';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM NOT LIKE 'CF_CURS_INGHETAT:%' THEN RAISE; END IF;
+    END;
+    SELECT curs_inghetat_la INTO v_marcaj FROM public.comenzi_furnizor WHERE id = v_id;
+    IF v_marcaj IS NULL THEN RAISE EXCEPTION 'PROBA A5: marcajul inghetarii a disparut la intoarcerea statusului'; END IF;
+  END IF;
+  -- A6: marcajul inghetarii nu se sterge / muta de mana
+  BEGIN
+    UPDATE public.comenzi_furnizor SET curs_inghetat_la = NULL WHERE id = v_id;
+    RAISE EXCEPTION 'PROBA A6: stergerea marcajului inghetarii a trecut';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'CF_CURS_INGHETAT:%' THEN RAISE; END IF;
+  END;
   RESET ROLE;
-  RAISE NOTICE 'OK A: CF_CURS_LIPSA la INSERT si la draft -> emisa; emitere cu curs; CF_CURS_INUTIL pe RON; CF_CURS_INGHETAT dupa receptie (curs si moneda)';
+  RAISE NOTICE 'OK A: CF_CURS_LIPSA la INSERT si la draft -> emisa; emitere cu curs; CF_CURS_INUTIL pe RON; CF_CURS_INGHETAT dupa receptie (curs si moneda); % marcajul nu se sterge de mana', v_a5;
 END $a$;
 
 -- B. scenariul 5.200 lei pe acelasi reper nou (EUR curs 5 -> RON -> gratuit EUR)
@@ -138,7 +167,7 @@ END $b$;
 
 -- C. comenzile vechi in alta moneda, fara curs (daca exista pe clona)
 DO $c$
-DECLARE v_c record; v_l record; v_r jsonb; v_m record; v_curs numeric := 5; v_asteptat numeric;
+DECLARE v_c record; v_l record; v_r jsonb; v_m record; v_curs numeric := 5; v_asteptat numeric; v_marcaj timestamptz; v_alta text;
 BEGIN
   -- comanda veche eligibila: emisa in alta moneda, fara curs, cu o linie cu pret (nu 0) gata de intrare in stoc (aceleasi conditii ca
   -- fn_cf_linie_pregateste_intern, 20270110a); de preferat una CU dovada de receptie
@@ -166,8 +195,18 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE 'CF_CURS_LIPSA:%' THEN RAISE; END IF;
   END;
-  -- C2: completarea cursului lipsa e permisa (si cu dovada de receptie)
+  -- C1b: mostenirea nu lasa schimbarea monedei in alta valuta fara curs (CF_CURS_LIPSA; cu dovada de receptie, moneda e deja inghetata)
+  v_alta := CASE WHEN upper(btrim(v_c.moneda)) = 'USD' THEN 'EUR' ELSE 'USD' END;
+  BEGIN
+    UPDATE public.comenzi_furnizor SET moneda = v_alta WHERE id = v_c.id;
+    RAISE EXCEPTION 'PROBA C1b: schimbarea monedei % -> % fara curs a trecut (comanda %)', btrim(v_c.moneda), v_alta, v_c.numar_comanda;
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE (CASE WHEN v_c.dovada THEN 'CF_CURS_INGHETAT:%' ELSE 'CF_CURS_LIPSA:%' END) THEN RAISE; END IF;
+  END;
+  -- C2: completarea cursului lipsa e permisa (si cu dovada de receptie; atunci marcajul inghetarii se pune)
   UPDATE public.comenzi_furnizor SET curs_ron = v_curs WHERE id = v_c.id;
+  SELECT curs_inghetat_la INTO v_marcaj FROM public.comenzi_furnizor WHERE id = v_c.id;
+  IF v_c.dovada AND v_marcaj IS NULL THEN RAISE EXCEPTION 'PROBA C2: comanda % are dovada de receptie, dar marcajul inghetarii lipseste', v_c.numar_comanda; END IF;
   -- C3: cu dovada de receptie, cursul scris nu se mai schimba
   IF v_c.dovada THEN
     BEGIN
@@ -186,7 +225,7 @@ BEGIN
   IF (v_m.pret_unitar = v_asteptat AND v_m.motiv LIKE '% x curs 5 = %') IS NOT TRUE THEN
     RAISE EXCEPTION 'PROBA C4: pretul miscarii % (asteptat %) / motiv "%"', coalesce(v_m.pret_unitar::text, 'NULL'), v_asteptat, coalesce(v_m.motiv, 'NULL');
   END IF;
-  RAISE NOTICE 'OK C: comanda veche % (%): fara curs refuz CF_CURS_LIPSA; curs completat; % pretul miscarii % = % x 5', v_c.numar_comanda, btrim(v_c.moneda),
+  RAISE NOTICE 'OK C: comanda veche % (%): fara curs refuz CF_CURS_LIPSA; moneda nu se schimba fara curs; curs completat; % pretul miscarii % = % x 5', v_c.numar_comanda, btrim(v_c.moneda),
     CASE WHEN v_c.dovada THEN 'CF_CURS_INGHETAT la schimbare;' ELSE '(fara dovada de receptie, schimbarea nu s-a testat);' END, v_m.pret_unitar, v_c.pret_unitar;
 END $c$;
 

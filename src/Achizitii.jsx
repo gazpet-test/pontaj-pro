@@ -675,8 +675,13 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
         if (eIns) throw eIns
         comandaId = ins.id
       } else {
-        const { error: eUpd } = await supabase.from('comenzi_furnizor').update(header).eq('id', comandaId)
+        // 20270325a (review): antetul se scrie cu CAS pe updated_at (L01), ca la curs / antet emis / note: dacă altcineva (sau alt tab)
+        // a schimbat comanda între deschiderea formularului și salvare, nu se scrie nimic (nici antetul, nici reperele) și omul reia pe datele noi.
+        let qUpd = supabase.from('comenzi_furnizor').update(header).eq('id', comandaId)
+        qUpd = comanda.updated_at ? qUpd.eq('updated_at', comanda.updated_at) : qUpd.is('updated_at', null)
+        const { data: upd, error: eUpd } = await qUpd.select('id').maybeSingle()
         if (eUpd) throw eUpd
+        if (!upd) throw new Error('Comanda a fost modificată între timp (de altcineva sau din alt tab). Închide formularul, reîncarcă și salvează din nou.')
         // 04.10.2026 (audit Achiziții #5): citim reperele vechi înainte de ștergere, ca să le putem pune la loc
         const { data: vechi, error: eCit } = await supabase.from('comenzi_furnizor_linii').select('*').eq('comanda_furnizor_id', comandaId)
         if (eCit) throw eCit
@@ -1645,7 +1650,7 @@ function ComandaDetailModal({ comanda, ctx, profile, profilesMap, onClose, actio
         </div>}
         {cursLocal !== null && poateScrieCursul && <div style={{ ...S.card, marginTop:14 }}>
           <div style={{ fontWeight:800, marginBottom:6 }}>{cursC == null ? 'Completează cursul comenzii' : 'Modifică cursul comenzii'}</div>
-          <div style={{ fontSize:12, color:G.muted, marginBottom:10 }}>Lei pentru 1 {c.moneda}. La el se calculează valoarea în lei a comenzii și prețul la intrarea în stoc. După prima recepție cursul nu se mai schimbă. Pe PDF-ul comenzii nu apare.</div>
+          <div style={{ fontSize:12, color:G.muted, marginBottom:10 }}>Lei pentru 1 {c.moneda}. La el se calculează valoarea în lei a comenzii și prețul la intrarea în stoc. După prima recepție cursul rămâne definitiv (și dacă statusul comenzii se schimbă ulterior). Pe PDF-ul comenzii nu apare.</div>
           <div style={{ display:'flex', gap:8, alignItems:'center', flexWrap:'wrap' }}>
             <input style={{ ...S.input, width:160 }} inputMode="decimal" autoFocus value={cursLocal} onChange={e => setCursLocal(e.target.value)} placeholder="ex: 5,05" />
             {cursValid(cursLocal).ok && <span style={{ fontSize:13 }}>≈ {fmtNr(total * cursValid(cursLocal).valoare)} lei</span>}

@@ -7,8 +7,8 @@
 // Comportamentul pe BD: scripts/pglite/test_achizitii_curs_valuta_local.mjs (PGlite, local) si supabase/tests/..._clona.sql (clona, coordonatoarea).
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { md5, corpDin, corpStocAzi, corpStocNou, corpRegula, corpTrigger, INLOCUIRI_STOC, ANTET_STOC_OR, ANTET_REGULA, ANTET_TRIGGER, MD5_STOC_AZI,
-  F_MIG, F_REV, F_CLONA, F_PREV, F_PGLITE, F_SCHELET_320, F_MIG_320 } from '../../scripts/achizitii/20270325a_corpuri.mjs'
+import { md5, corpDin, corpStocAzi, corpStocNou, corpDovada, corpRegula, corpTrigger, corpAccesScriere, corpAccesModul, corpIdentitate, INLOCUIRI_STOC,
+  ANTET_STOC_OR, MD5_STOC_AZI, DEF_TRG_IDENTITATE, DEF_TRG_CURS, F_MIG, F_REV, F_CLONA, F_PREV, F_PGLITE, F_SCHELET_320, F_MIG_320 } from '../../scripts/achizitii/20270325a_corpuri.mjs'
 
 const brut = p => readFileSync(new URL('../../' + p, import.meta.url), 'utf8')
 const MIG = brut(F_MIG), REV = brut(F_REV), CLONA = brut(F_CLONA), PREV = brut(F_PREV)
@@ -22,9 +22,14 @@ const constanta = (t, nume) => {
 
 // valorile scrise de mana (L25): daca se schimba un corp, se recalculeaza CONSTIENT cu scripts/achizitii/20270325a_corpuri.mjs
 const MD5_AZI = '77172ed34bf52dbd229784ffdc5dafd3'      // fn_cf_intra_stoc instalat de 20270320a (productie, 27.12.2026)
-const MD5_NOU = '69342c67dc61996d9011df0ce4e0944a'
-const MD5_REGULA = '02ac9d18eaa7aca6e6012d4b1bb8bf82'
-const MD5_TRIGGER = '07f6f7c96f2717093d9b232483357cf2'
+const MD5_NOU = '6f873b96f17e15219ea2171a9ed81621'
+const MD5_DOVADA = '2668a484927efa08f716180701317422'
+const MD5_REGULA = '274305e113887010f8a622df6b1bb5a2'
+const MD5_TRIGGER = '845fee0c278bfa14e14e4fa9e5e70fbb'
+// 20270320a aplicata (corpurile din textul migrarii aplicate): preflight-ul le cere exact
+const MD5_ACCES_SCRIERE = 'e7568bb0b4b937b5697e34b91641f69f'
+const MD5_ACCES_MODUL = '78fb4c6f6b3b41851ff31f26d37787f8'
+const MD5_IDENTITATE = '7937b5abb7c287f3de75594ed636b350'
 
 describe('20270325a: amprentele corpurilor, derivate din surse', () => {
   it('corpul de azi al fn_cf_intra_stoc (20270320a) are amprenta din preflight si e cel din fixtura verbatim a migrarii 320', () => {
@@ -45,22 +50,50 @@ describe('20270325a: amprentele corpurilor, derivate din surse', () => {
     expect(constanta(REV, 'c_stoc_nou')).toEqual([MD5_NOU])
     expect(CLONA).toContain(MD5_NOU)
   })
-  it('regula si trigger-ul cursului: corpurile din migrare au amprentele din postconditii si din revenire', () => {
+  it('dovada, regula si trigger-ul cursului: corpurile din migrare au amprentele din postconditii si din revenire', () => {
+    expect(md5(corpDovada())).toBe(MD5_DOVADA)
     expect(md5(corpRegula())).toBe(MD5_REGULA)
     expect(md5(corpTrigger())).toBe(MD5_TRIGGER)
-    expect(constanta(MIG, 'c_regula')).toEqual([MD5_REGULA])
-    expect(constanta(REV, 'c_regula')).toEqual([MD5_REGULA])
-    expect(constanta(MIG, 'c_trigger')).toEqual([MD5_TRIGGER])
-    expect(constanta(REV, 'c_trigger')).toEqual([MD5_TRIGGER])
+    for (const [c, v] of [['c_dovada_nou', MD5_DOVADA], ['c_regula', MD5_REGULA], ['c_trigger', MD5_TRIGGER]]) {
+      expect(constanta(MIG, c)).toEqual([v])
+      expect(constanta(REV, c)).toEqual([v])
+    }
+  })
+  it('preflight-ul cere exact obiectele 20270320a de care depinde: predicatele / trigger-ul de identitate (corp din migrarea aplicata), definitia trigger-ului, politicile', () => {
+    expect(md5(corpAccesScriere())).toBe(MD5_ACCES_SCRIERE)
+    expect(md5(corpAccesModul())).toBe(MD5_ACCES_MODUL)
+    expect(md5(corpIdentitate())).toBe(MD5_IDENTITATE)
+    expect(constanta(MIG, 'c_acces_scriere')).toEqual([MD5_ACCES_SCRIERE])
+    expect(constanta(MIG, 'c_acces_modul')).toEqual([MD5_ACCES_MODUL])
+    expect(constanta(MIG, 'c_identitate')).toEqual([MD5_IDENTITATE])
+    // trigger-ul de identitate: definitia din migrarea 320 (verbatim, fara "public."), ceruta exact si activa
+    const mig320 = brut(F_MIG_320)
+    expect(mig320).toContain(DEF_TRG_IDENTITATE.replace('ON comenzi_furnizor', 'ON public.comenzi_furnizor').replace('EXECUTE FUNCTION fn_acces', 'EXECUTE FUNCTION public.fn_acces').replace(' FOR EACH ROW', '\n  FOR EACH ROW'))
+    expect(MIG).toContain(`c_trg_identitate CONSTANT text := '${DEF_TRG_IDENTITATE.replace(/'/g, "''")}';`)
+    expect(MIG).toContain("regexp_replace(pg_get_triggerdef(t.oid), 'public\\.', '', 'g') || CASE WHEN t.tgenabled = 'O' THEN '' ELSE ':' || t.tgenabled::text END")
+    // politicile comenzii dupa 320: cf_select (ramasa) + cf_creare / cf_modificare / cf_stergere pe predicate, toate patru cerute textual
+    expect(mig320).toContain('CREATE POLICY cf_creare ON public.comenzi_furnizor FOR INSERT TO authenticated WITH CHECK (public.fn_acces_achizitii_scriere());')
+    expect(mig320).toContain('CREATE POLICY cf_modificare ON public.comenzi_furnizor FOR UPDATE TO authenticated USING (public.fn_acces_achizitii_modul()) WITH CHECK (public.fn_acces_achizitii_modul());')
+    expect(mig320).toContain('CREATE POLICY cf_stergere ON public.comenzi_furnizor FOR DELETE TO authenticated USING (public.fn_acces_achizitii_scriere());')
+    expect(brut(F_SCHELET_320)).toContain('CREATE POLICY cf_select ON public.comenzi_furnizor FOR SELECT TO authenticated USING (true);')
+    expect(MIG).toContain("c_politici CONSTANT text := 'cf_creare:a:true:authenticated:-:fn_acces_achizitii_scriere() cf_modificare:w:true:authenticated:fn_acces_achizitii_modul():fn_acces_achizitii_modul()'\n                           || ' cf_select:r:true:authenticated:true:- cf_stergere:d:true:authenticated:fn_acces_achizitii_scriere():-';")
+    // fn_transfer_executa_intern: forma (semnatura, DEFINER, proprietar, drepturi doar postgres, search_path, plpgsql); corpul nu e in niciun export citit
+    const pre = MIG.slice(MIG.indexOf('DO $pre$'), MIG.indexOf('END $pre$;'))
+    expect(pre).toContain("p.oid = to_regprocedure('public.fn_transfer_executa_intern(text, bigint, text, bigint, text, jsonb)')")
+    expect(pre).toContain("pg_get_function_arguments(p.oid) = 'p_de_la_tip text, p_de_la_id bigint, p_la_tip text, p_la_id bigint, p_obs text, p_linii jsonb'")
+    expect(pre).toMatch(/fn_transfer_executa_intern\(text, bigint, text, bigint, text, jsonb\)'\)\n\s+AND p\.prosecdef AND pg_get_userbyid\(p\.proowner\) = 'postgres'/)
   })
   it('revenirea pune corpul de azi al intrarii in stoc VERBATIM si scoate exact obiectele livrate', () => {
     expect(corpDin(F_REV, ANTET_STOC_OR)).toBe(corpStocAzi())
     expect(REV).toContain('DROP TRIGGER trg_cf_curs_valuta ON public.comenzi_furnizor;')
     expect(REV).toContain('DROP FUNCTION public.fn_cf_curs_valuta();')
     expect(REV).toContain('DROP FUNCTION public.fn_cf_curs_regula_intern(text, public.comenzi_furnizor, public.comenzi_furnizor, uuid, boolean);')
+    expect(REV).toContain('DROP FUNCTION public.fn_cf_curs_dovada_intern(public.comenzi_furnizor);')
     expect(REV).toContain('ALTER TABLE public.comenzi_furnizor DROP COLUMN curs_ron;')
-    // revenirea refuza cat timp exista cursuri scrise (datele nu se arunca tacit)
+    expect(REV).toContain('ALTER TABLE public.comenzi_furnizor DROP COLUMN curs_inghetat_la;')
+    // revenirea refuza cat timp exista cursuri scrise (datele nu se arunca tacit); marcajul derivat nu o opreste
     expect(REV).toContain('SELECT count(*) INTO v_n FROM public.comenzi_furnizor c WHERE c.curs_ron IS NOT NULL;')
+    expect(REV).not.toMatch(/curs_inghetat_la IS NOT NULL/)
   })
   it('o inlocuire care nu se mai potriveste (corp schimbat) = eroare, nu corp gresit', () => {
     expect(() => corpStocNou(corpStocAzi().replace("SET LOCAL app.cf_cantitati = '1';", "SET LOCAL app.cf_cantitati='1';"))).toThrow(/exact o data/)
@@ -73,11 +106,11 @@ describe('20270325a: pretul in valuta intra in lei la cursul comenzii; fara curs
     expect(azi).toContain("'comanda_furnizor_linie', p_linie_id, v_uid, v_l.pret_unitar)")
     expect(azi).not.toMatch(/curs_ron/)
   })
-  it('nou: 0 -> 0; NULL -> NULL; RON / LEI -> pretul; curs lipsa -> CF_CURS_LIPSA; altfel round(pret x curs, 4) o singura data + marcaj', () => {
+  it('nou: RON / LEI -> pretul; curs lipsa -> CF_CURS_LIPSA INAINTE de ramurile 0 / NULL (jak r1); apoi NULL -> NULL, 0 -> 0, altfel round(pret x curs, 4) o singura data + marcaj', () => {
     expect(nou).toContain("'comanda_furnizor_linie', p_linie_id, v_uid, v_pret_lei)")
     expect(nou).not.toContain('v_uid, v_l.pret_unitar)')
-    const ramura = nou.slice(nou.indexOf('IF v_l.pret_unitar = 0 THEN'), nou.indexOf("SET LOCAL app.cf_cantitati = '1';"))
-    expect(ramura).toMatch(/^IF v_l\.pret_unitar = 0 THEN\n\s*v_pret_lei := 0;\n\s*ELSIF v_l\.pret_unitar IS NULL THEN\n\s*v_pret_lei := NULL;\n\s*ELSIF upper\(btrim\(coalesce\(v_cf\.moneda, ''\)\)\) IN \('RON', 'LEI'\) THEN\n\s*v_pret_lei := v_l\.pret_unitar;\n\s*ELSIF v_cf\.curs_ron IS NULL THEN\n\s*RAISE EXCEPTION 'CF_CURS_LIPSA:/)
+    const ramura = nou.slice(nou.indexOf("IF upper(btrim(coalesce(v_cf.moneda, ''))) IN ('RON', 'LEI') THEN"), nou.indexOf("SET LOCAL app.cf_cantitati = '1';"))
+    expect(ramura).toMatch(/^IF upper\(btrim\(coalesce\(v_cf\.moneda, ''\)\)\) IN \('RON', 'LEI'\) THEN\n\s*v_pret_lei := v_l\.pret_unitar;\n\s*ELSIF v_cf\.curs_ron IS NULL THEN\n\s*RAISE EXCEPTION 'CF_CURS_LIPSA:[^\n]*\n[^\n]*\n\s*ELSIF v_l\.pret_unitar IS NULL THEN\n\s*v_pret_lei := NULL;\n\s*ELSIF v_l\.pret_unitar = 0 THEN\n\s*v_pret_lei := 0;\n\s*ELSE\n/)
     expect(ramura).toContain('v_pret_lei := round(v_l.pret_unitar * v_cf.curs_ron, 4);')
     expect(ramura.match(/round\(/g)).toHaveLength(1)
     expect(nou).toContain("'Predare în stoc ' || v_cf.numar_comanda || v_marcaj,")
@@ -89,27 +122,42 @@ describe('20270325a: pretul in valuta intra in lei la cursul comenzii; fara curs
     for (const [a, b] of [...INLOCUIRI_STOC].reverse()) s = s.replace(b, () => a)
     expect(s).toBe(azi)
   })
-  it('regula cursului: dreptul (doar din ecran) -> CF_DREPT; lei cu curs -> CF_CURS_INUTIL; dupa dovada -> CF_CURS_INGHETAT; emitere fara curs -> CF_CURS_LIPSA, cu mostenirea comenzilor vechi', () => {
+  it('regula cursului: dreptul (doar din ecran) -> CF_DREPT; lei cu curs -> CF_CURS_INUTIL; dupa dovada (marcaj permanent / randul vechi / randul nou) -> CF_CURS_INGHETAT; emitere fara curs -> CF_CURS_LIPSA, mostenirea doar cu aceeasi moneda', () => {
     const r = corpRegula()
     expect(r).toContain("IF p_client AND v_curs_schimbat AND NOT coalesce(public.fn_cf_drept_achizitii_intern(p_uid), false) THEN")
     expect(r).toContain("RETURN 'CF_DREPT:")
     expect(r).toContain("IF v_lei AND p_new.curs_ron IS NOT NULL THEN")
     expect(r).toContain("RETURN 'CF_CURS_INUTIL:")
-    expect(r).toContain('public.fn_cf_dovada_receptie_intern(l, p_old)')
+    // jak r1 P1: inghetarea permanenta = marcajul de pe rand SAU dovada pe randul vechi SAU pe cel nou; marcajul nu se scrie de mana
+    expect(r).toContain('v_dovada := p_old.curs_inghetat_la IS NOT NULL OR public.fn_cf_curs_dovada_intern(p_old) OR public.fn_cf_curs_dovada_intern(p_new);')
     expect(r).toContain('IF coalesce(v_dovada, true) THEN')
     expect(r).toContain("RETURN 'CF_CURS_INGHETAT:")
+    // (CASE ... END) in paranteze: plpgsql citeste conditia IF pana la primul THEN neparantezat
+    expect(r).toContain('IF (CASE WHEN v_update THEN p_new.curs_inghetat_la IS DISTINCT FROM p_old.curs_inghetat_la ELSE p_new.curs_inghetat_la IS NOT NULL END) THEN')
     expect(r).toContain("IF v_emisa AND NOT v_lei AND p_new.curs_ron IS NULL AND NOT v_mostenire THEN")
+    // jak r1 P2: mostenirea doar cu aceeasi moneda
+    expect(r).toContain("v_mostenire := v_update AND NOT v_moneda_schimbata AND p_old.status IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc')")
     expect(r).toContain("AND upper(btrim(coalesce(p_old.moneda, ''))) NOT IN ('RON', 'LEI') AND p_old.curs_ron IS NULL;")
-    // trigger INVOKER: identitatea din auth.uid(), serverul recunoscut din current_user, lista exacta (ca in 20270320a)
+    // dovada: campurile comenzii, statusul, liniile / jurnalul (20270110a); fail-closed fara id / status
+    const d = corpDovada()
+    expect(d).toContain('IF p_cf.id IS NULL OR p_cf.status IS NULL THEN\n    RETURN true;')
+    expect(d).toContain("IF p_cf.receptie_mp_la IS NOT NULL OR p_cf.receptie_achizitii_la IS NOT NULL OR p_cf.status IN ('receptionata', 'in_stoc') THEN")
+    expect(d).toContain('RETURN EXISTS (SELECT 1 FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = p_cf.id AND public.fn_cf_dovada_receptie_intern(l, p_cf));')
+    // trigger INVOKER: identitatea din auth.uid(), serverul recunoscut din current_user, lista exacta (ca in 20270320a); marcajul pus dupa regula
     const t = corpTrigger()
     expect(t).toContain("v_client boolean := current_user NOT IN ('service_role', 'postgres');")
     expect(t).toContain('v_uid uuid := auth.uid();')
     expect(t).toMatch(/IF v_client AND v_uid IS NULL THEN\s*\n\s*RAISE EXCEPTION 'CF_DREPT: operatie nepermisa' USING ERRCODE = '42501';/)
-    expect(MIG).toContain('CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE OF curs_ron, moneda, status ON public.comenzi_furnizor\n  FOR EACH ROW EXECUTE FUNCTION public.fn_cf_curs_valuta();')
-    expect(MIG).toContain('REVOKE ALL ON FUNCTION public.fn_cf_curs_regula_intern(text, public.comenzi_furnizor, public.comenzi_furnizor, uuid, boolean), public.fn_cf_curs_valuta()\n  FROM PUBLIC, anon, authenticated, service_role;')
-    expect(MIG).toContain('GRANT EXECUTE ON FUNCTION public.fn_cf_curs_regula_intern(text, public.comenzi_furnizor, public.comenzi_furnizor, uuid, boolean) TO authenticated, service_role;')
+    expect(t).toContain('IF NEW.curs_inghetat_la IS NULL AND public.fn_cf_curs_dovada_intern(NEW) THEN\n    NEW.curs_inghetat_la := now();\n  END IF;')
+    expect(t.indexOf('v_err := public.fn_cf_curs_regula_intern(TG_OP, OLD, NEW, v_uid, v_client);')).toBeLessThan(t.indexOf('NEW.curs_inghetat_la := now();'))
+    // trigger-ul pe TOATE coloanele (dovada vine si din campurile de receptie); drepturile: dovada + regula pentru clienti, functia trigger doar postgres
+    expect(MIG).toContain('CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE ON public.comenzi_furnizor\n  FOR EACH ROW EXECUTE FUNCTION public.fn_cf_curs_valuta();')
+    expect(MIG).toContain(`c_trg_curs CONSTANT text := '${DEF_TRG_CURS}';`)
+    expect(MIG).toContain('REVOKE ALL ON FUNCTION public.fn_cf_curs_dovada_intern(public.comenzi_furnizor),\n  public.fn_cf_curs_regula_intern(text, public.comenzi_furnizor, public.comenzi_furnizor, uuid, boolean), public.fn_cf_curs_valuta()\n  FROM PUBLIC, anon, authenticated, service_role;')
+    expect(MIG).toContain('GRANT EXECUTE ON FUNCTION public.fn_cf_curs_dovada_intern(public.comenzi_furnizor),\n  public.fn_cf_curs_regula_intern(text, public.comenzi_furnizor, public.comenzi_furnizor, uuid, boolean) TO authenticated, service_role;')
     expect(MIG).not.toMatch(/GRANT EXECUTE ON FUNCTION public\.fn_cf_curs_valuta/)
     expect(MIG).toContain('CHECK (curs_ron IS NULL OR (curs_ron > 0 AND curs_ron < 1000 AND curs_ron = round(curs_ron, 4)))')
+    expect(MIG).toContain('ALTER TABLE public.comenzi_furnizor ADD COLUMN curs_inghetat_la timestamptz;')
   })
   it('preflight / postconditii / revenire: corp exact (md5), DEFINER, atribute si drepturi exacte pe fn_cf_intra_stoc; dependenta de 20270320a aplicata', () => {
     const ATR = "concat_ws('|', pg_get_function_arguments(p.oid), pg_get_function_result(p.oid), p.proisstrict, p.proparallel, p.proleakproof, p.procost, p.prorows)"
@@ -122,8 +170,8 @@ describe('20270325a: pretul in valuta intra in lei la cursul comenzii; fara curs
     }
     const pre = MIG.slice(MIG.indexOf('DO $pre$'), MIG.indexOf('END $pre$;'))
     expect(pre).toContain("md5(replace(p.prosrc, chr(13), '')) = c_stoc_azi")
-    expect(pre).toMatch(/necesita 20270320a aplicata/)
-    expect(pre).toContain("to_regprocedure('public.fn_transfer_executa_intern(text, bigint, text, bigint, text, jsonb)') IS NULL")
+    expect(pre).toMatch(/necesita 20270320a aplicata \(fn_acces_achizitii_\*/)
+    expect(pre).toMatch(/necesita 20270320a aplicata \(trigger-ul trg_acces_identitate si politicile comenzii, exact\)/)
     expect(MIG.slice(MIG.indexOf('DO $post$'))).toContain("current_setting('gazpet.f325_stoc_oid', true)")
     expect(REV.slice(REV.indexOf('DO $post$'))).toContain("md5(replace(p.prosrc, chr(13), '')) = c_stoc_azi")
   })
@@ -155,9 +203,15 @@ describe('20270325a: forma pentru runner', () => {
     expect(CLONA).toContain("['RON', 'RON', NULL, '1', '200', '200', '101', '51.4851', '5200.00']")
     expect(CLONA).toContain("['ZERO', 'EUR', '5', '100', '0', '0', '201', '25.8706', '5200.00']")
     expect(CLONA).toContain("IF NOT FOUND THEN RAISE EXCEPTION 'PROBA B %: miscarea % intoarsa de RPC nu exista'")
-    // C: comanda veche in valuta fara curs: refuz la intrare, completare, inghetare, intrare la pretul convertit
+    // C: comanda veche in valuta fara curs: refuz la intrare, moneda neschimbabila fara curs, completare (+ marcaj), inghetare, intrare la pretul convertit
     expect(CLONA).toContain("numar_comanda NOT LIKE 'PROBA325_%'")
     expect(CLONA).toMatch(/PROBA C1: intrarea in stoc fara curs a trecut/)
+    expect(CLONA).toMatch(/PROBA C1b: schimbarea monedei % -> % fara curs a trecut/)
+    expect(CLONA).toMatch(/PROBA C2: comanda % are dovada de receptie, dar marcajul inghetarii lipseste/)
+    // A: inghetarea permanenta (A5, cu NEACOPERIT declarat daca statusul nu se poate intoarce pe clona) si marcajul care nu se sterge de mana (A6)
+    expect(CLONA).toMatch(/PROBA A5: schimbarea cursului dupa intoarcerea statusului la emisa a trecut/)
+    expect(CLONA).toMatch(/PROBA A6: stergerea marcajului inghetarii a trecut/)
+    expect(CLONA).toContain("v_a5 := 'A5 NEACOPERIT (statusul nu se poate intoarce pe clona: ' || left(SQLERRM, 80) || ');';")
     expect(faraComentarii(PREV)).not.toMatch(/\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|CREATE|DROP|GRANT|REVOKE|COPY)\b/i)
     expect(PREV).toMatch(/BEGIN (TRANSACTION )?READ ONLY|SET TRANSACTION READ ONLY|default_transaction_read_only/i)
     // detaliul = doar pretul efectiv gresit (nu NULL, nu 0, nu convertit cu curs); sumarul numara separat

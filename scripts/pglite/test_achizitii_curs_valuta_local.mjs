@@ -12,8 +12,8 @@
 // (supabase/tests) rulata aici + mutantii prinsi de ea, t6 previzualizarea doar-citire.
 // Rulare (din radacina): npm install --prefix .tmp/pglite @electric-sql/pglite@0.4.6 && node scripts/pglite/test_achizitii_curs_valuta_local.mjs [t0..t6]
 import { citeste, bazaChat, caRunner } from '../../supabase/tests/pglite/20270312a_chat_web_baza.mjs'
-import { md5, corpStocNou, corpStocAzi, MD5_STOC_AZI, NUME, F_MIG, F_REV, F_CLONA, F_PREV, F_SCHELET_320, F_MIG_320, SIG_STOC, SIG_REGULA, SIG_TRIGGER,
-  ANTET_STOC_OR, ANTET_REGULA, ANTET_TRIGGER, corpRegula, corpTrigger } from '../achizitii/20270325a_corpuri.mjs'
+import { md5, corpStocNou, corpStocAzi, MD5_STOC_AZI, NUME, F_MIG, F_REV, F_CLONA, F_PREV, F_SCHELET_320, F_MIG_320, SIG_STOC, SIG_DOVADA, SIG_REGULA, SIG_TRIGGER,
+  ANTET_STOC_OR, ANTET_DOVADA, ANTET_REGULA, ANTET_TRIGGER, corpDovada, corpRegula, corpTrigger, DEF_TRG_CURS } from '../achizitii/20270325a_corpuri.mjs'
 
 process.on('uncaughtException', e => { console.log('EROARE NEASTEPTATA: ' + e.message); process.exit(1) })
 process.on('unhandledRejection', e => { console.log('EROARE NEASTEPTATA: ' + (e && e.message)); process.exit(1) })
@@ -37,7 +37,7 @@ const felie = (txt, de, pana) => {
 // protectia liniilor (20270110a, verbatim): cantitatile se scriu doar prin RPC; marcajul mostenirii il pune serverul
 const PROTECTIE_110 = felie(MIG_110, 'CREATE FUNCTION public.fn_cfl_protectie()', '-- trigger: retururile se schimb')
   + 'CREATE TRIGGER trg_cfl_protectie BEFORE INSERT OR UPDATE ON public.comenzi_furnizor_linii FOR EACH ROW EXECUTE FUNCTION public.fn_cfl_protectie();\n'
-const MD5_STOC_NOU = md5(corpStocNou()), MD5_REGULA = md5(corpRegula()), MD5_TRIGGER = md5(corpTrigger())
+const MD5_STOC_NOU = md5(corpStocNou()), MD5_DOVADA = md5(corpDovada()), MD5_REGULA = md5(corpRegula()), MD5_TRIGGER = md5(corpTrigger())
 const SIG_TRANSFER_INTERN = 'public.fn_transfer_executa_intern(text, bigint, text, bigint, text, jsonb)'
 
 const U = i => `d0000000-0000-4000-8000-${String(i).padStart(12, '0')}`
@@ -51,12 +51,15 @@ INSERT INTO public.profiles (id, email, name, role, is_owner, can_create_comenzi
   ('${VIEW}', 'azi3@example.invalid', 'VIEWER AZI', 'manager', false, false);
 INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('${ACH}', 'achizitii', 'editor'), ('${VIEW}', 'achizitii', 'viewer');
 INSERT INTO public.executie_proiecte (nume) VALUES ('Proiect azi');
--- comenzile VECHI (dinaintea migrarii): EUR fara curs (una cu dovada de receptie, una fara), RON; fiecare cu o linie 10 buc x 12.5
+-- comenzile VECHI (dinaintea migrarii): EUR fara curs (cu / fara dovada de receptie; una cu linia la pret 0, una cu linia fara pret), RON;
+-- fiecare cu o linie 10 buc x 12.5 (MOSTENIRE_EUR_0: x 0; MOSTENIRE_EUR_NULL: fara pret)
 INSERT INTO public.comenzi_furnizor (numar_comanda, livrare_tip, moneda, status, proiect_id) VALUES
   ('MOSTENIRE_EUR', 'sediu', 'EUR', 'receptionata', NULL), ('MOSTENIRE_EUR_2', 'sediu', 'EUR', 'in_tranzit', NULL), ('MOSTENIRE_EUR_3', 'sediu', 'EUR', 'receptionata', NULL),
+  ('MOSTENIRE_EUR_0', 'sediu', 'EUR', 'receptionata', NULL), ('MOSTENIRE_EUR_NULL', 'sediu', 'EUR', 'receptionata', NULL),
   ('VECHE_RON', 'sediu', 'RON', 'emisa', NULL);
 INSERT INTO public.comenzi_furnizor_linii (comanda_furnizor_id, denumire, um, cantitate, pret_unitar)
-  SELECT c.id, 'MAT_' || c.numar_comanda, 'buc', 10, 12.5 FROM public.comenzi_furnizor c ORDER BY c.id;
+  SELECT c.id, 'MAT_' || c.numar_comanda, 'buc', 10, CASE c.numar_comanda WHEN 'MOSTENIRE_EUR_0' THEN 0 WHEN 'MOSTENIRE_EUR_NULL' THEN NULL ELSE 12.5 END
+    FROM public.comenzi_furnizor c ORDER BY c.id;
 `
 // ce are productia si scheletul 320 nu are (din exportul structurii reale, 27.12.2026): lista statusurilor comenzii, pe care migrarea o cere exact
 const COMPLETARI_PROD = `ALTER TABLE public.comenzi_furnizor ADD CONSTRAINT comenzi_furnizor_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'in_aprobare'::text, 'emisa'::text, 'in_tranzit'::text, 'ajunsa'::text, 'receptionata'::text, 'in_stoc'::text, 'anulata'::text, 'respinsa'::text])));`
@@ -159,7 +162,8 @@ const text5200 = z => z.err ? z.err : `EUR ${z.EUR.pret} lei -> ${z.EUR.cantitat
 if (ruleaza('t0')) {
   console.log('t0 runner + preflight (refuzuri fara nicio schimbare)')
   ok(MIG.includes(`'${MD5_STOC_NOU}'`) && REV.includes(`'${MD5_STOC_NOU}'`) && CLONA.includes(MD5_STOC_NOU), `constanta c_stoc_nou = md5 al corpului nou (${MD5_STOC_NOU})`)
-  ok(MIG.includes(`'${MD5_REGULA}'`) && REV.includes(`'${MD5_REGULA}'`) && MIG.includes(`'${MD5_TRIGGER}'`) && REV.includes(`'${MD5_TRIGGER}'`), 'constantele c_regula / c_trigger = md5 ale corpurilor din migrare')
+  ok(MIG.includes(`'${MD5_REGULA}'`) && REV.includes(`'${MD5_REGULA}'`) && MIG.includes(`'${MD5_TRIGGER}'`) && REV.includes(`'${MD5_TRIGGER}'`)
+    && MIG.includes(`'${MD5_DOVADA}'`) && REV.includes(`'${MD5_DOVADA}'`), 'constantele c_dovada_nou / c_regula / c_trigger = md5 ale corpurilor din migrare')
   const db = await bazaAzi()
   const s0 = await functie(db)
   ok(s0.m === MD5_STOC_AZI && s0.d && s0.owner === 'postgres' && egal(s0.acl, ACL_STOC) && s0.atr === ATR_STOC, `baza "de azi": fn_cf_intra_stoc = corpul 20270320a (${s0.m}), DEFINER, postgres, ACL {postgres, authenticated}, atributele de azi`)
@@ -182,7 +186,15 @@ if (ruleaza('t0')) {
     ['trigger-ul costului mediu cu alt corp', APLICA_AZI.replace('RETURN NEW;\nEND $function$', 'RETURN NEW; END $function$'), /lantul .* nu e cel asteptat/],
     ['fn_cf_drept_achizitii_intern cu alt corp', "CREATE OR REPLACE FUNCTION public.fn_cf_drept_achizitii_intern(p_uid uuid) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $q$ SELECT true $q$", /lantul .* nu e cel asteptat/],
     ['coloana moneda nullable', 'ALTER TABLE public.comenzi_furnizor ALTER COLUMN moneda DROP NOT NULL', /coloanele comenzi \/ linii \/ receptii \/ stoc nu sunt cele asteptate/],
-    ['trigger-ul de identitate (20270320a) lipseste', 'DROP TRIGGER trg_acces_identitate ON public.comenzi_furnizor', /necesita 20270320a aplicata/],
+    ['trigger-ul de identitate (20270320a) lipseste', 'DROP TRIGGER trg_acces_identitate ON public.comenzi_furnizor', /necesita 20270320a aplicata \(trigger-ul trg_acces_identitate/],
+    ['trigger-ul de identitate (20270320a) dezactivat', 'ALTER TABLE public.comenzi_furnizor DISABLE TRIGGER trg_acces_identitate', /necesita 20270320a aplicata \(trigger-ul trg_acces_identitate/],
+    ['politica cf_modificare (20270320a) slabita', "DROP POLICY cf_modificare ON public.comenzi_furnizor; CREATE POLICY cf_modificare ON public.comenzi_furnizor FOR UPDATE TO authenticated USING (auth.uid() IS NOT NULL) WITH CHECK (auth.uid() IS NOT NULL)", /necesita 20270320a aplicata \(trigger-ul trg_acces_identitate si politicile/],
+    ['o politica in plus pe comanda', 'CREATE POLICY cf_test ON public.comenzi_furnizor FOR UPDATE TO anon USING (true)', /necesita 20270320a aplicata \(trigger-ul trg_acces_identitate si politicile/],
+    ['predicatul fn_acces_achizitii_scriere cu alt corp', 'CREATE OR REPLACE FUNCTION public.fn_acces_achizitii_scriere() RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $q$ SELECT auth.uid() IS NOT NULL $q$', /necesita 20270320a aplicata \(fn_acces_achizitii_/],
+    ['fn_acces_identitate_proprie cu drept pentru authenticated', 'GRANT EXECUTE ON FUNCTION public.fn_acces_identitate_proprie() TO authenticated', /necesita 20270320a aplicata \(fn_acces_achizitii_/],
+    ['fn_transfer_executa_intern executabila de clienti', `GRANT EXECUTE ON FUNCTION ${SIG_TRANSFER_INTERN} TO authenticated`, /necesita 20270320a aplicata \(fn_acces_achizitii_/],
+    ['fn_transfer_executa_intern INVOKER', `ALTER FUNCTION ${SIG_TRANSFER_INTERN} SECURITY INVOKER`, /necesita 20270320a aplicata \(fn_acces_achizitii_/],
+    ['coloana marcajului exista deja', 'ALTER TABLE public.comenzi_furnizor ADD COLUMN curs_inghetat_la timestamptz', /un obiect al migrarii exista deja/],
   ]
   for (const [nume, sql, re] of REFUZURI) {
     const d = await bazaAzi(); await d.exec(sql)
@@ -206,14 +218,20 @@ if (ruleaza('t1')) {
   ok(r.ok, `aplicare (${r.err || 'ok'})`)
   const s = await functie(db)
   ok(s.m === MD5_STOC_NOU && egal(s.acl, ACL_STOC) && s.atr === ATR_STOC && s.d, 'fn_cf_intra_stoc: corpul livrat, drepturile si atributele neschimbate')
-  const reg = await functie(db, SIG_REGULA), trg = await functie(db, SIG_TRIGGER)
+  const dov = await functie(db, SIG_DOVADA), reg = await functie(db, SIG_REGULA), trg = await functie(db, SIG_TRIGGER)
+  ok(dov && dov.m === MD5_DOVADA && dov.d && dov.v === 's' && egal(dov.acl, ['authenticated|EXECUTE', 'postgres|EXECUTE', 'service_role|EXECUTE']), `dovada: DEFINER, STABLE, EXECUTE authenticated + service_role (${JSON.stringify(dov?.acl)})`)
   ok(reg && reg.m === MD5_REGULA && reg.d && reg.v === 's' && egal(reg.acl, ['authenticated|EXECUTE', 'postgres|EXECUTE', 'service_role|EXECUTE']), `regula: DEFINER, STABLE, EXECUTE authenticated + service_role (${JSON.stringify(reg?.acl)})`)
   ok(trg && trg.m === MD5_TRIGGER && !trg.d && egal(trg.acl, ['postgres|EXECUTE']), `trigger-ul: INVOKER, EXECUTE doar postgres (${JSON.stringify(trg?.acl)})`)
+  const def = (await db.query("SELECT regexp_replace(pg_get_triggerdef(t.oid), 'public\\.', '', 'g') AS d, t.tgenabled AS e FROM pg_trigger t WHERE t.tgrelid = 'public.comenzi_furnizor'::regclass AND t.tgname = 'trg_cf_curs_valuta'")).rows[0]
+  ok(def && def.d === DEF_TRG_CURS && def.e === 'O', `trigger-ul pe TOATE coloanele (BEFORE INSERT OR UPDATE), activ (${def?.d})`)
   const alte1 = (await db.query(`SELECT md5(string_agg(p.oid::regprocedure::text || md5(p.prosrc) || coalesce(p.proacl::text, '-'), ',' ORDER BY p.oid::regprocedure::text COLLATE "C")) AS a
-    FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid NOT IN (to_regprocedure('${SIG_STOC}'), to_regprocedure('${SIG_REGULA}'), to_regprocedure('${SIG_TRIGGER}'))`)).rows[0].a
+    FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.oid NOT IN (to_regprocedure('${SIG_STOC}'), to_regprocedure('${SIG_DOVADA}'), to_regprocedure('${SIG_REGULA}'), to_regprocedure('${SIG_TRIGGER}'))`)).rows[0].a
   ok(alte0 === alte1, 'restul functiilor din public neschimbate')
   const col = (await db.query("SELECT format_type(a.atttypid, a.atttypmod) AS t, a.attnotnull AS nn, col_description(a.attrelid, a.attnum) AS c FROM pg_attribute a WHERE a.attrelid = 'public.comenzi_furnizor'::regclass AND a.attname = 'curs_ron'")).rows[0]
   ok(col && col.t === 'numeric' && col.nn === false && /^20270325a: cursul comenzii/.test(col.c || ''), 'coloana curs_ron numeric, nullable, comentata')
+  const colM = (await db.query("SELECT format_type(a.atttypid, a.atttypmod) AS t, a.attnotnull AS nn, col_description(a.attrelid, a.attnum) AS c FROM pg_attribute a WHERE a.attrelid = 'public.comenzi_furnizor'::regclass AND a.attname = 'curs_inghetat_la'")).rows[0]
+  ok(colM && colM.t === 'timestamp with time zone' && colM.nn === false && /^20270325a: momentul primei dovezi/.test(colM.c || ''), 'coloana curs_inghetat_la timestamptz, nullable, comentata')
+  ok((await db.query("SELECT count(*)::int AS c FROM public.comenzi_furnizor WHERE curs_inghetat_la IS NOT NULL OR curs_ron IS NOT NULL")).rows[0].c === 0, 'aplicarea nu scrie nicio data (curs / marcaj pe comenzile vechi)')
   const a2 = await aplica(db)
   ok(!a2.ok && /nu e in forma din 20270320a|exista deja/.test(a2.err), `a doua aplicare = refuz (${(a2.err || 'TRECE').slice(0, 80)})`)
 }
@@ -264,6 +282,40 @@ if (ruleaza('t2')) {
   ok(refuz(f3, 'CF_CURS_INGHETAT'), `dupa receptie: schimbarea monedei = CF_CURS_INGHETAT (${f3.err})`)
   const f4 = await upd(db, ACH, a2.id, "persoana_contact = 'alt contact'")
   ok(!f4.err && f4.rows.length === 1, 'dupa receptie: alte campuri se modifica in continuare')
+  // inghetarea e PERMANENTA (jak r1 P1): marcajul curs_inghetat_la e pus la receptie si ramane daca statusul se intoarce la emisa
+  const marcaj = async id => (await db.query(`SELECT curs_inghetat_la IS NOT NULL AS m FROM public.comenzi_furnizor WHERE id = ${id}`)).rows[0].m
+  ok(await marcaj(a2.id), 'receptia a pus marcajul inghetarii (curs_inghetat_la)')
+  const f5 = await upd(db, ACH, a2.id, "status = 'emisa'")
+  ok(!f5.err && f5.rows.length === 1 && await marcaj(a2.id), 'statusul se intoarce la emisa (nu e treaba regulii cursului), marcajul ramane')
+  const f6 = await upd(db, ACH, a2.id, 'curs_ron = 6')
+  ok(refuz(f6, 'CF_CURS_INGHETAT') && (await comanda(db, 'E_DRAFT')).curs_ron === '4.8', `dupa intoarcerea statusului: schimbarea cursului = tot CF_CURS_INGHETAT (${f6.err})`)
+  const f7 = await upd(db, ACH, a2.id, "moneda = 'USD'")
+  ok(refuz(f7, 'CF_CURS_INGHETAT'), `dupa intoarcerea statusului: schimbarea monedei = tot CF_CURS_INGHETAT (${f7.err})`)
+  const f8 = await upd(db, ACH, a2.id, 'curs_inghetat_la = NULL')
+  ok(refuz(f8, 'CF_CURS_INGHETAT') && await marcaj(a2.id), `marcajul nu se sterge de mana (client): CF_CURS_INGHETAT (${f8.err})`)
+  const f9 = await upd(db, ACH, a2.id, "curs_inghetat_la = now() - interval '1 day'")
+  ok(refuz(f9, 'CF_CURS_INGHETAT'), 'marcajul nu se muta de mana')
+  await db.exec('RESET ROLE')
+  srv = null; try { await db.exec(`UPDATE public.comenzi_furnizor SET curs_inghetat_la = NULL WHERE id = ${a2.id}`) } catch (e) { srv = e.message }
+  ok(!!srv && srv.startsWith('CF_CURS_INGHETAT:') && await marcaj(a2.id), `marcajul nu se sterge nici de server (postgres): ${srv}`)
+  const f10 = await comandaNoua(db, ACH, { nr: 'E_MARCAJ_INSERT', moneda: 'EUR', status: 'emisa', curs: 5 })
+  const f10b = await caRol(db, 'authenticated', ACH, `UPDATE public.comenzi_furnizor SET curs_inghetat_la = now() WHERE id = ${f10.id} RETURNING id`)
+  ok(refuz(f10b, 'CF_CURS_INGHETAT') && !(await marcaj(f10.id)), 'marcajul nu se pune de mana pe o comanda fara dovada')
+  const f10c = await caRol(db, 'authenticated', ACH, `INSERT INTO public.comenzi_furnizor (numar_comanda, livrare_tip, moneda, status, curs_ron, curs_inghetat_la) VALUES ('E_MARCAJ_INS2', 'sediu', 'EUR', 'draft', 5, now()) RETURNING id`)
+  ok(refuz(f10c, 'CF_CURS_INGHETAT'), 'marcajul nu se pune de mana la INSERT')
+  // dovada din campurile de receptie (fara status): marcajul se pune la scrierea campului si ramane dupa golirea lui
+  const c1 = await comandaNoua(db, ACH, { nr: 'E_CAMP', moneda: 'EUR', status: 'emisa', curs: 5 })
+  const c2 = await upd(db, ACH, c1.id, 'receptie_mp_la = now()')
+  ok(!c2.err && await marcaj(c1.id), 'campul de receptie scris (status inca emisa): marcajul inghetarii pus')
+  const c3 = await upd(db, ACH, c1.id, 'receptie_mp_la = NULL')
+  const c4 = await upd(db, ACH, c1.id, 'curs_ron = 6')
+  ok(!c3.err && refuz(c4, 'CF_CURS_INGHETAT'), `campul de receptie golit: cursul ramane inghetat (${c4.err})`)
+  // receptia si schimbarea cursului in ACEEASI scriere: dovada pe randul nou = refuz
+  const s1 = await comandaNoua(db, ACH, { nr: 'E_SIMULTAN', moneda: 'EUR', status: 'emisa', curs: 5 })
+  const s2 = await upd(db, ACH, s1.id, "status = 'receptionata', curs_ron = 6")
+  ok(refuz(s2, 'CF_CURS_INGHETAT') && (await comanda(db, 'E_SIMULTAN')).status === 'emisa', `receptie + alt curs in aceeasi scriere = CF_CURS_INGHETAT, nimic scris (${s2.err})`)
+  const s3 = await upd(db, ACH, s1.id, "status = 'receptionata', receptie_achizitii_la = now()")
+  ok(!s3.err && await marcaj(s1.id), 'receptia singura trece si pune marcajul')
   const m1 = await idComanda(db, 'MOSTENIRE_EUR')
   const g1 = await upd(db, ACH, m1, "status = 'in_stoc'")
   ok(!g1.err, 'comanda veche (EUR, fara curs, receptionata): statusul merge mai departe fara curs (mostenirea)')
@@ -274,6 +326,16 @@ if (ruleaza('t2')) {
   const m2 = await idComanda(db, 'MOSTENIRE_EUR_2')
   const h1 = await upd(db, ACH, m2, "status = 'ajunsa'")
   ok(!h1.err, 'comanda veche fara dovada: in_tranzit -> ajunsa fara curs = permis')
+  // mostenirea tine DOAR cu aceeasi moneda (jak r1 P2): EUR -> USD fara curs pe o comanda veche emisa = CF_CURS_LIPSA
+  const h1b = await upd(db, ACH, m2, "moneda = 'USD'")
+  ok(refuz(h1b, 'CF_CURS_LIPSA') && (await comanda(db, 'MOSTENIRE_EUR_2')).moneda === 'EUR', `comanda veche fara curs: EUR -> USD = CF_CURS_LIPSA, moneda ramane (${h1b.err})`)
+  const h1c = await upd(db, ACH, m2, "moneda = 'USD', curs_ron = 4.2")
+  ok(!h1c.err && (await comanda(db, 'MOSTENIRE_EUR_2')).moneda === 'USD', 'comanda veche fara dovada: moneda se schimba daca vine cu curs')
+  const h1d = await upd(db, ACH, m2, "moneda = 'EUR', curs_ron = NULL")
+  ok(refuz(h1d, 'CF_CURS_LIPSA'), `inapoi la EUR fara curs = CF_CURS_LIPSA (mostenirea s-a consumat) (${h1d.err})`)
+  await upd(db, ACH, m2, "moneda = 'EUR', curs_ron = 5")
+  const h1e = await upd(db, ACH, await idComanda(db, 'MOSTENIRE_EUR'), "moneda = 'USD'")
+  ok(refuz(h1e, 'CF_CURS_INGHETAT'), `comanda veche cu dovada: schimbarea monedei = CF_CURS_INGHETAT (${h1e.err})`)
   const h2 = await upd(db, ACH, m2, 'curs_ron = 5'); const h3 = await upd(db, ACH, m2, 'curs_ron = 5.5')
   ok(!h2.err && !h3.err && (await comanda(db, 'MOSTENIRE_EUR_2')).curs_ron === '5.5', 'comanda veche fara dovada: cursul se completeaza si se schimba')
   // dovada din jurnalul receptiilor (fara status / campuri): inghetare
@@ -296,6 +358,16 @@ if (ruleaza('t2')) {
   const p0 = await poza(db)
   const l2 = await intraStoc(db, ACH, await idLinie(db, 'MOSTENIRE_EUR_3'), 1)
   ok(refuz(l2, 'CF_CURS_LIPSA', 'P0001') && (await poza(db)) === p0, `comanda veche fara curs: intrarea in stoc = CF_CURS_LIPSA, nimic scris (miscari / stoc / linii) (${l2.err})`)
+  // (jak r1 P1) nici cu pretul liniei 0 sau NULL comanda veche fara curs nu intra in stoc
+  const l3 = await intraStoc(db, ACH, await idLinie(db, 'MOSTENIRE_EUR_0'), 1)
+  ok(refuz(l3, 'CF_CURS_LIPSA', 'P0001') && (await poza(db)) === p0, `comanda veche fara curs, linie la pret 0: CF_CURS_LIPSA, nimic scris (${l3.err})`)
+  const l4 = await intraStoc(db, ACH, await idLinie(db, 'MOSTENIRE_EUR_NULL'), 1)
+  ok(refuz(l4, 'CF_CURS_LIPSA', 'P0001') && (await poza(db)) === p0, `comanda veche fara curs, linie fara pret: CF_CURS_LIPSA, nimic scris (${l4.err})`)
+  // cu cursul completat intra: 0 ramane 0 (fara marcaj), fara pret ramane fara pret
+  await upd(db, ACH, await idComanda(db, 'MOSTENIRE_EUR_0'), 'curs_ron = 5'); await upd(db, ACH, await idComanda(db, 'MOSTENIRE_EUR_NULL'), 'curs_ron = 5')
+  const l5 = await intraStoc(db, ACH, await idLinie(db, 'MOSTENIRE_EUR_0'), 1), l6 = await intraStoc(db, ACH, await idLinie(db, 'MOSTENIRE_EUR_NULL'), 1)
+  ok(!l5.err && n4(l5.pret) === '0.0000' && l5.motiv === 'Predare în stoc MOSTENIRE_EUR_0' && !l6.err && l6.pret === null && l6.motiv === 'Predare în stoc MOSTENIRE_EUR_NULL',
+    `cu cursul completat: pretul 0 intra ca 0 fara marcaj, fara pret intra fara pret (${l5.err || l5.pret + ' / ' + l5.motiv} | ${l6.err || l6.pret + ' / ' + l6.motiv})`)
   // rotunjirea: o singura data, 4 zecimale, pe pretul miscarii; costul mediu il preia
   const r1 = await comandaNoua(db, ACH, { nr: 'E_ROTUNJIRE', moneda: 'EUR', status: 'emisa', curs: 4.9871, cant: 3, pret: 3.3333, reper: 'MAT_ROT' })
   await upd(db, ACH, r1.id, "status = 'receptionata'")
@@ -312,8 +384,8 @@ if (ruleaza('t2')) {
   const t2 = await intraStoc(db, ACH, t1.linie, 4, true)
   const tp = (await db.query(`SELECT cantitate, cost_mediu FROM public.stocuri WHERE material_denumire = 'MAT_TR' AND locatie_tip = 'proiect' AND locatie_id = ${PROIECT}`)).rows[0]
   ok(!t2.err && n4(t2.pret) === '50.0000' && t2.transfer_id != null && tp && n4(tp.cantitate) === '4.0000' && n4(tp.cost_mediu) === '50.0000', `transport direct: intrare 50 lei la sediu + transfer, proiectul are 4 buc la 50 (${t2.err || JSON.stringify(tp)})`)
-  // viewer-ul nu intra in stoc (dreptul din corp, ca azi) - pe o comanda receptionata cu curs
-  const vv = await intraStoc(db, VIEW, a2.linie, 1)
+  // viewer-ul nu intra in stoc (dreptul din corp, ca azi) - pe o comanda receptionata cu curs (E_DRAFT e intoarsa la emisa mai sus)
+  const vv = await intraStoc(db, VIEW, r1.linie, 1)
   ok(refuz(vv, 'CF_DREPT', '42501'), `viewer: intrarea in stoc = CF_DREPT (${vv.err})`)
 }
 
@@ -334,19 +406,28 @@ if (ruleaza('t3')) {
   // revenirea refuza daca s-a scris vreun curs
   { const x = await bazaAzi(); await aplica(x); await upd(x, ACH, await idComanda(x, 'MOSTENIRE_EUR'), 'curs_ron = 5'); const inainte = await stare(x); const rr = await revino(x)
     ok(!rr.ok && /1 comenzi au deja cursul scris/.test(rr.err) && egal(await stare(x), inainte), `curs scris pe o comanda = revenirea refuza, nimic schimbat (${(rr.err || 'TRECE').slice(0, 90)})`) }
+  // marcajul inghetarii fara curs scris (comanda veche atinsa dupa migrare) nu opreste revenirea: e derivat, pleaca odata cu coloana
+  { const x = await bazaAzi(); const s = await stare(x); await aplica(x); const u = await upd(x, ACH, await idComanda(x, 'MOSTENIRE_EUR'), "status = 'in_stoc'")
+    const m = (await x.query("SELECT curs_inghetat_la IS NOT NULL AS m FROM public.comenzi_furnizor WHERE numar_comanda = 'MOSTENIRE_EUR'")).rows[0].m
+    const rr = await revino(x)
+    ok(!u.err && m && rr.ok && egal(await stare(x), s), `marcaj pus, fara curs = revenirea trece, starea de dinainte (${rr.err || 'ok'})`) }
   const DERIVE = [
     ['corpul intrarii in stoc schimbat dupa aplicare', MIG.slice(MIG.indexOf(ANTET_STOC_OR), MIG.indexOf('-- --- Postconditii')).replace("' = ' || trim_scale(v_pret_lei)::text || ' lei'", "' = ' || trim_scale(v_pret_lei)::text"), /fn_cf_intra_stoc nu e cea livrata/],
     ['drept in plus pe intrarea in stoc', `GRANT EXECUTE ON FUNCTION ${SIG_STOC} TO service_role`, /fn_cf_intra_stoc nu e cea livrata/],
     ['valoarea implicita p_transfer_proiect schimbata (corp identic)', MIG.slice(MIG.indexOf(ANTET_STOC_OR), MIG.indexOf('-- --- Postconditii')).replace('p_transfer_proiect boolean DEFAULT false', 'p_transfer_proiect boolean DEFAULT true'), /fn_cf_intra_stoc nu e cea livrata/],
     ['regula cu alt corp', MIG.slice(MIG.indexOf(ANTET_REGULA), MIG.indexOf('-- trigger INVOKER')).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION').replace("'CF_CURS_INUTIL: o comanda in lei nu are curs'", "'CF_CURS_INUTIL: fara curs pe lei'"), /functiile \/ trigger-ul cursului nu sunt cele livrate/],
+    ['dovada cu alt corp', MIG.slice(MIG.indexOf(ANTET_DOVADA), MIG.indexOf('-- regula cursului')).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION').replace("p_cf.status IN ('receptionata', 'in_stoc')", "p_cf.status IN ('in_stoc')"), /functiile \/ trigger-ul cursului nu sunt cele livrate/],
     ['regula cu drept in plus (anon)', `GRANT EXECUTE ON FUNCTION ${SIG_REGULA} TO anon`, /functiile \/ trigger-ul cursului nu sunt cele livrate/],
     ['trigger-ul dezactivat', 'ALTER TABLE public.comenzi_furnizor DISABLE TRIGGER trg_cf_curs_valuta', /functiile \/ trigger-ul cursului nu sunt cele livrate/],
-    ['trigger-ul refacut fara status', 'DROP TRIGGER trg_cf_curs_valuta ON public.comenzi_furnizor; CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE OF curs_ron, moneda ON public.comenzi_furnizor FOR EACH ROW EXECUTE FUNCTION public.fn_cf_curs_valuta()', /functiile \/ trigger-ul cursului nu sunt cele livrate/],
+    ['trigger-ul refacut doar pe coloanele cursului', 'DROP TRIGGER trg_cf_curs_valuta ON public.comenzi_furnizor; CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE OF curs_ron, moneda, status ON public.comenzi_furnizor FOR EACH ROW EXECUTE FUNCTION public.fn_cf_curs_valuta()', /functiile \/ trigger-ul cursului nu sunt cele livrate/],
     ['functia trigger folosita si pe alt tabel', 'CREATE TRIGGER trg_alt BEFORE UPDATE ON public.comenzi_furnizor_linii FOR EACH ROW EXECUTE FUNCTION public.fn_cf_curs_valuta()', /functiile \/ trigger-ul cursului nu sunt cele livrate/],
-    ['coloana cu valoare implicita', 'ALTER TABLE public.comenzi_furnizor ALTER COLUMN curs_ron SET DEFAULT 5', /coloana curs_ron nu e cea livrata/],
-    ['CHECK-ul schimbat', 'ALTER TABLE public.comenzi_furnizor DROP CONSTRAINT comenzi_furnizor_curs_ron_check; ALTER TABLE public.comenzi_furnizor ADD CONSTRAINT comenzi_furnizor_curs_ron_check CHECK (curs_ron IS NULL OR curs_ron > 0)', /coloana curs_ron nu e cea livrata/],
-    ['o vedere depinde de coloana', 'CREATE VIEW public.v_curs_test AS SELECT id, curs_ron FROM public.comenzi_furnizor', /coloana curs_ron nu e cea livrata sau are alti dependenti/],
-    ['un index pe coloana', 'CREATE INDEX idx_curs_test ON public.comenzi_furnizor (curs_ron)', /coloana curs_ron nu e cea livrata sau are alti dependenti/],
+    ['coloana cu valoare implicita', 'ALTER TABLE public.comenzi_furnizor ALTER COLUMN curs_ron SET DEFAULT 5', /coloanele curs_ron \/ curs_inghetat_la nu sunt cele livrate/],
+    ['CHECK-ul schimbat', 'ALTER TABLE public.comenzi_furnizor DROP CONSTRAINT comenzi_furnizor_curs_ron_check; ALTER TABLE public.comenzi_furnizor ADD CONSTRAINT comenzi_furnizor_curs_ron_check CHECK (curs_ron IS NULL OR curs_ron > 0)', /coloanele curs_ron \/ curs_inghetat_la nu sunt cele livrate/],
+    ['o vedere depinde de coloana', 'CREATE VIEW public.v_curs_test AS SELECT id, curs_ron FROM public.comenzi_furnizor', /coloanele curs_ron \/ curs_inghetat_la nu sunt cele livrate sau au alti dependenti/],
+    ['un index pe coloana', 'CREATE INDEX idx_curs_test ON public.comenzi_furnizor (curs_ron)', /coloanele curs_ron \/ curs_inghetat_la nu sunt cele livrate sau au alti dependenti/],
+    ['marcajul cu valoare implicita', 'ALTER TABLE public.comenzi_furnizor ALTER COLUMN curs_inghetat_la SET DEFAULT now()', /coloanele curs_ron \/ curs_inghetat_la nu sunt cele livrate/],
+    ['un index pe marcaj', 'CREATE INDEX idx_marcaj_test ON public.comenzi_furnizor (curs_inghetat_la)', /coloanele curs_ron \/ curs_inghetat_la nu sunt cele livrate sau au alti dependenti/],
+    ['o vedere depinde de marcaj', 'CREATE VIEW public.v_marcaj_test AS SELECT id, curs_inghetat_la FROM public.comenzi_furnizor', /coloanele curs_ron \/ curs_inghetat_la nu sunt cele livrate sau au alti dependenti/],
   ]
   for (const [nume, sql, re] of DERIVE) {
     const x = await bazaAzi(); await aplica(x); await x.exec(sql)
@@ -360,23 +441,34 @@ if (ruleaza('t3')) {
 const corpDinText = (t, antet, pana) => { const s = t.slice(t.indexOf(antet), t.indexOf(pana, t.indexOf(antet))); return s.slice(s.indexOf('AS $f$') + 6, s.indexOf('$f$;')) }
 const amprente = sursa => ({
   stoc: md5(corpDinText(sursa, ANTET_STOC_OR, '-- --- Postconditii')),
+  dovada: md5(corpDinText(sursa, ANTET_DOVADA, '-- regula cursului')),
   regula: md5(corpDinText(sursa, ANTET_REGULA, '-- trigger INVOKER')),
-  trigger: md5(corpDinText(sursa, ANTET_TRIGGER, 'REVOKE ALL ON FUNCTION public.fn_cf_curs_regula_intern')),
+  trigger: md5(corpDinText(sursa, ANTET_TRIGGER, 'REVOKE ALL ON FUNCTION public.fn_cf_curs_dovada_intern')),
 })
-const reamprenteaza = (t, sursa = t) => { const a = amprente(sursa); return t.split(`'${MD5_STOC_NOU}'`).join(`'${a.stoc}'`).split(`'${MD5_REGULA}'`).join(`'${a.regula}'`).split(`'${MD5_TRIGGER}'`).join(`'${a.trigger}'`) }
+const reamprenteaza = (t, sursa = t) => { const a = amprente(sursa); return t.split(`'${MD5_STOC_NOU}'`).join(`'${a.stoc}'`).split(`'${MD5_DOVADA}'`).join(`'${a.dovada}'`).split(`'${MD5_REGULA}'`).join(`'${a.regula}'`).split(`'${MD5_TRIGGER}'`).join(`'${a.trigger}'`) }
 const MUTANTI = [
-  ['EUR trece pretul ca lei', s => s.replace("  ELSIF upper(btrim(coalesce(v_cf.moneda, ''))) IN ('RON', 'LEI') THEN\n    v_pret_lei := v_l.pret_unitar;", "  ELSIF upper(btrim(coalesce(v_cf.moneda, ''))) IN ('RON', 'LEI', 'EUR') THEN\n    v_pret_lei := v_l.pret_unitar;")],
+  ['EUR trece pretul ca lei', s => s.replace("  IF upper(btrim(coalesce(v_cf.moneda, ''))) IN ('RON', 'LEI') THEN\n    v_pret_lei := v_l.pret_unitar;", "  IF upper(btrim(coalesce(v_cf.moneda, ''))) IN ('RON', 'LEI', 'EUR') THEN\n    v_pret_lei := v_l.pret_unitar;")],
   ['rotunjire la 2 zecimale', s => s.replace('v_pret_lei := round(v_l.pret_unitar * v_cf.curs_ron, 4);', 'v_pret_lei := round(v_l.pret_unitar * v_cf.curs_ron, 2);')],
   ['fara rotunjire', s => s.replace('v_pret_lei := round(v_l.pret_unitar * v_cf.curs_ron, 4);', 'v_pret_lei := v_l.pret_unitar * v_cf.curs_ron;')],
   ['comanda fara curs intra in stoc cu pretul in valuta', s => s.replace(/  ELSIF v_cf\.curs_ron IS NULL THEN\n    RAISE EXCEPTION 'CF_CURS_LIPSA[^\n]*\n[^\n]*\n/, '  ELSIF v_cf.curs_ron IS NULL THEN\n    v_pret_lei := v_l.pret_unitar;\n')],
-  ['pretul 0 convertit cu marcaj', s => s.replace('  IF v_l.pret_unitar = 0 THEN\n    v_pret_lei := 0;\n  ELSIF v_l.pret_unitar IS NULL THEN', '  IF v_l.pret_unitar IS NULL THEN')],
+  ['pretul 0 convertit cu marcaj', s => s.replace('  ELSIF v_l.pret_unitar = 0 THEN\n    v_pret_lei := 0;\n  ELSE\n', '  ELSE\n')],
+  // jak r1 P1: ramurile 0 / NULL inaintea verificarii cursului = comanda veche fara curs intra tacit in stoc cu pretul 0 / fara pret
+  ['comanda veche fara curs intra in stoc cu pretul 0 sau NULL', s => s.replace(/  ELSIF v_cf\.curs_ron IS NULL THEN\n(    RAISE EXCEPTION 'CF_CURS_LIPSA[^\n]*\n[^\n]*\n)  ELSIF v_l\.pret_unitar IS NULL THEN\n    v_pret_lei := NULL;\n  ELSIF v_l\.pret_unitar = 0 THEN\n    v_pret_lei := 0;\n/,
+    '  ELSIF v_l.pret_unitar IS NULL THEN\n    v_pret_lei := NULL;\n  ELSIF v_l.pret_unitar = 0 THEN\n    v_pret_lei := 0;\n  ELSIF v_cf.curs_ron IS NULL THEN\n$1')],
   ['mostenirea prea larga (si cursul sters)', s => s.replace("AND upper(btrim(coalesce(p_old.moneda, ''))) NOT IN ('RON', 'LEI') AND p_old.curs_ron IS NULL;", "AND upper(btrim(coalesce(p_old.moneda, ''))) NOT IN ('RON', 'LEI');")],
+  // jak r1 P2: mostenirea fara conditia "aceeasi moneda" lasa EUR -> USD fara curs
+  ['mostenirea permite schimbarea monedei', s => s.replace('v_mostenire := v_update AND NOT v_moneda_schimbata AND p_old.status IN', 'v_mostenire := v_update AND p_old.status IN')],
   ['fara inghetare dupa receptie', s => s.replace('    IF coalesce(v_dovada, true) THEN\n      RETURN', '    IF false THEN\n      RETURN')],
-  ['dovada doar din campurile comenzii (fara linii / jurnal)', s => s.replace("\n                OR EXISTS (SELECT 1 FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = p_old.id AND public.fn_cf_dovada_receptie_intern(l, p_old));", ';')],
+  ['dovada doar din campurile comenzii (fara linii / jurnal)', s => s.replace('  RETURN EXISTS (SELECT 1 FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = p_cf.id AND public.fn_cf_dovada_receptie_intern(l, p_cf));', '  RETURN false;')],
+  // jak r1 P1: inghetarea fara marcaj permanent = statusul intors la emisa dezgheata cursul
+  ['inghetarea nu e permanenta (marcajul ignorat)', s => s.replace('    v_dovada := p_old.curs_inghetat_la IS NOT NULL OR public.fn_cf_curs_dovada_intern(p_old) OR public.fn_cf_curs_dovada_intern(p_new);', '    v_dovada := public.fn_cf_curs_dovada_intern(p_old);')],
+  ['marcajul nu se scrie', s => s.replace('  IF NEW.curs_inghetat_la IS NULL AND public.fn_cf_curs_dovada_intern(NEW) THEN\n    NEW.curs_inghetat_la := now();\n  END IF;\n', '')],
+  ['marcajul se poate sterge de mana', s => s.replace('  IF (CASE WHEN v_update THEN p_new.curs_inghetat_la IS DISTINCT FROM p_old.curs_inghetat_la ELSE p_new.curs_inghetat_la IS NOT NULL END) THEN', '  IF false THEN')],
+  ['dovada doar pe randul vechi (receptie + alt curs in aceeasi scriere)', s => s.replace(' OR public.fn_cf_curs_dovada_intern(p_new);', ';')],
   ['dreptul cursului neverificat', s => s.replace('  IF p_client AND v_curs_schimbat AND NOT coalesce(public.fn_cf_drept_achizitii_intern(p_uid), false) THEN', '  IF false THEN')],
   ['RON cu curs acceptat', s => s.replace("  IF v_lei AND p_new.curs_ron IS NOT NULL THEN\n    RETURN 'CF_CURS_INUTIL", "  IF false THEN\n    RETURN 'CF_CURS_INUTIL")],
   ['emiterea fara curs acceptata', s => s.replace('  IF v_emisa AND NOT v_lei AND p_new.curs_ron IS NULL AND NOT v_mostenire THEN', '  IF false THEN')],
-  ['trigger-ul nu urmareste statusul', s => s.replace('BEFORE INSERT OR UPDATE OF curs_ron, moneda, status ON public.comenzi_furnizor', 'BEFORE INSERT OR UPDATE OF curs_ron, moneda ON public.comenzi_furnizor')],
+  ['trigger-ul doar pe coloanele cursului', s => s.replace('CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE ON public.comenzi_furnizor', 'CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE OF curs_ron, moneda, status ON public.comenzi_furnizor')],
   ['drept in plus dat de migrare (functia trigger pentru authenticated)', s => s.replace('CREATE TRIGGER trg_cf_curs_valuta', 'GRANT EXECUTE ON FUNCTION public.fn_cf_curs_valuta() TO authenticated;\nCREATE TRIGGER trg_cf_curs_valuta')],
   ['CHECK-ul coloanei fara limita de zecimale', s => s.replace('CHECK (curs_ron IS NULL OR (curs_ron > 0 AND curs_ron < 1000 AND curs_ron = round(curs_ron, 4)))', 'CHECK (curs_ron IS NULL OR (curs_ron > 0 AND curs_ron < 1000))')],
 ]
@@ -401,6 +493,15 @@ async function scenariiPrind(t) {
   const j2 = await upd(d, ACH, j.id, 'curs_ron = 5.1'); if (!refuz(j2, 'CF_CURS_INGHETAT')) return `inghetare din jurnal: ${j2.err || 'a trecut'}`
   const f1 = await upd(d, ACH, a2.id, "status = 'receptionata'"); if (f1.err) return `receptionata: ${f1.err}`
   const f2 = await upd(d, ACH, a2.id, 'curs_ron = 6'); if (!refuz(f2, 'CF_CURS_INGHETAT')) return `inghetare dupa receptie: ${f2.err || 'a trecut'}`
+  // jak r1: inghetarea permanenta (statusul intors), marcajul de mana, moneda pe comanda veche, pretul 0 fara curs, receptie + curs in aceeasi scriere
+  const f5 = await upd(d, ACH, a2.id, "status = 'emisa'"); if (f5.err) return `intoarcerea statusului: ${f5.err}`
+  const f6 = await upd(d, ACH, a2.id, 'curs_ron = 6'); if (!refuz(f6, 'CF_CURS_INGHETAT')) return `inghetare dupa intoarcerea statusului: ${f6.err || 'a trecut'}`
+  const f8 = await upd(d, ACH, a2.id, 'curs_inghetat_la = NULL'); if (!refuz(f8, 'CF_CURS_INGHETAT')) return `marcajul sters de mana: ${f8.err || 'a trecut'}`
+  const h1b = await upd(d, ACH, await idComanda(d, 'MOSTENIRE_EUR_2'), "moneda = 'USD'"); if (!refuz(h1b, 'CF_CURS_LIPSA')) return `comanda veche EUR -> USD fara curs: ${h1b.err || 'a trecut'}`
+  const l3 = await intraStoc(d, ACH, await idLinie(d, 'MOSTENIRE_EUR_0'), 1); if (!refuz(l3, 'CF_CURS_LIPSA')) return `veche fara curs, pret 0: ${l3.err || 'a intrat cu ' + l3.pret}`
+  const l4 = await intraStoc(d, ACH, await idLinie(d, 'MOSTENIRE_EUR_NULL'), 1); if (!refuz(l4, 'CF_CURS_LIPSA')) return `veche fara curs, fara pret: ${l4.err || 'a intrat cu ' + l4.pret}`
+  const s1 = await comandaNoua(d, ACH, { nr: 'E_SIM', moneda: 'EUR', status: 'emisa', curs: 5 })
+  const s2 = await upd(d, ACH, s1.id, "status = 'receptionata', curs_ron = 6"); if (!refuz(s2, 'CF_CURS_INGHETAT')) return `receptie + alt curs in aceeasi scriere: ${s2.err || 'a trecut'}`
   return null
 }
 if (ruleaza('t4')) {
@@ -410,7 +511,7 @@ if (ruleaza('t4')) {
     if (t0 === MIG) { ok(false, `mutant ${nume}: inlocuirea nu s-a aplicat`); continue }
     const prins = await scenariiPrind(reamprenteaza(t0))
     // mutantii din afara corpurilor (trigger-ul, GRANT, CHECK) ii prind postconditiile (aplicare refuzata); restul trebuie prinsi COMPORTAMENTAL
-    const structural = /trigger-ul nu urmareste|drept in plus|CHECK-ul coloanei/.test(nume)
+    const structural = /trigger-ul doar pe coloanele|drept in plus|CHECK-ul coloanei/.test(nume)
     ok(structural ? prins === 'aplicare refuzata' : (prins !== null && prins !== 'aplicare refuzata'), `mutant ${nume}: prins (${prins})`)
   }
   const martor = await scenariiPrind(MIG)
@@ -432,8 +533,9 @@ if (ruleaza('t5')) {
   const r = await ruleazaClona(d)
   const gata = (x, neacoperite) => !x.err && x.note.some(n => /^OK A:/.test(n)) && ['EUR', 'RON', 'ZERO'].every(p => x.note.some(n => n.startsWith(`OK B ${p}:`)))
     && x.fin === `PROBA_20270325a_GATA neacoperite=${neacoperite}`
-  ok(gata(r, 0) && r.note.some(n => /^OK C: comanda veche MOSTENIRE_EUR(_3)? \(EUR\): fara curs refuz CF_CURS_LIPSA; curs completat; CF_CURS_INGHETAT la schimbare; pretul miscarii 62\.5(000)? = 12\.5 x 5$/.test(n)),
-    `clona: A, B (EUR / RON / ZERO), C pe comanda veche cu dovada trec, neacoperite=0 (${r.err || r.note.filter(n => /^(OK|NEACOPERIT)/.test(n)).map(n => n.slice(0, 60)).join(' | ')} | ${r.fin})`)
+  ok(gata(r, 0) && r.note.some(n => /^OK C: comanda veche MOSTENIRE_EUR(_3)? \(EUR\): fara curs refuz CF_CURS_LIPSA; moneda nu se schimba fara curs; curs completat; CF_CURS_INGHETAT la schimbare; pretul miscarii 62\.5(000)? = 12\.5 x 5$/.test(n))
+    && r.note.some(n => /^OK A: .*inghetarea ramane si cu statusul intors la emisa; marcajul nu se sterge de mana$/.test(n)),
+    `clona: A (cu A5 / A6), B (EUR / RON / ZERO), C pe comanda veche cu dovada trec, neacoperite=0 (${r.err || r.note.filter(n => /^(OK|NEACOPERIT)/.test(n)).map(n => n.slice(0, 60)).join(' | ')} | ${r.fin})`)
   ok(egal(await stare(d), s0), 'clona: ROLLBACK, nicio urma (functii, comanda, linii, stoc, miscari)')
   // fara comenzi vechi: C = NEACOPERIT, spus in linia finala (nu "GATA" curat)
   { const x = await bazaAzi(); await aplica(x); await x.exec("DELETE FROM public.comenzi_furnizor_linii WHERE comanda_furnizor_id IN (SELECT id FROM public.comenzi_furnizor WHERE numar_comanda LIKE 'MOSTENIRE%'); DELETE FROM public.comenzi_furnizor WHERE numar_comanda LIKE 'MOSTENIRE%'")
@@ -444,7 +546,10 @@ if (ruleaza('t5')) {
   const PRINDE = [['EUR trece pretul ca lei', /^PROBA B EUR: pretul miscarii 10(\.0000)? \(asteptat 50\)/],
     ['comanda fara curs intra in stoc cu pretul in valuta', /^PROBA C1: intrarea in stoc fara curs a trecut/], ['fara inghetare dupa receptie', /^PROBA A4: schimbarea cursului dupa receptie a trecut/],
     ['emiterea fara curs acceptata', /^PROBA A1: emiterea in EUR fara curs a trecut/], ['RON cu curs acceptat', /^PROBA A3: comanda in RON cu curs a trecut/],
-    ['pretul 0 convertit cu marcaj', /^PROBA B ZERO: motivul are marcaj de conversie/]]
+    ['pretul 0 convertit cu marcaj', /^PROBA B ZERO: motivul are marcaj de conversie/],
+    ['inghetarea nu e permanenta (marcajul ignorat)', /^PROBA A5: schimbarea cursului dupa intoarcerea statusului la emisa a trecut/],
+    ['marcajul nu se scrie', /^PROBA A4: marcajul inghetarii \(curs_inghetat_la\) lipseste dupa receptie/],
+    ['marcajul se poate sterge de mana', /^PROBA A6: stergerea marcajului inghetarii a trecut/]]
   for (const [nume, re] of PRINDE) {
     const tm = reamprenteaza(MUTANTI.find(m => m[0] === nume)[1](MIG))
     const x = await bazaAzi(); const ax = await aplica(x, tm)
@@ -456,6 +561,12 @@ if (ruleaza('t5')) {
   { const tm = reamprenteaza(MUTANTI.find(m => m[0] === 'rotunjire la 2 zecimale')[1](MIG)); const x = await bazaAzi(); await aplica(x, tm)
     const rx = await ruleazaClona(x, reamprenteaza(text, tm))
     ok(!rx.err, 'limita declarata: proba pe clona NU prinde "rotunjire la 2 zecimale" pe datele ei (preturi fara zecimale); il prinde t4') }
+  // limite declarate: C alege comanda veche CU dovada (acolo moneda e oricum inghetata) si doar linii cu pret <> 0 -> cei doi mutanti ii prinde t4
+  for (const nume of ['mostenirea permite schimbarea monedei', 'comanda veche fara curs intra in stoc cu pretul 0 sau NULL']) {
+    const tm = reamprenteaza(MUTANTI.find(m => m[0] === nume)[1](MIG)); const x = await bazaAzi(); await aplica(x, tm)
+    const rx = await ruleazaClona(x, reamprenteaza(text, tm))
+    ok(!rx.err, `limita declarata: proba pe clona NU prinde "${nume}" pe datele ei; il prinde t4`)
+  }
   // martor: cu amprenta adaptata, o migrare NEmutanta trece proba (adaptarea in sine nu produce esecul)
   { const x = await bazaAzi(); await aplica(x); ok(gata(await ruleazaClona(x, reamprenteaza(text, MIG)), 0), 'martor: proba cu amprenta recalculata din migrarea nemodificata trece') }
   // predicatele probei: miscarea absenta / NULL in verificari = esec, nu OK

@@ -60,10 +60,12 @@ export function pragAprobare({ total, moneda, curs, monedeAcceptate }) {
 
 // aproximația din ecran a „primei recepții” de pe server (fn_cf_dovada_receptie_intern + statusul + jurnalul, care nu e în ecran):
 // după ea cursul existent și moneda nu se mai schimbă; completarea unui curs LIPSĂ rămâne permisă oricând. Serverul decide (CF_CURS_INGHETAT).
+// Marcajul curs_inghetat_la (scris doar de server la prima dovadă) e definitiv: rămâne și dacă statusul comenzii se întoarce la „emisă”.
 export function poateSchimbaCursul(c) {
   if (!c) return false
   if (['anulata', 'respinsa'].includes(c.status)) return false
   if (cursComenzii(c) == null) return true
+  if (c.curs_inghetat_la) return false
   if (c.receptie_mp_la || c.receptie_achizitii_la) return false
   if (['receptionata', 'in_stoc'].includes(c.status)) return false
   return !(c.linii || []).some(l => l.cantitate_primita != null || Number(l.cantitate_intrata_stoc) > 0)
