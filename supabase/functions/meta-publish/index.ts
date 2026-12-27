@@ -8,7 +8,8 @@
 //   publica  {postare_id, versiune?} → publica o singura data: rezervare atomica 'aprobata' -> 'in_publicare' (id de incercare),
 //                                 reverificari, apoi poze (published=false + /feed) sau clip (/videos cu file_url semnat)
 //   verifica {postare_id}       → clip in prelucrare / raspuns neclar / incercare intrerupta: citeste starea la Facebook (fara retrimitere);
-//                                 la 'de_verificat' intoarce CANDIDATII de pe pagina (acelasi text, in fereastra incercarii), fara sa-i lege
+//                                 la 'de_verificat' intoarce CANDIDATII de pe pagina (acelasi text, in fereastra incercarii), fara sa-i lege;
+//                                 clipul oprit la plafon (are fb_video_id-ul nostru) se citeste intai direct (gata -> publicata)
 //   confirma {postare_id, fb_id, incercare} → omul a ales candidatul care e postarea, pentru incercarea intoarsa de `verifica`
 //                                 (re-cautat pe server, nelegat de alt rand; alta incercare intre timp = 409) → publicata / in_procesare
 //   publica_programate          → (doar cron, antet x-marketing-secret din Vault) publica postarile aprobate cu programat_la <= now
@@ -17,14 +18,18 @@
 //
 // Publicare o singura data (20270315a): dupa ce cererea finala a plecat spre Facebook, doar un refuz DETERMINIST (acces.ts
 // raspunsSigurRefuzat) duce postarea in 'eroare' (se poate reaproba). Orice alt raspuns = 'de_verificat': NU se retrimite; omul verifica
-// pagina si alege postarea gasita sau "Nu a aparut" (= eroare, din ecran). Un clip acceptat de Facebook sta in 'in_procesare' pana e gata.
+// pagina si alege postarea gasita sau "Nu a aparut" (= eroare, din ecran). Un clip acceptat de Facebook (are codul lui, fb_video_id, iar
+// Facebook spune explicit ca il prelucreaza) sta in 'in_procesare' pana cand Facebook spune gata (publicata) sau eroare (eroare): omul nu
+// primeste cale de republicare, iar codul cunoscut nu se poate inlocui cu altul (20270318a r2). Dupa prima zi se verifica rar
+// (acces.ts CLIP_VERIFICARE_DEASA_MS / CLIP_VERIFICARE_RARA_MS), aceleasi praguri ca ceasul din baza (marketing_cron_tick, 20270318a),
+// care cheama publica_programate si pentru clipurile / incercarile intrerupte, nu doar la scadente.
 //
 // Autentificare: JWT-ul userului (verify_jwt). Pentru `publica` / `verifica` userul trebuie sa fie owner sau in marketing_aprobatori
 // (si editor). Baza (20270315a) decide si ea: clientul nu poate scrie starile / campurile de publicare. Tokenul Meta vine din Vault prin
 // RPC marketing_meta_token() (doar service_role). Erorile de business se scriu in postare, nu se arunca (regula edge fn).
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { mesajRefuz, textRaspuns } from '../_shared/haiku55.ts';
-import { CANDIDATI_PAGINI_MAX, decideActiune, editabila, ID_GRAPH, INCERCARE_BLOCATA_MS, poateAproba as poateAprobaDrept, raspunsSigurRefuzat, STARI_EDITABILE, type Drepturi } from './acces.ts';
+import { CANDIDATI_PAGINI_MAX, CLIP_VERIFICARE_DEASA_MS, CLIP_VERIFICARE_RARA_MS, clipVechi, decideActiune, editabila, ID_GRAPH, INCERCARE_BLOCATA_MS, INCERCARE_INCHIDERE_MS, poateAproba as poateAprobaDrept, raspunsSigurRefuzat, STARI_EDITABILE, type Drepturi } from './acces.ts';
 import { MODEL_SONNET } from '../_shared/modele.mjs'
 
 const GRAPH = 'https://graph.facebook.com/v22.0';
@@ -72,6 +77,8 @@ class GraphEroare extends Error {
   sigur: boolean;
   constructor(mesaj: string, sigur: boolean) { super(mesaj); this.sigur = sigur; }
 }
+// valorile documentate ale lui video_status (Graph: Video.status); altceva = citire fara rezultat (vezi stareClip)
+const STARI_CLIP = new Set(['ready', 'processing', 'error']);
 const MESAJ_NECLAR = 'Facebook nu a dat un răspuns clar. Postarea NU se retrimite singură: verifică pagina. Dacă a apărut, apasă „Verifică acum”; dacă nu a apărut, apasă „Nu a apărut” și o poți aproba din nou.';
 // permalink-ul unui clip vine relativ ("/pagina/videos/123/"); un link din Graph ajunge in ecran (href) doar daca e spre facebook.com
 const linkComplet = (l: unknown) => {
@@ -202,10 +209,19 @@ Deno.serve(async (req: Request) => {
       }
       // r1 Jakarinos P2-5: cele mai demult verificate intai (o verificare fara rezultat muta updated_at → rotatie, niciun clip ignorat
       // permanent); erorile de citire se raporteaza (nu „nimic de verificat”).
-      const limita = new Date(Date.now() - INCERCARE_BLOCATA_MS).toISOString();
+      // 20270318a r2 (Astra 6.3 P2-01): selectia = EXACT ce porneste ceasul din baza (marketing_cron_tick), aceleasi praguri (acces.ts):
+      //   clipurile din prima zi, sau cele vechi a caror ultima verificare (updated_at) e mai veche de CLIP_VERIFICARE_RARA_MS (verificare rara);
+      //   incercarile in_publicare intre 15 min si 25 h (peste 25 h le inchide ceasul local; nu ocupa locurile din apel).
+      const acumMs = Date.now();
+      const limita = new Date(acumMs - INCERCARE_BLOCATA_MS).toISOString();
+      const limitaInchidere = new Date(acumMs - INCERCARE_INCHIDERE_MS).toISOString();
+      const limitaDeasa = new Date(acumMs - CLIP_VERIFICARE_DEASA_MS).toISOString();
+      const limitaRara = new Date(acumMs - CLIP_VERIFICARE_RARA_MS).toISOString();
       const [rProc, rBloc] = await Promise.all([
-        db.from('marketing_postari').select('*').eq('status', 'in_procesare').order('updated_at').order('id').limit(20),
-        db.from('marketing_postari').select('*').eq('status', 'in_publicare').lt('publicare_inceput_la', limita).order('updated_at').order('id').limit(20),
+        db.from('marketing_postari').select('*').eq('status', 'in_procesare')
+          .or(`publicare_inceput_la.gt.${limitaDeasa},updated_at.lt.${limitaRara}`).order('updated_at').order('id').limit(20),
+        db.from('marketing_postari').select('*').eq('status', 'in_publicare').lt('publicare_inceput_la', limita).gt('publicare_inceput_la', limitaInchidere)
+          .order('updated_at').order('id').limit(20),
       ]);
       const erori: string[] = [];
       if (rProc.error) erori.push('clipurile în prelucrare nu au putut fi citite');
@@ -390,6 +406,12 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
       if (!/^[0-9a-f-]{36}$/i.test(incercareVazuta)) return json({ error: 'alegerea nu e validă (lipsește încercarea verificată)' }, 400);
       if (post.status !== 'de_verificat') return json({ error: `postarea e „${post.status}”: nu e nimic de confirmat` }, 409);
       if (post.publicare_incercare !== incercareVazuta) return json({ error: 'Postarea a fost publicată din nou între timp; verifică din nou.' }, 409);
+      // 20270318a r2 (Astra 6.3 P1-02): un cod deja cunoscut (intors de Facebook la trimitere) nu se inlocuieste cu altul: altfel clipul
+      // nostru, inca in prelucrare, apare mai tarziu pe pagina pe langa cel legat. Refuz inainte de orice apel la Facebook.
+      const codCunoscut = post.fb_video_id ?? post.fb_post_id ?? null;
+      if (codCunoscut != null && String(codCunoscut) !== fbId) {
+        return json({ error: 'Postarea are deja codul primit de la Facebook la trimitere; nu se poate lega de altă postare. Apasă „Verifică acum”: starea clipului trimis se citește direct.' }, 409);
+      }
       const p = await pagina();
       const PT = p.access_token as string;
       const { lista: cand, incompleta } = await cautaCandidati(post, String(p.id), PT);
@@ -400,22 +422,43 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
           : 'Postarea aleasă nu mai corespunde (alt text, altă oră sau e deja legată de altă postare). Verifică din nou.' }, 409);
       }
       const deCine = post.programat_de || post.aprobat_de || null;
+      // 20270318a r3 (Jakarinos P1-04): legatura se scrie conditionat si de codurile citite la inceput (fb_video_id / fb_post_id: null sau
+      // aceleasi): un cod aparut pe rand intre citire si scriere (alt tab, ceasul) nu e suprascris - 0 randuri = conflict.
+      const scrieLegatura = async (patch: Record<string, unknown>) => {
+        // deno-lint-ignore no-explicit-any -- lanțul de filtre condiționat depășește adâncimea tipurilor supabase-js
+        let q: any = db.from('marketing_postari').update({ ...patch, publicat_de: deCine, publicat_la: c.la, updated_at: new Date().toISOString() })
+          .eq('id', post.id).eq('status', 'de_verificat').eq('publicare_incercare', incercareVazuta);
+        for (const col of ['fb_video_id', 'fb_post_id'] as const) q = post[col] == null ? q.is(col, null) : q.eq(col, String(post[col]));
+        const { data, error } = await q.select('id');
+        if (error) return json({ error: 'legătura nu a putut fi salvată (poate e deja folosită de altă postare)' }, 409);
+        if (!data?.length) return json({ error: 'Starea postării s-a schimbat între timp; reîncarcă pagina.' }, 409);
+        return null;
+      };
       let patch: Record<string, unknown>;
       let stare = 'publicata';
       if (c.video) {
-        const s = await stareClip(c.id, PT);
+        let s: { gata: boolean; eroare: string | null; permalink: string } | null = null;
+        let motivNecitit = '';
+        try { s = await stareClip(c.id, PT); } catch (e) { motivNecitit = (e as Error)?.message || String(e); }
+        if (!s) {
+          // P1-04: starea nu se stie, dar clipul ales e al nostru (omul l-a ales, serverul l-a regasit: acelasi text, fereastra incercarii,
+          // nelegat de alt rand): codul se PASTREAZA pe rand - de_verificat cu cod protejat (fara „Nu a aparut”: ecran + trigger-ul din
+          // baza; fara reaprobare, deci fara a doua trimitere); „Verifica acum” ii citeste starea direct, dupa cod. Nimic nu se retrimite.
+          const mesaj = `Clipul ales e legat de postare (codul e salvat), dar Facebook nu i-a spus starea acum (${motivNecitit}). Nu se retrimite: apasă „Verifică acum” mai târziu.`;
+          // (starea nu se scrie: ramane cea din filtru, de_verificat; trecerea IN de_verificat o face doar in_publicare / raspunsul neclar)
+          const refuz = await scrieLegatura({ fb_video_id: c.id, fb_post_id: c.id, ...cuLink(c.permalink), eroare: mesaj });
+          if (refuz) return refuz;
+          return json({ ok: true, stare: 'de_verificat', permalink: c.permalink || post.fb_permalink || '', mesaj });
+        }
         stare = s.gata ? 'publicata' : s.eroare ? 'de_verificat' : 'in_procesare';
         if (stare === 'de_verificat') return json({ error: `Clipul găsit are o eroare la Facebook (${s.eroare}); nu l-am legat.` }, 409);
-        patch = { fb_video_id: c.id, fb_post_id: c.id, fb_permalink: s.permalink || c.permalink };
+        patch = { fb_video_id: c.id, fb_post_id: c.id, ...cuLink(s.permalink || c.permalink) };
       } else {
-        patch = { fb_post_id: c.id, fb_video_id: null, fb_permalink: c.permalink };
+        patch = { fb_post_id: c.id, fb_video_id: null, ...cuLink(c.permalink) };
       }
-      const { data: scris, error: es } = await db.from('marketing_postari')
-        .update({ ...patch, status: stare, publicat_de: deCine, publicat_la: c.la, eroare: null, updated_at: new Date().toISOString() })
-        .eq('id', post.id).eq('status', 'de_verificat').eq('publicare_incercare', incercareVazuta).select('id');
-      if (es) return json({ error: 'legătura nu a putut fi salvată (poate e deja folosită de altă postare)' }, 409);
-      if (!scris?.length) return json({ error: 'Starea postării s-a schimbat între timp; reîncarcă pagina.' }, 409);
-      return json({ ok: true, stare, permalink: patch.fb_permalink });
+      const refuz = await scrieLegatura({ ...patch, status: stare, eroare: null });
+      if (refuz) return refuz;
+      return json({ ok: true, stare, permalink: patch.fb_permalink || post.fb_permalink || '' });
     }
 
     return json({ error: `acțiune necunoscută: ${actiune}` }, 400);
@@ -524,9 +567,14 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
     const momentul = new Date().toISOString();
     if (rezultat.videoId) {
       const scris = await scrie({ status: 'in_procesare', fb_video_id: rezultat.videoId, fb_post_id: rezultat.postId, publicat_de: deCine, publicat_la: momentul, eroare: null });
-      if (!scris) return { ok: true, stare: 'in_procesare', avertisment: 'Clipul a plecat, dar starea nu s-a salvat; se verifică automat.', clip: true, fb_video_id: rezultat.videoId };
+      // `cod_salvat` (r3 Jakarinos P2): ecranul deosebeste „codul e in baza, doar starea nu s-a putut citi” de „codul NU s-a putut salva”
+      if (!scris) return { ok: true, stare: 'in_procesare', cod_salvat: false, avertisment: 'Clipul a plecat, dar starea nu s-a salvat; se verifică automat.', clip: true, fb_video_id: rezultat.videoId };
       const v = await verificaPost({ ...ps, status: 'in_procesare', fb_video_id: rezultat.videoId, publicare_incercare: inc }, rezultat.PT);
-      return { ...v, ok: true, clip: true, poze: 0, fb_video_id: rezultat.videoId };
+      // 20270318a r3 (Jakarinos P2-01): clipul e acceptat si codul salvat; daca prima citire a starii nu are rezultat (stare necitibila,
+      // consemnare nescrisa), publicarea NU a esuat: se spune ca avertisment, nu ca `error` (ecranul ar zice „Publicarea a eșuat”).
+      // Eroarea de prelucrare spusa de Facebook (stare 'eroare') ramane eroare.
+      if (!v.ok && v.stare === 'in_procesare') return { ok: true, stare: 'in_procesare', clip: true, poze: 0, fb_video_id: rezultat.videoId, cod_salvat: true, avertisment: v.error };
+      return { ...v, ok: true, clip: true, poze: 0, fb_video_id: rezultat.videoId, cod_salvat: true };
     }
     let permalink = '';
     try { const pl = await graph(`${rezultat.postId}?fields=permalink_url`, { tok: rezultat.PT }); permalink = linkComplet(pl.permalink_url); } catch { /* nu blocam */ }
@@ -542,40 +590,81 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
 
   // ── Verificarea fara retrimitere ── (butonul `verifica`, cron-ul, si imediat dupa ce Facebook a acceptat un clip)
   //   in_publicare mai veche de 15 min (functia oprita la jumatate) -> de_verificat;
-  //   in_procesare: starea clipului la Facebook (gata -> publicata, eroare de prelucrare -> eroare, altfel ramane);
+  //   in_procesare: starea clipului la Facebook (gata -> publicata, eroare de prelucrare -> eroare, "se prelucreaza" -> ramane, oricat;
+  //   stare necitibila / necunoscuta -> nimic schimbat, se reincearca);
   //   de_verificat: CANDIDATII de pe pagina (acelasi text, in fereastra incercarii, nelegati de alt rand) se intorc omului; NU se leaga
   //   automat (r1 Jakarinos P1-2: textul si ora nu identifica sigur incercarea) - omul alege (`confirma`) sau "Nu a aparut".
   //   Fiecare scriere e conditionata de starea + incercarea citite; o verificare fara rezultat muta updated_at (rotatia din cron).
+  //   Rezultatul unui clip cu cod cunoscut (gata / eroare) se scrie pe incercare + cod, din 'in_procesare' SAU 'de_verificat' (20270318a r2,
+  //   Astra 6.3 P2-02: o trecere la om intre citire si scriere nu pierde rezultatul); eroarea de scriere e spusa ca atare (P2-03).
   type Candidat = { id: string; video: boolean; permalink: string; la: string; legata_de: number | null };
+  type Scris = 'ok' | 'conflict' | 'eroare';
   async function verificaPost(ps: any, ptDat?: string): Promise<{ ok: boolean; stare: string; mesaj?: string; error?: string; permalink?: string; candidati?: Candidat[]; incompleta?: boolean; incercare?: string }> {
-    const cas = async (din: string, patch: Record<string, unknown>) => {
-      const { data, error } = await db.from('marketing_postari').update({ ...patch, updated_at: new Date().toISOString() })
-        .eq('id', ps.id).eq('status', din).eq('publicare_incercare', ps.publicare_incercare).select('id');
-      return !error && !!data?.length;
-    };
+    const rezultatScriere = ({ data, error }: { data: unknown[] | null; error: unknown }): Scris => error ? 'eroare' : data?.length ? 'ok' : 'conflict';
+    const cas = async (din: string, patch: Record<string, unknown>): Promise<Scris> => rezultatScriere(await db.from('marketing_postari')
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq('id', ps.id).eq('status', din).eq('publicare_incercare', ps.publicare_incercare).select('id'));
+    // rezultatul clipului cu codul nostru: aceeasi incercare + acelasi cod, din oricare dintre cele doua stari in care poate sta
+    const casClip = async (patch: Record<string, unknown>): Promise<Scris> => rezultatScriere(await db.from('marketing_postari')
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq('id', ps.id).in('status', ['in_procesare', 'de_verificat']).eq('publicare_incercare', ps.publicare_incercare).eq('fb_video_id', String(ps.fb_video_id)).select('id'));
     const conflict = { ok: false, stare: ps.status, error: 'Starea postării s-a schimbat între timp; reîncarcă pagina.' };
+    const eroareScriere = { ok: false, stare: ps.status, error: 'Rezultatul verificării nu a putut fi salvat (eroare la scriere); starea rămâne cea de dinainte, reîncearcă.' };
+    const dupaScriere = (s: Scris, reusit: { ok: boolean; stare: string; mesaj?: string; error?: string; permalink?: string }) => s === 'ok' ? reusit : s === 'conflict' ? conflict : eroareScriere;
     let stare = String(ps.status);
     if (stare === 'in_publicare') {
       const inceput = Date.parse(String(ps.publicare_inceput_la || ''));
       if (!(Date.now() - inceput > INCERCARE_BLOCATA_MS)) return { ok: true, stare, mesaj: 'Publicarea e în curs. Mai verifică peste câteva minute.' };
-      if (!await cas('in_publicare', { status: 'de_verificat', eroare: `Publicarea s-a întrerupt fără răspuns. ${MESAJ_NECLAR}` })) return conflict;
+      const w = await cas('in_publicare', { status: 'de_verificat', eroare: `Publicarea s-a întrerupt fără răspuns. ${MESAJ_NECLAR}` });
+      if (w !== 'ok') return w === 'conflict' ? conflict : eroareScriere;
       stare = 'de_verificat';
     }
     let PT = ptDat || '';
     let paginaId = '';
+    // rezultatul citirii clipului nostru, comun pentru in_procesare si de_verificat (cu cod cunoscut); null = Facebook spune ca inca il prelucreaza
+    const rezultatClip = async (s: { gata: boolean; eroare: string | null; permalink: string }) => {
+      if (s.gata) return dupaScriere(await casClip({ status: 'publicata', ...cuLink(s.permalink), eroare: null }), { ok: true, stare: 'publicata', permalink: s.permalink || ps.fb_permalink || '', mesaj: 'Clipul e pe pagină.' });
+      if (s.eroare) {
+        const motiv = `Facebook nu a putut prelucra clipul: ${s.eroare}. Clipul nu a apărut; postarea se poate aproba din nou.`;
+        return dupaScriere(await casClip({ status: 'eroare', eroare: motiv }), { ok: false, stare: 'eroare', error: motiv });
+      }
+      return null;
+    };
     try {
       if (!PT || stare === 'de_verificat') { const p = await pagina(); PT = p.access_token as string; paginaId = String(p.id); }
       if (stare === 'in_procesare') {
-        const s = await stareClip(String(ps.fb_video_id), PT);
-        if (s.gata) return (await cas('in_procesare', { status: 'publicata', fb_permalink: s.permalink, eroare: null })) ? { ok: true, stare: 'publicata', permalink: s.permalink, mesaj: 'Clipul e pe pagină.' } : conflict;
-        if (s.eroare) {
-          const motiv = `Facebook nu a putut prelucra clipul: ${s.eroare}. Clipul nu a apărut; postarea se poate aproba din nou.`;
-          return (await cas('in_procesare', { status: 'eroare', eroare: motiv })) ? { ok: false, stare: 'eroare', error: motiv } : conflict;
-        }
-        await cas('in_procesare', {});   // doar updated_at: la urmatorul tick vin intai celelalte
-        return { ok: true, stare, mesaj: 'Facebook încă prelucrează clipul. Apare pe pagină când e gata (de obicei câteva minute).' };
+        const r = await rezultatClip(await stareClip(String(ps.fb_video_id), PT));
+        if (r) return r;
+        // Facebook spune explicit ca il prelucreaza: ramane in_procesare, oricat (fara cale de republicare); doar updated_at (rotatia din cron,
+        // iar dupa prima zi ceasul il mai verifica doar la CLIP_VERIFICARE_RARA_MS de la ultima verificare). Rezultatul scrierii conteaza
+        // (r5 Jakarinos P2): nescris = ceasul il tot cheama la fiecare tick; conflict = randul s-a schimbat intre citire si scriere.
+        const wp = await cas('in_procesare', {});
+        if (wp !== 'ok') return wp === 'conflict' ? conflict : eroareScriere;
+        return { ok: true, stare, mesaj: clipVechi(ps.publicare_inceput_la, Date.now())
+          ? 'Facebook încă prelucrează clipul, de peste o zi. Se mai verifică din când în când (la câteva ore); clipul NU se retrimite. Poți apăsa și „Verifică acum”.'
+          : 'Facebook încă prelucrează clipul. Apare pe pagină când e gata (de obicei câteva minute).' };
       }
       if (stare === 'de_verificat') {
+        // clipul cu codul NOSTRU (fb_video_id, intors de Facebook la trimitere) se citeste direct, nu prin candidati (descrierea poate fi
+        // schimbata pe Facebook): gata -> publicata, eroare -> eroare, "se prelucreaza" -> inapoi in_procesare (Facebook l-a confirmat: nu e
+        // nimic de verificat pe pagina si nicio cale de republicare); necitibil -> ramane la om, cu motivul spus.
+        if (ps.fb_video_id != null && ID_GRAPH.test(String(ps.fb_video_id))) {
+          let s: { gata: boolean; eroare: string | null; permalink: string } | null = null;
+          let motivNecitit = '';
+          try { s = await stareClip(String(ps.fb_video_id), PT); }
+          catch (e) { motivNecitit = (e as Error)?.message || String(e); }
+          if (s) {
+            const r = await rezultatClip(s);
+            if (r) return r;
+            return dupaScriere(await casClip({ status: 'in_procesare', eroare: null }),
+              { ok: true, stare: 'in_procesare', mesaj: 'Facebook confirmă că încă prelucrează clipul trimis; se verifică din nou automat și NU se retrimite.' });
+          }
+          // 20270318a r3 (Jakarinos P2-02): codul e cunoscut, iar starea nu s-a putut citi: alt clip de pe pagina nu poate fi legat oricum
+          // (`confirma` il refuza), iar „Nu a aparut” nu exista pentru acest rand → fara cautare pe pagina si fara candidati; doar motivul
+          // si ce poate face omul.
+          return { ok: true, stare, candidati: [], incompleta: false, incercare: ps.publicare_incercare,
+            mesaj: `Clipul are codul primit de la Facebook, dar starea lui nu a putut fi citită acum (${motivNecitit}). Nu se retrimite și nu se leagă de alt clip: apasă „Verifică acum” mai târziu.` };
+        }
         const { lista: candidati, incompleta } = await cautaCandidati(ps, paginaId, PT);
         const liberi = candidati.filter((c) => c.legata_de == null);
         const nota = incompleta ? ' Nu am putut citi toată pagina de Facebook: uită-te și tu pe pagină.' : '';
@@ -588,15 +677,25 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
       }
       return { ok: true, stare, mesaj: 'Nu e nimic de verificat.' };
     } catch (e) {
-      // verificarea nu schimba starea la eroare (se poate repeta); clipul trece la coada rotatiei
-      if (stare === 'in_procesare') await cas('in_procesare', {});
-      return { ok: false, stare, error: `Verificarea nu a mers acum: ${(e as Error)?.message || e}` };
+      // verificarea nu schimba starea la eroare (se poate repeta, oricat: necunoscut nu e nici gata, nici esec); clipul trece la coada rotatiei
+      // (daca nici rotatia nu s-a putut scrie, se spune: ceasul il va chema iar la tick-ul urmator)
+      const rotatie = stare === 'in_procesare' ? await cas('in_procesare', {}) : 'ok';
+      return { ok: false, stare, error: `Verificarea nu a mers acum: ${(e as Error)?.message || e}${rotatie === 'ok' ? '' : ' (nici ultima verificare nu s-a putut consemna)'}` };
     }
   }
 
+  // r4 (Astra 6.3 P1-05): un link gol de la Facebook nu sterge linkul deja salvat pe rand (coloana lipseste din UPDATE).
+  function cuLink(link: string) { return link ? { fb_permalink: link } : {}; }
+
+  // Starea clipului la Facebook. Doar valorile documentate ale lui video_status sunt un raspuns: 'ready' (gata cand si publicarea e
+  // completa), 'error' (prelucrarea a esuat), 'processing' (se prelucreaza). Orice altceva - camp lipsa, alt text, raspuns 200 fara status
+  // (20270318a r2, Astra 6.3 P2-03) - NU inseamna "se prelucreaza": e o citire fara rezultat (GraphEroare, nesigura), nimic nu se schimba.
   async function stareClip(videoId: string, PT: string) {
     const v = await graph(`${videoId}?fields=status,permalink_url`, { tok: PT });
-    const vs = String(v.status?.video_status || '');
+    const vs = v?.status?.video_status;
+    if (typeof vs !== 'string' || !STARI_CLIP.has(vs)) {
+      throw new GraphEroare(`Facebook nu a spus starea clipului (${vs === undefined ? 'fără stare' : String(vs).slice(0, 40)})`, false);
+    }
     const pub = String(v.status?.publishing_phase?.status || 'complete');
     return {
       gata: vs === 'ready' && pub === 'complete',
