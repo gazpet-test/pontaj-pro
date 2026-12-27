@@ -295,9 +295,9 @@ function RaportZilnic({ profile, sites, onBack }) {
   const inapoiRef = useRef(null)                              // timerul întoarcerii în meniu după succes: anulat la altă lucrare / zi și la demontare
   useEffect(() => () => { genRef.current++; clearTimeout(inapoiRef.current) }, [])   // demontat (← sau alt ecran): niciun răspuns întârziat nu mai atinge UI-ul
   // tichetele automate de după salvare: UN apel pe server (fn_raport_zilnic_tichete, 20270323a), repetabil oricând fără dubluri (R2).
-  // Răspunsul se aplică doar dacă ecranul e tot pe aceeași lucrare / zi și montat (generația de la pornire = cea curentă; L24).
-  const ticheteDupaSalvare = async (raportId, prefix) => {
-    const gen = genRef.current
+  // Răspunsul se aplică doar dacă ecranul e tot pe aceeași lucrare / zi și montat: `gen` = generația formularului din care a PORNIT
+  // salvarea (nu cea de la sosirea răspunsului salvării, care poate fi deja alta: review r2 P2-2), comparată cu cea curentă (L24).
+  const ticheteDupaSalvare = async (raportId, prefix, gen) => {
     const { data, error } = await supabase.rpc('fn_raport_zilnic_tichete', { p_raport_id: raportId })
     if (gen !== genRef.current) return
     if (error) {
@@ -310,7 +310,7 @@ function RaportZilnic({ profile, sites, onBack }) {
     setMsg({ ok: !m.avert, avert: m.avert, text: prefix + (m.text ? ' ' + m.text : '') })
     if (!m.avert) { clearTimeout(inapoiRef.current); inapoiRef.current = setTimeout(() => { if (gen === genRef.current) onBack() }, 1200) }
   }
-  const reincearcaTichete = async () => { if (!reluareTichete) return; setSaving(true); try { await ticheteDupaSalvare(reluareTichete.raportId, reluareTichete.prefix) } finally { setSaving(false) } }
+  const reincearcaTichete = async () => { if (!reluareTichete) return; setSaving(true); try { await ticheteDupaSalvare(reluareTichete.raportId, reluareTichete.prefix, genRef.current) } finally { setSaving(false) } }
 
   const siteName = sites.find(s => s.id === siteId)?.name || ''
 
@@ -616,9 +616,9 @@ function RaportZilnic({ profile, sites, onBack }) {
       // ── Tichetele automate (utilaj defect → mecanic + Probleme Parc; aprovizionare → Achiziții): pe SERVER (20270323a) ──
       // O singură funcție atomică, idempotentă pe (raport, fel, utilaj), care citește raportul SALVAT; regulile R1–R10 în docs/RAPORT_ZILNIC_TICHETE.md.
       // O eroare aici NU strică raportul (deja salvat): mesajul spune că tichetele nu sunt confirmate și oferă „Reîncearcă tichetele”.
-      await ticheteDupaSalvare(rs.raport_id, existingId ? '✅ Raport actualizat!' : '✅ Raport trimis cu succes!')
+      await ticheteDupaSalvare(rs.raport_id, existingId ? '✅ Raport actualizat!' : '✅ Raport trimis cu succes!', genSalvare)
     } catch (e) {
-      setMsg({ ok: false, text: 'Eroare: ' + (e.message || e) })
+      if (genSalvare === genRef.current) setMsg({ ok: false, text: 'Eroare: ' + (e.message || e) })
     } finally { setSaving(false) }
   }
 

@@ -44,7 +44,7 @@ const SCRIERI = /^(tichete|tichete_asignati|logistica_active|logistica_probleme|
  * tichete = coada de răspunsuri ale funcției de tichete ({ data } sau { error }); gol = răspuns „ca serverul” din raportul salvat;
  * salvareEroare = fn_raport_zilnic_salveaza refuză
  */
-function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = null } = {}) {
+function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = null, salvareAmanata = false } = {}) {
   const t = {
     profiles: [{ id: UID, name: 'TEST MP', role: 'manager', is_owner: false }],
     profile_sites: [{ profile_id: UID, site_id: 1, sites: { id: 1, name: 'Lucrare test' } }],
@@ -97,12 +97,16 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
       if (fn === 'fn_raport_zilnic_citeste') { const r = rand(); return { data: { versiune: r ? r.versiune_salvare : 0, linii: [], raport: r ? { ...r } : null, distributie: [] }, error: null } }
       if (fn === 'fn_raport_zilnic_salveaza') {
         st.salvari.push(args)
-        if (salvareEroare) return { data: null, error: salvareEroare }
-        const v = (args.p_versiune || 0) + 1
-        let r = rand()
-        if (!r) { r = { id: RAPORT_ID, site_id: args.p_site, data: args.p_data, versiune_salvare: 0 }; t.rapoarte_zilnice.push(r) }
-        Object.assign(r, args.p_antet, { versiune_salvare: v })
-        return { data: { ok: true, raport_id: r.id, versiune: v, versiune_curenta: v, duplicat: false }, error: null }
+        const salveaza = () => {
+          if (salvareEroare) return { data: null, error: salvareEroare }
+          const v = (args.p_versiune || 0) + 1
+          let r = rand()
+          if (!r) { r = { id: RAPORT_ID, site_id: args.p_site, data: args.p_data, versiune_salvare: 0 }; t.rapoarte_zilnice.push(r) }
+          Object.assign(r, args.p_antet, { versiune_salvare: v })
+          return { data: { ok: true, raport_id: r.id, versiune: v, versiune_curenta: v, duplicat: false }, error: null }
+        }
+        if (salvareAmanata) return new Promise(res => { st.elibereazaSalvarea = () => res(salveaza()) })   // răspunsul salvării vine când îl eliberează testul
+        return salveaza()
       }
       if (fn === 'fn_raport_zilnic_tichete') {
         st.apeluri.push(args)
@@ -241,6 +245,26 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     expect(m.text()).not.toContain('tichet deschis la Logistică')      // mesajul vechi nu apare pe ecranul nou
     expect(m.text()).not.toContain('Reîncearcă tichetele')
     expect(ref.bd.st.apeluri).toEqual([{ p_raport_id: RAPORT_ID }])
+  })
+
+  it('SALVAREA întârzie, omul iese cu ← și redeschide raportul, apoi sosesc salvarea veche și tichetele ei → ecranul nou nu e atins și nu se închide (review r2 P2-2)', async () => {
+    ref.bd = bd({ salvareAmanata: true })
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    await m.apasa(m.buton('Trimite raportul'))                       // salvarea rămâne în aer
+    await m.pana(() => ref.bd.st.salvari.length === 1)
+    await m.apasa(m.buton('←'))
+    expect(m.text()).not.toMatch(FORMULAR)
+    await m.apasa(m.buton('lucrare'))                                // ecran nou
+    await m.pana(() => FORMULAR.test(m.text()))
+    await m.act(async () => { ref.bd.st.elibereazaSalvarea() })      // salvarea veche răspunde abia acum → pornește și apelul tichetelor
+    await m.pana(() => ref.bd.st.apeluri.length === 1)
+    await asteaptaIntoarcerea(m)                                      // fără gardă pe generația salvării, răspunsul vechi ar fi închis ecranul nou
+    expect(m.text()).toMatch(FORMULAR)
+    expect(m.text()).not.toContain('tichet deschis la Logistică')
+    expect(m.text()).not.toContain('Raport trimis cu succes')
+    expect(m.text()).not.toContain('Reîncearcă tichetele')
+    expect(ref.bd.st.salvari).toHaveLength(1)                        // ecranul nou n-a salvat nimic de la sine
   })
 
   it('salvarea raportului refuzată → funcția de tichete NU e chemată (tichetele vin doar dintr-un raport salvat)', async () => {

@@ -50,5 +50,5 @@ Pe ecran textul îl face `src/raportZilnicTichete.js` (`mesajTichete`). O eroare
 
 ## Probe
 - `scripts/pglite/test_raport_zilnic_tichete_local.mjs` — local (PGlite): reguli, drepturi, revenire, mutanți, `entitate_id` bigint și text.
-- `scripts/probe/proba_20270323a_concurenta.sh` — pe clonă, două sesiuni reale, cu barieră pe lock-ul exact (`pg_locks` + `pg_blocking_pids`): același raport din două telefoane (I1); același utilaj din două rapoarte (I2); cererea ștearsă între citire și lock (I3); revenirea cât funcția scrie (I4, refuz pe NOWAIT). Fixture pe id-uri 9009xx, verificate libere înainte; curățenia șterge doar ce a creat rularea.
+- `scripts/probe/proba_20270323a_concurenta.sh` — pe clonă, două sesiuni reale, cu barieră pe lock-ul exact (`pg_locks` + `pg_blocking_pids`): același raport din două telefoane (I1); același utilaj din două rapoarte (I2); cererea ștearsă între citire și lock (I3); revenirea cât funcția scrie (I4: se așteaptă `RowExclusiveLock`-ul funcției acordat, refuz pe NOWAIT cât sesiunea e încă în tranzacție). Fixture pe id-uri 9009xx, verificate libere înainte; curățenia șterge doar ce a creat rularea și se verifică (rânduri rămase = scriptul pică, nu declară succes).
 - Revenire: `supabase/revenire/20270323a_raport_zilnic_tichete_rpc_ROLLBACK.sql` (refuză dacă evidența are rânduri).

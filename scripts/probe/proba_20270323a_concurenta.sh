@@ -9,9 +9,11 @@
 #     rândul din logistica_active (transactionid negranted, blocat de S1), apoi primește tichet = exista, problema = nota.
 # I3 (cererea ștearsă între citirea id-ului și lock): S1 șterge cererea lui R1 într-o tranzacție ținută 4 s; S2 cheamă fn(R1), așteaptă pe
 #     rândul cererii, după COMMIT-ul lui S1 primește aprovizionare = stearsa, fără cerere nouă (R8).
-# I4 (revenirea cât funcția scrie): S1 ține fn(R5) 4 s (rânduri necomise în evidență); revenirea reală prin runner REFUZĂ imediat
-#     (LOCK … NOWAIT: 55P03 „could not obtain lock”), obiectele rămân; S1 comite normal.
-# Apoi revenirea cu rânduri în evidență: REFUZĂ (L14, cod ≠ 0, obiectele rămân); după ștergerea fixture-ului trece.
+# I4 (revenirea cât funcția scrie): S1 ține fn(R5) deschisă 20 s (rânduri necomise în evidență; se așteaptă RowExclusiveLock-ul ei acordat
+#     în pg_locks); revenirea reală prin runner REFUZĂ imediat (LOCK … NOWAIT: 55P03 „could not obtain lock”), cât S1 e încă în tranzacție;
+#     obiectele rămân; S1 comite normal.
+# Apoi revenirea cu rânduri în evidență: REFUZĂ (L14, cod ≠ 0, obiectele rămân); după ștergerea fixture-ului (verificată: 0 rânduri rămase,
+# altfel scriptul pică și nu declară succes) trece.
 # Utilizare (din rădăcina repo-ului): CLONA_SIST=<system_identifier> [CLONA_HOST=127.0.0.1] [CLONA_PORT=5434] scripts/probe/proba_20270323a_concurenta.sh <dir_jurnal>
 set -u
 J=${1:?dir jurnal}; mkdir -p "$J"; LOG="$J/proba_20270323a.log"; : > "$LOG"
@@ -86,20 +88,30 @@ DELETE FROM public.logistica_active WHERE id IN ($ACTIVE);
 DELETE FROM public.sites WHERE id IN ($SITES);
 DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('$VM', '$VR');
 SQL
-  local ramase
-  ramase=$($Q -c "SELECT (SELECT count(*) FROM public.sites WHERE id IN ($SITES)) + (SELECT count(*) FROM public.logistica_active WHERE id IN ($ACTIVE))
+  local rc=$? ramase
+  [ "$rc" = "0" ] || { log "CURĂȚENIE EȘUATĂ: SQL-ul de ștergere a picat (cod $rc, vezi jurnalul); fixture-ul poate fi rămas"; return 1; }
+  ramase=$(fixture_ramas) || { log "CURĂȚENIE EȘUATĂ: nu pot număra ce a rămas"; return 1; }
+  [ "$ramase" = "0" ] || { log "CURĂȚENIE EȘUATĂ: $ramase rânduri de probă au rămas (vezi jurnalul)"; return 1; }
+  log "curățenie: fixture-ul șters complet (0 rânduri rămase)"
+}
+# tot fixture-ul + urmele lui, numărate la un loc (0 = nimic de-al probei în clonă)
+fixture_ramas(){
+  $Q -c "SELECT (SELECT count(*) FROM public.sites WHERE id IN ($SITES)) + (SELECT count(*) FROM public.logistica_active WHERE id IN ($ACTIVE))
     + (SELECT count(*) FROM public.profiles WHERE id = '$UID_P') + (SELECT count(*) FROM auth.users WHERE id = '$UID_P')
-    + (SELECT count(*) FROM public.tichete WHERE deschis_de = '$UID_P') + (SELECT count(*) FROM public.logistica_probleme WHERE activ_id IN ($ACTIVE))
-    + (SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version IN ('$VM', '$VR'))")
-  [ "$ramase" = "0" ] && log "curățenie: fixture-ul șters complet" || log "ATENȚIE curățenie: $ramase rânduri de probă au rămas (vezi jurnalul)"
+    + (SELECT count(*) FROM public.profile_sites WHERE profile_id = '$UID_P')
+    + (SELECT count(*) FROM public.tichete WHERE deschis_de = '$UID_P')
+    + (SELECT count(*) FROM public.tichete_asignati a JOIN public.tichete t ON t.id = a.tichet_id WHERE t.deschis_de = '$UID_P')
+    + (SELECT count(*) FROM public.rapoarte_zilnice WHERE site_id IN ($SITES))
+    + (SELECT count(*) FROM public.logistica_probleme WHERE activ_id IN ($ACTIVE))
+    + (SELECT count(*) FROM public.logistica_probleme_jurnal j JOIN public.logistica_probleme p ON p.id = j.problema_id WHERE p.activ_id IN ($ACTIVE))
+    + (SELECT CASE WHEN to_regclass('public.raport_zilnic_tichete') IS NULL THEN 0 ELSE
+         (SELECT count(*) FROM public.raport_zilnic_tichete g JOIN public.rapoarte_zilnice r ON r.id = g.raport_id WHERE r.site_id IN ($SITES)) END)
+    + (SELECT CASE WHEN to_regclass('public.conturi_tip') IS NULL THEN 0 ELSE (SELECT count(*) FROM public.conturi_tip WHERE auth_user_id = '$UID_P') END)
+    + (SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version IN ('$VM', '$VR'))"
 }
 [ "$(exista)" = "false" ] || pica "start: obiectele 20270323a există deja pe clonă"
-# niciun id de probă folosit deja (altfel curățenia ar șterge rânduri străine): refuz ÎNAINTE de orice scriere
-COL=$($Q -c "SELECT (SELECT count(*) FROM public.sites WHERE id IN ($SITES)) + (SELECT count(*) FROM public.logistica_active WHERE id IN ($ACTIVE))
-  + (SELECT count(*) FROM public.profiles WHERE id = '$UID_P') + (SELECT count(*) FROM auth.users WHERE id = '$UID_P')
-  + (SELECT count(*) FROM public.tichete WHERE deschis_de = '$UID_P') + (SELECT count(*) FROM public.rapoarte_zilnice WHERE site_id IN ($SITES))
-  + (SELECT count(*) FROM public.logistica_probleme WHERE activ_id IN ($ACTIVE))
-  + (SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version IN ('$VM', '$VR'))")
+# niciun id de probă folosit deja (altfel curățenia ar șterge rânduri străine): refuz ÎNAINTE de orice scriere (aceeași numărătoare ca la final)
+COL=$(fixture_ramas) || pica "nu pot verifica id-urile de probă"
 [ "$COL" = "0" ] || pica "id-urile de probă (9009xx / contul de probă / versiunile $VM, $VR) sunt deja folosite pe clonă: nimic scris, nimic șters"
 # fixture: cont de probă (triggerul handle_new_user îi face profilul la INSERT în auth.users → profilul se completează cu ON CONFLICT, nu se
 # dublează), șef de șantier pe 4 șantiere de probă, 2 utilaje Functional cu nr. de inventar (cerut de trg_active_nr_inventar), 4 rapoarte de AZI
@@ -175,16 +187,29 @@ grep -q '"stare": "stearsa"' "$J/i3_s2.out" || pica "I3: S2 nu a primit stearsa:
 [ "$($Q -c "SELECT count(*) FROM public.raport_zilnic_tichete WHERE raport_id = $R1 AND fel = 'aprovizionare' AND tichet_id IS NULL")" = "1" ] || pica "I3: evidența cererii nu e cu tichet_id NULL"
 log "   ok: stearsa, nicio cerere nouă, evidența păstrată cu tichet_id NULL"
 
-log "== I4: revenirea cât S1 ține fn($R5) 4 s (rânduri necomise în evidență): LOCK … NOWAIT refuză imediat, obiectele rămân"
-( apel proba_s7 4 "$R5" | $Q > "$J/i4_s1.out" 2>&1; echo "rc=$?" >> "$J/i4_s1.out" ) & PS7=$!; sleep 1.5
-[ "$($Q -c "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE a.application_name = 'proba_s7' AND l.relation = 'public.raport_zilnic_tichete'::regclass AND l.granted")" = "1" ] || pica "I4: S1 nu ține încă lacătul pe evidență"
+# S1 ține RowExclusiveLock pe evidență (INSERT-ul funcției), acordat; pg_locks are câte un rând pe mod, deci se caută modul exact, nu count(*)
+tine_row_exclusive(){
+  local i
+  for i in $(seq 1 40); do
+    [ "$($Q -c "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE a.application_name = '$1'
+                  AND l.locktype = 'relation' AND l.relation = 'public.raport_zilnic_tichete'::regclass AND l.mode = 'RowExclusiveLock' AND l.granted)::text")" = "true" ] && return 0
+    sleep 0.25
+  done
+  return 1
+}
+log "== I4: revenirea cât S1 ține fn($R5) deschisă 20 s (rânduri necomise în evidență): LOCK … NOWAIT refuză imediat, obiectele rămân"
+( apel proba_s7 20 "$R5" | $Q > "$J/i4_s1.out" 2>&1; echo "rc=$?" >> "$J/i4_s1.out" ) & PS7=$!
+tine_row_exclusive proba_s7 || pica "I4: S1 nu a ajuns să țină RowExclusiveLock pe evidență"
+log "   S1 ține RowExclusiveLock pe evidență (tranzacție deschisă)"
 if run "$R" $VR; then pica "I4: revenirea a trecut cu o scriere în curs"; fi
+# refuzul s-a dat cât S1 era încă în tranzacție (nu după ce i-a expirat fereastra)
+[ "$($Q -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'proba_s7' AND state <> 'idle'")" = "1" ] || pica "I4: S1 nu mai era în tranzacție când a răspuns revenirea (proba nu dovedește nimic)"
 grep -q "could not obtain lock" "$LOG" || pica "I4: revenirea nu a refuzat pe lacăt (NOWAIT)"
 [ "$(exista)" = "true" ] || pica "I4: revenirea refuzată a șters totuși obiectele"
 wait $PS7
 grep -q "rc=0" "$J/i4_s1.out" || pica "I4: S1 a picat: $(cat "$J/i4_s1.out")"
 $Q -c "DELETE FROM supabase_migrations.schema_migrations WHERE version = '$VR'" >>"$LOG" 2>&1
-log "   ok: refuz imediat pe lacăt, nimic șters, S1 a comis normal"
+log "   ok: refuz imediat pe lacăt cât S1 era în tranzacție, nimic șters, S1 a comis normal"
 
 log "== revenirea reală cu rânduri în evidență: trebuie să REFUZE (L14), obiectele rămân"
 if run "$R" $VR; then pica "revenirea a trecut cu rânduri în evidență"; fi
@@ -193,10 +218,12 @@ grep -q "are randuri" "$LOG" || pica "revenirea nu a refuzat pe motivul L14"
 $Q -c "DELETE FROM supabase_migrations.schema_migrations WHERE version = '$VR'" >>"$LOG" 2>&1
 log "   ok: refuz pe „evidenta are randuri”, nimic șters"
 
-log "== ștergerea fixture-ului, apoi revenirea reală trece"
-curata; trap - EXIT
+log "== ștergerea fixture-ului (verificată), apoi revenirea reală trece"
+trap - EXIT
+curata || pica "curățenia nu s-a terminat curat: fixture rămas în clonă, revenirea NU se mai încearcă (vezi jurnalul)"
 [ "$($Q -c "SELECT count(*) FROM public.raport_zilnic_tichete")" = "0" ] || pica "evidența nu e goală după curățenie (rânduri străine?)"
 run "$R" $VR || pica "revenirea finală: cod $?"
 [ "$(exista)" = "false" ] || pica "după revenire obiectele există"
-$Q -c "DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('$VM', '$VR')" >>"$LOG" 2>&1
-log "TOATE VERIFICARILE TRECUTE (I1 un tichet + o cerere, S2 deja; I2 un tichet + o problemă + o notă, S2 exista; I3 cererea ștearsă = stearsa; I4 revenirea refuză pe lacăt; revenire refuzată cu rânduri, trecută după curățenie)"
+$Q -c "DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('$VM', '$VR')" >>"$LOG" 2>&1 || pica "istoricul migrării nu s-a putut curăța"
+[ "$(fixture_ramas)" = "0" ] || pica "au rămas urme ale probei după revenire"
+log "TOATE VERIFICARILE TRECUTE (I1 un tichet + o cerere, S2 deja; I2 un tichet + o problemă + o notă, S2 exista; I3 cererea ștearsă = stearsa; I4 revenirea refuză pe lacăt; revenire refuzată cu rânduri, trecută după curățenie; 0 rânduri de probă rămase)"
