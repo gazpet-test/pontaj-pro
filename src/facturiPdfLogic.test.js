@@ -43,6 +43,12 @@ describe('potrivire', () => {
 })
 
 describe('căi', () => {
+  it('număr de peste 4 cifre: recunoscut; stornoul cu două numere rămâne ambiguu, nu se leagă de cel mic', () => {
+    const fl = [{ id: 1, nr: 378, serie: 'GAZ', nr_complet: 'GAZ-378' }, { id: 2, nr: 10000, serie: 'GAZ', nr_complet: 'GAZ-10000' }]
+    const p = (name) => potriveste([{ name, size: 1, type: 'application/pdf' }], fl)[0]
+    expect(p('GAZ-10000.pdf')).toMatchObject({ stare: 'ok', factura: { id: 2 } })
+    expect(p('Factura_GAZPET_GAZ-10000_storno_ff_gaz378.pdf').stare).toBe('ambiguu')
+  })
   it('cheie Storage ASCII sub an, cale NAS cu numele original', () => {
     expect(cheieStorage(facturi[0], 'factura GAZPET SERIA GAZ -332 TRANSGAZ- Prunișor sit.5 12.01.2026.pdf'))
       .toBe('2026/GAZ-332_factura_GAZPET_SERIA_GAZ_-332_TRANSGAZ-_Prunisor_sit.5_12.01.2026.pdf')

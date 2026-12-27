@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import { ID } from '../supabase/functions/_shared/modele.mjs'   // ID-urile de model Claude (22.12.2026)
+import { citesteToate, mesajListaIncompleta, generatieNoua } from './lib/citireCompleta.js'   // audit 26.12.2026 D5
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card:'#161B22', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681',
@@ -57,26 +58,56 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
   // mic, comparat cu Opus pe aceleasi documente, inainte de a-l pune pe tot.
   const [model, setModel] = useState(ID.OPUS_5)
   const [toate, setToate] = useState(null)
+  const [eroare, setEroare] = useState(null)   // citirea completă a picat: nimic de procesat până la o reîncărcare reușită
   const opresc = useRef(false)
 
+  // Review Astra 6.3 P1: showToast vine din HR.jsx și se recreează la FIECARE randare → nu intră în dependențele lui reload (eroare → toast →
+  // randare → reload nou → eroare … la nesfârșit); se ține într-un ref. Și: la eșec NU rămân listele vechi — un document legat între timp ar
+  // părea „necitit” și s-ar reciti pe bani.
+  const toastRef = useRef(showToast)
+  useEffect(() => { toastRef.current = showToast })
+  // Review Jakarinos #1530 r4 P1: cât reîncărcarea e în curs, listele VECHI nu mai stau în stare (un document abia citit ar părea încă „necitit”
+  // și s-ar putea reciti pe bani cu al doilea clic): se golesc la pornire, `incarcRef` blochează citirea sincron (nu doar prin randare), iar
+  // generația (L24) face ca doar ultima reîncărcare să scrie rezultatul (și „se încarcă”).
+  const incarcRef = useRef(false)
+  const genReload = useRef(0)
+  // Review Jakarinos #1530 r5 P2: la părăsirea ecranului bucla de citire se oprește după apelul în curs (nu se mai plătesc documentele rămase),
+  // iar o reîncărcare în zbor nu mai scrie nimic (generația e invalidată).
+  const demontat = useRef(false)
+  // (declarat ÎNAINTEA efectului care pornește reload: la montarea dublă din StrictMode, remontarea resetează întâi semnalele, apoi reîncarcă)
+  useEffect(() => { demontat.current = false; opresc.current = false; return () => { demontat.current = true; opresc.current = true; genReload.current++ } }, [])
   const reload = useCallback(async () => {
-    setLoad(true)
-    const [dRes, pRes, aRes] = await Promise.all([
-      supabase.from('hr_documente_personale')
-        .select('id, employee_id, numar_document, emitent, data_emitere, observatii, fisier_path, fisier_mime, tip:hr_documente_personale_tipuri(cod, denumire), emp:employees(name)')
-        .eq('activ', true).is('deleted_at', null).order('id').limit(6000),
-      supabase.from('hr_autorizatii_propuneri')
-        .select('*, doc:hr_documente_personale(id, observatii, fisier_path, tip:hr_documente_personale_tipuri(denumire)), emp:employees(name), aut:hr_autorizatii!hr_autorizatii_propuneri_autorizatie_potrivita_id_fkey(id, numar_autorizatie, tip:hr_autorizatii_tipuri(denumire))')
-        .order('id', { ascending: false }).limit(3000),
-      supabase.from('hr_autorizatii').select('document_personal_id').is('deleted_at', null).not('document_personal_id', 'is', null).limit(5000),
-    ])
-    const err = [dRes, pRes, aRes].find(r => r.error)?.error
-    if (err) { showToast?.('Eroare la încărcare: ' + err.message, 'error'); setLoad(false); return }
-    setDocs(dRes.data || [])
-    setProp(pRes.data || [])
-    setLegate(new Set((aRes.data || []).map(r => r.document_personal_id)))
+    if (demontat.current) return
+    const actuala = generatieNoua(genReload)
+    incarcRef.current = true
+    setLoad(true); setDocs([]); setProp([]); setLegate(new Set())
+    // review r6 P2: paginarea nu continuă după demontare / după o reîncărcare mai nouă — fabrica e chemată înaintea FIECĂREI pagini și refuză
+    const sursa = f => () => { if (!actuala()) throw new Error('reîncărcare anulată'); return f() }
+    try {
+      // audit 26.12.2026 D5: citire COMPLETĂ pe pagini — .limit(6000) nu trecea de plafonul PostgREST (1000): veneau cele mai VECHI 1000 de
+      // documente, deci documentele noi nu ajungeau niciodată la „necitite”. La fel propunerile și legăturile (o legătură necitită = document
+      // recitit pe bani). Eroare = nimic afișat, cu mesaj (L18).
+      const [docs, prop, legaturi] = await Promise.all([
+        citesteToate(sursa(() => supabase.from('hr_documente_personale')
+          .select('id, employee_id, numar_document, emitent, data_emitere, observatii, fisier_path, fisier_mime, tip:hr_documente_personale_tipuri(cod, denumire), emp:employees(name)')
+          .eq('activ', true).is('deleted_at', null))),
+        citesteToate(sursa(() => supabase.from('hr_autorizatii_propuneri')
+          .select('*, doc:hr_documente_personale(id, observatii, fisier_path, tip:hr_documente_personale_tipuri(denumire)), emp:employees(name), aut:hr_autorizatii!hr_autorizatii_propuneri_autorizatie_potrivita_id_fkey(id, numar_autorizatie, tip:hr_autorizatii_tipuri(denumire))'))),
+        citesteToate(sursa(() => supabase.from('hr_autorizatii').select('id, document_personal_id').is('deleted_at', null).not('document_personal_id', 'is', null))),
+      ])
+      if (!actuala()) return   // o reîncărcare mai nouă e în curs: rezultatul acesta nu se mai aplică
+      setDocs(docs)
+      setProp(prop.sort((a, b) => b.id - a.id))   // cele mai noi primele, ca înainte
+      setLegate(new Set(legaturi.map(r => r.document_personal_id)))
+      setEroare(null)
+    } catch (err) {
+      if (!actuala()) return
+      const msg = mesajListaIncompleta('Documentele și propunerile', err)
+      setDocs([]); setProp([]); setLegate(new Set()); setEroare(msg); toastRef.current?.(msg, 'error')
+    }
+    incarcRef.current = false
     setLoad(false)
-  }, [showToast])
+  }, [])
   useEffect(() => { reload() }, [reload])
 
   // Un document cu propunere deschisă sau deja acceptată nu se recitește singur.
@@ -100,6 +131,8 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
     potrivesteText(d.emp?.name) || potrivesteText(d.observatii) || potrivesteText(d.tip?.denumire)), [necitite, q])
 
   const citeste = async (lista) => {
+    if (incarcRef.current || load) { showToast?.('Lista se reîncarcă — așteaptă să se termine înainte de a citi documente.', 'warn'); return }
+    if (eroare) { showToast?.('Lista nu e citită complet — apasă Reîncarcă înainte de a citi documente (altfel s-ar putea plăti citiri pe documente deja legate).', 'warn'); return }
     if (!lista.length) { showToast?.('Nimic de citit', 'warn'); return }
     // 0,07 $/document e media MĂSURATĂ pe Opus, pe primele 25 de citiri reale ale recomandărilor
     // (1,74 $ / 25). Haiku 4.5 costă a cincea parte pe token (1/5 $ vs 5/25 $ pe milion), deci
@@ -111,24 +144,49 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
       `Model: ${MODELE.find(m => m[0] === model)?.[1] || model}.\n` +
       `Costă aproximativ ${cost} $ (${perDoc} $ pe document). Merge unul câte unul și poți opri pe parcurs.\n\n` +
       `NIMIC nu intră singur în Autorizații: fiecare citire devine o PROPUNERE pe care o accepți tu, rând cu rând.`)) return
-    let ok = 0, erori = 0, aut = 0
+    let ok = 0, erori = 0, aut = 0, sarite = 0, verificarePicata = null
     opresc.current = false
     setToate({ facute: 0, din: lista.length })
     for (const d of lista) {
       if (opresc.current) break
+      // review Jakarinos #1530 r63 P1: lista e cea de la pornirea citirii; o reîncărcare intercalată (omul acceptă o propunere cât rulează
+      // citirea) poate lega între timp un document din ea → înaintea FIECĂRUI apel plătit se verifică în BAZĂ că documentul nu e deja
+      // legat / cu propunere în curs. Verificare picată = citirea se oprește (nu se plătește „pe încredere”).
+      let decis
+      try { decis = await documentDecis(d.id) }
+      catch (e) { if (demontat.current) return; verificarePicata = e; break }
+      if (demontat.current) return                 // (Jakarinos r7) părăsit în timpul verificării: niciun apel plătit, niciun setState
+      if (opresc.current) break                    // (Jakarinos r7) „Oprește” apăsat în timpul verificării: documentul nu se mai plătește
+      if (decis) { sarite++; setToate(t => t ? { ...t, facute: ok + erori + sarite } : t); continue }
       try {
         const { data, error } = await supabase.functions.invoke('hr-autorizatie-citeste', { body: { document_id: d.id, model } })
         if (error || data?.error || data?.eroare) erori++
         else { ok++; if (data.este_autorizatie) aut++ }
       } catch (e) { erori++ }
-      setToate(t => t ? { ...t, facute: ok + erori } : t)
+      if (demontat.current) return   // ecranul a fost părăsit în timpul apelului: nimic de afișat, nicio reîncărcare (review r5/r6 P2)
+      setToate(t => t ? { ...t, facute: ok + erori + sarite } : t)
     }
+    if (demontat.current) return
     const oprit = opresc.current
     opresc.current = false
     setToate(null)
     await reload()
+    if (demontat.current) return   // părăsit în timpul reîncărcării: fără toast
     showToast?.(`Citite ${ok} din ${lista.length}` + (oprit ? ' (oprit de tine)' : '') +
-      ` · ${aut} sunt autorizații` + (erori ? ` · ${erori} cu eroare` : ''), erori ? 'warn' : 'success')
+      ` · ${aut} sunt autorizații` + (erori ? ` · ${erori} cu eroare` : '') + (sarite ? ` · ${sarite} sărite (legate între timp)` : '') +
+      (verificarePicata ? ` · OPRIT: verificarea „e deja legat?” a picat (${verificarePicata?.message || verificarePicata}) — reia după Reîncarcă` : ''),
+      erori || verificarePicata ? 'warn' : 'success')
+  }
+  /** e documentul deja decis în BAZĂ (legat de o autorizație sau cu propunere propusă / acceptată)? eroare de citire = se aruncă */
+  const documentDecis = async (docId) => {
+    const [leg, prop] = await Promise.all([
+      supabase.from('hr_autorizatii').select('id').eq('document_personal_id', docId).is('deleted_at', null).limit(1),
+      supabase.from('hr_autorizatii_propuneri').select('id').eq('document_id', docId).in('status', ['propus', 'acceptat']).limit(1),
+    ])
+    if (leg.error) throw leg.error
+    if (prop.error) throw prop.error
+    if (!Array.isArray(leg.data) || !Array.isArray(prop.data)) throw new Error('răspuns neașteptat')
+    return leg.data.length > 0 || prop.data.length > 0
   }
 
   const accepta = async (p) => {
@@ -183,7 +241,7 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
               <span style={{ fontSize:12, color:G.yellow, fontWeight:700 }}>🤖 citesc… {toate.facute}/{toate.din}</span>
               <button onClick={() => { opresc.current = true }} style={{ ...S.btnS, color:G.orange, borderColor:G.orange+'55' }}>Oprește</button>
             </>
-          : <button onClick={() => citeste(necititeAfisate)} disabled={!necititeAfisate.length}
+          : <button onClick={() => citeste(necititeAfisate)} disabled={!necititeAfisate.length || !!eroare || load}
               style={{ ...S.btnS, color:G.purple, borderColor:G.purple+'55', fontWeight:600, opacity: necititeAfisate.length ? 1 : .45 }}
               title="AI deschide fiecare document și spune dacă e o autorizație, care anume și cu ce valabilitate. Costă — îți spune câte și cât înainte.">
               🤖 Citește documentele ({necititeAfisate.length})
@@ -194,7 +252,12 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
         Nimic nu ajunge în Autorizații fără să apeși tu — acolo rulează alertele de expirare, iar o autorizație cu date greșite arată în regulă și nu mai atrage atenția nimănui.
       </div>
 
-      {load ? <div style={{ color:G.muted, padding:20 }}>Se încarcă…</div> : vedere === 'necitite' ? (
+      {load ? <div style={{ color:G.muted, padding:20 }}>Se încarcă…</div> : eroare ? (
+        <div data-eroare-lista style={{ ...S.card, padding:'12px 14px', color:G.red, fontSize:12.5, display:'flex', gap:10, alignItems:'center', flexWrap:'wrap' }}>
+          <span style={{ flex:1 }}>⚠ {eroare} Nimic nu se arată și nu se citește cu AI până la o citire completă.</span>
+          <button onClick={reload} style={{ ...S.btnS, padding:'5px 12px', fontSize:12 }}>↻ Reîncarcă</button>
+        </div>
+      ) : vedere === 'necitite' ? (
         <div style={{ ...S.card, overflow:'auto' }}>
           <table style={{ width:'100%', borderCollapse:'collapse' }}>
             <thead><tr style={{ borderBottom:`1px solid ${G.border}` }}>

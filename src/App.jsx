@@ -75,6 +75,9 @@ import { oreLucratoareAngajat, oreNormaPeZi, oreSuplimentare } from './pontajOre
 import { NORME_TOTAL_EXPORT, coloaneBrut, coloaneNet, antetTotaluriBrut, antetTotaluriNet, numaraNorme, totaluriBrutIntrare, totaluriNetIntrare } from './pontajExportColoane.js'
 import { NORME, NORME_LABELS, NORME_ORE, codNorma, optiuniSelectorNorma } from './pontajNorme.js'
 import { deducereLaDeschidere, deducerePentruSalvare } from './lib/salariiDeducere.js'
+import { citesteToate, citesteToateStabil, citesteSetari, tarifDinSetare, ordinePontaj, mesajCitireIncompleta, generatieNoua, citesteCalendar, sarbatoriLegale } from './lib/citireCompleta.js'   // audit 26.12.2026 D1/D6: citire completă sau eroare, niciodată listă tăiată; calendarul necitit = eroare, nu „fără sărbători”
+import { aziBucuresti } from './hrDeciziiUtil.js'
+import { inceputSaptamanii, zileLucratoareInapoi, absentiInZilele, contracteDeAlertat, textContracte, textZileContract, adunaZile } from './lib/alerteBirou.js'   // audit 26.12.2026 D2/D13
 
 const AdministratorAlerte = lazy(() => import('./AdministratorAlerte.jsx'))
 const MonitorEgress = lazy(() => import('./MonitorEgress.jsx'))   // doar owner (docs/MONITOR_EGRESS.md)
@@ -1426,6 +1429,7 @@ function DashboardPage() {
   const [absent3,setAbsent3]=useState([])
   const isAdmin = profile?.is_owner === true || profile?.role === 'contabilitate' || profile?.can_access_pontaj_brut === true
   const [expiringContracts,setExpiringContracts]=useState([])
+  const [panouErori,setPanouErori]=useState([])   // citiri picate / incomplete: se spun, nu se arată zerouri (audit 26.12.2026)
   const [avizeNesemnate, setAvizeNesemnate] = useState([])  // avize cu 2/3 semnături > 3 zile (pentru manageri destinație)
   const navigate = useNavigate()
   useEffect(()=>{ if(profile!==null) loadData() },[profile])
@@ -1461,19 +1465,14 @@ function DashboardPage() {
     setDeptStats(DEPARTMENTS.map(dept=>({dept,total:emps.filter(e=>e.department===dept).length,present:(recs||[]).filter(r=>r.employees?.department===dept&&r.check_in&&!r.norma).length})))
     setLoad(false)
 
-    // Raport saptamanal si lunar
-    const now = new Date()
-    // Saptamana curenta: luni -> azi
-    const dayOfWeek = now.getDay()===0 ? 6 : now.getDay()-1
-    const weekStart = new Date(now); weekStart.setDate(now.getDate()-dayOfWeek); weekStart.setHours(0,0,0,0)
-    const weekStartStr = weekStart.toISOString().split('T')[0]
-    // Luna curenta: 1 -> azi
-    const monthStartStr = now.toISOString().split('T')[0].slice(0,7)+'-01'
+    // Raport saptamanal si lunar — audit 26.12.2026 D1: citire COMPLETĂ pe pagini (citesteToate); plafonul PostgREST de 1000 tăia luna
+    // după ~8 zile lucrătoare, iar .limit(50000) nu trecea de el. Zilele = ziua României (toISOString() dădea duminica dinainte ca început de săptămână).
+    const erori = []
+    const azi = aziBucuresti()
+    const weekStartStr = inceputSaptamanii(azi)   // luni -> azi
+    const monthStartStr = azi.slice(0,7)+'-01'    // 1 -> azi
     const empIds = emps.map(e=>e.id)
-    const [{data:weekRecs},{data:monthRecs}] = await Promise.all([
-      supabase.from('pontaj_records').select('*').gte('date',weekStartStr).lte('date',todayStr()).in('employee_id',empIds).limit(50000),
-      supabase.from('pontaj_records').select('*').gte('date',monthStartStr).lte('date',todayStr()).in('employee_id',empIds).limit(50000)
-    ])
+    const citestePontaj = (deLa, panaLa, col='*') => citesteToate(() => supabase.from('pontaj_records').select(col).gte('date',deLa).lte('date',panaLa).in('employee_id',empIds))
     const calcStats = (r) => {
       const present=(r||[]).filter(x=>x.check_in&&!x.norma).length
       const diurnaC=(r||[]).filter(x=>x.diurna).length
@@ -1482,23 +1481,25 @@ function DashboardPage() {
       const totalDays=[...new Set((r||[]).map(x=>x.date))].length
       return {present,diurna:diurnaC,norme:normeC,totalDays}
     }
-    setWeekStats(calcStats(weekRecs))
-    setMonthStats(calcStats(monthRecs))
-
-    // Angajati fara pontaj 3 zile consecutive
-    const last3 = []
-    for(let i=1;i<=3;i++){const d=new Date(now);d.setDate(d.getDate()-i);const ds=d.toISOString().split('T')[0];const dow=d.getDay();if(dow!==0&&dow!==6)last3.push(ds)}
-    if(last3.length>=3){
-      const {data:last3Recs}=await supabase.from('pontaj_records').select('employee_id,date,check_in,norma').in('date',last3).in('employee_id',empIds).limit(50000)
-      const absentEmps=emps.filter(e=>{
-        return last3.every(day=>{
-          const r=(last3Recs||[]).find(x=>x.employee_id===e.id&&x.date===day)
-          return !r||(r.norma===null&&r.check_in===null)
-        })
-      })
-      setAbsent3(absentEmps)
+    try {
+      const [weekRecs, monthRecs] = await Promise.all([citestePontaj(weekStartStr, azi), citestePontaj(monthStartStr, azi)])
+      setWeekStats(calcStats(weekRecs)); setMonthStats(calcStats(monthRecs))
+    } catch (e) {   // L18: eroare ≠ zerouri — cardurile dispar și omul vede de ce
+      setWeekStats(null); setMonthStats(null); erori.push(mesajCitireIncompleta('Pontajul pentru rapoartele săptămânal / lunar', e))
     }
-    
+
+    // Angajati fara pontaj 3 zile LUCRĂTOARE consecutive — audit 26.12.2026 D2: se merge înapoi peste weekend și peste sărbătorile legale
+    // din calendar_days (alerta veche se calcula doar joi–sâmbătă și număra sărbătorile ca absențe)
+    try {
+      // fereastra calendarului = cât merge înapoi căutarea (60 de zile), ca o sărbătoare din afara ei să nu treacă drept zi lucrătoare
+      const { data: libere, error: eLib } = await supabase.from('calendar_days').select('date,type').gte('date', adunaZile(azi, -60)).lt('date', azi)
+      if (eLib) throw eLib
+      const last3 = zileLucratoareInapoi(azi, 3, new Set((libere||[]).filter(d=>d.type==='legal').map(d=>d.date)), 60)
+      if (last3.length < 3) throw new Error('nu s-au găsit 3 zile lucrătoare în ultimele 60 de zile')
+      const last3Recs = await citesteToate(() => supabase.from('pontaj_records').select('id,employee_id,date,check_in,norma').in('date',last3).in('employee_id',empIds))
+      setAbsent3(absentiInZilele(emps, last3Recs, last3))
+    } catch (e) { setAbsent3([]); erori.push(mesajCitireIncompleta('Pontajul ultimelor 3 zile lucrătoare', e)) }
+
     // Avize cu 2/3 semnături > 3 zile fără confirmare destinatar
     // Vizibile pentru: managerul destinatie + aprobatori + admin
     const isAprobatorTransport = profile?.is_owner === true || profile?.role === 'admin_logistica'
@@ -1524,12 +1525,16 @@ function DashboardPage() {
       setAvizeNesemnate(avizeNesem || [])
     }
 
-    // Check expiring contracts (next 30 days) - superadmin + contabilitate + hr
+    // Contracte care expiră în 30 de zile SAU deja expirate (angajat încă activ) — superadmin + contabilitate + hr.
+    // Audit 26.12.2026 D13: alerta veche uita contractul a doua zi după expirare și arăta și oamenii plecați (contracteDeAlertat filtrează activii).
     if(profile?.is_owner === true || ['contabilitate','hr'].includes(profile?.role)){
-      const in30=new Date(); in30.setDate(in30.getDate()+30)
-      const {data:expiring}=await supabase.from('employee_salaries').select('*,employees(name)').not('contract_expiry','is',null).lte('contract_expiry',in30.toISOString().split('T')[0]).gte('contract_expiry',todayStr())
-      setExpiringContracts(expiring||[])
+      // citire paginată (un rând pe angajat, dar numărul total nu e garantat sub plafon — review #1530 r1 P2)
+      try {
+        const expiring = await citesteToate(() => supabase.from('employee_salaries').select('*,employees(name,active)').not('contract_expiry','is',null).lte('contract_expiry',adunaZile(azi, 30)))
+        setExpiringContracts(contracteDeAlertat(expiring, azi))
+      } catch (eExp) { setExpiringContracts([]); erori.push(mesajCitireIncompleta('Contractele cu termen', eExp)) }
     }
+    setPanouErori(erori)
   }
   if (load) return <Layout><div style={{display:'flex',justifyContent:'center',padding:80}}><div className="sp" style={{width:30,height:30}}/></div></Layout>
   // TKT-2026-0422: fără drept pe toți angajații și fără niciun șantier alocat, loadData se oprește înainte de date → nu arătăm zerouri care par reale
@@ -1561,10 +1566,13 @@ function DashboardPage() {
       <MesajCompanieBox />
 
       {/* Alerta contracte care expira */}
-      {expiringContracts.length>0&&<div style={{background:'#1A1A3A',border:`1px solid ${G.purple}44`,borderRadius:10,padding:'10px 16px',marginBottom:12,display:'flex',alignItems:'center',gap:10}}>
+      {expiringContracts.length>0&&<div style={{background:'#1A1A3A',border:`1px solid ${expiringContracts.some(c=>c.expirat)?G.red:G.purple}44`,borderRadius:10,padding:'10px 16px',marginBottom:12,display:'flex',alignItems:'center',gap:10}}>
         <span style={{fontSize:18}}>📋</span>
-        <div><div style={{fontSize:12,fontWeight:700,color:G.purple}}>{expiringContracts.length} contracte expiră în următoarele 30 zile!</div>
-        <div style={{fontSize:11,color:G.purple+'99'}}>{expiringContracts.slice(0,3).map(e=>`${e.employees?.name} (${new Date(e.contract_expiry).toLocaleDateString('ro-RO')})`).join(', ')}{expiringContracts.length>3?` +${expiringContracts.length-3}`:''}</div></div>
+        <div><div style={{fontSize:12,fontWeight:700,color:expiringContracts.some(c=>c.expirat)?G.red:G.purple}}>{textContracte(expiringContracts)}</div>
+        <div style={{fontSize:11,color:G.purple+'99'}}>{expiringContracts.slice(0,3).map(e=>`${e.employees?.name} (${new Date(e.contract_expiry).toLocaleDateString('ro-RO')}, ${textZileContract(e)})`).join(', ')}{expiringContracts.length>3?` +${expiringContracts.length-3}`:''}</div></div>
+      </div>}
+      {panouErori.length>0&&<div style={{background:G.yellowDim,border:`1px solid ${G.yellow}55`,borderRadius:10,padding:'10px 16px',marginBottom:12,fontSize:12,color:G.yellow}}>
+        ⚠ Date incomplete pe Panou: {panouErori.join(' · ')}
       </div>}
       
       {/* Alerta transporturi pendinte a fost mutată exclusiv în modulul Logistică
@@ -2293,6 +2301,7 @@ function ReportsPage() {
   const [month,setMonth]=useState(`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`)
   const [deptF,setDeptF]=useState('Toate'); const [siteF,setSiteF]=useState('Toate')
   const [sites,setSites]=useState([]); const [data,setData]=useState([]); const [detailed,setDetailed]=useState([])
+  const genRaport=useRef(0)   // generația încărcării raportului (L24): răspunsul unei încărcări vechi nu se mai aplică peste cea curentă
   const [load,setLoad]=useState(true); const [expD,setExpD]=useState(false); const [expS,setExpS]=useState(false); const [expBT,setExpBT]=useState(false)
   const [rSearch,setRSearch]=useState('')
   const [impPontajPrev,setImpPontajPrev]=useState(null); const [importingPontaj,setImportingPontaj]=useState(false)
@@ -2542,10 +2551,8 @@ function ReportsPage() {
       // 3. Fetch calendar legal pentru perioada brut-ului
       const y = brutEntry.period_year, m = brutEntry.period_month
       const days = new Date(y, m, 0).getDate()  // ultima zi a lunii
-      const { data: calData } = await supabase.from('calendar_days').select('date,type')
-        .gte('date', `${y}-${String(m).padStart(2,'0')}-01`)
-        .lte('date', `${y}-${String(m).padStart(2,'0')}-${String(days).padStart(2,'0')}`)
-      const legalSet = new Set((calData||[]).filter(c => c.type === 'legal').map(c => c.date))
+      // review Astra 6.3 P1: calendarul necitit aruncă (→ catch-ul funcției), nu devine „fără sărbători”
+      const legalSet = sarbatoriLegale(await citesteCalendar(supabase, `${y}-${String(m).padStart(2,'0')}-01`, `${y}-${String(m).padStart(2,'0')}-${String(days).padStart(2,'0')}`))
       const dayType = (d) => {
         const dt = new Date(y, m-1, d)
         const ds = `${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`
@@ -3165,18 +3172,30 @@ function ReportsPage() {
     // (diurneAlocare.js): C = zile lucr. − CO pe zile lucr., TOATE bifele consumă (și weekend), surplus → salariu.
     // Se salvează zile_diurnă / sumă_diurnă din alocare; ce e peste plafon nu intră aici.
     const monthStart=inceputLuna(df), monthEnd=sfarsitLuna(dt)   // lunile atinse de tranșă
-    const {data:calDat}=await supabase.from('calendar_days').select('date,type').gte('date',monthStart).lte('date',monthEnd)
-    const legalSetSave=new Set((calDat||[]).filter(d=>d.type==='legal').map(d=>d.date))
+    // review #1530 Astra 6.3 P1: calendarul necitit NU e „fără sărbători” (plata ieșea greșită, cu mesaj de succes) → nimic salvat, cu mesaj
+    let legalSetSave
+    try { legalSetSave=sarbatoriLegale(await citesteCalendar(supabase,monthStart,monthEnd)) }
+    catch(e){ showToast(mesajCitireIncompleta('Calendarul sărbătorilor', e),'error'); return }
+    // review #1530 r63 P1: tariful se citește ACUM din setări (nu din starea încărcată la pornire, care rămânea 50 dacă citirea picase);
+    // setare picată / lipsă = nimic salvat, cu mesaj
+    let tarifSave
+    try { tarifSave=tarifDinSetare((await citesteSetari(supabase,['diurna_amount'])).diurna_amount) }
+    catch(e){ showToast(mesajCitireIncompleta('Tariful diurnei (Setări)', e),'error'); return }
 
     // Eligibili: activii + cei cu încetare de la începutul lunii încolo (au zile bifate înainte de plecare
     // și trebuie plătiți; cu active=true dispăreau din plată — Băiesu Darius, Tudurachi, Ioan Sorin, sept 2026)
     let eq=supabase.from('employees').select(EMPLOYEES_PUBLIC_COLUMNS).or(`active.eq.true,termination_date.gte.${monthStart}`)
     if(!isAdmin){const siteIds=profile?.site_ids||[];if(siteIds.length>0)eq=eq.in('site_id',siteIds)}
-    const {data:emps}=await eq
+    // Jakarinos r8 P1 (L18): lista angajaților picată NU e „niciun angajat” → nimic salvat, cu mesaj
+    const {data:emps,error:eEmp}=await eq
+    if(eEmp){ showToast(mesajCitireIncompleta('Lista angajaților', eEmp),'error'); return }
     // TOATE înregistrările lunii/lunilor (nu doar df→dt, nu doar diurna): din ele ies CO-ul (plafon) și bifele dinaintea tranșei
-    let recs = []
-    { let off=0; while(true){ const {data:p}=await supabase.from('pontaj_records').select('employee_id,date,diurna,norma').gte('date',monthStart).lte('date',monthEnd).in('employee_id',(emps||[]).map(e=>e.id)).order('employee_id').order('date').range(off,off+999); if(!p||p.length===0)break; recs.push(...p); if(p.length<1000)break; off+=1000; if(off>200000)break } }
-    const alocare=alocaDiurneTransa({recsLuna:recs,df,dt,legalSet:legalSetSave,diurnaAmt})
+    // Audit 26.12.2026 D6: citire COMPLETĂ sau nimic — bucla veche lua o pagină picată drept „sfârșit de date” și salva plata cu oameni / zile lipsă
+    // review r63 P1: citire STABILĂ (de două ori, identice) — o bifă mutată între două pagini nu mai intră în plată
+    let recs
+    try { recs=(await citesteToateStabil(() => supabase.from('pontaj_records').select('id,employee_id,date,diurna,norma').gte('date',monthStart).lte('date',monthEnd).in('employee_id',(emps||[]).map(e=>e.id)))).sort(ordinePontaj) }
+    catch(e){ showToast(mesajCitireIncompleta('Pontajul lunii', e),'error'); return }
+    const alocare=alocaDiurneTransa({recsLuna:recs,df,dt,legalSet:legalSetSave,diurnaAmt:tarifSave})
 
     const empStats=(emps||[]).map(emp=>{
       const a=alocare.get(emp.id)
@@ -3257,9 +3276,11 @@ function ReportsPage() {
       // Calendar legal days
       // Până la sfârșitul ultimei luni atinse de tranșă (alocaDiurneTransa are nevoie de lunile întregi)
       const rangeEnd = sfarsitLuna(periodTo) > monthEnd ? sfarsitLuna(periodTo) : monthEnd
-      const { data: calData } = await supabase.from('calendar_days')
-        .select('date,type,description').gte('date', monthStart).lte('date', rangeEnd)
-      const legalSet = new Set((calData || []).filter(x => x.type === 'legal').map(x => x.date))
+      // review Astra 6.3 P1: calendarul necitit = ordin neîntocmit, cu mesaj (nu „fără sărbători”)
+      let calData
+      try { calData = await citesteCalendar(supabase, monthStart, rangeEnd, 'date,type,description') }
+      catch (e) { showToast(mesajCitireIncompleta('Calendarul sărbătorilor', e), 'error'); setShowOrdGen(false); return }
+      const legalSet = sarbatoriLegale(calData)
       const legalNameMap = new Map((calData || []).filter(x => x.type === 'legal').map(x => [x.date, x.description || '']))
 
       // Calc work-day sets + counters
@@ -3287,20 +3308,10 @@ function ReportsPage() {
       ])
       const empDetailsMap = new Map((empsDetailsRes.data || []).map(e => [e.id, e]))
 
-      let allRecs = []
-      let off = 0
-      while (true) {
-        const { data: page } = await supabase.from('pontaj_records')
-          .select('*, sites(name)')
-          .gte('date', monthStart).lte('date', rangeEnd)
-          .in('employee_id', empIds)
-          .order('employee_id').order('date').range(off, off + 999)
-        if (!page || page.length === 0) break
-        allRecs.push(...page)
-        if (page.length < 1000) break
-        off += 1000
-        if (off > 200000) break
-      }
+      // Audit 26.12.2026 D6: citire COMPLETĂ sau nimic (o pagină picată nu mai înseamnă „sfârșit de date”)
+      let allRecs
+      try { allRecs = (await citesteToate(() => supabase.from('pontaj_records').select('*, sites(name)').gte('date', monthStart).lte('date', rangeEnd).in('employee_id', empIds))).sort(ordinePontaj) }
+      catch (e) { showToast(mesajCitireIncompleta('Pontajul perioadei', e), 'error'); setShowOrdGen(false); return }
 
       // Per employee: aplic algoritmul Pontaj NET ca să determin zilele de pe ordin
       // Logica: ordinul reflectă zilele LUCR pe care angajatul a fost detașat după redistribuire
@@ -4521,23 +4532,22 @@ function ReportsPage() {
 
   const loadReport=async()=>{
     setLoad(true)
+    // review #1530 r1 P1: raportul vechi se golește ÎNAINTE de citire — o citire picată / filtre schimbate nu lasă exportul Brut activ pe datele lunii trecute
+    setData([]); setDetailed([])
+    // review r2 P1: două încărcări intercalate (A, apoi B; B pică; A termină) — doar generația CURENTĂ mai scrie rezultatul, eroarea sau „gata”
+    const actuala=generatieNoua(genRaport)
     const {y,m,from,to,days}=getRange()
     
     // 1. Fetch TOATE pontaj_records în perioada (paginat) — INVERSARE LOGICĂ
     // Înainte: fetch active emps → fetch records pentru ei. Excludea angajații dezactivați
     // după ce lucraseră în luna respectivă (raport istoric incomplet).
     // Acum: fetch records → găsesc TOATE employee_id implicate → fetch employees (active + cei cu records)
-    let recs = []
-    let off = 0
-    while (true) {
-      const { data: page } = await supabase.from('pontaj_records').select('*').gte('date',from).lte('date',to).order('employee_id').order('date').range(off, off+999)
-      if (!page || page.length === 0) break
-      recs.push(...page)
-      if (page.length < 1000) break
-      off += 1000
-      if (off > 200000) break
-    }
-    
+    // Audit 26.12.2026 D6: citire COMPLETĂ sau nimic — raportul nu se mai construiește dintr-un pontaj tăiat de o pagină picată
+    let recs
+    try { recs = (await citesteToate(() => supabase.from('pontaj_records').select('*').gte('date',from).lte('date',to))).sort(ordinePontaj) }
+    catch (e) { if(!actuala()) return; showToast(mesajCitireIncompleta('Pontajul lunii', e), 'error'); setLoad(false); return }
+    if(!actuala()) return
+
     // 2. Determină ID-uri distincte care au records în perioada (inclusiv inactivi)
     const recEmpIds = [...new Set(recs.map(r=>r.employee_id))].filter(Boolean)
     
@@ -4555,8 +4565,8 @@ function ReportsPage() {
     }
     if (deptF!=='Toate'&&isAdmin) eq=eq.eq('department',deptF)
     if (siteF!=='Toate'&&isAdmin) eq=eq.eq('site_id',siteF)
-    const {data:emps}=await eq; if(!emps){setLoad(false);return}
-    
+    const {data:emps}=await eq; if(!actuala()) return; if(!emps){setLoad(false);return}
+
     // 4. Filtrez records pe IDs din emps (pentru cazul când site/dept filter exclude unii)
     const empIdsSet = new Set(emps.map(e=>e.id))
     const filteredRecs = recs.filter(r => empIdsSet.has(r.employee_id))
@@ -4571,6 +4581,7 @@ function ReportsPage() {
       const norme={}; er.forEach(r=>{if(r.norma)norme[r.norma]=(norme[r.norma]||0)+1})
       return {...emp,workDays,totalMins,totalGross,lunchDays,diurnaDays,norme,avgMins:workDays>0?Math.round(totalMins/workDays):0,days,records:er}
     }).sort((a,b)=>a.name.localeCompare(b.name))
+    if(!actuala()) return
     setData(stats)
     setDetailed((filteredRecs||[]).map(r=>{const e=emps.find(x=>x.id===r.employee_id);return {...r,empName:e?.name||'?',empDept:e?.department||'',empPos:e?.position||'',empSite:e?.sites?.name||''}}).sort((a,b)=>a.date.localeCompare(b.date)||a.empName.localeCompare(b.empName)))
     setLoad(false)
@@ -4713,9 +4724,10 @@ function ReportsPage() {
       const dayAbbr=['D','L','Ma','Mi','J','V','S']
       const FIXED=3 // Col A=Nume, B=Functia, C=Program de Lucru
 
-      // Load holidays (cu type ca să distingem legal vs holiday firmă)
-      const {data:calData}=await supabase.from('calendar_days').select('date,type').gte('date',`${y}-${String(m).padStart(2,'0')}-01`).lte('date',`${y}-${String(m).padStart(2,'0')}-${String(days).padStart(2,'0')}`)
-      const legalSet=new Set((calData||[]).filter(c=>c.type==='legal').map(c=>c.date))
+      // Load holidays (cu type ca să distingem legal vs holiday firmă) — review Astra 6.3 P1: calendarul necitit = export oprit, cu mesaj
+      let legalSet
+      try { legalSet=sarbatoriLegale(await citesteCalendar(supabase,`${y}-${String(m).padStart(2,'0')}-01`,`${y}-${String(m).padStart(2,'0')}-${String(days).padStart(2,'0')}`)) }
+      catch(e){ showToast(mesajCitireIncompleta('Calendarul sărbătorilor', e),'error'); return }
 
       // Zile lucrătoare lună = Mon-Fri minus sărbători legale (consistent cu AdminPage)
       let workDaysInMonth=0
@@ -4977,21 +4989,32 @@ function ReportsPage() {
     let eq=supabase.from('employees').select(EMPLOYEES_PUBLIC_COLUMNS).order('name')
       .or(`active.eq.true,termination_date.gte.${lunaStart}`)
     if(!isAdmin){const siteIds=profile?.site_ids||[];if(siteIds.length>0)eq=eq.in('site_id',siteIds)}
-    const {data:emps}=await eq
+    // Jakarinos r8 P1 (L18): lista angajaților picată NU e „niciun angajat” → export oprit, cu mesaj
+    const {data:emps,error:eEmp}=await eq
+    if(eEmp){ showToast(mesajCitireIncompleta('Lista angajaților', eEmp),'error'); return }
 
     // Lunile atinse de tranșă (o tranșă peste 1 ale lunii se alocă pe segmente lunare, în diurneAlocare.js)
     const monthStart=inceputLuna(df), monthEnd=sfarsitLuna(dt)
 
     // Sărbători legale din calendar (zile lucrătoare = Luni-Vineri minus acestea; calendarul stochează doar non-lucrătoarele)
-    const {data:calData}=await supabase.from('calendar_days').select('date,type').gte('date',monthStart).lte('date',monthEnd)
-    const legalSet=new Set((calData||[]).filter(d=>d.type==='legal').map(d=>d.date))
+    // review Astra 6.3 P1: calendarul necitit = export oprit, cu mesaj (nu „fără sărbători” cu cifre greșite)
+    let legalSet
+    try { legalSet=sarbatoriLegale(await citesteCalendar(supabase,monthStart,monthEnd)) }
+    catch(e){ showToast(mesajCitireIncompleta('Calendarul sărbătorilor', e),'error'); return }
+    // review #1530 r63 P1: tariful din setări, citit ACUM (nu starea de la pornire, care rămânea 50 la o citire picată); eroare / lipsă = export oprit.
+    // Umbrește intenționat `diurnaAmt` din starea paginii pentru tot restul exportului.
+    let diurnaAmt
+    try { diurnaAmt=tarifDinSetare((await citesteSetari(supabase,['diurna_amount'])).diurna_amount) }
+    catch(e){ showToast(mesajCitireIncompleta('Tariful diurnei (Setări)', e),'error'); return }
     // Zile lucrătoare de la 1 ale lunii lui dt până la dt — doar informativ (antet + toast)
     const calWorkDays=zileLucratoareLuna(dt,legalSet).filter(d=>d<=dt).length
 
     // TOATE înregistrările lunii/lunilor (nu doar df→dt, nu doar diurna): din ele ies CO-ul (plafon) și bifele dinaintea tranșei
-    // Paginare manuală
-    let allRecs = []
-    { let off=0; while(true){ const {data:p}=await supabase.from('pontaj_records').select('*,sites(name)').gte('date',monthStart).lte('date',monthEnd).in('employee_id',(emps||[]).map(e=>e.id)).order('employee_id').order('date').range(off,off+999); if(!p||p.length===0)break; allRecs.push(...p); if(p.length<1000)break; off+=1000; if(off>200000)break } }
+    // Audit 26.12.2026 D6: citire COMPLETĂ sau nimic (exportul nu pleacă cu oameni / zile lipsă după o pagină picată)
+    // review r63 P1: citire STABILĂ (de două ori, identice) — o bifă mutată între două pagini nu mai intră în export
+    let allRecs
+    try { allRecs=(await citesteToateStabil(() => supabase.from('pontaj_records').select('*,sites(name)').gte('date',monthStart).lte('date',monthEnd).in('employee_id',(emps||[]).map(e=>e.id)))).sort(ordinePontaj) }
+    catch(e){ showToast(mesajCitireIncompleta('Pontajul lunii', e),'error'); return }
 
     // Tranșele deja salvate din aceeași lună (period_to < df) — DOAR pentru reconciliere („Diferență față de plătit"):
     // ce s-a plătit efectiv vs ce ar fi trebuit conform alocării; nu se absoarbe în tranșa curentă
@@ -5280,14 +5303,20 @@ function ReportsPage() {
       if(!isAdmin){const siteIds=profile?.site_ids||[];if(siteIds.length>0)eq=eq.in('site_id',siteIds)}
       const {data:emps}=await withEmployeePersonal(eq, 'iban', showToast, true)
       // TOATE înregistrările lunii/lunilor — pentru plafon (CO) și bifele dinaintea tranșei
-      let recs = []
-      { let off=0; while(true){ const {data:p}=await supabase.from('pontaj_records').select('employee_id,date,diurna,norma').gte('date',monthStart).lte('date',monthEnd).in('employee_id',(emps||[]).map(e=>e.id)).order('employee_id').order('date').range(off,off+999); if(!p||p.length===0)break; recs.push(...p); if(p.length<1000)break; off+=1000; if(off>200000)break } }
-      const {data:st}=await supabase.from('settings').select('*')
-      const getSetting=(k,def)=>{const f=st?.find(x=>x.key===k);return f?f.value:def}
-      const diurnaAmt=Number(getSetting('diurna_amount',50))
-      const ibanFirma=getSetting('iban_firma','RO25BTRLRONCRT0T18017E01')
-      const {data:calData2}=await supabase.from('calendar_days').select('date,type').gte('date',monthStart).lte('date',monthEnd)
-      const legalSet=new Set((calData2||[]).filter(d=>d.type==='legal').map(d=>d.date))
+      // Audit 26.12.2026 D6: citire COMPLETĂ sau nimic
+      // review r63 P1: citire STABILĂ (de două ori, identice) — o bifă mutată între două pagini nu mai intră în fișierul de plăți
+      let recs
+      try { recs=(await citesteToateStabil(() => supabase.from('pontaj_records').select('id,employee_id,date,diurna,norma').gte('date',monthStart).lte('date',monthEnd).in('employee_id',(emps||[]).map(e=>e.id)))).sort(ordinePontaj) }
+      catch(e){ showToast(mesajCitireIncompleta('Pontajul lunii', e),'error'); return }
+      // review #1530 r63 P1: tariful și IBAN-ul firmei DOAR din setări — citire picată sau valoare lipsă = export oprit, cu mesaj
+      // (codul vechi cădea tăcut pe 50 lei și pe un IBAN scris în sursă: fișier BT cu tarif greșit și mesaj de succes)
+      let diurnaAmt, ibanFirma
+      try { const s=await citesteSetari(supabase,['diurna_amount','iban_firma']); diurnaAmt=tarifDinSetare(s.diurna_amount); ibanFirma=String(s.iban_firma).replace(/\s/g,'').toUpperCase() }
+      catch(e){ showToast(mesajCitireIncompleta('Setările diurnei (tarif, IBAN firmă)', e),'error'); return }
+      // review Astra 6.3 P1: calendarul necitit = export BT oprit, cu mesaj
+      let legalSet
+      try { legalSet=sarbatoriLegale(await citesteCalendar(supabase,monthStart,monthEnd)) }
+      catch(e){ showToast(mesajCitireIncompleta('Calendarul sărbătorilor', e),'error'); return }
 
       // Alocare comună pe plafonul lunar (diurneAlocare.js) — identică cu savePayment și exportDiurne
       const alocare=alocaDiurneTransa({recsLuna:recs,df,dt,legalSet,diurnaAmt})
@@ -5350,10 +5379,14 @@ function ReportsPage() {
     try{
     let eq=supabase.from('employees').select(EMPLOYEES_PUBLIC_COLUMNS).eq('active',true).order('name')
     if(!isAdmin){const siteIds=profile?.site_ids||[];if(siteIds.length>0)eq=eq.in('site_id',siteIds)}
-    const {data:emps}=await eq
-    // Paginare manuală
-    let recs = []
-    { let off=0; while(true){ const {data:p}=await supabase.from('pontaj_records').select('*').eq('meal_supplement',true).gte('date',sf).lte('date',st2).in('employee_id',(emps||[]).map(e=>e.id)).order('employee_id').order('date').range(off,off+999); if(!p||p.length===0)break; recs.push(...p); if(p.length<1000)break; off+=1000; if(off>200000)break } }
+    // Jakarinos r8 P1 (L18): lista angajaților picată NU e „niciun angajat” → export oprit, cu mesaj
+    const {data:emps,error:eEmp}=await eq
+    if(eEmp){ showToast(mesajCitireIncompleta('Lista angajaților', eEmp),'error'); return }
+    // Audit 26.12.2026 D6: citire COMPLETĂ sau nimic
+    // review r63 P1: citire STABILĂ (de două ori, identice) înaintea exportului
+    let recs
+    try { recs=(await citesteToateStabil(() => supabase.from('pontaj_records').select('*').eq('meal_supplement',true).gte('date',sf).lte('date',st2).in('employee_id',(emps||[]).map(e=>e.id)))).sort(ordinePontaj) }
+    catch(e){ showToast(mesajCitireIncompleta('Pontajul perioadei', e),'error'); return }
     const empStats=(emps||[]).map(emp=>{const er=(recs||[]).filter(r=>r.employee_id===emp.id);return {...emp,zile:er.length,val:er.length*suplAmt}}).filter(e=>e.zile>0).sort((a,b)=>a.name.localeCompare(b.name))
     if(!empStats.length){showToast('Nu există suplimente în perioadă','warn');setExpS(false);return}
     const from=new Date(sf).toLocaleDateString('ro-RO'),to=new Date(st2).toLocaleDateString('ro-RO')

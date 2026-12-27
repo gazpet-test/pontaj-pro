@@ -6,7 +6,7 @@
 // Numerele GAZ din numele fișierului: „SERIA GAZ -332”, „GAZ 351-CFI”, „GAZ-410”, „GAZ 368_…”.
 export function numereDinNume(nume) {
   const out = new Set()
-  for (const m of String(nume || '').matchAll(/GAZ[\s_]*-?\s*(\d{3,4})(?!\d)/gi)) out.add(Number(m[1]))
+  for (const m of String(nume || '').matchAll(/GAZ[\s_]*-?\s*(\d{3,10})(?!\d)/gi)) out.add(Number(m[1]))
   return [...out]
 }
 

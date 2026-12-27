@@ -18,7 +18,8 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
-import { liniiPentruRpc, antetPentruRpc, mesajEroareBon } from './lib/bonLinii.js'
+import { liniiPentruRpc, antetPentruRpc, mesajEroareBon, liniiCuNumereCitite } from './lib/bonLinii.js'
+import { citesteSumaRo, sumaSauNull } from './sumeRo.js'
 import jsPDF from 'jspdf'
 import html2canvas from 'html2canvas'
 
@@ -191,14 +192,17 @@ export default function ConsumuriBonuriTab({ proiectId = null, mode = 'executie'
     if (!m.linii.length) { flash('err', 'Adaugă cel puțin o linie.'); return }
     for (const l of m.linii) {
       if (!l.denumire?.trim() && !l.tip_material_id) { flash('err', 'Fiecare linie are nevoie de denumire sau tip material.'); return }
-      const c = toNum(l.cantitate); if (c == null || c <= 0) { flash('err', 'Cantitatea trebuie > 0 pe fiecare linie.'); return }
     }
+    // cantitatea și costul unitar scrise românește (1.234,56) se citesc cu cititorul comun și aici, nu doar la preluare (altfel 1.234,56 ajungea
+    // 1,234 — la cost ȘI la cantitate, review r2); tot aici cantitatea ≤ 0 oprește salvarea
+    const cc = liniiCuNumereCitite(m.linii, m.provenienta)
+    if (cc.eroare) { flash('err', cc.eroare); return }
     setBusy(true)
     try {
       // UN apel, o tranzacție: CAS pe versiune + antet + liniile (20261102b); gărzile registrului de țeavă rămân în vigoare
       const { data, error } = await supabase.rpc('fn_bon_salveaza', {
         p_bon_id: m.isNew ? null : m.id, p_versiune: m.isNew ? null : (m.updated_at || null),
-        p_antet: antetPentruRpc(m), p_linii: liniiPentruRpc(m.linii, m.provenienta, tipuriMap, toNum),
+        p_antet: antetPentruRpc(m), p_linii: liniiPentruRpc(cc.linii, m.provenienta, tipuriMap, toNum),
       })
       if (error) throw new Error(mesajEroareBon(error))
       flash('ok', `Bon ${data?.numar_bon || ''} ${m.isNew ? 'creat' : 'actualizat'} (${data?.linii ?? m.linii.length} linii)${data?.idempotent ? ' — era deja salvat' : ''}.`)
@@ -219,11 +223,19 @@ export default function ConsumuriBonuriTab({ proiectId = null, mode = 'executie'
 
   // ── preluare (financiar) ──
   const confirmaPreluare = async (v) => {
+    // costul unitar scris românește (1.234,56) se citește cu cititorul comun; o linie ambiguă / invalidă oprește preluarea
+    const costuri = []
+    if (v.provenienta === 'gazpet') {
+      for (const l of v.linii) {
+        const c = citesteSumaRo(l.cost_unitar)
+        if (c.eroare) { flash('err', `Cost unitar „${l.denumire || l.serie || l.id}”: ${c.eroare}`); return }
+        costuri.push({ linie_id: l.id, cost_unitar: c.valoare })
+      }
+    }
     setBusy(true)
     try {
       // costurile pe linii (doar gazpet) + starea „preluat”, într-o singură tranzacție, cu versiunea bonului (20261102b r11);
       // liniile nu mai sunt scriptibile direct din API
-      const costuri = v.provenienta === 'gazpet' ? v.linii.map(l => ({ linie_id: l.id, cost_unitar: toNum(l.cost_unitar) })) : []
       const { error } = await supabase.rpc('fn_bon_preia', { p_bon_id: v.id, p_versiune: v.updated_at, p_costuri: costuri })
       if (error) throw new Error(mesajEroareBon(error))
       flash('ok', `Bon ${v.numar_bon} preluat în Financiar.`)
@@ -556,8 +568,8 @@ function PreluareModal({ bon, setBon, busy, tipuriMap, onConfirm, onClose }) {
   const isGazpet = bon.provenienta === 'gazpet'
   const upd = (id, val) => setBon(p => ({ ...p, linii: p.linii.map(l => l.id === id ? { ...l, cost_unitar: val } : l) }))
   const total = (bon.linii || []).reduce((s, l) => {
-    const c = parseFloat(String(l.cost_unitar).replace(',', '.'))
-    return s + (isFinite(c) ? c * (Number(l.cantitate) || 0) : 0)
+    const c = sumaSauNull(l.cost_unitar)
+    return s + (c != null ? c * (Number(l.cantitate) || 0) : 0)
   }, 0)
 
   return (
@@ -578,8 +590,8 @@ function PreluareModal({ bon, setBon, busy, tipuriMap, onConfirm, onClose }) {
               <div>Denumire</div><div>Serie</div><div>Dim.</div><div>Cant.</div>{isGazpet && <><div>Cost u. (lei)</div><div>Valoare</div></>}
             </div>
             {(bon.linii || []).map(l => {
-              const c = parseFloat(String(l.cost_unitar).replace(',', '.'))
-              const val = isFinite(c) ? c * (Number(l.cantitate) || 0) : null
+              const c = sumaSauNull(l.cost_unitar)
+              const val = c != null ? c * (Number(l.cantitate) || 0) : null
               return (
                 <div key={l.id} style={{ display:'grid', gridTemplateColumns:`1.6fr 1.2fr 1fr 0.8fr ${isGazpet ? '0.9fr 1fr' : ''}`, gap:6, padding:'7px 10px', borderTop:`1px solid ${G.border}`, alignItems:'center', fontSize:12.5 }}>
                   <div style={{ fontWeight:600 }}>{l.denumire || (tipuriMap[l.tip_material_id]?.nume || '—')}</div>

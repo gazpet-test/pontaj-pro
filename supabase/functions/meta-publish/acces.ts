@@ -58,5 +58,22 @@ export const ID_GRAPH = /^[0-9]{1,30}(_[0-9]{1,30})?$/
 // O încercare rămasă „in_publicare” mai mult de atât (funcția oprită la jumătate) trece în „de_verificat” la prima verificare.
 export const INCERCARE_BLOCATA_MS = 15 * 60 * 1000
 
+// 20270318a (r2, Astra 6.3 P1-01): un clip „în prelucrare” are codul primit de la Facebook (fb_video_id) și Facebook a spus explicit că îl
+// prelucrează → rămâne „in_procesare” până când Facebook spune gata (publicata) sau eroare (eroare); NU trece la om și NU primește cale de
+// republicare (altfel prima publicare apare mai târziu și avem dublură). Doar ritmul verificării se schimbă: în prima zi la fiecare tick,
+// apoi rar (o verificare la câteva ore; o verificare fără rezultat mută updated_at). Ceasul din bază (marketing_cron_tick) și selecția din
+// publica_programate folosesc ACELEAȘI praguri (testul de paritate supabase/tests/20270318a_marketing_cron_clipuri.test.js leagă valorile).
+export const CLIP_VERIFICARE_DEASA_MS = 24 * 3600 * 1000   // de la începutul încercării: clipul se verifică la fiecare tick
+export const CLIP_VERIFICARE_RARA_MS = 6 * 3600 * 1000     // după aceea: doar dacă ultima verificare (updated_at) e mai veche de atât
+// O încercare „in_publicare” (funcția oprită la jumătate, rezultat necunoscut) e dusă la om de funcție după INCERCARE_BLOCATA_MS; ce rămâne
+// peste INCERCARE_INCHIDERE_MS (funcția stricată / lot mare) închide local ceasul din bază, iar funcția nu le mai selectează (aceeași limită).
+export const INCERCARE_INCHIDERE_MS = 25 * 3600 * 1000
+// Clipul e „vechi” (verificare rară)? Data de început lipsă / de necitit = DA (L18: necunoscut nu înseamnă „proaspăt”). Același prag îl
+// folosește ecranul (mesajul „de peste o zi”) și selecția din publica_programate.
+export function clipVechi(inceputLa: unknown, acumMs: number): boolean {
+  const t = typeof inceputLa === 'string' ? Date.parse(inceputLa) : NaN
+  return !Number.isFinite(t) || !Number.isFinite(acumMs) || acumMs - t > CLIP_VERIFICARE_DEASA_MS
+}
+
 // Cautarea candidatilor (raspuns neclar): cel mult atatea pagini de cate 50; peste = cautare semnalata incompleta
 export const CANDIDATI_PAGINI_MAX = 20
