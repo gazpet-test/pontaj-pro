@@ -85,7 +85,10 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], probleme = [], j
     auth: {
       getSession: async () => ({ data: { session: { access_token: TOKEN, user: { id: UID, email: 'mp@gazpet.ro' } } }, error: null }),
       // st.getUserEroare se pune din test ABIA înainte de trimitere (la pornire ecranul citește și el contul; acolo trebuie să meargă)
-      getUser: async () => (st.getUserEroare ? { data: { user: null }, error: st.getUserEroare } : { data: { user: { id: UID, email: 'mp@gazpet.ro' } }, error: null }),
+      getUser: async () => {
+        if (st.getUserArunca) throw new Error(st.getUserArunca)
+        return st.getUserEroare ? { data: { user: null }, error: st.getUserEroare } : { data: { user: { id: UID, email: 'mp@gazpet.ro' } }, error: null }
+      },
       onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
     },
     from: tabel => {
@@ -222,6 +225,19 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare (comportament
     expect(tichete('aprovizionare_santier')[0].descriere).toBe('veche')
     expect(ref.bd.st.t.logistica_active[0].stare).toBe('Functional')
     expect(m.text()).toContain('NU au plecat: contul autorului nu s-a putut citi (Auth session missing!)')
+    await asteaptaIntoarcerea(m)
+    expect(m.text()).toMatch(FORMULAR)
+  })
+
+  it('contul autorului nu se poate citi (getUser ARUNCĂ excepție) → la fel: nimic scris, mesajul o spune, ecranul rămâne', async () => {
+    ref.bd = bd({ alimentari: [] })
+    const m = await deschideRaport()
+    await scrieAprov(m, 'electrozi 50 kg')
+    ref.bd.st.getUserArunca = 'Failed to fetch'
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    expect(ref.bd.st.cereri).not.toContain('tichete:insert')
+    expect(m.text()).toContain('NU au plecat: contul autorului nu s-a putut citi (Failed to fetch)')
     await asteaptaIntoarcerea(m)
     expect(m.text()).toMatch(FORMULAR)
   })
