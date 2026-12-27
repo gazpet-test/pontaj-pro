@@ -303,3 +303,7 @@ supabase/tests/20270315a_* text eol=lf
 supabase/migrations/20270317a_portal_cont_leaga.sql text eol=lf
 supabase/revenire/20270317a_portal_cont_leaga_ROLLBACK.sql text eol=lf
 supabase/tests/20270317a_* text eol=lf
+supabase/migrations/20270323a_raport_zilnic_tichete_rpc.sql text eol=lf
+supabase/revenire/20270323a_raport_zilnic_tichete_rpc_ROLLBACK.sql text eol=lf
+scripts/pglite/test_raport_zilnic_tichete_local.mjs text eol=lf
+scripts/amprenta_20270323a.mjs text eol=lf

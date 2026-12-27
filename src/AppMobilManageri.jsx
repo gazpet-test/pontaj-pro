@@ -16,6 +16,11 @@ import ProbeTerenMobil from './ProbeTerenMobil.jsx'
 import { MeteoBadge } from './Meteo.jsx'
 import MeteoZiXweather from './MeteoZiXweather.jsx'
 import { combinaUtilaje } from './raportUtilaje.js'
+// Tichetele automate după salvarea raportului (utilaj defect → mecanic + Probleme Parc, aprovizionare → Achiziții) se fac pe SERVER
+// (fn_raport_zilnic_tichete, migrarea 20270323a); aici doar se povestește răspunsul (funcție pură)
+import { mesajTichete } from './raportZilnicTichete.js'
+// Ziua de lucru în ora României (audit teren 26.12.2026, T8): după miezul nopții „azi” nu mai e ziua de ieri (UTC); același helper ca HR
+import { aziBucuresti } from './hrDeciziiUtil.js'
 import { DIAMETRE_PE, TIPURI_SUDURA, randNou, valideaza, pentruSalvare, dinBd, antetImplicit } from './raportDistributie.js'
 import { exportRaportDistributiePDF } from './raportDistributiePdf.js'
 // Raportul legat de devize (20261208a): obiecte pe raport, ținte din v_executie_tinte, linii salvate atomic prin RPC
@@ -50,10 +55,14 @@ const G = {
 }
 const BUCKET = 'rapoarte-zilnice'
 const fmtDate = (d) => d ? new Date(d).toLocaleDateString('ro-RO', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—'
-const azi = () => new Date().toISOString().slice(0, 10)
+const azi = () => aziBucuresti()
 // TKT-0135: cat de departe in urma se poate face un raport (zile)
 const ZILE_INAPOI = 7
-const minData = () => new Date(Date.now() - ZILE_INAPOI * 86400000).toISOString().slice(0, 10)
+// limita de ZILE_INAPOI zile se scade CALENDARISTIC din ziua României (o scădere de durată ar da altă zi la schimbarea orei)
+const minData = () => { const [a, l, z] = azi().split('-').map(Number); return new Date(Date.UTC(a, l - 1, z - ZILE_INAPOI)).toISOString().slice(0, 10) }
+// momentul unui raport salvat (ultima lui salvare; fără ea, începutul zilei lui): reperul avariei pentru un utilaj rămas „nefuncțional” din
+// raportul anterior / din snapshot-ul fără moment (review r7 P1: declarat_la mereu completat, niciodată „acum” pentru o avarie veche)
+const momentRaport = r => (typeof r?.updated_at === 'string' && r.updated_at) ? r.updated_at : (r?.data ? new Date(r.data).toISOString() : null)
 
 const inputStyle = { background: G.bg, border: `1px solid ${G.border2}`, color: G.text, borderRadius: 10, padding: '12px 14px', fontFamily: 'inherit', fontSize: 16, outline: 'none', width: '100%', boxSizing: 'border-box' }
 const labelStyle = { fontSize: 13, color: G.muted, marginBottom: 6, display: 'block', fontWeight: 600 }
@@ -290,18 +299,83 @@ function RaportZilnic({ profile, sites, onBack }) {
   const [loadingData, setLoadingData] = useState(false)
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState(null)
+  // raportul e SALVAT: { raportId, prefix, semn, gata } — `semn` = formularul exact care s-a salvat (o modificare după salvare readuce
+  // „Actualizează raportul”: se salvează întâi, apoi se reiau tichetele — niciodată „succes + închidere” peste modificări nesalvate);
+  // `gata` = tichetele sunt confirmate de server (altfel butonul „Reîncearcă tichetele”: același apel, fără dubluri). La altă lucrare / altă zi se golește.
+  const [dupaSalvare, setDupaSalvare] = useState(null)
+  const formularRef = useRef('')                             // semnătura formularului la ultima redare: „s-a schimbat ceva după apăsare?”
+  const inapoiRef = useRef(null)                             // întoarcerea automată în meniu după o salvare reușită
+  const pozeInLucruRef = useRef(0)                           // poze alese, încă în comprimare (nu sunt încă în formular → întoarcerea automată așteaptă)
+  // demontat (← sau alt ecran): generația crește, deci niciun răspuns întârziat (salvare / tichete) nu mai atinge UI-ul și nu mai închide
+  // ecranul deschis între timp (L24); salvarea și apelul de tichete merg însă până la capăt
+  const montatRef = useRef(true)
+  useEffect(() => { montatRef.current = true; return () => { montatRef.current = false; genRef.current++; clearTimeout(inapoiRef.current) } }, [])
 
   const siteName = sites.find(s => s.id === siteId)?.name || ''
+
+  // tichetele automate de după salvare: UN apel pe server (fn_raport_zilnic_tichete, 20270323a), repetabil oricând fără dubluri (R2).
+  // Răspunsul se aplică doar dacă ecranul e montat și tot pe aceeași lucrare / zi: `gen` = generația formularului din care a PORNIT
+  // salvarea (nu cea de la sosirea răspunsului), comparată cu cea curentă (L24). `semnTrimis` = formularul la apăsare: ce a modificat omul
+  // DUPĂ apăsare nu a plecat — i se spune, ecranul rămâne cu „Actualizează raportul”.
+  const ticheteDupaSalvare = async ({ raportId, prefix, gen, semnTrimis }) => {
+    let rasp
+    try { rasp = await supabase.rpc('fn_raport_zilnic_tichete', { p_raport_id: raportId }) }
+    catch (e) { rasp = { data: null, error: { message: e?.message || String(e) } } }
+    if (!montatRef.current || gen !== genRef.current) return
+    const { data, error } = rasp || {}
+    const schimbat = formularRef.current !== semnTrimis
+    const nota = schimbat ? ' Ce ai modificat între timp (personal, utilaje, poze…) NU a plecat: nu ieși din ecran, apasă din nou „Actualizează raportul”.' : ''
+    if (error) {
+      // necunoscut (L05): raportul e salvat, tichetele poate da, poate nu; reluarea = același apel idempotent
+      setDupaSalvare(schimbat ? null : { raportId, prefix, semn: semnTrimis, gata: false })
+      setMsg({ ok: false, text: `${prefix} Dar tichetele automate (utilaje defecte, aprovizionare) NU sunt confirmate: ${error.message || 'eroare de rețea'}. Apasă „${schimbat ? 'Actualizează raportul' : 'Reîncearcă tichetele'}”; dacă tot nu merge, sună la mecanic (utilaje) / la Achiziții (materiale).${nota}` })
+      return
+    }
+    const m = mesajTichete(data)
+    setMsg({ ok: !m.avert && !schimbat, avert: m.avert || schimbat, text: prefix + (m.text ? ' ' + m.text : '') + nota })
+    if (schimbat) { setDupaSalvare(null); return }   // formularul rămâne cu „Actualizează raportul” (salvează modificările și reia tichetele)
+    setDupaSalvare({ raportId, prefix, semn: semnTrimis, gata: true })
+    // salvat și confirmat fără avertismente: întoarcere automată în meniu (ca înainte); cu avertisment ecranul rămâne, ca omul să citească
+    // ce are de făcut. La declanșare se reverifică formularul: o modificare făcută între timp (sau poze alese, încă în comprimare, care nu
+    // sunt încă în formular) lasă ecranul deschis, cu „Actualizează raportul” — nu se închide peste ce nu e salvat
+    if (!m.avert) {
+      const incearca = () => {
+        if (!montatRef.current || gen !== genRef.current || formularRef.current !== semnTrimis) return
+        if (pozeInLucruRef.current > 0) { inapoiRef.current = setTimeout(incearca, 300); return }
+        onBack()
+      }
+      clearTimeout(inapoiRef.current)
+      inapoiRef.current = setTimeout(incearca, 1200)
+    }
+  }
+  // reia DOAR tichetele raportului deja salvat. Cu modificări nesalvate în formular REFUZĂ (nu „succes + închidere” peste ele): omul
+  // apasă „Actualizează raportul”, care salvează întâi și reia tichetele (butonul reapare singur când formularul diferă de ce s-a salvat).
+  const reincearcaTichete = async () => {
+    if (!dupaSalvare || dupaSalvare.gata || saving) return
+    if (formularRef.current !== dupaSalvare.semn) {
+      setDupaSalvare(null)
+      setMsg({ ok: false, text: 'Ai modificat raportul după salvare. Apasă „Actualizează raportul”: salvează modificările și reia tichetele (nimic nu se dublează).' })
+      return
+    }
+    setSaving(true)
+    try { await ticheteDupaSalvare({ raportId: dupaSalvare.raportId, prefix: dupaSalvare.prefix, gen: genRef.current, semnTrimis: dupaSalvare.semn }) }
+    finally { if (montatRef.current) setSaving(false) }
+  }
 
   const loadSiteData = useCallback(async (sid, dataSel) => {
     if (!sid) return
     const zi = dataSel || azi()
     const gen = ++genRef.current
-    const viu = () => gen === genRef.current
+    const viu = () => gen === genRef.current && montatRef.current
     setIncarcat(null)
     setLoadingData(true)
     setMsg(null)
+    setDupaSalvare(null); clearTimeout(inapoiRef.current)
     setRaportSalvat(null)
+    // T10: nimic din formularul altei lucrări / altei zile nu rămâne (textele, pozele noi și utilajele se goleau doar când exista raport salvat):
+    // altfel cei „50 kg” din aprovizionare și avaria bifată ✕ pe lucrarea A ar pleca drept tichete pe lucrarea B
+    setLucrari(''); setMasini(''); setProbleme(''); setSubcontractori(''); setAprovizionare(''); setPlanMaine('')
+    setPoze([]); setPozeExistente([]); setExistingId(null); setUtilaje([])
     // ── Activitățile proiectului legat de lucrare (Faza 5 pas 3) ──
     const { data: siteRow } = await supabase.from('sites').select('proiect_id, name, adresa').eq('id', sid).maybeSingle()
     if (!viu()) return
@@ -385,7 +459,10 @@ function RaportZilnic({ profile, sites, onBack }) {
       setPlanMaine(existing.plan_maine || '')
       const ps = existing.personal_snapshot || {}
       setPersonal({ sudori: ps.sudori || 0, lacatusi: ps.lacatusi || 0, operatori: ps.operatori || 0, soferi: ps.soferi || 0, necalificati: ps.necalificati || 0, tesa: ps.tesa || 0, altii: ps.altii || 0 })
-      setUtilaje((existing.utilaje_snapshot || []).map(u => ({ active_id: u.active_id ?? null, cod: u.cod || '', nume: u.nume || '', tip: u.tip || null, ore: u.ore ?? null, km: u.km ?? null, ultima_alimentare: null, stare: u.stare || 'functional', motiv: u.motiv || '', alimentat: !!u.alimentat, manual: !u.cod && !u.active_id })))
+      // declarat_la = momentul declarării avariei (apăsarea ✕), judecat de server (R11 / R11b); lipsă în snapshot (client vechi) = momentul
+      // ultimei salvări a raportului (atunci a plecat avaria), nu „acum” (review r7 P1: un moment nou ar face dintr-o resalvare după reparație o a doua avarie)
+      setUtilaje((existing.utilaje_snapshot || []).map(u => ({ active_id: u.active_id ?? null, cod: u.cod || '', nume: u.nume || '', tip: u.tip || null, ore: u.ore ?? null, km: u.km ?? null, ultima_alimentare: null, stare: u.stare || 'functional', motiv: u.motiv || '', alimentat: !!u.alimentat, manual: !u.cod && !u.active_id,
+        declarat_la: u.declarat_la || (u.stare === 'nefunctional' ? momentRaport(existing) : null) })))
       const urls = []
       for (const p of (existing.poze || [])) {
         const { data: s } = await supabase.storage.from(BUCKET).createSignedUrl(p, 3600)
@@ -417,7 +494,7 @@ function RaportZilnic({ profile, sites, onBack }) {
     // ultimele 14 zile (pt. utilaje/mașini nou-venite). Managerul bifează
     // funcțional + alimentat azi și scoate ce a plecat.
     const azo = zi
-    const { data: prev } = await supabase.from('rapoarte_zilnice').select('data, utilaje_snapshot')
+    const { data: prev } = await supabase.from('rapoarte_zilnice').select('data, utilaje_snapshot, updated_at')
       .eq('site_id', sid).lt('data', azo).order('data', { ascending: false }).limit(1).maybeSingle()
     if (!viu()) return
     const { data: ut } = await supabase.from('v_active_santier_recent').select('*').eq('site_id', sid)
@@ -466,6 +543,11 @@ function RaportZilnic({ profile, sites, onBack }) {
         }
       }
     }
+    // declarat_la (review r7 P1, „mereu completat”): purtat din raportul anterior (raportUtilaje.js); lipsă = momentul raportului anterior
+    // (atunci a fost declarată / văzută avaria), nu „acum” — un moment nou ar deschide tichet peste o reparație făcută între timp; fără raport
+    // anterior momentul se pune la salvare (serverul judecă atunci dacă tichetul a fost închis între timp, R11b)
+    const momentPrev = prev ? momentRaport(prev) : null
+    for (const u of lista) u.declarat_la = u.stare === 'nefunctional' ? (u.declarat_la || momentPrev) : null
     setUtilaje(lista)
     setIncarcat(`${sid}|${zi}`)
     setLoadingData(false)
@@ -499,7 +581,9 @@ function RaportZilnic({ profile, sites, onBack }) {
 
   const onPoze = async (e) => {
     const files = Array.from(e.target.files || [])
-    const comprimate = await Promise.all(files.map(comprimaPoza))
+    pozeInLucruRef.current += 1   // cât se comprimă, întoarcerea automată în meniu așteaptă (pozele nu sunt încă în formular)
+    let comprimate
+    try { comprimate = await Promise.all(files.map(comprimaPoza)) } finally { pozeInLucruRef.current -= 1 }
     setPoze(p => [...p, ...comprimate].slice(0, Math.max(0, 12 - pozeExistente.length)))
   }
   const stergePoza = (i) => setPoze(p => p.filter((_, idx) => idx !== i))
@@ -510,6 +594,10 @@ function RaportZilnic({ profile, sites, onBack }) {
   const nrPoze = pozeExistente.length + poze.length
   const totalPersonal = PERSONAL_CAT.reduce((s, c) => s + (personal?.[c.key] || 0), 0)
   const pozeOk = nrPoze >= MIN_POZE || totalPersonal === 0
+  // semnătura ÎNTREGULUI formular: „s-a schimbat ceva după apăsare?” (aceleași câmpuri ca intenția salvării)
+  const semnFormular = () => JSON.stringify({ lucrari, utilaje, personal, masini, probleme, subcontractori, aprovizionare, planMaine, distributie, dAntet, dRanduri,
+    blocuri: blocuri.map(b => [b.unitateId, b.valori]), pozeEx: pozeExistente.map(x => x.path), poze: poze.map(f => [f.name, f.size, f.lastModified]) })
+  formularRef.current = semnFormular()
 
   const trimite = async () => {
     if (!siteId) { setMsg({ ok: false, text: 'Alege lucrarea' }); return }
@@ -526,10 +614,10 @@ function RaportZilnic({ profile, sites, onBack }) {
     setSaving(true); setMsg(null)
     // formularul pentru care se salvează (L24): un rezultat întârziat nu se aplică peste altă lucrare / altă zi încărcată între timp
     const genSalvare = genRef.current
+    const semnTrimis = semnFormular()   // formularul la apăsare: după salvare, o modificare față de el readuce „Actualizează raportul”
     try {
       // aceeași intenție (nimic schimbat în formular după o eroare de rețea) = aceeași cheie și același conținut, fără a reurca pozele (L04 / L05)
-      const semn = JSON.stringify({ siteId, dataRaport, versiune, lucrari, utilaje, personal, masini, probleme, subcontractori, aprovizionare, planMaine,
-        distributie, dAntet, dRanduri, blocuri: blocuri.map(b => [b.unitateId, b.valori]), pozeEx: pozeExistente.map(x => x.path), poze: poze.map(f => [f.name, f.size, f.lastModified]) })
+      const semn = JSON.stringify({ siteId, dataRaport, versiune, formular: semnTrimis })
       let intentie = intentieRef.current?.semn === semn ? intentieRef.current : null
       if (!intentie) {
         // păstrează pozele deja urcate (la editare) + urcă cele noi
@@ -541,6 +629,12 @@ function RaportZilnic({ profile, sites, onBack }) {
           if (!error) pozePaths.push(path)
         }
         const totalPers = PERSONAL_CAT.reduce((s, c) => s + (personal?.[c.key] || 0), 0)
+        // momentul declarării unei avarii (apăsarea ✕: ✓ → ✕ sau ✕ din nou) rămâne în snapshot: după el judecă serverul, la orice re-editare /
+        // reluare, dacă un tichet închis înseamnă „reparat între timp” (R11 / R11b). Venit din raportul salvat / anterior → se păstrează;
+        // MEREU completat (review r7 P1): pre-completat „nefuncțional” fără niciun moment cunoscut (doar din Logistica, fără raport anterior)
+        // → momentul salvării — serverul vede astfel un tichet închis între timp și nu redeschide avaria la reluare
+        const acumIso = new Date().toISOString()
+        const declaratLa = u => (u.stare !== 'nefunctional' ? null : (u.declarat_la || acumIso))
         // vremea la momentul raportului (din meteo_cache, Xweather) — dovadă pentru zilele nelucrate pe motive meteo
         let meteoSnap = null
         // TKT-0135: meteo_cache tine DOAR vremea curenta — pe un raport backdatat ar fi o dovada falsa, deci il sarim.
@@ -551,7 +645,7 @@ function RaportZilnic({ profile, sites, onBack }) {
           antet: {
             sef_santier: profile?.name || null,
             lucrari_efectuate: lucrari.trim() || null,
-            utilaje_snapshot: utilaje.map(u => ({ active_id: u.active_id ?? null, cod: u.cod, inmatriculare: u.inmatriculare || null, nume: u.nume, tip: u.tip || null, ore: u.ore ?? null, km: u.km ?? null, stare: u.stare, motiv: u.motiv || null, alimentat: !!u.alimentat })),
+            utilaje_snapshot: utilaje.map(u => ({ active_id: u.active_id ?? null, cod: u.cod, inmatriculare: u.inmatriculare || null, nume: u.nume, tip: u.tip || null, ore: u.ore ?? null, km: u.km ?? null, stare: u.stare, motiv: u.motiv || null, alimentat: !!u.alimentat, declarat_la: declaratLa(u) })),
             personal_snapshot: { ...personal, total: totalPers },
             masini: masini.trim() || null,
             probleme: probleme.trim() || null,
@@ -589,136 +683,15 @@ function RaportZilnic({ profile, sites, onBack }) {
         throw new Error('Salvarea fusese deja înregistrată, dar între timp altcineva a modificat raportul. L-am reîncărcat: verifică și completează.')
       }
       if (genSalvare === genRef.current) { setVersiune(rs.versiune); setExistingId(rs.raport_id) }
-      const rz = { id: rs.raport_id }
-      // (distribuția gaze s-a salvat deja, în aceeași tranzacție cu antetul și cantitățile)
-      // ── Utilaje defecte → Logistica + tichet la Mitrache (decizie Razvan 04.08.2026) ──
-      // Eroarea aici NU blochează raportul (deja salvat) — doar anunță.
-      let tichetInfo = ''
-      try {
-        const defecte = utilaje.filter(u => u.active_id && u.stare === 'nefunctional')
-        if (defecte.length) {
-          const ids = defecte.map(u => u.active_id)
-          const numeSite = sites.find(s => s.id === siteId)?.name || ''
-          const ticheteNoi = {}   // activ_id → tichet_id creat acum (se leagă la problema de parc)
-          await supabase.from('logistica_active').update({ stare: 'Nefunctional' }).in('id', ids)
-          // dedup: nu deschidem alt tichet dacă există deja unul deschis pe activ
-          const { data: deschise } = await supabase.from('tichete')
-            .select('entitate_id').eq('departament', 'logistica').eq('entitate_tip', 'activ')
-            .in('entitate_id', ids).in('status', ['deschis', 'in_analiza', 'atribuit', 'in_lucru'])
-          const areTichet = new Set((deschise || []).map(t => t.entitate_id))
-          const deDeschis = defecte.filter(u => !areTichet.has(u.active_id))
-          if (deDeschis.length) {
-            const { data: mit } = await supabase.from('profiles').select('id').ilike('name', '%mitrache%').limit(1).maybeSingle()
-            const { data: ultim } = await supabase.from('tichete').select('numar_tichet').order('id', { ascending: false }).limit(1).maybeSingle()
-            let nrCrt = parseInt(String(ultim?.numar_tichet || '').replace(/\D/g, '')) % 10000 || 0
-            let create = 0
-            for (const u of deDeschis) {
-              nrCrt += 1
-              const { data: t, error: tErr } = await supabase.from('tichete').insert({
-                numar_tichet: `TKT-${new Date().getFullYear()}-${String(nrCrt).padStart(4, '0')}`,
-                departament: 'logistica', subcategorie: 'avarie_utilaj',
-                titlu: `Utilaj defect: ${u.cod || u.inmatriculare || u.nume}`.slice(0, 90),
-                descriere: `Raportat NEFUNCȚIONAL în raportul zilnic din ${dataRaport}${numeSite ? ' — șantier ' + numeSite : ''}.${u.motiv ? '\n\nMotiv: ' + u.motiv : ''}\n\nUtilaj: ${[u.cod, u.inmatriculare, u.nume].filter(Boolean).join(' · ')}`,
-                urgenta: 'normal',
-                entitate_tip: 'activ', entitate_id: u.active_id,
-                entitate_descriere: [u.cod, u.nume].filter(Boolean).join(' '),
-                status: mit?.id ? 'atribuit' : 'deschis',
-                deschis_de: user?.id || null, data_deschidere: new Date().toISOString(),
-                persoana_responsabila: mit?.id || null,
-                atribuit_de: mit?.id ? (user?.id || null) : null,
-                data_atribuire: mit?.id ? new Date().toISOString() : null,
-              }).select('id').single()
-              if (tErr) { console.error('Tichet utilaj defect:', tErr.message) }
-              else {
-                create += 1
-                ticheteNoi[u.active_id] = t.id
-                if (mit?.id) await supabase.from('tichete_asignati').insert({ tichet_id: t.id, profile_id: mit.id }).then(({ error: aErr }) => { if (aErr) console.error('Asignare tichet:', aErr.message) })
-              }
-            }
-            if (create) tichetInfo = ` 🎫 ${create} tichet${create > 1 ? 'e' : ''} deschis${create > 1 ? 'e' : ''} la Logistică pt. utilaje defecte.`
-          }
-
-          // ── Probleme Parc (19.08): aceleași utilaje intră și în fluxul mecanicilor ──
-          // Dedup: dacă utilajul are deja o problemă nerezolvată, doar notăm în jurnal
-          // (o singură dată pe zi — upsert-ul raportului poate rula de mai multe ori).
-          const { data: prDeschise } = await supabase.from('logistica_probleme')
-            .select('id, activ_id').in('activ_id', ids)
-            .in('status', ['deschisa', 'in_lucru', 'asteapta_piese', 'asteapta_service'])
-          const prMap = Object.fromEntries((prDeschise || []).map(p => [p.activ_id, p.id]))
-          let prNoi = 0
-          for (const u of defecte) {
-            const motiv = (u.motiv || '').trim()
-            if (prMap[u.active_id]) {
-              const { data: dejaAzi } = await supabase.from('logistica_probleme_jurnal')
-                .select('id').eq('problema_id', prMap[u.active_id]).eq('data', dataRaport)
-                .like('text', 'Semnalat din raportul zilnic%').limit(1)
-              if (!dejaAzi?.length) {
-                await supabase.from('logistica_probleme_jurnal').insert({
-                  problema_id: prMap[u.active_id], data: dataRaport,
-                  text: `Semnalat din raportul zilnic${numeSite ? ' — ' + numeSite : ''}${motiv ? ': ' + motiv : ''}`,
-                  created_by: user?.id || null,
-                })
-              }
-            } else {
-              const { error: prErr } = await supabase.from('logistica_probleme').insert({
-                activ_id: u.active_id,
-                titlu: (motiv || `Defect raportat din șantier — ${u.cod || u.nume}`).slice(0, 120),
-                descriere: `Raportat NEFUNCȚIONAL în raportul zilnic din ${dataRaport}${numeSite ? ' — șantier ' + numeSite : ''}.${motiv ? '\nMotiv: ' + motiv : ''}\nUtilaj: ${[u.cod, u.inmatriculare, u.nume].filter(Boolean).join(' · ')}`,
-                status: 'deschisa', severitate: 'major',
-                locatie: numeSite || null, sursa: 'raport',
-                tichet_id: ticheteNoi[u.active_id] || null,
-                data_deschidere: azi(), created_by: user?.id || null,
-              })
-              if (prErr) console.error('Problema parc:', prErr.message)
-              else prNoi += 1
-            }
-          }
-          if (prNoi) tichetInfo += ` 🔧 ${prNoi} ${prNoi > 1 ? 'probleme noi' : 'problemă nouă'} în Probleme Parc.`
-        }
-      } catch (e) { console.error('Sync utilaje defecte:', e?.message || e) }
-      // ── Aprovizionare materiale → tichet la Kostas, Comercial (todo #982) ──
-      // Un singur tichet per raport/zi: la re-editare se actualizează descrierea.
-      try {
-        const aprov = aprovizionare.trim()
-        if (aprov && rz?.id) {
-          const numeSite = sites.find(s => s.id === siteId)?.name || ''
-          const descr = `Cerere de aprovizionare din raportul zilnic ${dataRaport}${numeSite ? ' — șantier ' + numeSite : ''} (${profile?.name || '?'}):\n\n${aprov}`
-          const { data: tExist } = await supabase.from('tichete')
-            .select('id, status').eq('entitate_tip', 'raport_aprovizionare').eq('entitate_id', rz.id)
-            .limit(1).maybeSingle()
-          if (tExist && !['rezolvat', 'confirmat', 'inchis', 'respins'].includes(tExist.status)) {
-            await supabase.from('tichete').update({ descriere: descr }).eq('id', tExist.id)
-            tichetInfo += ' 🛒 Cererea de aprovizionare a fost actualizată la Kostas.'
-          } else if (!tExist) {
-            const { data: kos } = await supabase.from('profiles').select('id').ilike('name', '%kostas%').limit(1).maybeSingle()
-            const { data: ultim } = await supabase.from('tichete').select('numar_tichet').order('id', { ascending: false }).limit(1).maybeSingle()
-            const nrCrt = (parseInt(String(ultim?.numar_tichet || '').replace(/\D/g, '')) % 10000 || 0) + 1
-            const { data: t, error: tErr } = await supabase.from('tichete').insert({
-              numar_tichet: `TKT-${new Date().getFullYear()}-${String(nrCrt).padStart(4, '0')}`,
-              departament: 'comercial', subcategorie: 'aprovizionare_santier',
-              titlu: `Aprovizionare materiale${numeSite ? ' — ' + numeSite : ''} (${dataRaport})`.slice(0, 90),
-              descriere: descr, urgenta: 'normal',
-              entitate_tip: 'raport_aprovizionare', entitate_id: rz.id,
-              entitate_descriere: numeSite || null,
-              status: kos?.id ? 'atribuit' : 'deschis',
-              deschis_de: user?.id || null, data_deschidere: new Date().toISOString(),
-              persoana_responsabila: kos?.id || null,
-              atribuit_de: kos?.id ? (user?.id || null) : null,
-              data_atribuire: kos?.id ? new Date().toISOString() : null,
-            }).select('id').single()
-            if (tErr) console.error('Tichet aprovizionare:', tErr.message)
-            else {
-              if (kos?.id) await supabase.from('tichete_asignati').insert({ tichet_id: t.id, profile_id: kos.id }).then(({ error: aErr }) => { if (aErr) console.error('Asignare tichet aprovizionare:', aErr.message) })
-              tichetInfo += ' 🛒 Cererea de aprovizionare a plecat la Kostas (Achiziții).'
-            }
-          }
-        }
-      } catch (e) { console.error('Tichet aprovizionare:', e?.message || e) }
-      setMsg({ ok: true, text: (existingId ? '✅ Raport actualizat!' : '✅ Raport trimis cu succes!') + tichetInfo })
-      setTimeout(onBack, 1200)
+      // ── Tichetele automate (utilaj defect → mecanic + Probleme Parc; aprovizionare → Achiziții): pe SERVER (20270323a) ──
+      // O singură funcție atomică, idempotentă pe (raport, fel, utilaj), care citește raportul SALVAT (nu formularul de acum); regulile
+      // R1–R12 în docs/RAPORT_ZILNIC_TICHETE.md. O eroare aici NU strică raportul (deja salvat): mesajul spune că tichetele nu sunt
+      // confirmate și oferă „Reîncearcă tichetele”. Se cheamă și dacă omul a ieșit din ecran (salvarea merge până la capăt); răspunsul
+      // atinge ecranul doar dacă e montat și tot pe această lucrare / zi (L24).
+      await ticheteDupaSalvare({ raportId: rs.raport_id, prefix: existingId ? '✅ Raport actualizat!' : '✅ Raport trimis cu succes!', gen: genSalvare, semnTrimis })
     } catch (e) {
-      setMsg({ ok: false, text: 'Eroare: ' + (e.message || e) })
-    } finally { setSaving(false) }
+      if (montatRef.current) setMsg({ ok: false, text: 'Eroare: ' + (e.message || e) })
+    } finally { if (montatRef.current) setSaving(false) }
   }
 
   return (
@@ -817,8 +790,10 @@ function RaportZilnic({ profile, sites, onBack }) {
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginTop: 8, alignItems: 'center' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                     <span style={{ fontSize: 11, color: G.muted }}>Funcțional:</span>
-                    <button onClick={() => setUtil(i, { stare: 'functional', motiv: '' })} style={stareBtn(u.stare === 'functional', G.green)}>✓</button>
-                    <button onClick={() => setUtil(i, { stare: 'nefunctional' })} style={stareBtn(u.stare === 'nefunctional', G.red)}>✕</button>
+                    <button onClick={() => setUtil(i, { stare: 'functional', motiv: '', declarat_la: null })} style={stareBtn(u.stare === 'functional', G.green)}>✓</button>
+                    {/* apăsat de om = avarie declarată ACUM (și pe un utilaj deja ✕: „alt defect” după o reparație, R11); momentul e cel al
+                        APĂSĂRII, nu al salvării: o reparație închisă de mecanic între apăsare și salvare rămâne reparație (R11b) */}
+                    <button onClick={() => setUtil(i, { stare: 'nefunctional', declarat_la: new Date().toISOString() })} style={stareBtn(u.stare === 'nefunctional', G.red)}>✕</button>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                     <span style={{ fontSize: 11, color: G.muted }}>Alimentat azi:</span>
@@ -930,14 +905,33 @@ function RaportZilnic({ profile, sites, onBack }) {
             )}
           </Section>
 
-          {msg && <div style={{ padding: '12px 14px', borderRadius: 10, marginBottom: 12, background: (msg.ok ? G.green : G.red) + '22', color: msg.ok ? G.green : G.red, fontSize: 14, fontWeight: 600, textAlign: 'center' }}>{msg.text}</div>}
+          {msg && (() => {
+            // avertisment (galben): ceva cere atenția omului (tichet fără responsabil, cerere închisă, utilaj fără fișă…) — ecranul rămâne
+            const c = msg.avert ? G.yellow : msg.ok ? G.green : G.red
+            return <div role={msg.avert ? 'alert' : undefined} style={{ padding: '12px 14px', borderRadius: 10, marginBottom: 12, background: c + '22', color: c, fontSize: 14, fontWeight: 600, textAlign: msg.avert ? 'left' : 'center', whiteSpace: 'pre-line' }}>{msg.text}</div>
+          })()}
 
+          {/* raport salvat, formular neschimbat: fără „Trimite raportul”; dacă tichetele nu sunt confirmate, doar ele se reiau. O modificare
+              după salvare readuce „Actualizează raportul” (salvează întâi, apoi tichetele) — reluarea singură nu pleacă peste modificări nesalvate */}
+          {dupaSalvare && formularRef.current === dupaSalvare.semn ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 30 }}>
+              {!dupaSalvare.gata && <button onClick={reincearcaTichete} disabled={saving} style={{
+                background: G.yellow, color: '#0D1117', border: 'none', borderRadius: 14, padding: '16px', width: '100%',
+                fontSize: 17, fontWeight: 800, cursor: saving ? 'wait' : 'pointer', fontFamily: 'inherit', opacity: saving ? .6 : 1,
+              }}>{saving ? 'Se trimite…' : '🔁 Reîncearcă tichetele'}</button>}
+              <button onClick={onBack} disabled={saving} style={{ background: G.surface, border: `1px solid ${G.border2}`, color: G.text, borderRadius: 14, padding: '14px', width: '100%', fontSize: 15, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>
+                ← Înapoi la meniu (raportul e salvat)
+              </button>
+              <div style={{ fontSize: 12, color: G.muted, textAlign: 'center' }}>Dacă mai schimbi ceva în raport, apare din nou „Actualizează raportul”.</div>
+            </div>
+          ) : (
           <button onClick={trimite} disabled={saving} style={{
             background: pozeOk ? G.green : G.border2, color: pozeOk ? '#0D1117' : G.muted, border: 'none', borderRadius: 14, padding: '16px', width: '100%',
             fontSize: 17, fontWeight: 800, cursor: saving ? 'wait' : 'pointer', fontFamily: 'inherit', marginBottom: 30, opacity: saving ? .6 : 1,
           }}>
             {saving ? 'Se trimite…' : !pozeOk ? `📷 Lipsesc ${MIN_POZE - nrPoze} poze` : (existingId ? '✓ Actualizează raportul' : '✓ Trimite raportul')}
           </button>
+          )}
         </>
       ))}
     </Shell>
