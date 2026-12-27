@@ -65,7 +65,7 @@ export function clasificaFinalizare(r) {
   if (migrareLipsa(err)) return { fel: 'lipsa_migrare', text: `Finalizarea cere actualizarea bazei (migrarea ${MIGRARE_FINALIZARE} nu e aplicată); nimic nu a fost scris. Anunță administratorul.` }
   if (esecSigur(r)) {
     const cod = String(err.message || '').trim()
-    return { fel: 'refuz', text: TEXTE_REFUZ[cod] || `Finalizarea a fost refuzată (${cod || err.code || 'eroare'}${err.details ? ' — ' + err.details : ''}); nimic nu a fost scris.` }
+    return { fel: 'refuz', cod, text: TEXTE_REFUZ[cod] || `Finalizarea a fost refuzată (${cod || err.code || 'eroare'}${err.details ? ' — ' + err.details : ''}); nimic nu a fost scris.` }
   }
   return { fel: 'necunoscut', text: `Finalizarea are rezultat necunoscut (${err.message || err.code || 'rețea'}). Reîncarcă lista: dacă lotul apare finalizat, e gata; dacă nu, apasă din nou „Finalizează” — se retrimite aceeași încercare, nimic nu se dublează.` }
 }
@@ -96,10 +96,21 @@ export function registruIntentie(storage = globalThis.localStorage) {
   }
   return reg
 }
+// Ce refuzuri DOVEDESC că intenția (cheia) nu a fost scrisă pe lot nici de o încercare anterioară cu răspuns pierdut (r4, Jakarinos P1):
+// serverul le ridică DUPĂ ce a citit lotul sub lock și a văzut că NU e finalizat cu cheia noastră — dacă încercarea anterioară ar fi scris,
+// lotul ar fi „finalizat” cu cheia noastră și răspunsul ar fi fost „deja” (sau CHEIE_ALT_CONTINUT). LOT_FINALIZAT = finalizat cu ALTĂ cheie;
+// LOT_STARE / CANTITATE_* / COST_SCHIMBAT / COD_SERIE_LIPSA / LOT_SCHIMBAT = lotul nu e finalizat; CHEIE_FOLOSITA = cheia e pe alt lot.
+// CHEIE_ALT_CONTINUT = cheia noastră E scrisă pe lot (intenția s-a comis atunci) → lămurit. Orice alt refuz (sesiune expirată 401 / 42501,
+// parametri, COST_PRECIZIE, lot nevăzut, RPC indisponibil, 4xx necunoscut) spune ceva doar despre APELUL curent → intenția rămâne notată.
+export const REFUZ_LAMURESTE_INTENTIA = new Set(['LOT_FINALIZAT', 'LOT_STARE', 'CANTITATE_INVALIDA', 'CANTITATE_SCHIMBATA', 'COST_SCHIMBAT',
+  'COD_SERIE_LIPSA', 'LOT_SCHIMBAT', 'CHEIE_FOLOSITA', 'CHEIE_ALT_CONTINUT'])
+export const TEXT_INTENTIA_RAMANE = ' Încercarea anterioară (fără răspuns) rămâne notată în browser: după ce rezolvi cauza, apasă din nou — se retrimite identic și serverul spune ce s-a scris.'
 // Trimiterea sub lacătul între file (Web Locks). pending = încercarea citită de ecran la deschidere / la apăsare (sau null); cant / cost =
 // conținutul de trimis (la pending: cel notat; altfel: cel confirmat acum); trimite(params) = apelul RPC (întoarce răspunsul supabase).
 // Întoarce { fel, text, r, cheie, cantitate, cost }: fel ∈ ok / deja / refuz / lipsa_migrare / necunoscut (din clasificaFinalizare) sau
-// fara_lacat / alta_fila / lamurita / fara_registru (nimic trimis).
+// fara_lacat / alta_fila / lamurita / fara_registru (nimic trimis). Cheia se șterge DOAR la o dovadă despre intenția ei: ok / deja; la prima
+// trimitere (cheie nouă, un singur apel făcut vreodată cu ea) orice refuz 4xx / RPC lipsă; la reîncercare doar refuzurile din
+// REFUZ_LAMURESTE_INTENTIA. Altfel rămâne (și butonul de lămurire cu ea).
 export async function finalizeazaCuIntentie({ lotId, pending, cant, cost, reg, trimite, locks = globalThis.navigator?.locks }) {
   if (typeof locks?.request !== 'function') {
     return { fel: 'fara_lacat', text: 'Browserul nu permite coordonarea între file (Web Locks lipsește); nimic nu a fost trimis. Folosește un browser actual (Chrome / Edge / Firefox / Safari recente).' }
@@ -118,8 +129,12 @@ export async function finalizeazaCuIntentie({ lotId, pending, cant, cost, reg, t
     }
     const r = await trimite({ p_cheie: cheie, p_lot_id: lotId, p_cantitate: cant, p_cost_total: cost })
     const c = clasificaFinalizare(r)
-    if (c.fel !== 'necunoscut') reg.sterge(lotId, cheie)   // rezultat dovedit → doar cheia proprie; necunoscut → rămâne pentru retrimitere identică
-    return { ...c, r, cheie, cantitate: cant, cost }
+    const dovedit = c.fel === 'ok' || c.fel === 'deja'
+      || (!pending && (c.fel === 'refuz' || c.fel === 'lipsa_migrare'))
+      || (c.fel === 'refuz' && REFUZ_LAMURESTE_INTENTIA.has(c.cod))
+    if (dovedit) reg.sterge(lotId, cheie)   // doar cheia proprie; altfel rămâne pentru retrimitere identică (lămurire)
+    const text = !dovedit && (c.fel === 'refuz' || c.fel === 'lipsa_migrare') ? c.text + TEXT_INTENTIA_RAMANE : c.text
+    return { ...c, text, dovedit, r, cheie, cantitate: cant, cost }
   })
 }
 export function cheieNoua() {

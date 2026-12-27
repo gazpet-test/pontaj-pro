@@ -151,11 +151,16 @@ describe('20270322a: RPC-ul fn_productie_lot_finalizeaza', () => {
     expect(CONC).toContain("l.locktype = 'advisory' AND l.granted")
     expect(CONC).toMatch(/fn_productie_lot_finalizeaza\('\$K2', \$LOTB, 1, 10\);"\)\n\[ "\$S" = 55P03 \]/)   // lacatul pe prefix: alt lot al produsului asteapta
     expect(CONC).toMatch(/\[ "\$S" = PT409 \]/)   // C3: dupa finalizare, componenta refuzata
-    // C4 (r3): lock-uri exclusive pe loturi diferite + reparentari in sensuri opuse → exact una cade cu 40P01 (detectorul de deadlock), nimic comis
-    expect(CONC).toContain(`UPDATE public.productie_lot_componente SET lot_id = $LOTA WHERE lot_id = $LOTB;`)
-    expect(CONC).toContain(`UPDATE public.productie_loturi SET note = 'c4' WHERE id = $LOTB; UPDATE public.productie_lot_componente SET lot_id = $LOTB WHERE lot_id = $LOTA;`)
-    expect(CONC).toContain('if [ "$S" = 40P01 ]; then\n  [ "$REZ" = 00000 ] ||')
-    expect(CONC).toContain('elif [ "$S" = 00000 ]; then\n  [ "$REZ" = 40P01 ] ||')
+    // C4 (r3 / r4): doua sesiuni tinute (H, H2) cu lock-uri exclusive pe loturi diferite CONFIRMATE (bariera 1), H asteapta efectiv la lock
+    // (bariera 2 pe pg_stat_activity) inainte ca H2 sa reparenteze invers → exact una cade cu 40P01 (detectorul de deadlock), nimic comis
+    const iA = CONC.indexOf(`UPDATE public.productie_loturi SET note = 'c4' WHERE id = $LOTA;"; [ "$REZ" = 00000 ] ||`)
+    const iB = CONC.indexOf(`UPDATE public.productie_loturi SET note = 'c4' WHERE id = $LOTB;"; [ "$REZ" = 00000 ] ||`)
+    const iR1 = CONC.indexOf(`trimite_ses "$HIN" 16 "UPDATE public.productie_lot_componente SET lot_id = $LOTA WHERE lot_id = $LOTB;"`)
+    const iBar = CONC.indexOf("EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.pid = $PIDH AND a.wait_event_type = 'Lock');")
+    const iR2 = CONC.indexOf(`trimite_ses "$H2IN" 4 "UPDATE public.productie_lot_componente SET lot_id = $LOTB WHERE lot_id = $LOTA;"`)
+    expect(iA).toBeGreaterThan(0); expect(iB).toBeGreaterThan(iA); expect(iR1).toBeGreaterThan(iB); expect(iBar).toBeGreaterThan(iR1); expect(iR2).toBeGreaterThan(iBar)
+    expect(CONC).toContain('  40P01/00000|00000/40P01) ;;')
+    expect(CONC).toContain('opreste_h 17; opreste_h2 5')
     expect(CONC).toContain('[ "$INAINTE" = "$DUPA" ] ||')
     expect(CONC).toContain('trap curata EXIT INT TERM')
     expect(CONC).not.toMatch(/\bsleep\b/)
@@ -238,7 +243,12 @@ describe('20270322a: ecranul (src/MagazieProductie.jsx)', () => {
     expect(LIB).toContain("if (typeof locks?.request !== 'function') {\n    return { fel: 'fara_lacat'")
     expect(LIB).toContain("if (acum && acum.cheie !== pending?.cheie) {\n      return { fel: 'alta_fila'")
     expect(LIB).toContain('const cheie = pending?.cheie || cheieNoua()')
-    expect(LIB).toContain("if (c.fel !== 'necunoscut') reg.sterge(lotId, cheie)")
+    // r4: stergerea doar la o dovada despre INTENTIE: ok / deja; prima trimitere: orice 4xx / RPC lipsa; reincercare: doar refuzurile care spun
+    // ca lotul nu e finalizat cu cheia noastra (sau ca e, CHEIE_ALT_CONTINUT); 401 / 42501 / RPC lipsa / COST_PRECIZIE la reincercare = cheia ramane
+    expect(LIB).toContain("const dovedit = c.fel === 'ok' || c.fel === 'deja'\n      || (!pending && (c.fel === 'refuz' || c.fel === 'lipsa_migrare'))\n      || (c.fel === 'refuz' && REFUZ_LAMURESTE_INTENTIA.has(c.cod))")
+    expect(LIB).toContain('if (dovedit) reg.sterge(lotId, cheie)')
+    expect(LIB).toContain("export const REFUZ_LAMURESTE_INTENTIA = new Set(['LOT_FINALIZAT', 'LOT_STARE', 'CANTITATE_INVALIDA', 'CANTITATE_SCHIMBATA', 'COST_SCHIMBAT',\n  'COD_SERIE_LIPSA', 'LOT_SCHIMBAT', 'CHEIE_FOLOSITA', 'CHEIE_ALT_CONTINUT'])")
+    expect(LIB).not.toMatch(/REFUZ_LAMURESTE_INTENTIA = new Set\(\[[^\]]*(NEAUTENTIFICAT|PARAMETRI|COST_PRECIZIE|LOT_INEXISTENT|PRODUS_INEXISTENT)/)
     expect(LIB).toContain('if (reg.citeste(lotId)?.cheie !== cheie) return false')   // stergerea conditionata de cheia proprie
     expect(lotModal).toContain('cant = Number(pending.cantitate); cost = Number(pending.cost)')   // reincercarea: valorile notate, nu cele curente
     expect(lotModal).toContain('cant = vf.cant; cost = Math.round(costTotal * 100) / 100')         // incercare noua: cantitatea salvata + costul afisat

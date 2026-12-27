@@ -17,21 +17,27 @@
 #       pg_locks in H arata lacatul consultativ tinut. Fara FOR SHARE in garda, scrierile pe componente ar trece (00000).
 #   C3: intr-o singura tranzactie S: RPC pe A, apoi UPDATE pe componenta lui A = PT409 LOT_INCHIS (ce vede o schimbare pornita dupa commit-ul
 #       RPC-ului: lotul finalizat e inchis), apoi ROLLBACK.
-#   C4 (r3, Jakarinos P2 - tranzactii compuse): H tine lotul A exclusiv (UPDATE pe lot) si S tine lotul B exclusiv; apoi H reparenteaza
-#       componenta lui B spre A (garda: FOR SHARE pe A - al lui - si pe B - tinut de S -> asteapta), iar S reparenteaza componenta lui A spre B
-#       (asteapta pe A) = ciclu. Asteptat: detectorul de deadlock al Postgres (deadlock_timeout, 1 s) opreste EXACT una din ele cu 40P01 si
-#       cealalta merge mai departe (00000); nimic comis (ambele dau ROLLBACK). Dovedeste ca o tranzactie straina care ia loturile in alta
-#       ordine decat cea crescatoare ajunge la un refuz curat, nu la o stare gresita. lock_timeout in S e peste deadlock_timeout (1,5 s > 1 s).
+#   C4 (r3 / r4, Jakarinos P2 - tranzactii compuse): doua sesiuni tinute deschise, H si H2. Bariera 1: H tine lotul A exclusiv (UPDATE pe
+#       lot) SI H2 tine lotul B exclusiv (ambele confirmate prin marcaj) INAINTE de orice reparentare. Apoi H reparenteaza componenta lui B
+#       spre A (garda: FOR SHARE pe A - al lui - si pe B - tinut de H2 -> asteapta). Bariera 2: din a treia sesiune se asteapta pana cand
+#       pg_stat_activity arata ca H chiar asteapta la lock (wait_event_type = 'Lock'); abia apoi H2 reparenteaza componenta lui A spre B
+#       (asteapta pe A, tinut de H) = ciclu sigur. Asteptat: detectorul de deadlock al Postgres (deadlock_timeout, 1 s) opreste EXACT una
+#       din ele cu 40P01, cealalta merge mai departe (00000); nimic comis (ambele dau ROLLBACK). Dovedeste ca o tranzactie straina care ia
+#       loturile in alta ordine decat cea crescatoare ajunge la un refuz curat, nu la o stare gresita. Niciun lock_timeout in H / H2.
 # Iesire: "PROBA_CONCURENTA_GATA" si cod 0; orice abatere = cod 1 (datele de proba se sterg oricum, in trap).
 set -euo pipefail
 [ "${PROBA_322_CLONA_SCRIE:-}" = da ] || { echo 'PROBA_CONCURENTA: lipseste PROBA_322_CLONA_SCRIE=da (scrie date de proba pe clona); nimic facut'; exit 2; }
 PSQL=(psql -X -q -v ON_ERROR_STOP=1)
 TMP=$(mktemp -d)
-HPID=''; PROD=''
+HPID=''; H2PID=''; PROD=''
 curata() {
   if [ -n "$HPID" ] && kill -0 "$HPID" 2>/dev/null; then
     printf 'ROLLBACK;\n\\q\n' >&"$HIN" 2>/dev/null || true
     wait "$HPID" 2>/dev/null || true
+  fi
+  if [ -n "$H2PID" ] && kill -0 "$H2PID" 2>/dev/null; then
+    printf 'ROLLBACK;\n\\q\n' >&"$H2IN" 2>/dev/null || true
+    wait "$H2PID" 2>/dev/null || true
   fi
   if [ -n "$PROD" ]; then
     "${PSQL[@]}" -c "DELETE FROM public.productie_loturi WHERE produs_id = $PROD; DELETE FROM public.productie_produse WHERE id = $PROD AND denumire = 'PROBA-CONC-322'" >/dev/null 2>&1 || echo "PROBA_CONCURENTA: datele de proba (produs $PROD) NU s-au putut sterge - de curatat manual"
@@ -65,21 +71,30 @@ INAINTE=$("${PSQL[@]}" -At -c "$AMPRENTA")
 CA_OM="SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '$UID_', true);"
 K1='0000000a-0000-4000-8000-000000000401'; K2='0000000a-0000-4000-8000-000000000402'
 
-# sesiunea H: psql tinut deschis; stdout in fisier, stderr (marcajele \warn) in teava citita aici
+# sesiunile tinute deschise (H, si H2 doar la C4): psql prin coproc; stdout in fisier, stderr (marcajele \warn) in teava citita aici
 porneste_h() {
   coproc H { "${PSQL[@]}" -v ON_ERROR_STOP=0 -f - 2>&1 1>"$TMP/h.out"; }
   HOUT=${H[0]}; HIN=${H[1]}; HPID=$H_PID
 }
-pas_h() {
-  local n=$1 sql=$2 l
-  printf '%s\n\\warn PAS_%s :SQLSTATE\n' "$sql" "$n" >&"$HIN"
-  while IFS= read -r -t 60 -u "$HOUT" l; do
-    printf '%s\n' "$l" >> "$TMP/h.err"
+porneste_h2() {
+  coproc H2 { "${PSQL[@]}" -v ON_ERROR_STOP=0 -f - 2>&1 1>"$TMP/h2.out"; }
+  H2OUT=${H2[0]}; H2IN=${H2[1]}; H2PID=$H2_PID
+}
+# trimite o instructiune + marcajul PAS_n in sesiunea data (fd de intrare), FARA sa astepte
+trimite_ses() { local in=$1 n=$2 sql=$3; printf '%s\n\\warn PAS_%s :SQLSTATE\n' "$sql" "$n" >&"$in"; }
+# asteapta marcajul PAS_n pe fd-ul de iesire dat; REZ = SQLSTATE-ul instructiunii
+asteapta_ses() {
+  local out=$1 n=$2 jurnal=$3 l
+  while IFS= read -r -t 60 -u "$out" l; do
+    printf '%s\n' "$l" >> "$jurnal"
     case "$l" in "PAS_$n "*) REZ=${l#"PAS_$n "}; return 0 ;; esac
   done
-  esec "sesiunea H nu a ajuns la pasul $n"
+  esec "sesiunea tinuta nu a ajuns la pasul $n"
 }
+pas_h() { trimite_ses "$HIN" "$1" "$2"; asteapta_ses "$HOUT" "$1" "$TMP/h.err"; }
+pas_h2() { trimite_ses "$H2IN" "$1" "$2"; asteapta_ses "$H2OUT" "$1" "$TMP/h2.err"; }
 opreste_h() { pas_h "$1" 'ROLLBACK;'; printf '\\q\n' >&"$HIN"; wait "$HPID" 2>/dev/null || true; HPID=''; }
+opreste_h2() { pas_h2 "$1" 'ROLLBACK;'; printf '\\q\n' >&"$H2IN"; wait "$H2PID" 2>/dev/null || true; H2PID=''; }
 # sesiunea S: o tranzactie scurta, anulata; intoarce SQLSTATE-ul ultimei instructiuni de proba
 sesiune_s() {
   printf 'BEGIN;\nSET LOCAL lock_timeout = %s;\n%s\n%s\n\\echo REZ :SQLSTATE\nROLLBACK;\n' "'1500ms'" "$CA_OM" "$1" \
@@ -120,29 +135,32 @@ S=$(sesiune_s "SELECT public.fn_productie_lot_finalizeaza('$K1', $LOTA, 1, 10); 
 [ "$S" = PT409 ] || esec "C3: componenta pe lot finalizat trebuia refuzata (PT409), a dat $S"
 echo "OK C3 lot finalizat -> schimbarea componentei refuzata (PT409 LOT_INCHIS)"
 
-# C4: doua tranzactii compuse cu lock-uri exclusive pe loturi diferite, reparentari in sensuri opuse -> deadlock detectat, una cade cu 40P01
-porneste_h
+# C4: doua tranzactii compuse (H, H2) cu lock-uri exclusive pe loturi diferite, reparentari in sensuri opuse -> deadlock detectat, exact una cade cu 40P01
+porneste_h; porneste_h2
 pas_h 11 'BEGIN;'; pas_h 12 "$CA_OM"
 pas_h 13 "UPDATE public.productie_loturi SET note = 'c4' WHERE id = $LOTA;"; [ "$REZ" = 00000 ] || esec "C4 lotul A exclusiv in H: $REZ"
-# H trimite reparentarea B -> A FARA sa astepte marcajul (se va bloca pe B, tinut de S); S ia B exclusiv, apoi reparenteaza A -> B
-: > "$TMP/h.c4"
-printf '%s\n\\warn PAS_14 :SQLSTATE\n' "UPDATE public.productie_lot_componente SET lot_id = $LOTA WHERE lot_id = $LOTB;" >&"$HIN"
-S=$(sesiune_s "UPDATE public.productie_loturi SET note = 'c4' WHERE id = $LOTB; UPDATE public.productie_lot_componente SET lot_id = $LOTB WHERE lot_id = $LOTA;")
-# acum citim marcajul lui H (reparentarea lui s-a terminat intr-un fel: 00000 daca S a fost victima, 40P01 daca H a fost)
-while IFS= read -r -t 60 -u "$HOUT" l; do
-  printf '%s\n' "$l" >> "$TMP/h.err"
-  case "$l" in "PAS_14 "*) REZ=${l#"PAS_14 "}; break ;; esac
-done
-[ "${REZ:-}" = 00000 ] || [ "${REZ:-}" = 40P01 ] || esec "C4: reparentarea din H trebuia sa fie 00000 sau 40P01, a dat ${REZ:-nimic}"
-if [ "$S" = 40P01 ]; then
-  [ "$REZ" = 00000 ] || esec "C4: ambele tranzactii au cazut ($S / $REZ); asteptat exact una"
-elif [ "$S" = 00000 ]; then
-  [ "$REZ" = 40P01 ] || esec "C4: niciuna n-a cazut ($S / $REZ): ciclul nu a fost detectat sau lock-urile nu s-au luat"
-else
-  esec "C4: S trebuia sa dea 40P01 sau 00000, a dat $S (55P03 = lock_timeout inaintea detectorului de deadlock: mareste lock_timeout)"
-fi
-echo "OK C4 tranzactii compuse in ordine inversa -> deadlock detectat de Postgres (exact una cade cu 40P01: S=$S, H=$REZ), nimic comis"
-opreste_h 15
+pas_h 14 "SELECT pg_backend_pid() AS pid_h \\gset"; pas_h 15 "\\warn PID_H :pid_h"
+PIDH=$(sed -n 's/^PID_H //p' "$TMP/h.err" | tail -n 1); [[ "$PIDH" =~ ^[0-9]+$ ]] || esec "C4: nu am pid-ul sesiunii H ($PIDH)"
+pas_h2 1 'BEGIN;'; pas_h2 2 "$CA_OM"
+pas_h2 3 "UPDATE public.productie_loturi SET note = 'c4' WHERE id = $LOTB;"; [ "$REZ" = 00000 ] || esec "C4 lotul B exclusiv in H2: $REZ"
+# bariera 1 trecuta: A tinut de H, B tinut de H2 (ambele confirmate). H reparenteaza B -> A fara sa asteptam marcajul (se blocheaza pe B)
+trimite_ses "$HIN" 16 "UPDATE public.productie_lot_componente SET lot_id = $LOTA WHERE lot_id = $LOTB;"
+# bariera 2: H chiar asteapta la un lock (pg_stat_activity), abia apoi H2 porneste reparentarea inversa
+"${PSQL[@]}" -c "DO \$b\$ DECLARE i int := 0; BEGIN
+  LOOP
+    EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.pid = $PIDH AND a.wait_event_type = 'Lock');
+    i := i + 1; IF i > 100 THEN RAISE EXCEPTION 'sesiunea H nu asteapta la lock dupa 10 s'; END IF;
+    PERFORM pg_sleep(0.1);
+  END LOOP; END \$b\$;" >/dev/null || esec 'C4: H nu a ajuns sa astepte pe lotul B (bariera 2)'
+trimite_ses "$H2IN" 4 "UPDATE public.productie_lot_componente SET lot_id = $LOTB WHERE lot_id = $LOTA;"
+asteapta_ses "$HOUT" 16 "$TMP/h.err"; RH=$REZ
+asteapta_ses "$H2OUT" 4 "$TMP/h2.err"; RH2=$REZ
+case "$RH/$RH2" in
+  40P01/00000|00000/40P01) ;;
+  *) esec "C4: asteptat exact una cu 40P01 si cealalta 00000, au dat H=$RH H2=$RH2 (55P03 = alt lock_timeout in sesiune; 00000/00000 = ciclul nu s-a format)" ;;
+esac
+echo "OK C4 tranzactii compuse in ordine inversa -> deadlock detectat de Postgres (exact una cade cu 40P01: H=$RH, H2=$RH2), nimic comis"
+opreste_h 17; opreste_h2 5
 
 DUPA=$("${PSQL[@]}" -At -c "$AMPRENTA")
 [ "$INAINTE" = "$DUPA" ] || esec "randurile de proba s-au schimbat (ceva s-a comis): $DUPA"

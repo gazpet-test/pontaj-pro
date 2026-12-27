@@ -164,4 +164,39 @@ describe('finalizeazaCuIntentie (lacăt între file + registru comun)', () => {
     const r5 = await finalizeazaCuIntentie({ lotId: 8, pending: null, cant: 1, cost: 0, reg: blocat, locks, trimite: trimite(OK([])) })
     assert.equal(r5.fel, 'fara_registru'); assert.equal(trimise.length, 3)
   })
+  // r4 (Jakarinos P1): un refuz la REÎNCERCARE dovedește ceva doar despre apelul curent — intenția rămâne, mai puțin când refuzul spune că lotul
+  // nu e finalizat cu cheia noastră (sau că e, cu CHEIE_ALT_CONTINUT)
+  it('răspuns pierdut, apoi reîncercarea primește 401 (sesiune expirată) / RPC indisponibil / 42501 / COST_PRECIZIE → cheia RĂMÂNE, mesajul spune că încercarea e notată', async () => {
+    const st = stocare(), reg = registruIntentie(st), locks = lacate()
+    const a = await finalizeazaCuIntentie({ lotId: 9, pending: null, cant: 2, cost: 20, reg, locks, trimite: async () => PIERDUT })
+    assert.equal(a.fel, 'necunoscut'); const pending = reg.citeste(9); assert.equal(pending.cheie, a.cheie)
+    for (const r of [
+      { data: null, error: { code: 'PGRST301', message: 'JWT expired' }, status: 401 },
+      { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.fn_productie_lot_finalizeaza in the schema cache' }, status: 404 },
+      { data: null, error: { code: '42501', message: 'NEAUTENTIFICAT' }, status: 403 },
+      { data: null, error: { code: '22023', message: 'COST_PRECIZIE' }, status: 400 },
+      { data: null, error: { code: 'PT404', message: 'LOT_INEXISTENT' }, status: 404 },
+    ]) {
+      const b = await finalizeazaCuIntentie({ lotId: 9, pending, cant: 2, cost: 20, reg, locks, trimite: async () => r })
+      assert.ok(b.fel === 'refuz' || b.fel === 'lipsa_migrare', r.error.message); assert.equal(b.dovedit, false, r.error.message)
+      assert.equal(reg.citeste(9)?.cheie, a.cheie, 'cheia rămâne pentru ' + r.error.message)
+      assert.match(b.text, /rămâne notată în browser/)
+    }
+  })
+  it('răspuns pierdut, apoi reîncercarea primește un refuz care spune că lotul NU e finalizat cu cheia noastră (LOT_FINALIZAT cu altă cheie, COST_SCHIMBAT…) sau că E (CHEIE_ALT_CONTINUT) → lămurit, cheia se șterge', async () => {
+    for (const cod of ['LOT_FINALIZAT', 'LOT_STARE', 'CANTITATE_SCHIMBATA', 'COST_SCHIMBAT', 'LOT_SCHIMBAT', 'CHEIE_FOLOSITA', 'CHEIE_ALT_CONTINUT']) {
+      const st = stocare(), reg = registruIntentie(st), locks = lacate()
+      const a = await finalizeazaCuIntentie({ lotId: 9, pending: null, cant: 2, cost: 20, reg, locks, trimite: async () => PIERDUT })
+      const b = await finalizeazaCuIntentie({ lotId: 9, pending: reg.citeste(9), cant: 2, cost: 20, reg, locks, trimite: async () => REFUZ(cod) })
+      assert.equal(b.fel, 'refuz', cod); assert.equal(b.dovedit, true, cod); assert.equal(reg.citeste(9), null, 'cheia ștearsă pentru ' + cod)
+      assert.ok(!/rămâne notată/.test(b.text), cod); assert.equal(a.cheie.length, 36)
+    }
+  })
+  it('prima trimitere (cheie nouă, un singur apel): orice refuz 4xx / RPC lipsă șterge cheia (nimic de lămurit)', async () => {
+    for (const r of [{ data: null, error: { code: 'PGRST301', message: 'JWT expired' }, status: 401 }, { data: null, error: { code: 'PGRST202', message: 'schema cache' }, status: 404 }]) {
+      const st = stocare(), reg = registruIntentie(st), locks = lacate()
+      const a = await finalizeazaCuIntentie({ lotId: 9, pending: null, cant: 2, cost: 20, reg, locks, trimite: async () => r })
+      assert.equal(a.dovedit, true); assert.equal(reg.citeste(9), null)
+    }
+  })
 })
