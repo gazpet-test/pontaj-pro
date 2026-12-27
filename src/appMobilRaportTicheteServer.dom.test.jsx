@@ -525,7 +525,7 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     expect(cantInput(m)?.value).toBe('120')
     await m.scrie(cantInput(m), '160')
     await m.apasa(m.buton('←'))
-    expect(ciornaDin(mem)?.continut).toEqual({ blocuri: [{ unitateId: null, valori: { 12: '160' }, toate: false }] })
+    expect(ciornaDin(mem)?.continut).toEqual({ cantitati: { '-:12': '160' } })   // pe celulă (obiect × activitate), nu lista de blocuri
     ref.bd.st.pica.add('sites')
     await redeschide(m)
     expect(m.text()).toContain(MSG_NECITITE)
@@ -533,12 +533,12 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     await trimite(m)
     expect(ref.bd.st.salvari).toHaveLength(0)                        // nimic trimis: nici [] peste 120, nici null cu ciorna ștearsă
     expect(m.text()).toContain('Raportul NU se trimite')
-    expect(ciornaDin(mem)?.continut.blocuri).toEqual([{ unitateId: null, valori: { 12: '160' }, toate: false }])   // cei 160 m sunt tot pe telefon
+    expect(ciornaDin(mem)?.continut.cantitati).toEqual({ '-:12': '160' })   // cei 160 m sunt tot pe telefon
     expect(ref.bd.st.t.raport_linii).toEqual(LINII_120)              // pe server tot 120
     await m.scrie(lucrariInput(m), 'scris cât nu se citeau cantitățile')
     await m.apasa(m.buton('←'))
     // ciorna rescrisă cât cantitățile erau necitite: textul nou + cei 160 m păstrați neatinși + marcajul
-    expect(ciornaDin(mem)?.continut).toEqual({ lucrari: 'scris cât nu se citeau cantitățile', blocuri: [{ unitateId: null, valori: { 12: '160' }, toate: false }], cantitatiNecitite: true })
+    expect(ciornaDin(mem)?.continut).toEqual({ lucrari: 'scris cât nu se citeau cantitățile', cantitati: { '-:12': '160' }, cantitatiNecitite: true })
     ref.bd.st.pica.delete('sites')
     await redeschide(m)
     expect(m.text()).toContain('Am reluat ce scriseseși')
@@ -559,6 +559,69 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     await redeschide(m)
     await m.apasa(m.buton('←'))
     expect(ciornaDin(mem)).toBe(null)
+  })
+
+  // ── review Jakarinos r7 r1 (P1): ciorna pe celule — o activitate nouă pe server NU dispare când se aplică ciorna; lucrarea fără rând = necitită ──
+  it('(1d) r7 r1: ciorna are A = 160; între timp pe server sunt A = 120 și activitatea nouă B = 50 → ciorna aplicată dă A = 160 ȘI B = 50; salvarea trimite ambele (B nu e șters)', async () => {
+    ref.bd = bd({ sites: SITE_CU_PROIECT, proiect: PROIECT, raport: { id: RAPORT_ID, personal_snapshot: {}, poze: [], utilaje_snapshot: [] }, linii: LINII_120 })
+    const { mem, storage } = storageNou()
+    const m = await monteazaCuStorage(storage)
+    await redeschide(m)
+    await m.scrie(cantInput(m), '160')
+    await m.apasa(m.buton('←'))
+    expect(ciornaDin(mem)?.continut).toEqual({ cantitati: { '-:12': '160' } })
+    // alt telefon / biroul: activitatea B (13) apare în proiect și raportul primește B = 50 (aceeași versiune: ciorna se aplică singură)
+    ref.bd.st.t.proiect_activitati.push({ proiect_id: 9, id: 13, nume: 'Umplutură', um: 'mc', ordine: 2, tip_raportare: 'cantitate', principala: false, sursa_executat: null, activ: true })
+    ref.bd.st.t.raport_linii.push({ activitate_id: 13, unitate_id: null, cantitate: 50 })
+    await redeschide(m)
+    expect(m.text()).toContain('Am reluat ce scriseseși')
+    const inputuri = [...m.d.querySelectorAll('input[inputmode="decimal"][placeholder="0"]')].map(i => i.value)
+    expect(inputuri).toEqual(['160', '50'])                           // A din ciornă, B de pe server
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    expect(ref.bd.st.salvari[0].p_linii).toEqual([{ activitate_id: 12, unitate_id: null, cantitate: 160 }, { activitate_id: 13, unitate_id: null, cantitate: 50 }])
+    expect(ciornaDin(mem)).toBe(null)
+  })
+
+  it('(1d-b) r7 r1: aceeași situație pe ALTĂ versiune („Folosește ciorna”): celulele ciornei peste ce a salvat colegul, B rămâne', async () => {
+    ref.bd = bd({ sites: SITE_CU_PROIECT, proiect: PROIECT, raport: { id: RAPORT_ID, personal_snapshot: {}, poze: [], utilaje_snapshot: [] }, linii: LINII_120 })
+    const { mem, storage } = storageNou()
+    const m = await monteazaCuStorage(storage)
+    await redeschide(m)
+    await m.scrie(cantInput(m), '160')
+    await m.apasa(m.buton('←'))
+    ref.bd.st.t.proiect_activitati.push({ proiect_id: 9, id: 13, nume: 'Umplutură', um: 'mc', ordine: 2, tip_raportare: 'cantitate', principala: false, sursa_executat: null, activ: true })
+    ref.bd.st.t.raport_linii.push({ activitate_id: 13, unitate_id: null, cantitate: 50 })
+    ref.bd.st.t.rapoarte_zilnice[0].versiune_salvare = 4                // colegul a salvat: altă versiune → omul alege
+    await redeschide(m)
+    await m.apasa(m.buton('Folosește ciorna'))
+    const inputuri = [...m.d.querySelectorAll('input[inputmode="decimal"][placeholder="0"]')].map(i => i.value)
+    expect(inputuri).toEqual(['160', '50'])
+    await trimite(m)
+    expect(ref.bd.st.salvari[0].p_linii).toEqual([{ activitate_id: 12, unitate_id: null, cantitate: 160 }, { activitate_id: 13, unitate_id: null, cantitate: 50 }])
+    expect(ciornaDin(mem)).toBe(null)
+  })
+
+  it('(1e) r7 r1: lucrarea răspunde „niciun rând” fără eroare → tot „cantități necitite” (nu „lucrare fără proiect”): salvarea e oprită, ciorna cu 160 rămâne', async () => {
+    ref.bd = bd({ sites: SITE_CU_PROIECT, proiect: PROIECT, raport: { id: RAPORT_ID, personal_snapshot: {}, poze: [], utilaje_snapshot: [] }, linii: LINII_120 })
+    const { mem, storage } = storageNou()
+    const m = await monteazaCuStorage(storage)
+    await redeschide(m)
+    await m.scrie(cantInput(m), '160')
+    await m.apasa(m.buton('←'))
+    const randSite = ref.bd.st.t.sites.splice(0, 1)                    // rândul lucrării nu vine (fără eroare)
+    await redeschide(m)
+    expect(m.text()).toContain(MSG_NECITITE)
+    expect(cantInput(m)).toBe(null)
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(0)                        // nimic trimis (nici p_linii null cu ciorna ștearsă)
+    expect(m.text()).toContain('Raportul NU se trimite')
+    expect(ciornaDin(mem)?.continut.cantitati).toEqual({ '-:12': '160' })
+    await m.apasa(m.buton('←'))
+    expect(ciornaDin(mem)?.continut.cantitati).toEqual({ '-:12': '160' })   // ieșirea nu a acoperit cei 160 m
+    ref.bd.st.t.sites.push(...randSite)
+    await redeschide(m)
+    expect(cantInput(m)?.value).toBe('160')
   })
 
   // ── review Jakarinos r7 (P1 avaria): declarat_la mereu completat; la pre-completare = momentul raportului anterior ──

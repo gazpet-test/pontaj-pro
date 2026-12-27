@@ -56,7 +56,13 @@ repetă momentul din snapshot (sau `null`).
 **Ciorna de pe telefon** (`src/raportCiorna.js`, review r7): păstrează DOAR câmpurile pe care omul le-a atins (diferența față de ce e salvat), cu
 marcajul `cantitatiNecitite` când cantitățile lucrării nu s-au putut citi; cantitățile nu pleacă niciodată goale peste cele salvate și nu se
 trimit `null` cu ciorna ștearsă: dacă nu se pot citi / potrivi, salvarea se oprește cu mesaj și ciorna rămâne (teste (1a) / (1b) / (1c) în
-`appMobilRaportTicheteServer.dom.test.jsx`). Profilul local necitit = intrarea în „Raport zilnic” blocată cu „Reîncearcă” (`mobilPorti.dom.test.jsx`).
+`appMobilRaportTicheteServer.dom.test.jsx`). Cantitățile stau în ciornă **pe celulă** (obiect × activitate, cheia `„<obiect sau ->:<activitate>”`,
+celula golită de om = `""`), nu ca listă de blocuri, și la redeschidere se aplică **pe chei** peste ce e pe server atunci: ciorna „A = 160” peste
+serverul care are între timp „A = 120, B = 50” dă „A = 160, B = 50”, iar salvarea trimite ambele linii (review r7 r1 Jakarinos, teste (1d) /
+(1d-b)). Lucrarea care răspunde fără rând (fără eroare) e tot „cantități necitite”, nu „lucrare fără proiect” (test (1e)); un formular cu celule
+dar fără activități citite nu trimite nimic. Diferența față de server ține cont și de ce s-a trimis și nu e confirmat încă (revenirea la textul
+vechi după apăsare rămâne pe telefon) și de ciorna deja existentă (câmpurile ei neschimbate în formular nu sunt aruncate la redeschidere).
+Profilul local necitit = intrarea în „Raport zilnic” blocată cu „Reîncearcă” (`mobilPorti.dom.test.jsx`).
 
 Pe ecran textul îl face `src/raportZilnicTichete.js` (`mesajTichete`): ce a plecat e informativ; `reparat_intre_timp`, `golita`, `exista` fără
 responsabil, tichet fără responsabil, cerere închisă / ștearsă, utilaj fără fișă sunt avertismente (ecranul rămâne deschis). O eroare a

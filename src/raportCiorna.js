@@ -6,6 +6,9 @@
 //     server la deschidere (un câmp readus la valoarea de pe server iese din ciornă). La redeschidere se aplică PESTE ce e pe server atunci:
 //     ce n-a atins omul rămâne ce e salvat (cei 120 m salvați nu sunt acoperiți de un bloc gol dintr-o ciornă scrisă cât cantitățile nu se
 //     putuseră citi);
+//   - cantitățile intră în ciornă PE CELULĂ (obiect + activitate), nu ca listă de blocuri (review r7 r1 Jakarinos, P1): ciorna cu „A = 160”
+//     aplicată peste serverul care are între timp „A = 120, B = 50” dă „A = 160, B = 50” — B nu dispare și nu e șters la salvare; o celulă golită
+//     de om e „” (ștergere), o celulă neatinsă lipsește;
 //   - marcajul `cantitatiNecitite: true`: ciorna a fost scrisă cât ecranul NU putuse citi cantitățile (proiectul / activitățile / obiectele);
 //     atunci cantitățile din ciornă (dacă există, de la o deschidere anterioară) se păstrează neatinse, nu se compară și nu se rescriu;
 //   - ecranul o scrie la fiecare schimbare a formularului (nu se creează doar dacă formularul e identic cu ce e pe server și nu există deja una);
@@ -25,21 +28,50 @@
 export const PREFIX_CIORNA = 'rz_ciorna|'
 export const ZILE_PASTRARE = 14   // o ciornă mai veche de atât nu mai e de folos (raportul se poate face doar 7 zile în urmă)
 const CAMPURI_TEXT = ['lucrari', 'masini', 'probleme', 'subcontractori', 'aprovizionare', 'planMaine']
-/** Câmpurile care pot sta în ciornă (textele + cantitățile pe obiecte). */
-export const CAMPURI_CIORNA = [...CAMPURI_TEXT, 'blocuri']
+/** Câmpurile care pot sta în ciornă (textele + cantitățile pe celule obiect × activitate). */
+export const CAMPURI_CIORNA = [...CAMPURI_TEXT, 'cantitati']
 
 export const cheiaCiorna = (uid, siteId, zi) => `${PREFIX_CIORNA}${uid}|${siteId}|${zi}`
 
 const text = v => (typeof v === 'string' ? v : '')
-// cantitățile pe obiecte: [{ unitateId, valori, toate }], fără cheia internă a blocului (se reface la restaurare)
-const blocuri = a => (Array.isArray(a)
-  ? a.filter(b => b && typeof b === 'object').map(b => ({
-    unitateId: Number.isInteger(Number(b.unitateId)) && b.unitateId !== null && b.unitateId !== '' ? Number(b.unitateId) : null,
-    valori: b.valori && typeof b.valori === 'object' ? Object.fromEntries(Object.entries(b.valori).filter(([, v]) => v !== '' && v != null).map(([k, v]) => [k, String(v)])) : {},
-    toate: b.toate === true,
-  }))
-  : [])
-const canon = (k, v) => (k === 'blocuri' ? blocuri(v) : text(v))
+const idObiect = u => (Number.isInteger(Number(u)) && u !== null && u !== '' && u !== undefined ? Number(u) : null)
+/** Cheia unei celule: „<obiect sau ->:<activitate>” (obiectul lipsă = „-”). */
+export const cheiaCelula = (unitateId, activitateId) => `${idObiect(unitateId) == null ? '-' : idObiect(unitateId)}:${Number(activitateId)}`
+const RE_CELULA = /^(-|\d+):(\d+)$/
+/** Celulele cu valoare din blocurile ecranului ([{ unitateId, valori }]): { cheie: 'valoare' } — fără valorile goale. */
+export function celuleCantitati(blocuri) {
+  const out = {}
+  for (const b of Array.isArray(blocuri) ? blocuri : []) {
+    if (!b || typeof b !== 'object' || !b.valori || typeof b.valori !== 'object') continue
+    for (const [act, v] of Object.entries(b.valori)) {
+      if (v === '' || v == null || !Number.isInteger(Number(act))) continue
+      out[cheiaCelula(b.unitateId, act)] = String(v)
+    }
+  }
+  return out
+}
+// forma canonică a celulelor unei ciorne: chei valide, valori text; „” = celulă golită de om (ștergere), păstrată
+const celule = c => {
+  if (Array.isArray(c)) return celuleCantitati(c)   // blocurile ecranului
+  const out = {}
+  if (c && typeof c === 'object') for (const [k, v] of Object.entries(c)) if (RE_CELULA.test(k) && v != null) out[k] = String(v)
+  return out
+}
+/** Celulele → blocurile ecranului ([{ unitateId, valori, toate: false }]), un bloc pe obiect, în ordinea primei apariții. */
+export function blocuriDinCantitati(cantitati) {
+  const m = new Map()
+  for (const [k, v] of Object.entries(celule(cantitati))) {
+    if (v === '') continue
+    const [, u, a] = k.match(RE_CELULA)
+    const uk = u === '-' ? null : Number(u)
+    const ck = String(uk)
+    if (!m.has(ck)) m.set(ck, { unitateId: uk, valori: {}, toate: false })
+    m.get(ck).valori[Number(a)] = v
+  }
+  return [...m.values()]
+}
+// `cantitati` dacă e dat, altfel din `blocuri` (forma ecranului)
+const cantitatiDin = o => (o.cantitati !== undefined ? celule(o.cantitati) : o.blocuri !== undefined ? celuleCantitati(o.blocuri) : undefined)
 
 /**
  * Forma canonică PARȚIALĂ a unei ciorne: DOAR câmpurile prezente (nedefinite = neatinse), cu tipuri sigure, plus marcajul
@@ -48,16 +80,19 @@ const canon = (k, v) => (k === 'blocuri' ? blocuri(v) : text(v))
 export function continutCiorna(c) {
   const o = c && typeof c === 'object' ? c : {}
   const out = {}
-  for (const k of CAMPURI_CIORNA) if (o[k] !== undefined) out[k] = canon(k, o[k])
+  for (const k of CAMPURI_TEXT) if (o[k] !== undefined) out[k] = text(o[k])
+  const q = cantitatiDin(o)
+  if (q !== undefined) out.cantitati = q
   if (o.cantitatiNecitite === true) out.cantitatiNecitite = true
   return out
 }
 
-/** Forma canonică COMPLETĂ a unui formular / a ce e pe server: toate câmpurile, lipsă = gol. */
+/** Forma canonică COMPLETĂ a unui formular / a ce e pe server: toate câmpurile, lipsă = gol; celulele doar cu valoare. */
 export function continutComplet(c) {
   const o = c && typeof c === 'object' ? c : {}
   const out = {}
-  for (const k of CAMPURI_CIORNA) out[k] = canon(k, o[k])
+  for (const k of CAMPURI_TEXT) out[k] = text(o[k])
+  out.cantitati = Object.fromEntries(Object.entries(cantitatiDin(o) || {}).filter(([, v]) => v !== ''))
   return out
 }
 
@@ -65,35 +100,63 @@ export function continutComplet(c) {
 export const areContinut = c => CAMPURI_CIORNA.some(k => continutCiorna(c)[k] !== undefined)
 
 const egalValoare = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+const sortat = o => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
 
 /**
- * Ce intră în ciornă acum: câmpurile formularului `curent` care diferă de `server` (forma completă a raportului citit / salvat).
- * `cantitatiNecitite` = ecranul nu a putut citi cantitățile: blocurile curente NU se compară (ecranul nu le are), în ciornă rămân cele
- * din ciorna de dinainte (`blocuriPastrate`, dacă există) și se pune marcajul.
+ * Ce intră în ciornă acum: câmpurile formularului `curent` care diferă de `server` (forma completă a raportului citit / salvat); cantitățile
+ * PE CELULĂ (celula golită de om = „”). `cantitatiNecitite` = ecranul nu a putut citi cantitățile: celulele curente NU se compară (ecranul nu
+ * le are), în ciornă rămân cele din ciorna de dinainte (`cantitatiPastrate`, dacă există) și se pune marcajul.
+ * Două repere în plus (T3, verificarea 6.3 / review r4 P1 — „revenirea la textul vechi nu se pierde”):
+ *   - `trimis` = ce a plecat spre server și încă nu e confirmat: un câmp diferit de el e tot o alegere a omului, chiar dacă e egal cu ce era
+ *     pe server la deschidere (a trimis TEXT NOU, s-a răzgândit la textul vechi → ciorna îl ține; la confirmare „pe server” devine TEXT NOU);
+ *   - `existenta` = ciorna deja de pe telefon: câmpurile ei care sunt EXACT ce arată formularul acum rămân (omul nu le-a contrazis), chiar dacă
+ *     sunt egale cu serverul — o ciornă „identică” nu e aruncată de o simplă redeschidere (o salvare mai veche poate fi încă pe drum).
  */
-export function diferentaCiorna(curent, server, { cantitatiNecitite = false, blocuriPastrate } = {}) {
+export function diferentaCiorna(curent, server, { cantitatiNecitite = false, cantitatiPastrate, trimis, existenta } = {}) {
   const a = continutComplet(curent), b = continutComplet(server)
+  const t = trimis !== undefined ? continutComplet(trimis) : null, e = continutCiorna(existenta)
   const out = {}
-  for (const k of CAMPURI_TEXT) if (a[k] !== b[k]) out[k] = a[k]
+  for (const k of CAMPURI_TEXT) if (a[k] !== b[k] || (t && a[k] !== t[k]) || e[k] === a[k]) out[k] = a[k]
   if (cantitatiNecitite) {
-    if (blocuriPastrate !== undefined) out.blocuri = blocuri(blocuriPastrate)
+    if (cantitatiPastrate !== undefined) out.cantitati = celule(cantitatiPastrate)
     out.cantitatiNecitite = true
-  } else if (!egalValoare(a.blocuri, b.blocuri)) out.blocuri = a.blocuri
+  } else {
+    const d = {}
+    const chei = new Set([...Object.keys(b.cantitati), ...Object.keys(a.cantitati), ...Object.keys(t?.cantitati || {}), ...Object.keys(e.cantitati || {})])
+    for (const k of chei) {
+      const v = a.cantitati[k] ?? ''
+      if (v !== (b.cantitati[k] ?? '') || (t && v !== (t.cantitati[k] ?? '')) || (e.cantitati && e.cantitati[k] === v)) d[k] = v
+    }
+    if (Object.keys(d).length) out.cantitati = d
+  }
   return out
 }
 
-/** Ce e pe server (forma completă) cu câmpurile ciornei deasupra; marcajul nu e câmp. */
+/** Ce e pe server (forma completă) cu câmpurile ciornei deasupra: textele înlocuite, celulele ciornei peste cele de pe server („” = scoasă). */
 export function aplicaPeste(server, continut) {
   const out = continutComplet(server), c = continutCiorna(continut)
-  for (const k of CAMPURI_CIORNA) if (c[k] !== undefined) out[k] = c[k]
+  for (const k of CAMPURI_TEXT) if (c[k] !== undefined) out[k] = c[k]
+  if (c.cantitati !== undefined) {
+    const q = { ...out.cantitati }
+    for (const [k, v] of Object.entries(c.cantitati)) { if (v === '') delete q[k]; else q[k] = v }
+    out.cantitati = q
+  }
   return out
 }
 
-/** Ciorna e cuprinsă în `complet` (fiecare câmp al ei are exact valoarea de acolo) — ex. „identică cu ce s-a trimis”. */
-export const cuprinsaIn = (continut, complet) => egalValoare(aplicaPeste(complet, continut), continutComplet(complet))
+/** Ciorna e cuprinsă în `complet` (fiecare câmp / celulă a ei are exact valoarea de acolo) — ex. „identică cu ce s-a trimis”. */
+export const cuprinsaIn = (continut, complet) => {
+  const a = aplicaPeste(complet, continut), b = continutComplet(complet)
+  return egalValoare({ ...a, cantitati: sortat(a.cantitati) }, { ...b, cantitati: sortat(b.cantitati) })
+}
 
-/** Două ciorne (parțiale) sunt egale: aceleași câmpuri, aceleași valori, același marcaj. */
-export const egalCiorna = (a, b) => egalValoare(continutCiorna(a), continutCiorna(b))
+/** Două ciorne (parțiale) sunt egale: aceleași câmpuri, aceleași valori (celulele indiferent de ordine), același marcaj. */
+export const egalCiorna = (a, b) => {
+  const x = continutCiorna(a), y = continutCiorna(b)
+  if (x.cantitati) x.cantitati = sortat(x.cantitati)
+  if (y.cantitati) y.cantitati = sortat(y.cantitati)
+  return egalValoare(x, y)
+}
 
 /** Ciorna de pe cheie: { la, versiune, continut } sau null (lipsă / stricată — cea stricată se șterge). */
 export function citesteCiorna(storage, cheie) {
