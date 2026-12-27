@@ -451,7 +451,10 @@ function RaportZilnic({ profile, sites, onBack }) {
       const ps = existing.personal_snapshot || {}
       const perEx = { sudori: ps.sudori || 0, lacatusi: ps.lacatusi || 0, operatori: ps.operatori || 0, soferi: ps.soferi || 0, necalificati: ps.necalificati || 0, tesa: ps.tesa || 0, altii: ps.altii || 0 }
       setPersonal(perEx); setPersonalSursa('raport')
-      setUtilaje((existing.utilaje_snapshot || []).map(u => ({ active_id: u.active_id ?? null, cod: u.cod || '', nume: u.nume || '', tip: u.tip || null, ore: u.ore ?? null, km: u.km ?? null, ultima_alimentare: null, stare: u.stare || 'functional', motiv: u.motiv || '', alimentat: !!u.alimentat, manual: !u.cod && !u.active_id })))
+      // stareInitiala = starea din raportul SALVAT: la re-editare, un utilaj rămas „nefuncțional” nu e o avarie declarată acum (dacă între
+      // timp a fost reparat, tichetele nu se redeschid — src/raportZilnicTichete.js); doar trecerea ✓ → ✕ făcută acum e declarație nouă
+      setUtilaje((existing.utilaje_snapshot || []).map(u => ({ active_id: u.active_id ?? null, cod: u.cod || '', inmatriculare: u.inmatriculare || '', nume: u.nume || '', tip: u.tip || null, ore: u.ore ?? null, km: u.km ?? null, ultima_alimentare: null, stare: u.stare || 'functional', motiv: u.motiv || '', alimentat: !!u.alimentat, manual: !u.cod && !u.active_id,
+        stareInitiala: u.stare === 'nefunctional' ? 'nefunctional' : 'functional', declarat_la: u.declarat_la || null })))
       const urls = []
       for (const p of (existing.poze || [])) {
         let s = null
@@ -540,6 +543,8 @@ function RaportZilnic({ profile, sites, onBack }) {
         }
       }
     }
+    // starea de plecare (Logistica / raportul anterior): ce e deja nefuncțional aici nu e o avarie declarată acum de manager
+    for (const u of lista) u.stareInitiala = u.stare === 'nefunctional' ? 'nefunctional' : 'functional'
     setUtilaje(lista)
     aplicaCiorna(sid, zi, { lucrari: '', masini: '', probleme: '', subcontractori: '', aprovizionare: '', planMaine: '', personal: perNou, blocuri: blocuriBaza })
     setIncarcat(`${sid}|${zi}`)
@@ -576,7 +581,7 @@ function RaportZilnic({ profile, sites, onBack }) {
 
   const setPers = (k, v) => setPersonal(p => ({ ...p, [k]: Math.max(0, parseInt(v) || 0) }))
   const setUtil = (idx, patch) => setUtilaje(list => list.map((u, i) => i === idx ? { ...u, ...patch } : u))
-  const adaugaUtilajManual = () => setUtilaje(list => [...list, { active_id: null, cod: '', inmatriculare: '', nume: '', tip: null, ore: null, km: null, ultima_alimentare: null, stare: 'functional', motiv: '', alimentat: false, manual: true }])
+  const adaugaUtilajManual = () => setUtilaje(list => [...list, { active_id: null, cod: '', inmatriculare: '', nume: '', tip: null, ore: null, km: null, ultima_alimentare: null, stare: 'functional', motiv: '', alimentat: false, manual: true, stareInitiala: 'functional' }])
   const stergeUtilaj = (idx) => setUtilaje(list => list.filter((_, i) => i !== idx))
 
   // Compresie client-side: telefoanele fac poze de 5-10 MB; le aducem la ~max 1600px
@@ -664,6 +669,11 @@ function RaportZilnic({ profile, sites, onBack }) {
         // pozele deja salvate (la editare) + cele noi, urcate mai sus
         const pozePaths = [...pozeExistente.map(p => p.path), ...poze.map(f => urcateRef.current.get(f).path)]
         const totalPers = PERSONAL_CAT.reduce((s, c) => s + (personal?.[c.key] || 0), 0)
+        // momentul declarării unei avarii (apăsarea ✕: ✓ → ✕ sau ✕ din nou) rămâne în snapshot: după el se judecă, la orice re-editare /
+        // reluare, dacă un tichet închis înseamnă „reparat între timp” (src/raportZilnicTichete.js). Venit din raportul salvat → se păstrează;
+        // pre-completat „nefuncțional” din Logistica (fără apăsare) → fără moment (reperul devine începutul zilei raportului)
+        const acumIso = new Date().toISOString()
+        const declaratLa = u => (u.stare !== 'nefunctional' ? null : (u.declarat_la || (u.stareInitiala !== 'nefunctional' ? acumIso : null)))
         // vremea la momentul raportului (din meteo_cache, Xweather) — dovadă pentru zilele nelucrate pe motive meteo
         let meteoSnap = null
         // TKT-0135: meteo_cache tine DOAR vremea curenta — pe un raport backdatat ar fi o dovada falsa, deci il sarim.
@@ -675,7 +685,7 @@ function RaportZilnic({ profile, sites, onBack }) {
           antet: {
             sef_santier: profile?.name || null,
             lucrari_efectuate: lucrari.trim() || null,
-            utilaje_snapshot: utilaje.map(u => ({ active_id: u.active_id ?? null, cod: u.cod, inmatriculare: u.inmatriculare || null, nume: u.nume, tip: u.tip || null, ore: u.ore ?? null, km: u.km ?? null, stare: u.stare, motiv: u.motiv || null, alimentat: !!u.alimentat })),
+            utilaje_snapshot: utilaje.map(u => ({ active_id: u.active_id ?? null, cod: u.cod, inmatriculare: u.inmatriculare || null, nume: u.nume, tip: u.tip || null, ore: u.ore ?? null, km: u.km ?? null, stare: u.stare, motiv: u.motiv || null, alimentat: !!u.alimentat, declarat_la: declaratLa(u) })),
             personal_snapshot: { ...personal, total: totalPers },
             masini: masini.trim() || null,
             probleme: probleme.trim() || null,
@@ -683,7 +693,9 @@ function RaportZilnic({ profile, sites, onBack }) {
             aprovizionare: aprovizionare.trim() || null,
             plan_maine: planMaine.trim() || null,
             poze: pozePaths,
-            meteo: meteoSnap,
+            // fără vreme de pus (zi anterioară, cache gol) cheia LIPSEȘTE: serverul păstrează meteo salvat atunci (cu `meteo: null` îl
+            // ștergea — audit teren 26.12.2026); vremea se scrie doar când există una de azi
+            ...(meteoSnap ? { meteo: meteoSnap } : {}),
             ...(distributie ? { distributie_antet: dAntet.trim() || null } : {}),
           },
           // proiect cu activități: liniile se înlocuiesc; altfel nu se ating (null)
@@ -791,7 +803,7 @@ function RaportZilnic({ profile, sites, onBack }) {
     const gen = genRef.current
     setSaving(true)
     try {
-      const rez = await trimiteTicheteRaport(supabase, dupaSalvare.ctx)
+      const rez = await trimiteTicheteRaport(supabase, { ...dupaSalvare.ctx, reluare: true })
       if (!montatRef.current || gen !== genRef.current) return
       const m = mesajDupaSalvare({ actualizat: dupaSalvare.actualizat, reluare: true, ...rez })
       setMsg(m)
@@ -910,8 +922,10 @@ function RaportZilnic({ profile, sites, onBack }) {
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginTop: 8, alignItems: 'center' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                     <span style={{ fontSize: 11, color: G.muted }}>Funcțional:</span>
-                    <button onClick={() => setUtil(i, { stare: 'functional', motiv: '' })} style={stareBtn(u.stare === 'functional', G.green)}>✓</button>
-                    <button onClick={() => setUtil(i, { stare: 'nefunctional' })} style={stareBtn(u.stare === 'nefunctional', G.red)}>✕</button>
+                    <button onClick={() => setUtil(i, { stare: 'functional', motiv: '', declaratAcum: false, declarat_la: null })} style={stareBtn(u.stare === 'functional', G.green)}>✓</button>
+                    {/* apăsat de om = avarie declarată ACUM (și pe un utilaj deja ✕: „alt defect” după o reparație — review r2 P1-3); momentul
+                        e cel al APĂSĂRII, nu al salvării: o reparație închisă de mecanic între apăsare și salvare rămâne reparație (review r3 P1-1) */}
+                    <button onClick={() => setUtil(i, { stare: 'nefunctional', declaratAcum: true, declarat_la: new Date().toISOString() })} style={stareBtn(u.stare === 'nefunctional', G.red)}>✕</button>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                     <span style={{ fontSize: 11, color: G.muted }}>Alimentat azi:</span>
@@ -928,6 +942,9 @@ function RaportZilnic({ profile, sites, onBack }) {
                 {u.stare === 'nefunctional' && (
                   <input placeholder="Ce problemă are?" value={u.motiv} onChange={e => setUtil(i, { motiv: e.target.value })}
                     style={{ ...inputStyle, padding: '8px 10px', fontSize: 14, marginTop: 8 }} />
+                )}
+                {u.stare === 'nefunctional' && u.stareInitiala === 'nefunctional' && !u.declaratAcum && (
+                  <div style={{ marginTop: 6, fontSize: 11, color: G.muted }}>ℹ️ Avaria e deja raportată (din raportul salvat / Logistica). Altă defecțiune nouă? Apasă ✕ din nou.</div>
                 )}
               </div>
             )})}
