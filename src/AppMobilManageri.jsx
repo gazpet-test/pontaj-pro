@@ -715,8 +715,9 @@ function RaportZilnic({ profile, sites, onBack }) {
         if (aprov && rz?.id) {
           const numeSite = sites.find(s => s.id === siteId)?.name || ''
           const descr = `Cerere de aprovizionare din raportul zilnic ${dataRaport}${numeSite ? ' — șantier ' + numeSite : ''} (${profile?.name || '?'}):\n\n${aprov}`
+          // baza goleste entitate_tip necunoscut la salvare (trg_tichete_normalize_entitate_tip): cererea se cauta dupa subcategorie + raport
           const { data: tExist, error: exErr } = await supabase.from('tichete')
-            .select('id, status').eq('entitate_tip', 'raport_aprovizionare').eq('entitate_id', rz.id)
+            .select('id, status').eq('subcategorie', 'aprovizionare_santier').eq('entitate_id', rz.id).order('id')
             .limit(1).maybeSingle()
           if (exErr) throw exErr
           if (tExist && !['rezolvat', 'confirmat', 'inchis', 'respins'].includes(tExist.status)) {

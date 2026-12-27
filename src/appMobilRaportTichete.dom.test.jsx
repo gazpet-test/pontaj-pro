@@ -215,7 +215,7 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare (comportament
   it('contul autorului nu se poate citi (getUser cu eroare) → nimic nu se scrie și nici cererea existentă nu se actualizează; mesajul o spune, ecranul rămâne', async () => {
     ref.bd = bd({ raport: { id: RAPORT_ID, aprovizionare: 'electrozi 20 kg', personal_snapshot: {}, poze: [],
       utilaje_snapshot: [{ active_id: 7, cod: 'EX01', nume: 'Excavator', tip: 'Utilaj', stare: 'nefunctional', motiv: 'motor' }] },
-      tichete: [{ id: 910, entitate_tip: 'raport_aprovizionare', entitate_id: RAPORT_ID, subcategorie: 'aprovizionare_santier', status: 'atribuit', descriere: 'veche' }] })
+      tichete: [{ id: 910, entitate_tip: null, metadata: { entitate_tip_original: 'raport_aprovizionare' }, entitate_id: RAPORT_ID, subcategorie: 'aprovizionare_santier', status: 'atribuit', descriere: 'veche' }] })
     const m = await deschideRaport()
     await scrieAprov(m, 'electrozi 50 kg')
     ref.bd.st.getUserEroare = { message: 'Auth session missing!' }
@@ -324,7 +324,7 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare (comportament
 
   it('re-editarea raportului de azi cu cererea de aprovizionare deja deschisă → se actualizează descrierea, fără a doua cerere', async () => {
     ref.bd = bd({ alimentari: [], raport: { id: RAPORT_ID, aprovizionare: 'electrozi 20 kg', personal_snapshot: {}, poze: [], utilaje_snapshot: [] },
-      tichete: [{ id: 910, entitate_tip: 'raport_aprovizionare', entitate_id: RAPORT_ID, subcategorie: 'aprovizionare_santier', status: 'atribuit', descriere: 'veche' }] })
+      tichete: [{ id: 910, entitate_tip: null, metadata: { entitate_tip_original: 'raport_aprovizionare' }, entitate_id: RAPORT_ID, subcategorie: 'aprovizionare_santier', status: 'atribuit', descriere: 'veche' }] })
     const m = await deschideRaport()
     expect(aprovInput(m).value).toBe('electrozi 20 kg')
     await scrieAprov(m, 'electrozi 50 kg')
