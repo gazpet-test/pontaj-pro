@@ -22,11 +22,14 @@ vi.mock('./lib/supabase.js', () => ({
     storage: { from: (...a) => ref.bd.client.storage.from(...a) },
   },
 }))
-vi.mock('./portal/portalClient.js', async orig => ({ ...(await orig()), creeazaClientPortalErp: () => { throw new Error('fără portal în acest test') } }))
+// clientul LEGAT de cont (creeazaClientPortalErp) e fals, dar cu aceeași regulă ca cel real: la fiecare cerere citește tokenul sesiunii și o
+// trimite DOAR dacă e al contului legat; altfel răspunde ca garda comună (401 FARA_SESIUNE) și nimic nu ajunge în bază (vezi bd().legat)
+vi.mock('./portal/portalClient.js', async orig => ({ ...(await orig()), creeazaClientPortalErp: (uid, citesteToken) => ref.bd.legat(uid, citesteToken) }))
 // vremea nu face obiectul testului (și ar cere rețea)
 vi.mock('./Meteo.jsx', () => ({ MeteoBadge: () => null }))
 vi.mock('./MeteoZiXweather.jsx', () => ({ default: () => null }))
 import AppMobilManageri from './AppMobilManageri.jsx'
+import { subJwt } from './portal/portalLogica.js'
 
 const UID = '00000000-0000-4000-8000-000000000700'
 const ALT_UID = '00000000-0000-4000-8000-000000000701'
@@ -35,7 +38,10 @@ const ziBuc = (ms = Date.now()) => new Intl.DateTimeFormat('en-CA', { timeZone: 
 const AZI = ziBuc()
 const IERI = ziBuc(Date.now() - 86400000)
 const b64u = o => Buffer.from(JSON.stringify(o)).toString('base64url')
-const TOKEN = `${b64u({ alg: 'HS256' })}.${b64u({ sub: UID, role: 'authenticated' })}.semnatura-test`
+// tokenul sesiunii = al contului conectat ACUM (sub = uid), ca pe telefon după o conectare cu alt cont în alt tab
+const tokenPentru = sub => `${b64u({ alg: 'HS256' })}.${b64u({ sub, role: 'authenticated' })}.semnatura-test`
+const TOKEN = tokenPentru(UID)
+const amana = () => { let res; const p = new Promise(r => { res = r }); return { p, res } }
 // utilajul de pe șantierul 1 (alimentat azi → apare în raportul nou)
 const ALIM = { site_id: 1, active_id: 7, cod_intern: 'EX01', nr_inmatriculare: '', marca: 'Excavator', model: 'Test', tip_categorie: 'Utilaj', ultima_alimentare: AZI }
 const RAPORT_ID = 55
@@ -56,8 +62,10 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
     meteo_cache: meteo, v_pontaj_personal_santier: [], logistica_alimentari: [],
   }
   // uidSesiune = contul sesiunii ACUM (testul îl poate schimba, ca o conectare cu alt cont în alt tab); ascultator = ascultătorul de cont al ecranului;
-  // urcari = răspunsurile la urcarea pozelor, în ordine (null = reușește, { error } = pică), urcate = căile ajunse în Storage
-  const st = { t, cereri: [], salvari: [], apeluri: [], tichete, uidSesiune: UID, ascultator: null, raspUrcari: [...urcari], urcari: [], urcate: new Set() }
+  // urcari = răspunsurile la urcarea pozelor, în ordine (null = reușește, { error } = pică), urcate = căile ajunse în Storage;
+  // identitati = sub ce cont a plecat fiecare cerere a clientului legat (uid null = oprită: sesiunea nu mai era a contului legat);
+  // poartaMeteo = citirea vremii e ținută de test (ca un server lent) până o eliberează
+  const st = { t, cereri: [], salvari: [], apeluri: [], tichete, uidSesiune: UID, ascultator: null, raspUrcari: [...urcari], urcari: [], urcate: new Set(), identitati: [], poartaMeteo: null }
   const executa = (tabel, f) => {
     st.cereri.push(`${tabel}:${f.op}`)
     const randuri = (t[tabel] ||= [])
@@ -78,7 +86,7 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
   }
   const client = {
     auth: {
-      getSession: async () => ({ data: { session: { access_token: TOKEN, user: { id: st.uidSesiune, email: 'mp@gazpet.ro' } } }, error: null }),
+      getSession: async () => ({ data: { session: { access_token: tokenPentru(st.uidSesiune), user: { id: st.uidSesiune, email: 'mp@gazpet.ro' } } }, error: null }),
       getUser: async () => ({ data: { user: { id: st.uidSesiune, email: 'mp@gazpet.ro' } }, error: null }),
       onAuthStateChange: cb => { st.ascultator = cb; return { data: { subscription: { unsubscribe() { if (st.ascultator === cb) st.ascultator = null } } } } },
     },
@@ -92,7 +100,7 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
         is: (c, v) => { f.filt.push(x => (v === null ? x[c] == null : x[c] === v)); return q },
         ilike: () => q, like: () => q, order: () => q, limit: n => { f.lim = n; return q },
         maybeSingle: () => { f.unul = true; return q }, single: () => { f.unul = true; return q },
-        then: (a, b) => Promise.resolve().then(() => executa(tabel, f)).then(a, b),
+        then: (a, b) => Promise.resolve().then(async () => { if (tabel === 'meteo_cache' && st.poartaMeteo) { st.meteoCeruta = true; await st.poartaMeteo } return executa(tabel, f) }).then(a, b),
       }
       return q
     },
@@ -134,7 +142,27 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
       }),
     },
   }
-  return { client, st }
+  // clientul LEGAT de cont (ca creeazaClientPortalErp): la FIECARE cerere citește tokenul sesiunii de acum și o lasă să treacă DOAR dacă e al
+  // contului legat; altfel răspunsul e cel al gărzii comune (401 FARA_SESIUNE, cererea nu a plecat). Nu cheamă baza în locul cererii oprite.
+  const legat = (uid, citesteToken) => {
+    let activ = true
+    const refuz = () => ({ data: null, error: { code: 'FARA_SESIUNE', message: 'Fără sesiune: cererea nu a fost trimisă', details: null, hint: null }, status: 401 })
+    const poarta = async ce => {
+      let tk = null
+      try { tk = await citesteToken() } catch { tk = null }
+      const sub = typeof tk === 'string' ? subJwt(tk) : null
+      const ok = activ && sub === uid
+      st.identitati.push({ ce, uid: ok ? sub : null, sesiune: sub })
+      return ok
+    }
+    const c = {
+      from: tabel => { const q = client.from(tabel); const then = q.then; q.then = (a, b) => poarta('select:' + tabel).then(ok => (ok ? then(a, b) : Promise.resolve(refuz()).then(a, b))); return q },
+      rpc: async (fn, args) => ((await poarta('rpc:' + fn)) ? client.rpc(fn, args) : refuz()),
+      storage: { from: b => ({ ...client.storage.from(b), upload: async (...a) => ((await poarta('upload')) ? client.storage.from(b).upload(...a) : refuz()) }) },
+    }
+    return { client: c, uid, inchide() { activ = false }, activ: () => activ }
+  }
+  return { client, st, legat }
 }
 
 const PROFIL = { id: UID, is_owner: false, module_access: [], module_access_levels: {} }
@@ -193,6 +221,8 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     expect(m.text()).toContain('Cererea de aprovizionare a plecat la Achiziții (TKT-2026-0950)')
     expect(m.text()).not.toContain('NU sunt confirmate')
     expect(m.text()).not.toContain('sună la')
+    // salvarea și tichetele au plecat prin clientul LEGAT de contul ecranului (nu prin clientul comun, a cărui sesiune poate fi a altcuiva)
+    expect(ref.bd.st.identitati.filter(x => /^rpc:fn_raport_zilnic_(salveaza|tichete)$/.test(x.ce)).map(x => x.uid)).toEqual([UID, UID])
     await asteaptaIntoarcerea(m)
     expect(m.text()).not.toMatch(FORMULAR)                            // s-a întors în meniu
   })
@@ -449,5 +479,39 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     await trimite(m)
     expect(ref.bd.st.salvari).toHaveLength(1)
     expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot).toEqual([expect.objectContaining({ active_id: 8, inmatriculare: 'PH 01 ABC', nume: 'Camion', stare: 'functional' })])
+  })
+
+  it('(8) identitatea e legată de cereri: contul sesiunii se schimbă cât se așteaptă vremea (ecranul se închide între timp) → salvarea și tichetele NU pleacă (nici sub contul nou, nici cu numele celui vechi)', async () => {
+    ref.bd = bd({ meteo: [{ site_id: 1, curent: { temp: 5 }, alerte: [], actualizat_la: 'acum' }] })
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    const poarta = amana(); ref.bd.st.poartaMeteo = poarta.p             // serverul „ține” citirea vremii
+    await m.apasa(butonTrimite(m))
+    await m.pana(() => ref.bd.st.meteoCeruta === true)                 // vremea e cerută și așteaptă răspunsul serverului
+    expect(ref.bd.st.salvari).toHaveLength(0)
+    // alt cont se conectează în alt tab; ascultătorul închide ecranul; apoi vremea sosește și salvarea pornită ar continua…
+    await m.act(async () => { ref.bd.st.uidSesiune = ALT_UID; ref.bd.st.ascultator('SIGNED_IN', { access_token: tokenPentru(ALT_UID), user: { id: ALT_UID } }) })
+    await m.pana(() => !FORMULAR.test(m.text()))
+    poarta.res(); await m.asteapta(30)
+    expect(ref.bd.st.salvari).toHaveLength(0)                        // …dar nu pleacă: sesiunea nu mai e a contului cu care s-a completat raportul
+    expect(ref.bd.st.apeluri).toHaveLength(0)
+    // vremea a fost cerută sub contul ecranului; salvarea a fost oprită de clientul legat (sesiunea era deja a celuilalt cont); nimic sub contul nou
+    expect(ref.bd.st.identitati.filter(x => x.ce === 'select:meteo_cache').map(x => x.uid)).toEqual([UID])
+    expect(ref.bd.st.identitati.filter(x => x.ce === 'rpc:fn_raport_zilnic_salveaza')).toEqual([{ ce: 'rpc:fn_raport_zilnic_salveaza', uid: null, sesiune: ALT_UID }])
+    expect(ref.bd.st.identitati.filter(x => x.uid === ALT_UID)).toEqual([])
+  })
+
+  it('(9) după confirmare, omul modifică ceva în cele 1,2 s dinaintea întoarcerii automate → ecranul NU se închide (rămâne „Actualizează raportul”, modificarea nu e pierdută)', async () => {
+    ref.bd = bd()
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    await trimite(m)
+    expect(m.text()).toContain('Raport trimis cu succes')
+    await m.scrie(lucrariInput(m), 'completare imediat după confirmare')
+    await asteaptaIntoarcerea(m)
+    expect(m.text()).toMatch(FORMULAR)                                // ecranul e tot deschis
+    expect(butonTrimite(m)?.textContent).toContain('Actualizează raportul')
+    expect(lucrariInput(m).value).toBe('completare imediat după confirmare')
+    expect(ref.bd.st.salvari).toHaveLength(1)                        // nimic salvat pe tăcute, nimic pierdut
   })
 })

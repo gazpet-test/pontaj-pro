@@ -43,6 +43,7 @@ import PortalPagina from './portal/PortalPagina.jsx'
 import PortalAngajat from './portal/PortalAngajat.jsx'
 import { esteContTeren, arataPortalErp } from './portal/portalLogica.js'
 import { creeazaClientPortalErp } from './portal/portalClient.js'
+import { COD_FARA_SESIUNE } from './lib/sesiuneCereri.js'
 import ConcediiDeAprobat from './ConcediiDeAprobat.jsx'
 // Ziua de lucru în ora României (audit teren 26.12.2026, T8): după miezul nopții „azi” nu mai e ziua de ieri (UTC); același helper ca HR
 import { aziBucuresti } from './hrDeciziiUtil.js'
@@ -328,13 +329,31 @@ function RaportZilnic({ profile, sites, onBack }) {
   const siteName = sites.find(s => s.id === siteId)?.name || ''
   const uid = profile?.id || null
 
+  // identitatea cererilor (L08; review r6 Jakarinos P1): pozele, vremea, salvarea și tichetele NU pleacă prin clientul comun (a cărui sesiune
+  // poate trece pe alt cont cât se așteaptă o citire: alt tab, deconectare + conectare), ci printr-un client LEGAT de contul cu care s-a deschis
+  // ecranul (creeazaClientPortalErp): la FIECARE cerere ia tokenul sesiunii de acum și îl trimite DOAR dacă e al acestui cont; altfel cererea
+  // nu pleacă deloc (garda comună: 401 FARA_SESIUNE, nimic scris, nici cu numele acestui om în numele celuilalt cont). Verificarea și folosirea
+  // sunt același token, deci nu există fereastră între „am verificat contul” și „am trimis”.
+  const legatRef = useRef(null)
+  const clientLegat = () => {
+    if (!uid) return null
+    if (legatRef.current?.uid !== uid) {
+      try { legatRef.current = creeazaClientPortalErp(uid, async () => (await supabase.auth.getSession())?.data?.session?.access_token || null) } catch { legatRef.current = null }
+    }
+    return legatRef.current?.client || null
+  }
+  const eFaraSesiune = e => e?.code === COD_FARA_SESIUNE
+  const MSG_CONT_SCHIMBAT = 'Contul cu care ești conectat s-a schimbat între timp: raportul NU s-a salvat. Redeschide pagina și conectează-te cu contul tău, apoi trimite din nou (textul e păstrat pe telefon).'
+
   // tichetele automate de după salvare: UN apel pe server (fn_raport_zilnic_tichete, 20270323a), repetabil oricând fără dubluri (R2).
   // Răspunsul se aplică doar dacă ecranul e montat și tot pe aceeași lucrare / zi: `gen` = generația formularului din care a PORNIT
   // salvarea (nu cea de la sosirea răspunsului salvării, care poate fi deja alta: review r2 P2-2), comparată cu cea curentă (L24).
   // `semnTrimis` / `ciornaRamasa` = ce a modificat omul DUPĂ apăsare nu a plecat: i se spune, ecranul rămâne cu „Actualizează raportul”.
   const ticheteDupaSalvare = async ({ raportId, prefix, gen, semnTrimis, ciornaRamasa = false }) => {
     let rasp
-    try { rasp = await supabase.rpc('fn_raport_zilnic_tichete', { p_raport_id: raportId }) } catch (e) { rasp = { data: null, error: { message: e?.message || String(e) } } }
+    const c = clientLegat()   // cu contul ecranului, sau deloc (clientul legat refuză singur când sesiunea nu mai e a acestui cont)
+    try { rasp = c ? await c.rpc('fn_raport_zilnic_tichete', { p_raport_id: raportId }) : { data: null, error: { code: COD_FARA_SESIUNE, message: 'fără cont' } } }
+    catch (e) { rasp = { data: null, error: { message: e?.message || String(e) } } }
     if (!montatRef.current || gen !== genRef.current) return
     const { data, error } = rasp || {}
     const schimbat = ciornaRamasa || formularRef.current.semn !== semnTrimis
@@ -343,15 +362,21 @@ function RaportZilnic({ profile, sites, onBack }) {
     if (error) {
       // necunoscut (L05): raportul e salvat, tichetele poate da, poate nu; reluarea = același apel idempotent
       setDupaSalvare(schimbat ? null : { raportId, prefix, semn: semnTrimis, gata: false })
-      setMsg({ ok: false, text: `${prefix} Dar tichetele automate (utilaje defecte, aprovizionare) NU sunt confirmate: ${error.message || 'eroare de rețea'}. Apasă „${schimbat ? 'Actualizează raportul' : 'Reîncearcă tichetele'}”; dacă tot nu merge, sună la mecanic (utilaje) / la Achiziții (materiale).${nota}` })
+      const motiv = eFaraSesiune(error) ? 'contul cu care ești conectat s-a schimbat între timp (nu s-a trimis nimic în numele altui cont); conectează-te cu contul tău' : (error.message || 'eroare de rețea')
+      setMsg({ ok: false, text: `${prefix} Dar tichetele automate (utilaje defecte, aprovizionare) NU sunt confirmate: ${motiv}. Apasă „${schimbat ? 'Actualizează raportul' : 'Reîncearcă tichetele'}”; dacă tot nu merge, sună la mecanic (utilaje) / la Achiziții (materiale).${nota}` })
       return
     }
     const m = mesajTichete(data)
     setMsg({ ok: !m.avert && !schimbat, avert: m.avert || schimbat, text: prefix + (m.text ? ' ' + m.text : '') + nota })
     if (schimbat) { setDupaSalvare(null); return }   // formularul rămâne cu „Actualizează raportul” (salvează modificările și reia tichetele)
     setDupaSalvare({ raportId, prefix, semn: semnTrimis, gata: true })
-    // salvat și confirmat fără avertismente: întoarcere automată în meniu; cu avertisment ecranul rămâne, ca omul să citească ce are de făcut
-    if (!m.avert) { clearTimeout(inapoiRef.current); inapoiRef.current = setTimeout(() => { if (montatRef.current && gen === genRef.current) onBack() }, 1200) }
+    // salvat și confirmat fără avertismente: întoarcere automată în meniu; cu avertisment ecranul rămâne, ca omul să citească ce are de făcut.
+    // La declanșare se reverifică formularul (review r6 Jakarinos P1): dacă omul a apucat să modifice ceva în cele 1,2 s, ecranul NU se
+    // închide (ar pierde modificarea; butonul e deja „Actualizează raportul”), rămâne deschis
+    if (!m.avert) {
+      clearTimeout(inapoiRef.current)
+      inapoiRef.current = setTimeout(() => { if (montatRef.current && gen === genRef.current && formularRef.current.semn === semnTrimis) onBack() }, 1200)
+    }
   }
   // reia DOAR tichetele raportului deja salvat. Cu modificări nesalvate în formular REFUZĂ (nu „succes + închidere” peste ele): omul
   // apasă „Actualizează raportul”, care salvează întâi și reia tichetele (butonul reapare singur când formularul diferă de ce s-a salvat).
@@ -700,6 +725,10 @@ function RaportZilnic({ profile, sites, onBack }) {
     // ce aștepta la întârziere se scrie ACUM (nu la confirmare: atunci ar putea acoperi ce a scris între timp altă filă — review r4 P1)
     scrieUltima()
     try {
+      // toate cererile de mai jos (poze, vreme, salvare, tichete) pleacă prin clientul LEGAT de contul ecranului (vezi clientLegat): dacă sesiunea
+      // a trecut pe alt cont, oricând pe parcurs, cererea nu pleacă (FARA_SESIUNE) și omului i se spune; nimic nu se scrie în numele celuilalt cont
+      const sb = clientLegat()
+      if (!sb) throw Object.assign(new Error(MSG_CONT_SCHIMBAT), { code: COD_FARA_SESIUNE })
       // aceeași intenție (nimic schimbat în formular după o eroare de rețea) = aceeași cheie și același conținut, fără a reurca pozele (L04 / L05)
       const semn = JSON.stringify({ siteId, dataRaport, versiune, formular: semnTrimis })
       let intentie = intentieRef.current?.semn === semn ? intentieRef.current : null
@@ -716,20 +745,23 @@ function RaportZilnic({ profile, sites, onBack }) {
           urcateRef.current.set(f, u)
         }
         try {
-          const { error } = await supabase.storage.from(BUCKET).upload(u.path, f, { contentType: f.type || 'image/jpeg', upsert: false })
+          // prin clientul legat: cu sesiunea pe alt cont, urcarea pleacă fără token de utilizator și Storage o refuză (nimic scris în numele altcuiva)
+          const { error } = await sb.storage.from(BUCKET).upload(u.path, f, { contentType: f.type || 'image/jpeg', upsert: false })
           if (!error || eDejaUrcata(error)) u.gata = true; else picate.push(f)
         } catch { picate.push(f) }
       }
-      if (picate.length) {
-        if (montatRef.current && genSalvare === genRef.current) setMsg({ ok: false, text: `${picate.length} din ${poze.length} poze nu au urcat (semnal slab). Raportul NU s-a salvat. Când ai semnal, apasă din nou „Trimite”: se urcă doar pozele rămase, apoi raportul.` })
-        return
-      }
       // identitatea (L08): raportul și tichetele pleacă cu contul SESIUNII (serverul ia auth.uid() din token). Dacă sesiunea a trecut între
-      // timp pe alt cont (alt tab, deconectare + conectare) fără ca ecranul să se fi închis, nimic nu se salvează în numele celuilalt
+      // timp pe alt cont (alt tab, deconectare + conectare) fără ca ecranul să se fi închis, nimic nu se salvează în numele celuilalt.
+      // Verificarea de aici dă mesajul potrivit (și pozelor refuzate din acest motiv); garanția o dă clientul legat: cererile de mai jos nu
+      // pleacă dacă sesiunea nu mai e a contului în clipa trimiterii (FARA_SESIUNE → același mesaj, în catch)
       let sesiuneUid = null
       try { sesiuneUid = (await supabase.auth.getSession())?.data?.session?.user?.id || null } catch { sesiuneUid = null }
       if (!uid || sesiuneUid !== uid) {
-        if (montatRef.current && genSalvare === genRef.current) setMsg({ ok: false, text: 'Contul cu care ești conectat s-a schimbat între timp: raportul NU s-a salvat. Redeschide pagina și conectează-te cu contul tău, apoi trimite din nou (textul e păstrat pe telefon).' })
+        if (montatRef.current && genSalvare === genRef.current) setMsg({ ok: false, text: MSG_CONT_SCHIMBAT })
+        return
+      }
+      if (picate.length) {
+        if (montatRef.current && genSalvare === genRef.current) setMsg({ ok: false, text: `${picate.length} din ${poze.length} poze nu au urcat (semnal slab). Raportul NU s-a salvat. Când ai semnal, apasă din nou „Trimite”: se urcă doar pozele rămase, apoi raportul.` })
         return
       }
       if (!intentie) {
@@ -745,7 +777,7 @@ function RaportZilnic({ profile, sites, onBack }) {
         let meteoSnap = null
         // TKT-0135: meteo_cache tine DOAR vremea curenta — pe un raport backdatat ar fi o dovada falsa, deci il sarim.
         if (dataRaport === azi())
-        try { const { data: mc } = await supabase.from('meteo_cache').select('curent, alerte, actualizat_la').eq('site_id', siteId).maybeSingle(); if (mc?.curent) meteoSnap = { ...mc.curent, alerte: (mc.alerte || []).map(a => a.titlu), sursa_la: mc.actualizat_la } } catch { /* fără meteo */ }
+        try { const { data: mc } = await sb.from('meteo_cache').select('curent, alerte, actualizat_la').eq('site_id', siteId).maybeSingle(); if (mc?.curent) meteoSnap = { ...mc.curent, alerte: (mc.alerte || []).map(a => a.titlu), sursa_la: mc.actualizat_la } } catch { /* fără meteo */ }
         intentie = {
           semn, cheie: crypto.randomUUID(), site: siteId, data: dataRaport, versiune,
           antet: {
@@ -772,7 +804,7 @@ function RaportZilnic({ profile, sites, onBack }) {
         intentieRef.current = intentie
       }
       // ── antetul + cantitățile pe obiecte (20261208a): o singură tranzacție pe server, CAS pe versiune, cheie per intenție ──
-      const { data: rs, error: rsErr } = await supabase.rpc('fn_raport_zilnic_salveaza', {
+      const { data: rs, error: rsErr } = await sb.rpc('fn_raport_zilnic_salveaza', {
         p_site: intentie.site, p_data: intentie.data, p_antet: intentie.antet, p_linii: intentie.linii, p_distributie: intentie.distributie,
         p_versiune: intentie.versiune, p_cheie: intentie.cheie })
       if (rsErr) {
@@ -821,8 +853,9 @@ function RaportZilnic({ profile, sites, onBack }) {
       // atinge ecranul doar dacă e montat și tot pe această lucrare / zi (L24).
       await ticheteDupaSalvare({ raportId: rs.raport_id, prefix: existingId ? '✅ Raport actualizat!' : '✅ Raport trimis cu succes!', gen: genSalvare, semnTrimis, ciornaRamasa })
     } catch (e) {
-      // eroare / refuz: nimic de făcut cu ciorna (textul e deja pe telefon, scris la fiecare schimbare); omul vede eroarea și poate reîncerca
-      if (montatRef.current && genSalvare === genRef.current) setMsg({ ok: false, text: 'Eroare: ' + (e.message || e) })
+      // eroare / refuz: nimic de făcut cu ciorna (textul e deja pe telefon, scris la fiecare schimbare); omul vede eroarea și poate reîncerca.
+      // Cerere oprită de clientul legat (sesiunea a trecut pe alt cont cât se aștepta): nimic nu s-a trimis, mesajul spune ce s-a întâmplat
+      if (montatRef.current && genSalvare === genRef.current) setMsg({ ok: false, text: eFaraSesiune(e) ? MSG_CONT_SCHIMBAT : 'Eroare: ' + (e.message || e) })
     } finally {
       if (montatRef.current) setSaving(false)
     }

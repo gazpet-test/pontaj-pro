@@ -56,6 +56,11 @@ Pe ecran textul îl face `src/raportZilnicTichete.js` (`mesajTichete`): ce a ple
 responsabil, tichet fără responsabil, cerere închisă / ștearsă, utilaj fără fișă sunt avertismente (ecranul rămâne deschis). O eroare a
 apelului (rețea, drept) lasă raportul salvat și arată „Reîncearcă tichetele”; dacă omul modifică raportul între timp, reluarea dispare și
 rămâne „Actualizează raportul” (salvează modificarea și reia tichetele — niciodată „succes + închidere” peste modificări nesalvate).
+Întoarcerea automată în meniu (1,2 s după o confirmare fără avertismente) reverifică formularul la declanșare: o modificare făcută între
+timp lasă ecranul deschis. Pozele, vremea, salvarea și apelul de tichete pleacă printr-un client **legat de contul ecranului**
+(`creeazaClientPortalErp`, ca portalul): la fiecare cerere tokenul sesiunii se trimite doar dacă e al acestui cont; dacă sesiunea a trecut pe
+alt cont cât se aștepta o citire, cererea nu pleacă (garda comună, `FARA_SESIUNE`) și omului i se spune — nimic nu se scrie în numele
+celuilalt cont (test de ecran `appMobilRaportTicheteServer.dom.test.jsx`, (4), (4b), (8), (9)).
 
 ## Probe
 - `scripts/pglite/test_raport_zilnic_tichete_local.mjs` — local (PGlite): reguli R1–R12, drepturi, revenire, mutanți, `entitate_id` bigint și text, „azi” cu fusul sesiunii mutat pe altă zi decât a României (t11).

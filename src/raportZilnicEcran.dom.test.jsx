@@ -24,7 +24,9 @@ vi.mock('./lib/supabase.js', () => ({
     storage: { from: (...a) => ref.bd.client.storage.from(...a) },
   },
 }))
-vi.mock('./portal/portalClient.js', async orig => ({ ...(await orig()), creeazaClientPortalErp: () => { throw new Error('fără portal în acest test') } }))
+// clientul LEGAT de cont (prin care pleacă pozele, vremea, salvarea și tichetele) = aceeași bază falsă; aici sesiunea e mereu a contului ecranului
+// (schimbarea contului cât se salvează: appMobilRaportTicheteServer.dom.test.jsx, testele (4), (4b), (8))
+vi.mock('./portal/portalClient.js', async orig => ({ ...(await orig()), creeazaClientPortalErp: uid => ({ client: ref.bd.client, uid, inchide() {}, activ: () => true }) }))
 vi.mock('./Meteo.jsx', () => ({ MeteoBadge: () => null }))
 vi.mock('./MeteoZiXweather.jsx', () => ({ default: () => null }))
 import AppMobilManageri from './AppMobilManageri.jsx'
