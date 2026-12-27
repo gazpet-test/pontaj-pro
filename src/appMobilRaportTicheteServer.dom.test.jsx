@@ -38,9 +38,11 @@ const ziBuc = (ms = Date.now()) => new Intl.DateTimeFormat('en-CA', { timeZone: 
 const AZI = ziBuc()
 const IERI = ziBuc(Date.now() - 86400000)
 const amana = () => { let res; const p = new Promise(r => { res = r }); return { p, res } }
-// începutul zilei României (00:00 Europe/Bucharest) ca instant ISO, calculat INDEPENDENT de ecran: decalajul fusului la amiaza zilei, din Intl
+// începutul zilei României (00:00 Europe/Bucharest) ca instant ISO, calculat INDEPENDENT de ecran: decalajul fusului din Intl, citit la
+// 00:00+03:00 al zilei (= 21:00 UTC în ajun): instantul e mereu ÎNAINTEA miezului nopții României și DUPĂ orice schimbare de oră din ajun,
+// iar schimbarea orei din ziua însăși e la 03:00 / 04:00 — deci decalajul citit e exact cel de la miezul nopții (Jakarinos r2, L17)
 const inceputBuc = zi => {
-  const off = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Bucharest', timeZoneName: 'shortOffset' }).formatToParts(new Date(zi + 'T12:00:00Z')).find(p => p.type === 'timeZoneName').value
+  const off = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Bucharest', timeZoneName: 'shortOffset' }).formatToParts(new Date(zi + 'T00:00:00+03:00')).find(p => p.type === 'timeZoneName').value
   const h = Number(off.replace('GMT', ''))
   expect([2, 3]).toContain(h)
   return new Date(`${zi}T00:00:00+0${h}:00`).toISOString()
