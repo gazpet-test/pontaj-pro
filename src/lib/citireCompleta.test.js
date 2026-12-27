@@ -1,7 +1,91 @@
 // Ajutorul comun de citire completă (audit 26.12.2026 D1/D3/D5/D6/D8/D14): până la pagina goală, eroarea se aruncă, niciodată listă parțială tăcută.
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { citesteToate, citesteToateCheie, filtruDupaCheie, citesteCalendar, sarbatoriLegale, ordinePontaj, ordineCantitati, mesajCitireIncompleta, mesajListaIncompleta, generatieNoua } from './citireCompleta.js'
+import { citesteToate, citesteToateCheie, filtruDupaCheie, citesteCalendar, sarbatoriLegale, ordinePontaj, ordineCantitati, mesajCitireIncompleta, mesajListaIncompleta, generatieNoua,
+  citesteToateStabil, aceleasiRanduri, MSG_DATE_SCHIMBATE, citesteSetari, tarifDinSetare } from './citireCompleta.js'
+import { fileURLToPath } from 'node:url'
+const sursa = rel => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8')
+
+// review Jakarinos #1530 r63 P1 — (2) pontajul paginat se citește de DOUĂ ori înaintea salvării / exportului; (1) tariful și IBAN-ul vin doar din setări
+describe('citesteToateStabil (review r63 P1: bifă mutată între pagini)', () => {
+  // 1.200 de înregistrări (2 pagini): o diurnă debifată pe o zi deja citită (id 10) și bifată pe o zi necitită (id 1100), ÎNTRE pagini —
+  // angajatul are 10 diurne și înainte, și după, dar prima citire vede 11 (sau 9)
+  const pontaj = () => Array.from({ length: 1200 }, (_, i) => ({ id: i + 1, employee_id: 1, date: `2026-11-${String(1 + (i % 28)).padStart(2, '0')}`, diurna: i < 10 }))
+  function clientPontaj(randuri, { laCererea = null } = {}) {
+    let cereri = 0
+    const fabrica = () => {
+      const q = { _gt: null, _limit: null }
+      q.order = () => q; q.limit = n => { q._limit = n; return q }; q.gt = (_c, v) => { q._gt = v; return q }
+      q.then = (ok, ko) => {
+        cereri++
+        if (laCererea) laCererea(cereri, randuri)
+        let r = randuri; if (q._gt != null) r = r.filter(x => x.id > q._gt)
+        return Promise.resolve({ data: r.slice(0, Math.min(1000, q._limit ?? Infinity)).map(x => ({ ...x })), error: null }).then(ok, ko)
+      }
+      return q
+    }
+    return { fabrica, cereri: () => cereri }
+  }
+  it('fără modificări: aceleași rânduri ca citesteToate (citite de două ori: 3 + 3 cereri)', async () => {
+    const c = clientPontaj(pontaj())
+    const r = await citesteToateStabil(c.fabrica)
+    expect(r.length).toBe(1200)
+    expect(r.filter(x => x.diurna).length).toBe(10)
+    expect(c.cereri()).toBe(6)
+  })
+  it('diurnă mutată ÎNTRE paginile primei citiri: prima citire vede 11 diurne (nicio stare reală) → se ARUNCĂ „datele s-au schimbat”, nimic întors', async () => {
+    const date = pontaj()
+    const c = clientPontaj(date, { laCererea: (n, rows) => { if (n === 2) { rows[9].diurna = false; rows[1099].diurna = true } } })
+    // dovada că prima citire singură ar fi dat 11: pagina 1 (id 1–1000) cu 10 bife, apoi mutarea, pagina 2 cu id 1100 bifat
+    await expect(citesteToateStabil(c.fabrica)).rejects.toThrow(MSG_DATE_SCHIMBATE)
+    // citirea simplă (codul vechi) ar fi întors lista inconsistentă: 11 diurne din 10 reale
+    const c2 = clientPontaj(pontaj(), { laCererea: (n, rows) => { if (n === 2) { rows[9].diurna = false; rows[1099].diurna = true } } })
+    expect((await citesteToate(c2.fabrica)).filter(x => x.diurna).length).toBe(11)
+  })
+  it('modificare DUPĂ prima citire completă (între cele două citiri): tot eroare — a doua citire nu mai e identică', async () => {
+    const c = clientPontaj(pontaj(), { laCererea: (n, rows) => { if (n === 4) rows[0].norma = 'CO' } })
+    await expect(citesteToateStabil(c.fabrica)).rejects.toThrow(MSG_DATE_SCHIMBATE)
+  })
+  it('aceleasiRanduri: ordinea cheilor nu contează, valorile da; lungimi diferite = diferit', () => {
+    expect(aceleasiRanduri([{ a: 1, b: { x: [1, 2] } }], [{ b: { x: [1, 2] }, a: 1 }])).toBe(true)
+    expect(aceleasiRanduri([{ a: 1 }], [{ a: '1' }])).toBe(false)
+    expect(aceleasiRanduri([{ a: 1 }], [{ a: 1 }, { a: 2 }])).toBe(false)
+    expect(aceleasiRanduri([{ a: null }], [{ a: undefined }])).toBe(true)
+  })
+  it('mesajul pentru om conține „datele s-au schimbat” și „reia” și spune că nimic nu s-a salvat', () => {
+    const m = mesajCitireIncompleta('Pontajul lunii', new Error(MSG_DATE_SCHIMBATE))
+    expect(m).toMatch(/datele s-au schimbat/); expect(m).toMatch(/reia/); expect(m).toMatch(/Nimic nu a fost calculat sau salvat/)
+  })
+})
+
+describe('citesteSetari / tarifDinSetare (review r63 P1: fără tarif sau IBAN implicit tăcut)', () => {
+  const client = (randuri, error = null) => ({ from: () => ({ select: () => ({ in: async () => ({ data: error ? null : randuri, error }) }) }) })
+  it('citire picată → eroare (codul vechi: tarif 50 și IBAN-ul din sursă, cu mesaj de succes)', async () => {
+    await expect(citesteSetari(client(null, { message: 'timeout' }), ['diurna_amount', 'iban_firma'])).rejects.toMatchObject({ message: 'timeout' })
+  })
+  it('cheie lipsă sau goală → eroare care o numește; toate prezente → valorile', async () => {
+    await expect(citesteSetari(client([{ key: 'diurna_amount', value: '40' }]), ['diurna_amount', 'iban_firma'])).rejects.toThrow(/„iban_firma” lipsește/)
+    await expect(citesteSetari(client([{ key: 'diurna_amount', value: '40' }, { key: 'iban_firma', value: '  ' }]), ['diurna_amount', 'iban_firma'])).rejects.toThrow(/„iban_firma” lipsește/)
+    expect(await citesteSetari(client([{ key: 'diurna_amount', value: '40' }, { key: 'iban_firma', value: 'RO00TEST' }]), ['diurna_amount', 'iban_firma'])).toEqual({ diurna_amount: '40', iban_firma: 'RO00TEST' })
+  })
+  it('tariful: număr strict pozitiv, altfel eroare', () => {
+    expect(tarifDinSetare('40')).toBe(40)
+    expect(() => tarifDinSetare('0')).toThrow(/nu e un tarif valid/)
+    expect(() => tarifDinSetare('abc')).toThrow(/nu e un tarif valid/)
+    expect(() => tarifDinSetare('')).toThrow(/nu e un tarif valid/)
+  })
+  it('App.jsx: plata, exportul diurnelor și exportul BT citesc tariful din setări ACUM și pontajul STABIL; exportul BT nu mai are tarif / IBAN implicit', () => {
+    const app = sursa('../App.jsx')
+    expect(app).not.toMatch(/getSetting\('diurna_amount',50\)/)
+    expect(app).not.toMatch(/getSetting\('iban_firma'/)
+    expect(app).not.toMatch(/RO25BTRLRONCRT0T18017E01'\)/)   // IBAN-ul din sursă rămâne doar ca placeholder în ecranul de Setări
+    expect((app.match(/citesteSetari\(supabase,\['diurna_amount'(,'iban_firma')?\]\)/g) || []).length).toBe(3)   // savePayment, exportDiurne, exportBancaDiurne
+    expect(app).toMatch(/citesteSetari\(supabase,\['diurna_amount','iban_firma'\]\)/)
+    // pontajul: niciun cititor simplu pe pontaj_records în fluxurile cu bani (plată / export diurne / BT / supliment)
+    expect((app.match(/citesteToateStabil\(\(\) => supabase\.from\('pontaj_records'\)/g) || []).length).toBe(4)
+    expect(app).not.toMatch(/citesteToate\(\(\) => supabase\.from\('pontaj_records'\)\.select\('id,employee_id,date,diurna,norma'\)/)
+  })
+})
 
 // client fals: un tabel cu `n` rânduri (id 1..n), servit cu plafonul `plafon` pe cerere (ca max-rows din PostgREST), indiferent de limit
 function clientFals(randuri, { plafon = 1000, eroareLaPagina = null } = {}) {

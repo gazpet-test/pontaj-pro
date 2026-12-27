@@ -124,19 +124,22 @@ export function alerteFirma(rows, today) {
  * când nu citea data (review #1530 r1 P1), deci flagul unui document VECHI nu vorbește pentru un document nou fără dată — acela trebuie să
  * strige „valabilitatea nu poate fi stabilită” (review Astra 6.3 P1: RCA nou nedatat, tăcut din cauza unui document vechi cu flag). Un
  * document nou cu flagul bifat de om tace, ca înainte.
+ * Review Jakarinos #1530 r63 P2: un document datat ascunde doar documentele fără dată MAI VECHI decât el (id mai mic) — un document NOU
+ * fără dată (RCA reînnoit, data necitită) rămâne pe listă chiar dacă există un RCA vechi datat (pe main alerta apărea; nu se pierde).
+ * Deci pe o pereche pot rămâne DOUĂ documente: cel datat cel mai târziu + cel mai nou dintre cele fără dată apărute DUPĂ el.
  */
 const idNr = d => Number(d.id) || 0
 export function ultimulDocumentPeTip(docs) {
-  const perechi = new Map()
+  const perechi = new Map()   // cheie → { datat, nedatat }
   for (const d of docs || []) {
     const cheie = `${d.entitate_tip || 'activ'}|${d.active_id ?? d.entitate_id}|${d.tip_id}`
-    const cur = perechi.get(cheie)
-    if (!cur) { perechi.set(cheie, d); continue }
-    const dD = !!d.data_expirare, cD = !!cur.data_expirare
-    const maiBun = dD !== cD ? dD : dD ? d.data_expirare > cur.data_expirare : idNr(d) > idNr(cur)
-    if (maiBun) perechi.set(cheie, d)
+    const p = perechi.get(cheie) || { datat: null, nedatat: null }
+    if (d.data_expirare) { if (!p.datat || d.data_expirare > p.datat.data_expirare) p.datat = d }
+    else if (!p.nedatat || idNr(d) > idNr(p.nedatat)) p.nedatat = d
+    perechi.set(cheie, p)
   }
-  return [...perechi.values()]
+  return [...perechi.values()].flatMap(({ datat, nedatat }) =>
+    [datat, nedatat && (!datat || idNr(nedatat) > idNr(datat)) ? nedatat : null].filter(Boolean))
 }
 
 export function alerteFlota(docs, assets, types, today) {

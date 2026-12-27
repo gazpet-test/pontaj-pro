@@ -25,6 +25,48 @@ export const citesteToate = (fabrica, pas = 1000) => paginareKeyset((ultim, n) =
 }, pas)
 
 /**
+ * Citire STABILĂ pentru salvări / exporturi cu bani (review #1530 r63 P1): paginarea citește tabelul în mai multe cereri, iar o bifă mutată
+ * între două pagini (diurnă debifată pe o zi deja citită, bifată pe una necitită) dă un rezultat care n-a existat niciodată în bază (500 → 550
+ * lei, cu mesaj de succes). Verificarea simplă cerută: se citește de DOUĂ ori; dacă a doua citire nu e identică rând cu rând, se aruncă
+ * `MSG_DATE_SCHIMBATE` (omul reia), nimic nu se salvează / exportă. Identic = aceleași rânduri, aceleași valori (cheile comparate sortat).
+ */
+export const MSG_DATE_SCHIMBATE = 'datele s-au schimbat în timpul citirii — reia'
+export async function citesteToateStabil(fabrica, pas = 1000) {
+  const prima = await citesteToate(fabrica, pas)
+  const aDoua = await citesteToate(fabrica, pas)
+  if (!aceleasiRanduri(prima, aDoua)) throw new Error(MSG_DATE_SCHIMBATE)
+  return prima
+}
+/** textul canonic al unei valori (cheile obiectelor sortate, la orice adâncime), ca două rânduri egale să dea același text indiferent de ordinea cheilor */
+const canonic = v => v == null ? 'null' : Array.isArray(v) ? `[${v.map(canonic).join(',')}]`
+  : typeof v === 'object' ? `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canonic(v[k])}`).join(',')}}` : JSON.stringify(v)
+export const aceleasiRanduri = (a, b) => a.length === b.length && a.every((r, i) => canonic(r) === canonic(b[i]))
+
+/**
+ * Setările cu bani ale diurnelor (review #1530 r63 P1): citirea `settings` picată sau o cheie lipsă / goală NU mai cade pe valoarea
+ * implicită din cod (tarif 50 lei, IBAN-ul firmei scris în sursă) — plata se salva și exportul BT pleca cu tarif greșit și mesaj de succes.
+ * Eroare = eroare (se aruncă), apelantul oprește totul ÎNAINTE de orice salvare / export. Întoarce { cheie: valoare } pentru TOATE cheile cerute.
+ */
+export async function citesteSetari(supabase, chei) {
+  const { data, error } = await supabase.from('settings').select('key, value').in('key', chei)
+  if (error) throw error
+  if (!Array.isArray(data)) throw new Error('setări: răspuns neașteptat')
+  const out = {}
+  for (const k of chei) {
+    const r = data.find(x => x.key === k)
+    if (!r || r.value == null || String(r.value).trim() === '') throw new Error(`setarea „${k}” lipsește — completeaz-o în Setări`)
+    out[k] = r.value
+  }
+  return out
+}
+/** tariful pe zi din setare: număr strict pozitiv, altfel eroare (un „50abc” sau 0 nu e un tarif) */
+export function tarifDinSetare(valoare, cheie = 'diurna_amount') {
+  const n = Number(valoare)
+  if (!Number.isFinite(n) || n <= 0) throw new Error(`setarea „${cheie}” nu e un tarif valid (${valoare})`)
+  return n
+}
+
+/**
  * Toate rândurile unei surse FĂRĂ coloană `id` (vederi, ex. v_audit_split_detail), pe o CHEIE compusă unică (`chei` = coloanele, în ordinea
  * cheii): keyset — după fiecare pagină se cer rândurile cu cheia mai mare SAU EGALĂ cu ultima primită (.or pe tuplă, filtruDupaCheie inclusiv;
  * rândul-cursor revine și se sare o dată), ordonate pe chei, până la pagina fără rânduri noi. Paginarea pe POZIȚIE (.range) deplasa rândurile când cineva insera / ștergea între două cereri

@@ -75,7 +75,7 @@ import { oreLucratoareAngajat, oreNormaPeZi, oreSuplimentare } from './pontajOre
 import { NORME_TOTAL_EXPORT, coloaneBrut, coloaneNet, antetTotaluriBrut, antetTotaluriNet, numaraNorme, totaluriBrutIntrare, totaluriNetIntrare } from './pontajExportColoane.js'
 import { NORME, NORME_LABELS, NORME_ORE, codNorma, optiuniSelectorNorma } from './pontajNorme.js'
 import { deducereLaDeschidere, deducerePentruSalvare } from './lib/salariiDeducere.js'
-import { citesteToate, ordinePontaj, mesajCitireIncompleta, generatieNoua, citesteCalendar, sarbatoriLegale } from './lib/citireCompleta.js'   // audit 26.12.2026 D1/D6: citire completă sau eroare, niciodată listă tăiată; calendarul necitit = eroare, nu „fără sărbători”
+import { citesteToate, citesteToateStabil, citesteSetari, tarifDinSetare, ordinePontaj, mesajCitireIncompleta, generatieNoua, citesteCalendar, sarbatoriLegale } from './lib/citireCompleta.js'   // audit 26.12.2026 D1/D6: citire completă sau eroare, niciodată listă tăiată; calendarul necitit = eroare, nu „fără sărbători”
 import { aziBucuresti } from './hrDeciziiUtil.js'
 import { inceputSaptamanii, zileLucratoareInapoi, absentiInZilele, contracteDeAlertat, textContracte, textZileContract, adunaZile } from './lib/alerteBirou.js'   // audit 26.12.2026 D2/D13
 
@@ -3176,6 +3176,11 @@ function ReportsPage() {
     let legalSetSave
     try { legalSetSave=sarbatoriLegale(await citesteCalendar(supabase,monthStart,monthEnd)) }
     catch(e){ showToast(mesajCitireIncompleta('Calendarul sărbătorilor', e),'error'); return }
+    // review #1530 r63 P1: tariful se citește ACUM din setări (nu din starea încărcată la pornire, care rămânea 50 dacă citirea picase);
+    // setare picată / lipsă = nimic salvat, cu mesaj
+    let tarifSave
+    try { tarifSave=tarifDinSetare((await citesteSetari(supabase,['diurna_amount'])).diurna_amount) }
+    catch(e){ showToast(mesajCitireIncompleta('Tariful diurnei (Setări)', e),'error'); return }
 
     // Eligibili: activii + cei cu încetare de la începutul lunii încolo (au zile bifate înainte de plecare
     // și trebuie plătiți; cu active=true dispăreau din plată — Băiesu Darius, Tudurachi, Ioan Sorin, sept 2026)
@@ -3184,10 +3189,11 @@ function ReportsPage() {
     const {data:emps}=await eq
     // TOATE înregistrările lunii/lunilor (nu doar df→dt, nu doar diurna): din ele ies CO-ul (plafon) și bifele dinaintea tranșei
     // Audit 26.12.2026 D6: citire COMPLETĂ sau nimic — bucla veche lua o pagină picată drept „sfârșit de date” și salva plata cu oameni / zile lipsă
+    // review r63 P1: citire STABILĂ (de două ori, identice) — o bifă mutată între două pagini nu mai intră în plată
     let recs
-    try { recs=(await citesteToate(() => supabase.from('pontaj_records').select('id,employee_id,date,diurna,norma').gte('date',monthStart).lte('date',monthEnd).in('employee_id',(emps||[]).map(e=>e.id)))).sort(ordinePontaj) }
+    try { recs=(await citesteToateStabil(() => supabase.from('pontaj_records').select('id,employee_id,date,diurna,norma').gte('date',monthStart).lte('date',monthEnd).in('employee_id',(emps||[]).map(e=>e.id)))).sort(ordinePontaj) }
     catch(e){ showToast(mesajCitireIncompleta('Pontajul lunii', e),'error'); return }
-    const alocare=alocaDiurneTransa({recsLuna:recs,df,dt,legalSet:legalSetSave,diurnaAmt})
+    const alocare=alocaDiurneTransa({recsLuna:recs,df,dt,legalSet:legalSetSave,diurnaAmt:tarifSave})
 
     const empStats=(emps||[]).map(emp=>{
       const a=alocare.get(emp.id)
@@ -4991,13 +4997,19 @@ function ReportsPage() {
     let legalSet
     try { legalSet=sarbatoriLegale(await citesteCalendar(supabase,monthStart,monthEnd)) }
     catch(e){ showToast(mesajCitireIncompleta('Calendarul sărbătorilor', e),'error'); return }
+    // review #1530 r63 P1: tariful din setări, citit ACUM (nu starea de la pornire, care rămânea 50 la o citire picată); eroare / lipsă = export oprit.
+    // Umbrește intenționat `diurnaAmt` din starea paginii pentru tot restul exportului.
+    let diurnaAmt
+    try { diurnaAmt=tarifDinSetare((await citesteSetari(supabase,['diurna_amount'])).diurna_amount) }
+    catch(e){ showToast(mesajCitireIncompleta('Tariful diurnei (Setări)', e),'error'); return }
     // Zile lucrătoare de la 1 ale lunii lui dt până la dt — doar informativ (antet + toast)
     const calWorkDays=zileLucratoareLuna(dt,legalSet).filter(d=>d<=dt).length
 
     // TOATE înregistrările lunii/lunilor (nu doar df→dt, nu doar diurna): din ele ies CO-ul (plafon) și bifele dinaintea tranșei
     // Audit 26.12.2026 D6: citire COMPLETĂ sau nimic (exportul nu pleacă cu oameni / zile lipsă după o pagină picată)
+    // review r63 P1: citire STABILĂ (de două ori, identice) — o bifă mutată între două pagini nu mai intră în export
     let allRecs
-    try { allRecs=(await citesteToate(() => supabase.from('pontaj_records').select('*,sites(name)').gte('date',monthStart).lte('date',monthEnd).in('employee_id',(emps||[]).map(e=>e.id)))).sort(ordinePontaj) }
+    try { allRecs=(await citesteToateStabil(() => supabase.from('pontaj_records').select('*,sites(name)').gte('date',monthStart).lte('date',monthEnd).in('employee_id',(emps||[]).map(e=>e.id)))).sort(ordinePontaj) }
     catch(e){ showToast(mesajCitireIncompleta('Pontajul lunii', e),'error'); return }
 
     // Tranșele deja salvate din aceeași lună (period_to < df) — DOAR pentru reconciliere („Diferență față de plătit"):
@@ -5288,13 +5300,15 @@ function ReportsPage() {
       const {data:emps}=await withEmployeePersonal(eq, 'iban', showToast, true)
       // TOATE înregistrările lunii/lunilor — pentru plafon (CO) și bifele dinaintea tranșei
       // Audit 26.12.2026 D6: citire COMPLETĂ sau nimic
+      // review r63 P1: citire STABILĂ (de două ori, identice) — o bifă mutată între două pagini nu mai intră în fișierul de plăți
       let recs
-      try { recs=(await citesteToate(() => supabase.from('pontaj_records').select('id,employee_id,date,diurna,norma').gte('date',monthStart).lte('date',monthEnd).in('employee_id',(emps||[]).map(e=>e.id)))).sort(ordinePontaj) }
+      try { recs=(await citesteToateStabil(() => supabase.from('pontaj_records').select('id,employee_id,date,diurna,norma').gte('date',monthStart).lte('date',monthEnd).in('employee_id',(emps||[]).map(e=>e.id)))).sort(ordinePontaj) }
       catch(e){ showToast(mesajCitireIncompleta('Pontajul lunii', e),'error'); return }
-      const {data:st}=await supabase.from('settings').select('*')
-      const getSetting=(k,def)=>{const f=st?.find(x=>x.key===k);return f?f.value:def}
-      const diurnaAmt=Number(getSetting('diurna_amount',50))
-      const ibanFirma=getSetting('iban_firma','RO25BTRLRONCRT0T18017E01')
+      // review #1530 r63 P1: tariful și IBAN-ul firmei DOAR din setări — citire picată sau valoare lipsă = export oprit, cu mesaj
+      // (codul vechi cădea tăcut pe 50 lei și pe un IBAN scris în sursă: fișier BT cu tarif greșit și mesaj de succes)
+      let diurnaAmt, ibanFirma
+      try { const s=await citesteSetari(supabase,['diurna_amount','iban_firma']); diurnaAmt=tarifDinSetare(s.diurna_amount); ibanFirma=String(s.iban_firma).replace(/\s/g,'').toUpperCase() }
+      catch(e){ showToast(mesajCitireIncompleta('Setările diurnei (tarif, IBAN firmă)', e),'error'); return }
       // review Astra 6.3 P1: calendarul necitit = export BT oprit, cu mesaj
       let legalSet
       try { legalSet=sarbatoriLegale(await citesteCalendar(supabase,monthStart,monthEnd)) }
@@ -5363,8 +5377,9 @@ function ReportsPage() {
     if(!isAdmin){const siteIds=profile?.site_ids||[];if(siteIds.length>0)eq=eq.in('site_id',siteIds)}
     const {data:emps}=await eq
     // Audit 26.12.2026 D6: citire COMPLETĂ sau nimic
+    // review r63 P1: citire STABILĂ (de două ori, identice) înaintea exportului
     let recs
-    try { recs=(await citesteToate(() => supabase.from('pontaj_records').select('*').eq('meal_supplement',true).gte('date',sf).lte('date',st2).in('employee_id',(emps||[]).map(e=>e.id)))).sort(ordinePontaj) }
+    try { recs=(await citesteToateStabil(() => supabase.from('pontaj_records').select('*').eq('meal_supplement',true).gte('date',sf).lte('date',st2).in('employee_id',(emps||[]).map(e=>e.id)))).sort(ordinePontaj) }
     catch(e){ showToast(mesajCitireIncompleta('Pontajul perioadei', e),'error'); return }
     const empStats=(emps||[]).map(emp=>{const er=(recs||[]).filter(r=>r.employee_id===emp.id);return {...emp,zile:er.length,val:er.length*suplAmt}}).filter(e=>e.zile>0).sort((a,b)=>a.name.localeCompare(b.name))
     if(!empStats.length){showToast('Nu există suplimente în perioadă','warn');setExpS(false);return}

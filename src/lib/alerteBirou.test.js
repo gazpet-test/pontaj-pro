@@ -7,6 +7,7 @@ import {
   expirareEfectivaPolita, zilePolita, statusDocumentPersonal, lipsaObligatorii, tipuriPrezentePeAngajat,
 } from './alerteBirou.js'
 import { alerteFlota, ultimulDocumentPeTip } from '../adminAlerte.js'
+import { alerteDinDocumente } from '../tv/tvDate.js'
 import { marcheazaDubluri, bazaRandului, MSG_DUBLURA, MSG_DUBLURA_LOT, MSG_MARIME } from './hrImportDubluri.js'
 
 const sursa = cale => readFileSync(new URL(cale, import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
@@ -137,6 +138,19 @@ describe('D8 — anti-dublura importului în masă se reverifică pe lista COMPL
     expect(m).toMatch(/const removeRow = \(id\) => setRows\(prev => marcheazaDubluri\(prev\.filter\(r => r\.id !== id\), existingDocs\)\)/)
     expect(m).toMatch(/setRows\(prev => marcheazaDubluri\(prev\.map\(r => \{\n[\s\S]*?\n\s*return updated\n\s*\}\), existingDocs\)\)/)
   })
+  it('review Jakarinos r63 P2: două documente DIFERITE cu același nume (scan.pdf), mărimi / tipuri diferite → amândouă „ready” (ca pe main); același nume + mărime + tip = dublură în lot', () => {
+    const f = (nume, size, type) => ({ file: { name: nume, size, type } })
+    const lot = marcheazaDubluri([rand(1, 7, 'scan.pdf', f('scan.pdf', 120000, 'application/pdf')), rand(2, 7, 'scan.pdf', f('scan.pdf', 98000, 'image/jpeg'))], new Set())
+    expect(lot.map(r => [r.id, r.action, r.isDuplicate])).toEqual([[1, 'ready', false], [2, 'ready', false]])   // codul vechi: al doilea „skip”, un singur import
+    expect(lot.filter(r => r.action === 'ready').length).toBe(2)
+    const identice = marcheazaDubluri([rand(1, 7, 'scan.pdf', f('scan.pdf', 120000, 'application/pdf')), rand(2, 7, 'scan.pdf', f('scan.pdf', 120000, 'application/pdf'))], new Set())
+    expect(identice.map(r => [r.action, r.errorMsg])).toEqual([['ready', null], ['skip', MSG_DUBLURA_LOT]])
+    // față de BD cheia rămâne angajat + nume (atât păstrează tabelul): un scan.pdf existent în BD marchează ORICE scan.pdf al angajatului
+    expect(marcheazaDubluri([rand(1, 7, 'scan.pdf', f('scan.pdf', 1, 'image/png'))], new Set(['7::scan.pdf'])).map(r => r.errorMsg)).toEqual([MSG_DUBLURA])
+    // după importul primului din lot, un document diferit cu același nume NU e „dublură în BD” din lot (mărimea diferă), ci intră și el
+    const dupaImport = marcheazaDubluri([rand(1, 7, 'scan.pdf', { ...f('scan.pdf', 120000, 'application/pdf'), statusFinal: 'success' }), rand(2, 7, 'scan.pdf', f('scan.pdf', 98000, 'image/jpeg'))], new Set())
+    expect(dupaImport[1].action).toBe('ready')
+  })
   it('traseul „șterg primul exemplar” → geamănul rămas devine „ready” și intră la import (review r3 P2)', () => {
     const lista = new Set()
     const lot = marcheazaDubluri([rand(1, 7, 'ci.pdf'), rand(2, 7, 'ci.pdf')], lista)
@@ -246,9 +260,12 @@ describe('D12 — documentele flotei', () => {
   it('flagul „fără expirare” (pus automat de codul vechi la dată necitită) NU ascunde un document datat (review r1 P1); bate doar documentele fără dată', () => {
     const rcaExpirat = { id: 1, active_id: 7, tip_id: 4, data_expirare: '2026-12-20' }
     const vechiFaraData = { id: 2, active_id: 7, tip_id: 4, data_expirare: null, fara_expirare: true }
-    expect(ultimulDocumentPeTip([rcaExpirat, vechiFaraData]).map(d => d.id)).toEqual([1])
-    expect(ultimulDocumentPeTip([vechiFaraData, rcaExpirat]).map(d => d.id)).toEqual([1])
+    // (r63 P2) documentul fără dată e mai NOU decât cel datat → rămâne și el pe listă; flagul lui îl tace în alerteFlota, cel datat alertează
+    expect(ultimulDocumentPeTip([rcaExpirat, vechiFaraData]).map(d => d.id)).toEqual([1, 2])
+    expect(ultimulDocumentPeTip([vechiFaraData, rcaExpirat]).map(d => d.id)).toEqual([1, 2])
     expect(alerteFlota([vechiFaraData, rcaExpirat], activ, tipuri, azi).map(a => [a.id, a.priority])).toEqual([['flota:1', 'critical']])
+    // documentul fără dată mai VECHI decât cel datat (id mai mic) e ascuns de acesta
+    expect(ultimulDocumentPeTip([{ id: 0, active_id: 7, tip_id: 4, data_expirare: null }, rcaExpirat]).map(d => d.id)).toEqual([1])
     // două datate: data cea mai târzie, indiferent de ordinea rândurilor
     expect(ultimulDocumentPeTip([{ id: 5, active_id: 7, tip_id: 4, data_expirare: '2027-01-01' }, rcaExpirat]).map(d => d.id)).toEqual([5])
   })
@@ -263,8 +280,23 @@ describe('D12 — documentele flotei', () => {
     const nouFlagOm = { id: 6, active_id: 7, tip_id: 4, data_expirare: null, fara_expirare: true }
     expect(ultimulDocumentPeTip([nouFaraData, nouFlagOm]).map(d => d.id)).toEqual([6])
     expect(alerteFlota([nouFaraData, nouFlagOm], activ, tipuri, azi)).toEqual([])
-    // un document DATAT bate orice document fără dată, oricât de nou ar fi acela
-    expect(ultimulDocumentPeTip([{ id: 9, active_id: 7, tip_id: 4, data_expirare: null }, { id: 1, active_id: 7, tip_id: 4, data_expirare: '2026-12-20' }]).map(d => d.id)).toEqual([1])
+    // (r63 P2) un document datat NU mai ascunde un document fără dată mai NOU decât el: amândouă rămân (cel datat expirat = critic, cel nou = de stabilit)
+    expect(ultimulDocumentPeTip([{ id: 9, active_id: 7, tip_id: 4, data_expirare: null }, { id: 1, active_id: 7, tip_id: 4, data_expirare: '2026-12-20' }]).map(d => d.id)).toEqual([1, 9])
+  })
+  it('review Jakarinos r63 P2: RCA vechi datat, valabil peste 30 de zile + RCA NOU fără dată (necitită) → alerta „de stabilit” APARE (main o arăta; codul din r2 o ascundea)', () => {
+    const vechiValabil = { id: 1, active_id: 7, tip_id: 4, data_expirare: '2027-06-01' }
+    const nouFaraData = { id: 9, active_id: 7, tip_id: 4, data_expirare: null, fara_expirare: false }
+    expect(ultimulDocumentPeTip([vechiValabil, nouFaraData]).map(d => d.id)).toEqual([1, 9])
+    expect(alerteFlota([vechiValabil, nouFaraData], activ, tipuri, azi).map(a => [a.id, a.priority])).toEqual([['flota:9', 'missing']])
+    expect(alerteFlota([nouFaraData, vechiValabil], activ, tipuri, azi).map(a => a.id)).toEqual(['flota:9'])   // indiferent de ordinea rândurilor
+    // dintre mai multe documente noi fără dată rămâne doar cel mai nou; un document nou fără dată cu flagul bifat de om tace
+    const siMaiNou = { id: 12, active_id: 7, tip_id: 4, data_expirare: null, fara_expirare: false }
+    expect(ultimulDocumentPeTip([vechiValabil, nouFaraData, siMaiNou]).map(d => d.id)).toEqual([1, 12])
+    expect(alerteFlota([vechiValabil, nouFaraData, { ...siMaiNou, fara_expirare: true }], activ, tipuri, azi)).toEqual([])
+    // reînnoirea DATATĂ a documentului nou (același RCA citit a doua oară, cu dată) îl scoate din „de stabilit”
+    expect(alerteFlota([vechiValabil, nouFaraData, { id: 13, active_id: 7, tip_id: 4, data_expirare: '2027-12-01' }], activ, tipuri, azi)).toEqual([])
+    // același caz pe TV (alerteDinDocumente trece prin alerteFlota)
+    expect(alerteDinDocumente([vechiValabil, nouFaraData], activ, tipuri, azi).map(a => [a.id, a.prioritate])).toEqual([['flota:9', 'attention']])   // TV: „missing” se arată galben
   })
   it('„Citește orice” nu mai transformă data lipsă în „fără expirare” (codul vechi: fara_expirare: !dataExp → documentul tăcea pe veci)', () => {
     const s = sursa('../CitesteOricePanel.jsx')

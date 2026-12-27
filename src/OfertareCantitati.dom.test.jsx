@@ -48,4 +48,19 @@ domObligatoriu('Ofertare > Cantități (jsdom + react-dom)', () => {
     expect(u.d.querySelector('[data-eroare-lista]')).toBeNull()
     expect(st.inserturi.length).toBe(1)
   })
+
+  it('review Jakarinos r63 P2: numărarea clarificărilor PICĂ, cantitățile se citesc complet → lista se ARATĂ (ca pe main), numărul rămâne necunoscut, cu mesaj', async () => {
+    st.tabele = { ofertare_cantitati: [{ id: 1, licitatie_id: 1, denumire: 'Țeavă DN100', status: 'extras', ordine: 1 }, { id: 2, licitatie_id: 1, denumire: 'Cot 90°', status: 'extras', ordine: 2 }], ofertare_clarificari: [] }
+    st.erori = { ofertare_clarificari: { message: 'cazut' } }
+    const toasturi = []
+    const u = await monteaza(<CantitatiPanel licitatii={licitatii} profile={{ id: 'p1' }} showToast={(m, k) => toasturi.push([k, m])} initialLicId={1} />)
+    await u.pana(() => u.d.querySelectorAll('tbody tr').length === 2)   // codul din r2: eroarea clarificărilor arunca → lista ascunsă, „Reîncarcă”
+    expect(u.d.querySelector('[data-eroare-lista]')).toBeNull()
+    expect([...u.d.querySelectorAll('tbody input')].some(i => i.value === 'Țeavă DN100')).toBe(true)   // denumirile sunt în câmpuri editabile
+    expect(u.text()).toContain('Cantități (2)')
+    expect(u.text()).toContain('Clarificările s-au mutat în ecranul lor —')          // fără „(N pe licitația asta)”: numărul nu e 0, e necunoscut
+    expect(u.text()).not.toMatch(/\(\d+ pe licitația asta\)/)
+    expect(toasturi.some(([, m]) => /Numărul clarificărilor nu s-a putut citi \(cazut\)/.test(m))).toBe(true)
+    expect(toasturi.some(([, m]) => /Lista de cantități nu s-a putut/.test(m))).toBe(false)
+  })
 })

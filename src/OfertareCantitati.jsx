@@ -62,17 +62,20 @@ export default function CantitatiPanel({ licitatii, profile, showToast, initialL
     const gen = generatieNoua(genLoad)
     const actuala = () => gen() && id === licCurenta.current
     try {
-      const [c, { count: nq, error: eClar }] = await Promise.all([
+      const [c, clar] = await Promise.all([
         // audit 26.12.2026 D3: citire COMPLETĂ pe pagini — plafonul PostgREST de 1000 nu ține cont de .limit(20000): Domnești are 1069
         // de poziții și 69 lipseau din ecran (dar apăreau în Grafic / Propunere, care citesc paginat). Ordinea veche (ordine, NULL la sfârșit,
         // apoi id) se dă în client.
         citesteToate(() => supabase.from('ofertare_cantitati').select('*').eq('licitatie_id', licId)),
         supabase.from('ofertare_clarificari').select('id', { count: 'exact', head: true }).eq('licitatie_id', licId),
       ])
-      if (eClar) throw eClar
       if (!actuala()) return
       // _orig = rândul cum e în BD (regula aprobării compară cu el; updated_at = garda de concurență)
-      setCant(c.sort(ordineCantitati).map(x => ({ ...x, _orig: x }))); setNrClar(nq ?? 0); setEroareLista(null)
+      setCant(c.sort(ordineCantitati).map(x => ({ ...x, _orig: x }))); setEroareLista(null)
+      // review Jakarinos #1530 r63 P2: numărul clarificărilor e doar informativ — eroarea lui NU ascunde cantitățile citite complet (ca pe main);
+      // numărul rămâne necunoscut (nu „0”), cu mesaj
+      if (clar.error) { setNrClar(null); showToast?.(`Numărul clarificărilor nu s-a putut citi (${clar.error.message || clar.error}); lista de cantități e completă.`, 'err') }
+      else setNrClar(clar.count ?? 0)
     } catch (e) {   // L18: eroare ≠ listă goală — lista nu se arată, omul vede mesajul (cu ce s-a salvat deja) și butonul Reîncarcă
       if (!actuala()) return
       const msg = mesajListaIncompleta('Lista de cantități', e, dupa)

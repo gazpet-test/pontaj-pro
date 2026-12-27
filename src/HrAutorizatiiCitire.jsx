@@ -144,18 +144,23 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
       `Model: ${MODELE.find(m => m[0] === model)?.[1] || model}.\n` +
       `Costă aproximativ ${cost} $ (${perDoc} $ pe document). Merge unul câte unul și poți opri pe parcurs.\n\n` +
       `NIMIC nu intră singur în Autorizații: fiecare citire devine o PROPUNERE pe care o accepți tu, rând cu rând.`)) return
-    let ok = 0, erori = 0, aut = 0
+    let ok = 0, erori = 0, aut = 0, sarite = 0, verificarePicata = null
     opresc.current = false
     setToate({ facute: 0, din: lista.length })
     for (const d of lista) {
       if (opresc.current) break
+      // review Jakarinos #1530 r63 P1: lista e cea de la pornirea citirii; o reîncărcare intercalată (omul acceptă o propunere cât rulează
+      // citirea) poate lega între timp un document din ea → înaintea FIECĂRUI apel plătit se verifică în BAZĂ că documentul nu e deja
+      // legat / cu propunere în curs. Verificare picată = citirea se oprește (nu se plătește „pe încredere”).
+      try { if (await documentDecis(d.id)) { sarite++; if (demontat.current) return; setToate(t => t ? { ...t, facute: ok + erori + sarite } : t); continue } }
+      catch (e) { verificarePicata = e; break }
       try {
         const { data, error } = await supabase.functions.invoke('hr-autorizatie-citeste', { body: { document_id: d.id, model } })
         if (error || data?.error || data?.eroare) erori++
         else { ok++; if (data.este_autorizatie) aut++ }
       } catch (e) { erori++ }
       if (demontat.current) return   // ecranul a fost părăsit în timpul apelului: nimic de afișat, nicio reîncărcare (review r5/r6 P2)
-      setToate(t => t ? { ...t, facute: ok + erori } : t)
+      setToate(t => t ? { ...t, facute: ok + erori + sarite } : t)
     }
     if (demontat.current) return
     const oprit = opresc.current
@@ -164,7 +169,20 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
     await reload()
     if (demontat.current) return   // părăsit în timpul reîncărcării: fără toast
     showToast?.(`Citite ${ok} din ${lista.length}` + (oprit ? ' (oprit de tine)' : '') +
-      ` · ${aut} sunt autorizații` + (erori ? ` · ${erori} cu eroare` : ''), erori ? 'warn' : 'success')
+      ` · ${aut} sunt autorizații` + (erori ? ` · ${erori} cu eroare` : '') + (sarite ? ` · ${sarite} sărite (legate între timp)` : '') +
+      (verificarePicata ? ` · OPRIT: verificarea „e deja legat?” a picat (${verificarePicata?.message || verificarePicata}) — reia după Reîncarcă` : ''),
+      erori || verificarePicata ? 'warn' : 'success')
+  }
+  /** e documentul deja decis în BAZĂ (legat de o autorizație sau cu propunere propusă / acceptată)? eroare de citire = se aruncă */
+  const documentDecis = async (docId) => {
+    const [leg, prop] = await Promise.all([
+      supabase.from('hr_autorizatii').select('id').eq('document_personal_id', docId).is('deleted_at', null).limit(1),
+      supabase.from('hr_autorizatii_propuneri').select('id').eq('document_id', docId).in('status', ['propus', 'acceptat']).limit(1),
+    ])
+    if (leg.error) throw leg.error
+    if (prop.error) throw prop.error
+    if (!Array.isArray(leg.data) || !Array.isArray(prop.data)) throw new Error('răspuns neașteptat')
+    return leg.data.length > 0 || prop.data.length > 0
   }
 
   const accepta = async (p) => {

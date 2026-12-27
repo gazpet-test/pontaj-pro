@@ -25,7 +25,7 @@ export const TABELE_MARI = [
 
 // Ajutoare de paginare din repo: un lanț construit în interiorul unui apel la ele e considerat paginat (ajutorul pune order / range / gt).
 export const AJUTOARE = [
-  'citesteToate', 'citesteToateCheie', 'paginareKeyset', 'citestePaginat', 'citesteTot', 'toatePaginile', 'citesteToateKeyset', 'citestePagini',
+  'citesteToate', 'citesteToateCheie', 'citesteToateStabil', 'paginareKeyset', 'citestePaginat', 'citesteTot', 'toatePaginile', 'citesteToateKeyset', 'citestePagini',
   'pagini', 'citesteSoldPaginat', 'citesteOTrecere', 'citesteArhivaCompleta', 'citesteCompletDupaId', 'citesteOTrecereDupaId', 'incarcaTransporturi',
   'incarcaFiseService', 'incarcaDateService', 'citesteRezervoare', 'citesteQrRezervor', 'incarcaPinuri', 'inBucati',
 ]

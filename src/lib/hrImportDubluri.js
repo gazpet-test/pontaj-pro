@@ -8,7 +8,11 @@
 export const MSG_DUBLURA = '🔁 Duplicat — există deja în BD'
 export const MSG_DUBLURA_LOT = '🔁 Duplicat — același fișier apare de două ori în acest lot'
 export const MSG_MARIME = '⏭ Peste 10 MB'
+// cheia față de BD: angajat + numele fișierului (atât păstrează hr_documente_personale; aceeași regulă ca pe main)
 const cheiaRandului = r => r.employeeId && r.file?.name ? `${r.employeeId}::${r.file.name}` : null
+// review Jakarinos #1530 r63 P2: în LOT „același fișier” = același nume ȘI aceeași mărime ȘI același tip — două documente diferite numite
+// amândouă scan.pdf (mărimi / tipuri diferite) se importă amândouă, ca pe main, nu „primul rămâne, al doilea skip”
+const cheiaInLot = r => { const k = cheiaRandului(r); return k ? `${k}::${r.file.size ?? ''}::${r.file.type ?? ''}` : null }
 
 /**
  * Ce ar fi rândul FĂRĂ dublură: { action, errorMsg }. Ecranul o pune la crearea rândului și o recalculează când omul alege angajatul / tipul;
@@ -24,15 +28,15 @@ export const bazaRandului = r => r.baza || (r.isDuplicate ? { action: 'review', 
  */
 export function marcheazaDubluri(rows, existingDocs) {
   if (!existingDocs) return rows
-  const importate = new Set(rows.filter(r => r.statusFinal === 'success').map(cheiaRandului).filter(Boolean))
+  const importate = new Set(rows.filter(r => r.statusFinal === 'success').map(cheiaInLot).filter(Boolean))   // importate din acest lot: pe cheia completă
   let schimbat = false
   const inLot = new Set()
   const out = rows.map(r => {
     if (r.statusFinal === 'success') return r
-    const cheie = cheiaRandului(r)
-    const inBd = !!(cheie && (existingDocs.has(cheie) || importate.has(cheie)))
-    const inLotDeja = !!(cheie && !inBd && inLot.has(cheie))
-    if (cheie) inLot.add(cheie)
+    const cheie = cheiaRandului(r), cheieLot = cheiaInLot(r)
+    const inBd = !!(cheie && (existingDocs.has(cheie) || importate.has(cheieLot)))
+    const inLotDeja = !!(cheieLot && !inBd && inLot.has(cheieLot))
+    if (cheieLot) inLot.add(cheieLot)
     const baza = bazaRandului(r)
     const tinta = inBd || inLotDeja
       ? { isDuplicate: true, action: 'skip', errorMsg: inBd ? MSG_DUBLURA : MSG_DUBLURA_LOT }

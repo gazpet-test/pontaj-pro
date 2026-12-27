@@ -35,6 +35,7 @@ describe('citiri fără paginare pe tabelele mari (plafonul PostgREST de 1000 de
   it('„paginat prin ajutor” doar dacă .from stă ÎN apelul ajutorului; un ajutor chemat și închis mai devreme în același enunț nu contează (review r1 P2)', () => {
     expect(inAjutor('const r = await citesteToate(() => supabase')).toBe(true)
     expect(inAjutor('const r = await citesteToateCheie(() => supabase.from("x").select("a")')).toBe(true)   // alt .from, tot în ajutor
+    expect(inAjutor('recs=(await citesteToateStabil(() => supabase')).toBe(true)                            // r63: citirea dublă pentru salvări / exporturi cu bani
     expect(inAjutor('const a = await citesteToate(() => q(1)), b = await supabase')).toBe(false)      // ajutorul s-a închis
     expect(inAjutor('const r = await altceva(() => supabase')).toBe(false)
     expect(clasifica(".from('t').select('*')", 'const a = await citesteToate(() => q(1)), b = await supabase')).toBe('nepaginat')

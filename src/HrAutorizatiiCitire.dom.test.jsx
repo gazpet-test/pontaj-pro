@@ -45,9 +45,14 @@ domObligatoriu('HR > Citire autorizații (jsdom + react-dom)', () => {
     expect(u.d.querySelectorAll('tbody tr').length).toBe(1)
     expect(u.text()).toContain('POP ION')
     // omul citește documentul (confirmă costul); după citire, reîncărcarea legăturilor PICĂ
+    // (r63: verificarea „e deja legat?” de dinaintea apelului citește și ea hr_autorizatii, deci eroarea se injectează abia cât apelul AI e în zbor)
     u.j.window.confirm = () => true
-    st.erori = { hr_autorizatii: { message: 'timeout' } }
+    const ai = amana()
+    st.asteaptaAI = ai.p
     await u.apasa(u.buton('Citește documentele'))
+    await u.pana(() => st.invocari === 1)
+    st.erori = { hr_autorizatii: { message: 'timeout' } }
+    ai.res(); st.asteaptaAI = null
     await u.pana(() => u.text().includes('Reîncarcă'))
     expect(st.invocari).toBe(1)
     expect(u.text()).toContain('Documentele și propunerile nu s-a putut citi complet (timeout)')
@@ -140,6 +145,43 @@ domObligatoriu('HR > Citire autorizații (jsdom + react-dom)', () => {
     lent.res(); st.asteapta = {}
     await u2.asteapta(8)
     expect(toasturi.filter(([, m]) => /Citite/.test(m))).toEqual([])   // codul vechi: „Citite 1 din 1 …” după ce omul plecase
+  })
+
+  it('review Jakarinos r63 P1: documentul B e LEGAT în bază cât se citește A (reîncărcare intercalată) → B nu se mai plătește: înaintea fiecărui apel se verifică în bază', async () => {
+    st.tabele = { hr_documente_personale: [doc(1), doc(2)], hr_autorizatii_propuneri: [], hr_autorizatii: [] }
+    const toasturi = []
+    const u = await monteaza(<HrAutorizatiiCitire profile={{ id: 'p1' }} canEdit showToast={(m, k) => toasturi.push([k, m])} />)
+    await u.pana(() => u.text().includes('Necitite (2)'))
+    u.j.window.confirm = () => true
+    const ai = amana()
+    st.asteaptaAI = ai.p                                            // apelul AI pentru A rămâne în zbor
+    await u.apasa(u.buton('Citește documentele'))
+    await u.pana(() => st.invocari === 1)
+    // între timp, altcineva (sau acceptarea unei propuneri din alt tab) leagă documentul B de o autorizație
+    st.tabele.hr_autorizatii.push({ id: 50, document_personal_id: 2, deleted_at: null })
+    ai.res(); st.asteaptaAI = null
+    await u.pana(() => toasturi.some(([, m]) => /Citite/.test(m)))
+    expect(st.invocari).toBe(1)                                     // codul vechi: 2 apeluri (bucla ținea lista de la pornire, B se plătea degeaba)
+    expect(toasturi.at(-1)[1]).toMatch(/Citite 1 din 2/)
+    expect(toasturi.at(-1)[1]).toMatch(/1 sărite \(legate între timp\)/)
+    expect(u.text()).toContain('Necitite (1)')                      // după reîncărcare: B e legat (dispare); A rămâne „necitit” doar pentru că AI-ul fals nu scrie propuneri
+  })
+  it('review r63 P1 (b): verificarea „e deja legat?” PICĂ înaintea documentului → citirea se OPREȘTE (nu se plătește pe încredere), cu mesaj', async () => {
+    st.tabele = { hr_documente_personale: [doc(1), doc(2), doc(3)], hr_autorizatii_propuneri: [], hr_autorizatii: [] }
+    const toasturi = []
+    const u = await monteaza(<HrAutorizatiiCitire profile={{ id: 'p1' }} canEdit showToast={(m, k) => toasturi.push([k, m])} />)
+    await u.pana(() => u.text().includes('Necitite (3)'))
+    u.j.window.confirm = () => true
+    const ai = amana()
+    st.asteaptaAI = ai.p
+    await u.apasa(u.buton('Citește documentele'))
+    await u.pana(() => st.invocari === 1)
+    st.erori = { hr_autorizatii: { message: 'cazut' } }            // verificarea pentru documentul 2 va pica
+    ai.res(); st.asteaptaAI = null
+    await u.pana(() => toasturi.some(([, m]) => /Citite/.test(m)))
+    expect(st.invocari).toBe(1)                                     // documentele 2 și 3 nu se plătesc
+    expect(toasturi.at(-1)[1]).toMatch(/OPRIT: verificarea „e deja legat\?” a picat \(cazut\)/)
+    expect(toasturi.at(-1)[0]).toBe('warn')
   })
 
   it('sub React.StrictMode (main.jsx; în dezvoltare montare → curățenie → montare) ecranul se încarcă normal: semnalele de demontare se resetează la remontare', async () => {
