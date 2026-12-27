@@ -11,7 +11,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { supabase } from './lib/supabase.js'
 import { planFactura, costMediuDupaIntrare, actualizeazaStocCas, cautaMaterialeComplet } from './productieFacturaPlan.js'
 import { dataAziBucuresti } from './magazieEipLogica.js'
-import { verificaFinalizare, esecSigur, clasificaFinalizare, vedereLipsa, registruIntentie, cheieNoua, MIGRARE_FINALIZARE } from './productieLot.js'
+import { verificaFinalizare, esecSigur, vedereLipsa, registruIntentie, finalizeazaCuIntentie, MIGRARE_FINALIZARE } from './productieLot.js'
 import { paginareKeyset } from './hrDeciziiUtil.js'
 
 const G = {
@@ -520,7 +520,7 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
     if (pending) {
       cant = Number(pending.cantitate); cost = Number(pending.cost)
       if (!Number.isInteger(cant) || cant <= 0 || !Number.isFinite(cost)) {
-        reg.sterge(lot.id); setPendingLocal(null)
+        reg.sterge(lot.id, pending.cheie); setPendingLocal(reg.citeste(lot.id))
         return onError('Încercarea notată în browser era coruptă și a fost ștearsă; nimic nu a fost trimis. Apasă din nou „Finalizează” pentru o încercare nouă.')
       }
       if (!window.confirm(`O încercare anterioară de finalizare (${fmt(cant)} buc, cost ${fmt(cost)} lei) n-a primit răspuns.\nSe retrimite ACEEAȘI încercare: dacă s-a scris atunci, serverul răspunde „deja” și nimic nu se dublează; dacă nu, lotul se finalizează acum.`)) return
@@ -530,15 +530,13 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
       cant = vf.cant; cost = Math.round(costTotal * 100) / 100
       if (!window.confirm(`Finalizezi lotul? ${fmt(cant)} buc intră în stoc cu serii unice și în magazia mare.\nValoare inventar: ${fmt(costTotal)} lei + 3% pierderi tehnologice = ${fmt(costTotal * 1.03)} lei.\nMarilena primește mail cu materialele de scăzut din WinMentor.`)) return
     }
-    // L05: cheia intenției + conținutul, scrise și RECITITE în browser înainte de trimitere; dacă nu se pot nota, nu se trimite
-    const cheie = pending?.cheie || cheieNoua()
-    if (!reg.scrie(lot.id, cheie, cant, cost)) return onError('Nu pot nota încercarea în browser (stocarea e blocată); nimic nu a fost trimis. Încearcă din alt browser sau fără modul privat.')
-    setPendingLocal({ cheie, cantitate: cant, cost })
+    // L05 / L04 / două file: sub lacătul între file al lotului, cheia + conținutul se notează și se recitesc înainte de trimitere (o încercare
+    // a altei file nu se suprascrie), UN apel RPC, ștergerea doar cu cheia proprie și doar la rezultat dovedit (productieLot.js)
     setBusy(true)
-    const r = await supabase.rpc('fn_productie_lot_finalizeaza', { p_cheie: cheie, p_lot_id: lot.id, p_cantitate: cant, p_cost_total: cost })
-    const c = clasificaFinalizare(r)
+    const c = await finalizeazaCuIntentie({ lotId: lot.id, pending, cant, cost, reg, trimite: p => supabase.rpc('fn_productie_lot_finalizeaza', p) })
+    setPendingLocal(reg.citeste(lot.id))
+    const r = c.r
     if (c.fel === 'ok' || c.fel === 'deja') {
-      reg.sterge(lot.id); setPendingLocal(null)
       const serii = Array.isArray(r.data?.serii) ? r.data.serii : []
       // mailul Marilena + Razvan (WinMentor): la „ok” pleacă; la „deja” nu se poate ști de aici dacă a plecat atunci → decide omul
       // (un mail dublu e mai ieftin decât niciunul). Eroarea de mail nu blochează finalizarea (deja scrisă).
@@ -565,8 +563,8 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
       return
     }
     setBusy(false)
-    // refuz sigur (4xx) sau migrarea lipsă (404): nimic scris → cheia se șterge; rezultat necunoscut: cheia rămâne pentru retrimitere identică
-    if (c.fel === 'lipsa_migrare' || c.fel === 'refuz') { reg.sterge(lot.id); setPendingLocal(null) }
+    // refuz sigur (4xx) / migrarea lipsă (404): nimic scris, cheia proprie deja ștearsă; necunoscut: cheia rămâne pentru retrimitere identică;
+    // fara_lacat / alta_fila / lamurita / fara_registru: nimic trimis — mesajul spune ce e de făcut
     onError(c.text)
   }
 

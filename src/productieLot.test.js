@@ -1,7 +1,7 @@
 // Bug hunt 09.12.2026 #13: finalizarea lotului doar cu cantitatea SALVATĂ.
 import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
-import { verificaFinalizare, esecSigur, clasificaFinalizare, migrareLipsa, vedereLipsa, registruIntentie, cheieNoua } from './productieLot.js'
+import { verificaFinalizare, esecSigur, clasificaFinalizare, migrareLipsa, vedereLipsa, registruIntentie, cheieNoua, finalizeazaCuIntentie } from './productieLot.js'
 
 describe('verificaFinalizare (#13)', () => {
   it('cazul din constatare: 10 buc salvate, formularul arată 12 → refuz (salvează întâi)', () => {
@@ -60,7 +60,7 @@ describe('clasificaFinalizare (RPC fn_productie_lot_finalizeaza)', () => {
   it('refuzurile 4xx ale RPC-ului (PTxxx → status HTTP) = eșec sigur, cu textul pe cod', () => {
     const c = clasificaFinalizare({ data: null, error: { code: 'PT409', message: 'LOT_FINALIZAT', details: 'Lotul e deja finalizat' }, status: 409 })
     assert.equal(c.fel, 'refuz'); assert.match(c.text, /deja finalizat/)
-    for (const cod of ['LOT_STARE', 'LOT_INEXISTENT', 'CANTITATE_SCHIMBATA', 'COST_SCHIMBAT', 'COD_SERIE_LIPSA', 'CHEIE_FOLOSITA', 'CHEIE_ALT_CONTINUT', 'LOT_INCHIS', 'NEAUTENTIFICAT', 'CANTITATE_INVALIDA', 'PRODUS_INEXISTENT', 'LOT_SCHIMBAT', 'PARAMETRI']) {
+    for (const cod of ['LOT_STARE', 'LOT_INEXISTENT', 'CANTITATE_SCHIMBATA', 'COST_SCHIMBAT', 'COD_SERIE_LIPSA', 'CHEIE_FOLOSITA', 'CHEIE_ALT_CONTINUT', 'LOT_INCHIS', 'NEAUTENTIFICAT', 'CANTITATE_INVALIDA', 'PRODUS_INEXISTENT', 'LOT_SCHIMBAT', 'PARAMETRI', 'COST_PRECIZIE']) {
       const r = clasificaFinalizare({ data: null, error: { code: 'PT409', message: cod }, status: 409 })
       assert.equal(r.fel, 'refuz', cod); assert.ok(!/Finalizarea a fost refuzată \(/.test(r.text), 'text dedicat pentru ' + cod)
     }
@@ -92,11 +92,76 @@ describe('registruIntentie (L05, o intrare pe lot în localStorage)', () => {
     assert.equal(reg.citeste(8), null, 'alt lot = altă intrare')
     st.setItem('productie_lot_finalizare:9', JSON.stringify({ cheie: 'nu-e-uuid' }))
     assert.equal(reg.citeste(9), null, 'cheie coruptă = nimic')
-    reg.sterge(7); assert.equal(reg.citeste(7), null)
+    assert.equal(reg.sterge(7, cheieNoua()), false, 'altă cheie nu șterge intrarea (dovada altei file rămâne)')
+    assert.equal(reg.citeste(7).cheie, cheie)
+    assert.equal(reg.sterge(7), false, 'fără cheie nu se șterge nimic')
+    assert.equal(reg.sterge(7, cheie), true); assert.equal(reg.citeste(7), null)
   })
   it('stocare blocată (setItem aruncă / nu persistă) → scrie() = false (nu se trimite)', () => {
     assert.equal(registruIntentie({ getItem: () => null, setItem: () => { throw new Error('QuotaExceeded') }, removeItem: () => {} }).scrie(1, cheieNoua(), 1, 0), false)
     assert.equal(registruIntentie({ getItem: () => null, setItem: () => {}, removeItem: () => {} }).scrie(1, cheieNoua(), 1, 0), false)
     assert.equal(registruIntentie(undefined).citeste(1), null)
+  })
+})
+
+// r3 (Jakarinos P1): două file pe același lot — trimiterea sub lacătul între file, încercarea altei file nu se suprascrie, ștergerea doar cu cheia proprie
+describe('finalizeazaCuIntentie (lacăt între file + registru comun)', () => {
+  const stocare = () => { const m = new Map(); return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) } }
+  // Web Locks fals: un singur lanț pe nume (exclusiv), ca în browser; numără câte cereri au așteptat
+  const lacate = () => {
+    const cozi = new Map(); const jurnal = []
+    return { jurnal, request(nume, opts, cb) {
+      assert.equal(opts.mode, 'exclusive')
+      const inainte = cozi.get(nume) || Promise.resolve()
+      const acum = inainte.then(() => { jurnal.push('intra ' + nume); return cb() }).finally(() => jurnal.push('iese ' + nume))
+      cozi.set(nume, acum.catch(() => {}))
+      return acum
+    } }
+  }
+  const OK = (serii, deja = false) => ({ data: { ok: true, deja, serii, cantitate: 3 }, error: null, status: 200 })
+  const PIERDUT = { data: null, error: { message: 'Failed to fetch' } }
+  const REFUZ = cod => ({ data: null, error: { code: 'PT409', message: cod }, status: 409 })
+
+  it('fila A: răspunsul se pierde → cheia rămâne; fila B (a citit „nimic” înainte de lacăt) găsește încercarea lui A sub lacăt și NU trimite, nu suprascrie; B retrimite apoi cheia lui A → „deja”', async () => {
+    const st = stocare(), reg = registruIntentie(st), locks = lacate(), trimise = []
+    const trimite = r => async p => { trimise.push(p); return typeof r === 'function' ? r(p) : r }
+    // ambele file au citit registrul gol înainte de confirmare (pending = null)
+    const pA = finalizeazaCuIntentie({ lotId: 5, pending: null, cant: 3, cost: 150.5, reg, locks, trimite: trimite(PIERDUT) })
+    const pB = finalizeazaCuIntentie({ lotId: 5, pending: null, cant: 3, cost: 150.5, reg, locks, trimite: trimite(OK(['x'])) })
+    const [a, b] = await Promise.all([pA, pB])
+    assert.equal(a.fel, 'necunoscut'); assert.equal(trimise.length, 1, 'doar A a trimis')
+    assert.equal(reg.citeste(5)?.cheie, a.cheie, 'cheia lui A rămâne (dovada)')
+    assert.equal(b.fel, 'alta_fila'); assert.equal(b.pending.cheie, a.cheie)
+    assert.deepEqual(locks.jurnal, ['intra productie_lot_finalizare:5', 'iese productie_lot_finalizare:5', 'intra productie_lot_finalizare:5', 'iese productie_lot_finalizare:5'], 'serializate pe lot')
+    // B reîncarcă: pending = încercarea lui A, serverul a scris-o atunci → deja; cheia (a lui A) e ștearsă pentru că e cea retrimisă
+    const b2 = await finalizeazaCuIntentie({ lotId: 5, pending: reg.citeste(5), cant: 3, cost: 150.5, reg, locks, trimite: trimite(p => OK(['x'], true)) })
+    assert.equal(b2.fel, 'deja'); assert.equal(trimise[1].p_cheie, a.cheie, 'aceeași cheie retrimisă'); assert.deepEqual([trimise[1].p_cantitate, trimise[1].p_cost_total], [3, 150.5])
+    assert.equal(reg.citeste(5), null)
+  })
+  it('refuzul altei chei nu șterge dovada: pending-ul lui A a fost lămurit între timp (lamurita) sau altă filă a scris (alta_fila) → nimic trimis', async () => {
+    const st = stocare(), reg = registruIntentie(st), locks = lacate(), trimise = []
+    const trimite = r => async p => { trimise.push(p); return r }
+    const kA = cheieNoua(); reg.scrie(5, kA, 3, 150.5)
+    const pendingVechi = { cheie: cheieNoua(), cantitate: 3, cost: 150.5 }   // fila B ține o încercare care nu mai e în registru (altă filă a scris kA peste... nu: registrul are kA)
+    const r1 = await finalizeazaCuIntentie({ lotId: 5, pending: pendingVechi, cant: 3, cost: 150.5, reg, locks, trimite: trimite(REFUZ('LOT_FINALIZAT')) })
+    assert.equal(r1.fel, 'alta_fila'); assert.equal(trimise.length, 0); assert.equal(reg.citeste(5).cheie, kA, 'kA neatinsă')
+    reg.sterge(5, kA)
+    const r2 = await finalizeazaCuIntentie({ lotId: 5, pending: pendingVechi, cant: 3, cost: 150.5, reg, locks, trimite: trimite(REFUZ('LOT_FINALIZAT')) })
+    assert.equal(r2.fel, 'lamurita'); assert.equal(trimise.length, 0)
+  })
+  it('refuz sigur / ok: cheia proprie se șterge; rezultat necunoscut: rămâne; fără Web Locks sau fără registru: nimic trimis', async () => {
+    const st = stocare(), reg = registruIntentie(st), locks = lacate(), trimise = []
+    const trimite = r => async p => { trimise.push(p); return r }
+    const r1 = await finalizeazaCuIntentie({ lotId: 6, pending: null, cant: 2, cost: 20, reg, locks, trimite: trimite(REFUZ('COST_SCHIMBAT')) })
+    assert.equal(r1.fel, 'refuz'); assert.match(r1.text, /Componentele de cost/); assert.equal(reg.citeste(6), null)
+    const r2 = await finalizeazaCuIntentie({ lotId: 6, pending: null, cant: 2, cost: 20, reg, locks, trimite: trimite(OK(['s1', 's2'])) })
+    assert.equal(r2.fel, 'ok'); assert.equal(reg.citeste(6), null); assert.deepEqual(trimise[1], { p_cheie: r2.cheie, p_lot_id: 6, p_cantitate: 2, p_cost_total: 20 })
+    const r3 = await finalizeazaCuIntentie({ lotId: 7, pending: null, cant: 1, cost: 0, reg, locks, trimite: trimite(PIERDUT) })
+    assert.equal(r3.fel, 'necunoscut'); assert.equal(reg.citeste(7).cheie, r3.cheie)
+    const r4 = await finalizeazaCuIntentie({ lotId: 8, pending: null, cant: 1, cost: 0, reg, locks: null, trimite: trimite(OK([])) })   // null = browser fără Web Locks (undefined ar lua navigator.locks)
+    assert.equal(r4.fel, 'fara_lacat'); assert.match(r4.text, /nimic nu a fost trimis/); assert.equal(trimise.length, 3)
+    const blocat = registruIntentie({ getItem: () => null, setItem: () => {}, removeItem: () => {} })
+    const r5 = await finalizeazaCuIntentie({ lotId: 8, pending: null, cant: 1, cost: 0, reg: blocat, locks, trimite: trimite(OK([])) })
+    assert.equal(r5.fel, 'fara_registru'); assert.equal(trimise.length, 3)
   })
 })

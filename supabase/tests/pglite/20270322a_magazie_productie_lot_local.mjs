@@ -220,6 +220,10 @@ async function verifica(db) {
   // 4. cheia lotului 1 pe alt lot = PT409 CHEIE_FOLOSITA
   const r4 = await rpc(db, U.editor, K.k1, 2, 2, 20)
   cere(r4.err === 'PT409' && r4.msg === 'CHEIE_FOLOSITA', `cheia folosită de alt lot: PT409 CHEIE_FOLOSITA → ${JSON.stringify(r4)}`)
+  // 4b. conținutul normalizat la intrare (r3, L04): costul cu mai mult de 2 zecimale / negativ = 22023 COST_PRECIZIE (nimic scris)
+  const r4b = await rpc(db, U.editor, K.k3, 2, 2, 20.004), r4c = await rpc(db, U.editor, K.k3, 2, 2, -0.01), r4d = await rpc(db, U.editor, K.k1, 1, 3, 150.501)
+  cere(r4b.err === '22023' && r4b.msg === 'COST_PRECIZIE' && r4c.err === '22023' && r4c.msg === 'COST_PRECIZIE' && r4d.err === '22023' && r4d.msg === 'COST_PRECIZIE',
+    `costul confirmat cu 3 zecimale / negativ (și pe lotul finalizat, înaintea comparării cu cheia): 22023 COST_PRECIZIE → ${JSON.stringify([r4b, r4c, r4d])}`)
   // 5. cantitatea / costul confirmate ≠ cele salvate = refuz
   const r5 = await rpc(db, U.editor, K.k3, 2, 3, 20), r6 = await rpc(db, U.editor, K.k3, 2, 2, 21), r6b = await rpc(db, U.editor, K.k3, 2, 2, 20.01)
   cere(r5.err === 'PT409' && r5.msg === 'CANTITATE_SCHIMBATA', `cantitatea confirmată 3 ≠ salvată 2: PT409 CANTITATE_SCHIMBATA → ${JSON.stringify(r5)}`)
@@ -303,6 +307,11 @@ if (ruleaza('t0')) {
   const eP = await eroare(aplicaMig(db))
   ok(/portile Izometrie nu sunt verzi inainte/.test(eP || ''), `poarta Izometrie roșie înainte: refuz → ${eP}`)
   await poarta(db, false)
+  // TRUNCATE la un rol de client (ar ocoli garda de rând) → refuz; retras → merge
+  await pg(db, 'GRANT TRUNCATE ON public.productie_lot_componente TO authenticated')
+  const eT = await eroare(aplicaMig(db))
+  ok(/au TRUNCATE pe productie_lot_componente/.test(eT || ''), `TRUNCATE acordat lui authenticated pe componente: refuz → ${eT}`)
+  await pg(db, 'REVOKE TRUNCATE ON public.productie_lot_componente FROM authenticated')
   ok(JSON.stringify(await STARE(db)) === JSON.stringify(s0), 'după refuzuri: starea identică')
   const jurnal = await aplicaMig(db)
   ok(jurnal.some(m => /tipul de material 16 = "Produs finit producție"/.test(m)) && jurnal.some(m => /^20270322a: 2 loturi finalizate azi cu serii \/ bucati \/ miscare incomplete/.test(m)) && jurnal.some(m => /— gata$/.test(m)),
@@ -414,7 +423,10 @@ if (ruleaza('t5')) {
     ['lotul nu devine finalizat', [["UPDATE public.productie_loturi l SET status = 'finalizat', data_finalizare = v_azi, finalizare_cheie = p_cheie", "UPDATE public.productie_loturi l SET status = 'in_lucru', data_finalizare = v_azi, finalizare_cheie = p_cheie"]]],
     ['cheia nu se scrie pe lot (reîncercarea ar fi refuzată)', [['finalizare_cheie = p_cheie, finalizare_cost = p_cost_total\n   WHERE l.id = p_lot_id', 'finalizare_cheie = NULL, finalizare_cost = p_cost_total\n   WHERE l.id = p_lot_id']]],
     ['costul confirmat nu se scrie pe lot („deja” ar refuza mereu)', [['finalizare_cheie = p_cheie, finalizare_cost = p_cost_total\n   WHERE l.id = p_lot_id', 'finalizare_cheie = p_cheie, finalizare_cost = NULL\n   WHERE l.id = p_lot_id']]],
-    ['„deja” fără verificarea conținutului (cheia nelegată de ce s-a confirmat, L04)', [['IF p_cantitate::numeric <> v_lot.cantitate OR v_lot.finalizare_cost IS NULL OR abs(v_lot.finalizare_cost - p_cost_total) > 0.005 THEN', 'IF false THEN']]],
+    ['„deja” fără verificarea conținutului (cheia nelegată de ce s-a confirmat, L04)', [['IF p_cantitate::numeric <> v_lot.cantitate OR v_lot.finalizare_cost IS DISTINCT FROM p_cost_total THEN', 'IF false THEN']]],
+    ['costul neverificat la intrare (zecimale în plus / negativ acceptate; „același conținut” n-ar mai fi exact)', [['IF p_cost_total < 0 OR p_cost_total > 1000000000 OR p_cost_total <> round(p_cost_total, 2) THEN', 'IF false THEN']]],
+    ['garda fără ordinea crescătoare a loturilor (L06 la reparentare)', [["SELECT coalesce(array_agg(x ORDER BY x), '{}'::bigint[]) INTO v_ids", "SELECT coalesce(array_agg(x), '{}'::bigint[]) INTO v_ids"]]],
+    ['preflight-ul nu mai refuză TRUNCATE la rolurile de client', [["  IF has_table_privilege('anon', 'public.productie_lot_componente', 'TRUNCATE')\n     OR has_table_privilege('authenticated', 'public.productie_lot_componente', 'TRUNCATE') THEN", '  IF false THEN']], 'truncate'],
     ['seria se taie peste 9999 (lpad fix la 4)', [["lpad(v_nr::text, greatest(4, length(v_nr::text)), '0')", "lpad(v_nr::text, 4, '0')"]]],
     ['garda componentelor nu refuză lotul finalizat', [["IF v_status = 'finalizat' THEN\n      RAISE EXCEPTION 'LOT_INCHIS'", "IF false THEN\n      RAISE EXCEPTION 'LOT_INCHIS'"]]],
     ['garda fără FOR SHARE pe lot (protocolul de lock rupt)', [['WHERE l.id = v_lot_id FOR SHARE;', 'WHERE l.id = v_lot_id;']]],
@@ -439,6 +451,12 @@ if (ruleaza('t5')) {
       await poarta(db, true)
       const eOrig = await eroare(aplicaMig(db)), eMut = await eroare(aplicaMig(db, text))
       ok(/nu sunt verzi inainte/.test(eOrig || '') && eMut === null, `mutantul „${nume}”: originalul refuză pe poarta roșie, mutantul trece → PRE-ul e plasa (${(eOrig || '').slice(0, 80)} / ${eMut || 'a trecut'})`)
+      await db.close(); continue
+    }
+    if (mod === 'truncate') {
+      await pg(db, 'GRANT TRUNCATE ON public.productie_lot_componente TO authenticated')
+      const eOrig = await eroare(aplicaMig(db)), eMut = await eroare(aplicaMig(db, text))
+      ok(/au TRUNCATE pe productie_lot_componente/.test(eOrig || '') && eMut === null, `mutantul „${nume}”: originalul refuză cu TRUNCATE acordat, mutantul trece → preflight-ul e plasa (${(eOrig || '').slice(0, 80)} / ${eMut || 'a trecut'})`)
       await db.close(); continue
     }
     if (mod === 'dubluri') {
@@ -499,8 +517,8 @@ if (ruleaza('t6')) {
   const s0 = await STARE(db)
   const r = await ruleazaClona(db, inlinat(CLONA))
   ok(!r.err && r.note.some(m => m.startsWith('PROBA_20270322a_GATA')), `scriptul de clonă trece pe baza locală: ${r.err || r.note.filter(m => /^OK /.test(m)).join(' / ').slice(0, 500)}`)
-  ok(r.note.some(m => /^OK inainte: 11 loturi \(4 finalizate\); 3 serii; 0 dubluri de serie; 2 loturi finalizate incomplete \(id: 6,9\)$/.test(m)), `bilanțul „înainte” al scriptului: ${r.note.find(m => m.startsWith('OK inainte')) || '-'}`)
-  ok(r.note.some(m => /^OK RPC \(date de proba, anulate imediat\)/.test(m)), 'scriptul exercită RPC-ul pe date de probă (finalizare, deja, alt conținut, PT409, garda componentelor)')
+  ok(r.note.some(m => /^OK inainte: 11 loturi \(4 finalizate\); 3 serii; 0 dubluri de serie; 2 loturi finalizate incomplete \(id: 6,9\); TRUNCATE client pe componente: niciunul$/.test(m)), `bilanțul „înainte” al scriptului: ${r.note.find(m => m.startsWith('OK inainte')) || '-'}`)
+  ok(r.note.some(m => /^OK RPC \(date de proba, anulate imediat\).*COST_PRECIZIE.*LOT_INCHIS/.test(m)), 'scriptul exercită RPC-ul pe date de probă (finalizare, deja, alt conținut, precizia costului, PT409, garda componentelor)')
   ok(JSON.stringify(await STARE(db)) === JSON.stringify(s0), 'după scriptul de clonă (ROLLBACK): starea identică')
   // migrare mutantă sub scriptul de clonă: cheia nu se scrie → reîncercarea nu mai dă „deja” → proba pică
   const rm = await ruleazaClona(db, inlinat(CLONA, MIG.split('finalizare_cheie = p_cheie, finalizare_cost = p_cost_total\n   WHERE l.id = p_lot_id').join('finalizare_cheie = NULL, finalizare_cost = p_cost_total\n   WHERE l.id = p_lot_id')))

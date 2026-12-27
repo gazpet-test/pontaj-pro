@@ -25,6 +25,16 @@
 --       (cascadă pe componente) rămâne liberă: părintele nu mai există în tranzacție → nimic de păzit.
 --   (6) Seria: numărul de ordine se completează cu zerouri DOAR până la 4 cifre (lpad pe greatest(4, length)); peste 9999 seria se lungește
 --       (…-10000), nu se taie (r2, Jakarinos P1: lpad(…, 4) ar fi dat 1000 pentru 10000).
+--   (7) Conținutul normalizat la intrare (r3, Jakarinos P2): p_cost_total trebuie să fie ≥ 0, cu cel mult 2 zecimale (lei și bani), altfel
+--       refuz 22023 COST_PRECIZIE; „aceeași cheie, același conținut” se compară EXACT (cantitate și cost normalizat), fără toleranță.
+--       Toleranța de 0,005 rămâne doar între costul confirmat și suma componentelor salvate (rotunjirea din ecran).
+--   (8) Ordinea lock-urilor în gardă (r3, Jakarinos P2): loturile atinse de o reparentare se blochează în ordinea CRESCĂTOARE a id-ului.
+--       Regula pentru orice tranzacție compusă care atinge mai multe loturi (nu există azi una în ERP: ecranul scrie o instrucțiune pe
+--       cerere, RPC-ul atinge un singur lot): rândurile de loturi se iau în ordinea crescătoare a id-ului; o tranzacție străină care le ia
+--       invers ajunge la detectorul de deadlock al Postgres (40P01 pe una din ele, nimic scris), nu la o stare greșită — proba C4 din
+--       scriptul de concurență arată exact asta.
+--   (9) TRUNCATE ocolește triggerele de rând și RLS-ul: preflight-ul REFUZĂ dacă anon sau authenticated au TRUNCATE pe
+--       productie_lot_componente (retras pe toată schema de 20260930i; se verifică efectiv pe baza țintă, nu se presupune).
 --   (3) Seriile unice în bază: index unic pe productie_serii(serie) — azi unicitatea stă doar în numerotarea din ecran. Dacă există deja
 --       dubluri, migrarea REFUZĂ (le numește) și nu schimbă nimic: dublurile se lămuresc întâi cu omul (nu se șterg aici).
 --   (4) Citirea loturilor rămase incomplete: public.v_productie_loturi_incomplete (security_invoker) — loturile „finalizat” cu alt număr
@@ -148,6 +158,11 @@ BEGIN
     RAISE EXCEPTION '20270322a: productie_lot_componente are deja triggere (%) — se revizuieste inainte',
       (SELECT string_agg(t.tgname, ', ' ORDER BY t.tgname) FROM pg_trigger t WHERE t.tgrelid = 'public.productie_lot_componente'::regclass AND NOT t.tgisinternal);
   END IF;
+  -- TRUNCATE ocoleste triggerele de rand (garda) si RLS-ul: rolurile de client nu trebuie sa il aiba (20260930i l-a retras; verificam efectiv)
+  IF has_table_privilege('anon', 'public.productie_lot_componente', 'TRUNCATE')
+     OR has_table_privilege('authenticated', 'public.productie_lot_componente', 'TRUNCATE') THEN
+    RAISE EXCEPTION '20270322a: anon / authenticated au TRUNCATE pe productie_lot_componente (ar ocoli garda componentelor) — se retrage intai; nimic schimbat';
+  END IF;
   -- seriile: fara dubluri (indexul unic ar pica; dublurile se lamuresc cu omul, nu se sterg aici)
   SELECT count(*), string_agg(d.serie || ' x' || d.n, ', ' ORDER BY d.serie) INTO v_nr, v_dubluri
     FROM (SELECT s.serie, count(*) AS n FROM public.productie_serii s GROUP BY s.serie HAVING count(*) > 1) d;
@@ -204,6 +219,11 @@ BEGIN
   IF p_cheie IS NULL OR p_lot_id IS NULL OR p_cantitate IS NULL OR p_cost_total IS NULL THEN
     RAISE EXCEPTION 'PARAMETRI' USING ERRCODE = '22023', DETAIL = 'cheie, lot, cantitate si cost sunt obligatorii.';
   END IF;
+  -- continutul normalizat la intrare (L04, r3): costul in lei si bani (cel mult 2 zecimale), nenegativ; asa „acelasi continut” se compara exact
+  IF p_cost_total < 0 OR p_cost_total > 1000000000 OR p_cost_total <> round(p_cost_total, 2) THEN
+    RAISE EXCEPTION 'COST_PRECIZIE' USING ERRCODE = '22023',
+      DETAIL = format('Costul confirmat (%s) trebuie sa fie intre 0 si 1.000.000.000 lei, cu cel mult 2 zecimale.', p_cost_total);
+  END IF;
   -- 1. lotul, blocat (RLS-ul apelantului: un lot nevazut = inexistent)
   SELECT l.id, l.produs_id, l.cod_lot, l.cantitate, l.status, l.finalizare_cheie, l.finalizare_cost INTO v_lot
     FROM public.productie_loturi l WHERE l.id = p_lot_id FOR UPDATE;
@@ -212,8 +232,9 @@ BEGIN
   END IF;
   IF v_lot.status = 'finalizat' THEN
     IF v_lot.finalizare_cheie IS NOT DISTINCT FROM p_cheie THEN
-      -- aceeasi intentie: raspunsul deja scris DOAR daca si continutul e acelasi (L04: cheia e legata de ce s-a confirmat)
-      IF p_cantitate::numeric <> v_lot.cantitate OR v_lot.finalizare_cost IS NULL OR abs(v_lot.finalizare_cost - p_cost_total) > 0.005 THEN
+      -- aceeasi intentie: raspunsul deja scris DOAR daca si continutul e acelasi (L04: cheia e legata de ce s-a confirmat), comparat EXACT
+      -- (costul e normalizat la 2 zecimale la intrare; 10 si 10.00 sunt egale ca numeric, 10 si 10.01 nu)
+      IF p_cantitate::numeric <> v_lot.cantitate OR v_lot.finalizare_cost IS DISTINCT FROM p_cost_total THEN
         RAISE EXCEPTION 'CHEIE_ALT_CONTINUT' USING ERRCODE = 'PT409',
           DETAIL = format('Aceeasi cheie de intentie, dar alt continut: finalizat cu %s buc / %s lei, acum %s buc / %s lei. Nimic scris.',
                           v_lot.cantitate, v_lot.finalizare_cost, p_cantitate, p_cost_total);
@@ -309,15 +330,16 @@ COMMENT ON FUNCTION public.fn_productie_lot_finalizeaza(uuid, bigint, integer, n
 -- BEFORE pe fiecare rând (INSERT / UPDATE / DELETE), SECURITY INVOKER (rulează ca apelantul, sub RLS-ul lui; un trigger DEFINER ar vedea
 -- loturi pe care omul nu le vede). Ia rândul lotului FOR SHARE: conflictă cu FOR UPDATE din RPC → o schimbare în curs e așteptată de RPC,
 -- iar una pornită după RPC așteaptă commit-ul lui și e refuzată (lotul e finalizat). Fără alte lock-uri (L06: componenta → lot; RPC-ul nu
--- blochează componente → fără ciclu). Nu numește magazie_bucati (în afara perimetrului Izometrie).
+-- blochează componente → fără ciclu). La reparentare, cele două loturi se iau în ordinea crescătoare a id-ului (regula comună pentru orice
+-- tranzacție care atinge mai multe loturi; antetul, pct. 8). Nu numește magazie_bucati (în afara perimetrului Izometrie).
 CREATE FUNCTION public.fn_productie_lot_componente_garda() RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $tg$
 DECLARE v_ids bigint[] := '{}'::bigint[]; v_lot_id bigint; v_status text;
 BEGIN
-  -- loturile atinse: cel al randului nou si, la reparentare / stergere, cel vechi
+  -- loturile atinse: cel al randului nou si, la reparentare / stergere, cel vechi; blocate in ordinea crescatoare a id-ului (L06)
   IF TG_OP <> 'DELETE' THEN v_ids := array_append(v_ids, NEW.lot_id); END IF;
   IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND OLD.lot_id IS DISTINCT FROM NEW.lot_id) THEN v_ids := array_append(v_ids, OLD.lot_id); END IF;
+  SELECT coalesce(array_agg(x ORDER BY x), '{}'::bigint[]) INTO v_ids FROM unnest(v_ids) x WHERE x IS NOT NULL;
   FOREACH v_lot_id IN ARRAY v_ids LOOP
-    CONTINUE WHEN v_lot_id IS NULL;
     SELECT l.status INTO v_status FROM public.productie_loturi l WHERE l.id = v_lot_id FOR SHARE;
     IF NOT FOUND THEN
       -- la DELETE parintele e deja sters in aceasta tranzactie (cascada FK): nimic de pazit; la INSERT / UPDATE FK-ul ar refuza oricum
@@ -414,7 +436,7 @@ BEGIN
      AND p.oid = 'public.fn_productie_lot_componente_garda()'::regprocedure;
   IF NOT FOUND OR v_t.tgtype <> 31 OR v_t.tgenabled <> 'O' OR v_t.tgnargs <> 0 OR NOT v_t.fara_when OR v_t.prosecdef
      OR v_t.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'] OR v_t.owner <> 'postgres' OR v_t.ret <> 'trigger'
-     OR v_t.prosrc !~ 'FOR SHARE' OR v_t.prosrc ~* 'magazie_bucati'
+     OR v_t.prosrc !~ 'FOR SHARE' OR v_t.prosrc !~ 'array_agg\(x ORDER BY x\)' OR v_t.prosrc ~* 'magazie_bucati'
      OR (SELECT count(*) FROM pg_trigger t WHERE t.tgrelid = 'public.productie_lot_componente'::regclass AND NOT t.tgisinternal) <> 1
      OR has_function_privilege('authenticated', 'public.fn_productie_lot_componente_garda()', 'EXECUTE') THEN
     RAISE EXCEPTION '20270322a post: triggerul componentelor (forma / functia / drepturile)';

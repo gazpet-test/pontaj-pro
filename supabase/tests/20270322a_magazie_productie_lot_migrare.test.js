@@ -11,6 +11,9 @@
 //     mesajul „migrarea lipseste” fara cale veche, caseta loturilor incomplete citita pe chei (L23).
 // (6) r2 (Jakarinos): garda componentelor (trigger BEFORE INVOKER, lotul FOR SHARE, LOT_INCHIS), cheia legata de continut (finalizare_cost,
 //     CHEIE_ALT_CONTINUT), seria peste 9999 nu se taie, revenirea cu dovada (NOTICE pe lot) si verificari exacte (definitii, trigger, drepturi).
+// (7) r3 (Jakarinos): trimiterea sub lacatul intre file (Web Locks) cu registru recitit sub lacat si stergere doar cu cheia proprie
+//     (src/productieLot.js, finalizeazaCuIntentie), costul normalizat la intrare (COST_PRECIZIE) + „deja” comparat exact, garda ia loturile
+//     in ordine crescatoare, preflight TRUNCATE pe componente, proba C4 (deadlock detectat) in scriptul de concurenta.
 // Comportamentul pe BD: supabase/tests/pglite/20270322a_magazie_productie_lot_local.mjs (PGlite, cu mutanti); concurenta pe doua sesiuni:
 // supabase/tests/20270322a_magazie_productie_lot_concurenta.sh (clona).
 import { describe, it, expect } from 'vitest'
@@ -27,6 +30,7 @@ const faraComentarii = t => t.split(NL).filter(l => !/^\s*--/.test(l)).join(NL)
 const CORP = MIG.slice(MIG.indexOf('AS $fn$') + 'AS $fn$'.length, MIG.indexOf('$fn$;'))
 const CORP_TG = MIG.slice(MIG.indexOf('AS $tg$') + 'AS $tg$'.length, MIG.indexOf('$tg$;'))
 const CONC = brut('supabase/tests/20270322a_magazie_productie_lot_concurenta.sh')
+const LIB = brut('src/productieLot.js').replace(/\r/g, '')
 const STAMPILE = ['fn_izo_porti_definitii', 'fn_izo_porti_e3_definitii', 'fn_izo_porti_e3b_definitii', 'fn_izo_porti_e4_definitii', 'fn_izo_porti_e4b_definitii']
 
 describe('20270322a: forma pentru runner', () => {
@@ -97,7 +101,12 @@ describe('20270322a: RPC-ul fn_productie_lot_finalizeaza', () => {
   })
   it('cheia intentiei: aceeasi cheie + acelasi continut = raspunsul deja scris; alt continut = CHEIE_ALT_CONTINUT (L04); alta cheie = PT409; cheia altui lot = refuz; CAS pe cantitate si cost', () => {
     expect(CORP).toContain("IF v_lot.status = 'finalizat' THEN\n    IF v_lot.finalizare_cheie IS NOT DISTINCT FROM p_cheie THEN")
-    expect(CORP).toContain('IF p_cantitate::numeric <> v_lot.cantitate OR v_lot.finalizare_cost IS NULL OR abs(v_lot.finalizare_cost - p_cost_total) > 0.005 THEN')
+    // r3: continutul normalizat la intrare (2 zecimale, nenegativ) si comparat EXACT la „deja” (fara toleranta)
+    expect(CORP).toContain('IF p_cost_total < 0 OR p_cost_total > 1000000000 OR p_cost_total <> round(p_cost_total, 2) THEN')
+    expect(CORP).toContain("RAISE EXCEPTION 'COST_PRECIZIE' USING ERRCODE = '22023'")
+    expect(CORP.indexOf("RAISE EXCEPTION 'COST_PRECIZIE'")).toBeLessThan(CORP.indexOf('FROM public.productie_loturi l WHERE l.id = p_lot_id FOR UPDATE;'))
+    expect(CORP).toContain('IF p_cantitate::numeric <> v_lot.cantitate OR v_lot.finalizare_cost IS DISTINCT FROM p_cost_total THEN')
+    expect(CORP).not.toMatch(/abs\(v_lot\.finalizare_cost/)
     expect(CORP).toContain("RAISE EXCEPTION 'CHEIE_ALT_CONTINUT' USING ERRCODE = 'PT409'")
     expect(CORP).toContain("RETURN jsonb_build_object('ok', true, 'deja', true,")
     expect(CORP).toContain("RAISE EXCEPTION 'LOT_FINALIZAT' USING ERRCODE = 'PT409'")
@@ -120,12 +129,16 @@ describe('20270322a: RPC-ul fn_productie_lot_finalizeaza', () => {
     expect(CORP_TG).toContain("IF TG_OP <> 'DELETE' THEN v_ids := array_append(v_ids, NEW.lot_id); END IF;")
     expect(CORP_TG).toContain("IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND OLD.lot_id IS DISTINCT FROM NEW.lot_id) THEN v_ids := array_append(v_ids, OLD.lot_id); END IF;")
     expect(CORP_TG).toContain("CONTINUE WHEN TG_OP = 'DELETE';")   // cascada FK: parintele deja sters
+    expect(CORP_TG).toContain("SELECT coalesce(array_agg(x ORDER BY x), '{}'::bigint[]) INTO v_ids FROM unnest(v_ids) x WHERE x IS NOT NULL;")   // r3: ordinea crescatoare (L06)
+    expect(CORP_TG.indexOf('array_agg(x ORDER BY x)')).toBeLessThan(CORP_TG.indexOf('FOREACH v_lot_id IN ARRAY v_ids LOOP'))
     expect(CORP_TG).not.toMatch(/magazie_bucati|FOR UPDATE|pg_advisory/)
+    expect(MIG).toContain("OR v_t.prosrc !~ 'FOR SHARE' OR v_t.prosrc !~ 'array_agg\\(x ORDER BY x\\)' OR v_t.prosrc ~* 'magazie_bucati'")
+    // r3: TRUNCATE ocoleste triggerele de rand → preflight-ul refuza daca rolurile de client il au
+    expect(MIG).toContain("IF has_table_privilege('anon', 'public.productie_lot_componente', 'TRUNCATE')\n     OR has_table_privilege('authenticated', 'public.productie_lot_componente', 'TRUNCATE') THEN")
     expect(MIG).toContain('CREATE TRIGGER trg_productie_lot_componente_garda BEFORE INSERT OR UPDATE OR DELETE ON public.productie_lot_componente\n  FOR EACH ROW EXECUTE FUNCTION public.fn_productie_lot_componente_garda();')
     expect(MIG).toContain('REVOKE ALL ON FUNCTION public.fn_productie_lot_componente_garda() FROM PUBLIC, anon, authenticated, service_role;')
     // postconditii: forma exacta a triggerului (tgtype 31 = BEFORE ROW INSERT + DELETE + UPDATE), FOR SHARE in corp, singurul trigger pe tabel
     expect(MIG).toContain("IF NOT FOUND OR v_t.tgtype <> 31 OR v_t.tgenabled <> 'O' OR v_t.tgnargs <> 0 OR NOT v_t.fara_when OR v_t.prosecdef")
-    expect(MIG).toContain("OR v_t.prosrc !~ 'FOR SHARE' OR v_t.prosrc ~* 'magazie_bucati'")
     // preflight: niciun trigger strain pe componente; lock-ul pe componente in ordinea loturi → serii → componente
     expect(MIG).toContain("IF EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.productie_lot_componente'::regclass AND NOT t.tgisinternal) THEN")
     expect(MIG).toContain('LOCK TABLE public.productie_lot_componente IN SHARE ROW EXCLUSIVE MODE;')
@@ -138,6 +151,11 @@ describe('20270322a: RPC-ul fn_productie_lot_finalizeaza', () => {
     expect(CONC).toContain("l.locktype = 'advisory' AND l.granted")
     expect(CONC).toMatch(/fn_productie_lot_finalizeaza\('\$K2', \$LOTB, 1, 10\);"\)\n\[ "\$S" = 55P03 \]/)   // lacatul pe prefix: alt lot al produsului asteapta
     expect(CONC).toMatch(/\[ "\$S" = PT409 \]/)   // C3: dupa finalizare, componenta refuzata
+    // C4 (r3): lock-uri exclusive pe loturi diferite + reparentari in sensuri opuse → exact una cade cu 40P01 (detectorul de deadlock), nimic comis
+    expect(CONC).toContain(`UPDATE public.productie_lot_componente SET lot_id = $LOTA WHERE lot_id = $LOTB;`)
+    expect(CONC).toContain(`UPDATE public.productie_loturi SET note = 'c4' WHERE id = $LOTB; UPDATE public.productie_lot_componente SET lot_id = $LOTB WHERE lot_id = $LOTA;`)
+    expect(CONC).toContain('if [ "$S" = 40P01 ]; then\n  [ "$REZ" = 00000 ] ||')
+    expect(CONC).toContain('elif [ "$S" = 00000 ]; then\n  [ "$REZ" = 40P01 ] ||')
     expect(CONC).toContain('[ "$INAINTE" = "$DUPA" ] ||')
     expect(CONC).toContain('trap curata EXIT INT TERM')
     expect(CONC).not.toMatch(/\bsleep\b/)
@@ -205,20 +223,28 @@ describe('20270322a: revenirea', () => {
 describe('20270322a: ecranul (src/MagazieProductie.jsx)', () => {
   const lotModal = ECRAN.slice(ECRAN.indexOf('function LotModal('), ECRAN.indexOf('// ─── Modal mișcare') > 0 ? ECRAN.indexOf('// ─── Modal mișcare') : undefined)
   it('finalizarea doar prin RPC: LotModal nu mai scrie direct in magazie_bucati / productie_serii / productie_stoc_miscari si nu mai marcheaza lotul finalizat direct', () => {
-    expect(lotModal).toContain("supabase.rpc('fn_productie_lot_finalizeaza', { p_cheie: cheie, p_lot_id: lot.id, p_cantitate: cant, p_cost_total: cost })")
+    expect(lotModal).toContain("finalizeazaCuIntentie({ lotId: lot.id, pending, cant, cost, reg, trimite: p => supabase.rpc('fn_productie_lot_finalizeaza', p) })")
+    expect(LIB).toContain('const r = await trimite({ p_cheie: cheie, p_lot_id: lotId, p_cantitate: cant, p_cost_total: cost })')
+    expect(lotModal.split('supabase.rpc(').length - 1).toBe(1)
     expect(lotModal).not.toMatch(/from\('magazie_bucati'\)\.insert/)
     expect(lotModal).not.toMatch(/from\('productie_serii'\)\.insert/)
     expect(lotModal).not.toMatch(/from\('productie_stoc_miscari'\)\.insert/)
     expect(lotModal).not.toMatch(/update\(\{ status:'finalizat'/)
   })
-  it('registrul intentiei (L05 / L04): cheia + continutul scrise si recitite INAINTE de rpc(); reincercarea retrimite ACELASI continut; stearsa doar la ok / deja / refuz sigur', () => {
-    const iScrie = lotModal.indexOf('if (!reg.scrie(lot.id, cheie, cant, cost))'), iRpc = lotModal.indexOf("supabase.rpc('fn_productie_lot_finalizeaza'")
-    expect(iScrie).toBeGreaterThan(0); expect(iRpc).toBeGreaterThan(iScrie)
-    expect(lotModal).toContain('const cheie = pending?.cheie || cheieNoua()')
+  it('registrul intentiei (L05 / L04, doua file r3): trimiterea DOAR sub lacatul intre file, registrul recitit sub lacat, incercarea altei file nu se suprascrie, cheia scrisa si recitita INAINTE de rpc(), reincercarea retrimite ACELASI continut, stergerea doar cu cheia proprie si doar la rezultat dovedit', () => {
+    const iLacat = LIB.indexOf("return locks.request(CHEIE_REG(lotId), { mode: 'exclusive' }, async () => {"), iCiteste = LIB.indexOf('const acum = reg.citeste(lotId)')
+    const iScrie = LIB.indexOf('if (!pending && !reg.scrie(lotId, cheie, cant, cost))'), iRpc = LIB.indexOf('const r = await trimite({ p_cheie: cheie')
+    expect(iLacat).toBeGreaterThan(0); expect(iCiteste).toBeGreaterThan(iLacat); expect(iScrie).toBeGreaterThan(iCiteste); expect(iRpc).toBeGreaterThan(iScrie)
+    expect(LIB).toContain("if (typeof locks?.request !== 'function') {\n    return { fel: 'fara_lacat'")
+    expect(LIB).toContain("if (acum && acum.cheie !== pending?.cheie) {\n      return { fel: 'alta_fila'")
+    expect(LIB).toContain('const cheie = pending?.cheie || cheieNoua()')
+    expect(LIB).toContain("if (c.fel !== 'necunoscut') reg.sterge(lotId, cheie)")
+    expect(LIB).toContain('if (reg.citeste(lotId)?.cheie !== cheie) return false')   // stergerea conditionata de cheia proprie
     expect(lotModal).toContain('cant = Number(pending.cantitate); cost = Number(pending.cost)')   // reincercarea: valorile notate, nu cele curente
     expect(lotModal).toContain('cant = vf.cant; cost = Math.round(costTotal * 100) / 100')         // incercare noua: cantitatea salvata + costul afisat
-    expect(lotModal).toContain("if (c.fel === 'lipsa_migrare' || c.fel === 'refuz') { reg.sterge(lot.id); setPendingLocal(null) }")
-    expect(lotModal).not.toMatch(/fel === 'necunoscut'[^\n]*sterge/)
+    expect(lotModal).toContain('setPendingLocal(reg.citeste(lot.id))')
+    expect(lotModal).not.toMatch(/reg\.sterge\(lot\.id\)/)                                       // niciodata fara cheie
+    expect(lotModal).not.toMatch(/localStorage|cheieNoua|clasificaFinalizare/)                      // tot prin productieLot.js
   })
   it('lamurirea e accesibila si pe lot finalizat, dupa reincarcare (r2 P1): butonul apare cand registrul are o incercare pentru lot; la „deja” omul decide mailul', () => {
     expect(lotModal).toContain("useState(() => (ctx.lot ? registruIntentie().citeste(ctx.lot.id) : null))")

@@ -28,6 +28,10 @@ export function verificaFinalizare(lotBD, cantitateFormular) {
 // (L04: serverul leagă cheia de cantitate + cost și refuză alt conținut cu CHEIE_ALT_CONTINUT). Lotul deja finalizat cu o încercare în
 // așteptare se „lămurește” din ecran cu aceeași cheie (butonul rămâne și după reîncărcare). Fără migrare (RPC-ul lipsește: PGRST202 / 42883)
 // ecranul spune clar că baza trebuie actualizată — nu cade pe calea veche.
+// Două file (r3, Jakarinos P1): registrul din localStorage e comun filelor, dar citirea + scrierea nu sunt atomice între ele. De aceea
+// trimiterea se face DOAR sub lacătul între file al lotului (Web Locks, `navigator.locks`, exclusiv pe numele intrării): sub lacăt registrul
+// se recitește, o încercare a altei file nu se suprascrie niciodată (se adoptă sau se refuză trimiterea), iar ștergerea e condiționată de
+// cheia proprie. Fără Web Locks (browser vechi) nu se trimite nimic — mesaj clar.
 export const MIGRARE_FINALIZARE = '20270322a'
 export const migrareLipsa = err => !!err && (err.code === 'PGRST202' || err.code === '42883'
   || /could not find the function|fn_productie_lot_finalizeaza.*does not exist|schema cache/i.test(err.message || ''))
@@ -49,6 +53,7 @@ const TEXTE_REFUZ = {
   LOT_SCHIMBAT: 'Lotul s-a schimbat în timpul finalizării; nimic nu a fost scris. Reîncarcă și reia.',
   NEAUTENTIFICAT: 'Sesiunea a expirat. Autentifică-te din nou; nimic nu a fost scris.',
   PARAMETRI: 'Cerere incompletă (cheie / lot / cantitate / cost); nimic nu a fost scris.',
+  COST_PRECIZIE: 'Costul confirmat nu e în lei și bani (cel mult 2 zecimale, nenegativ); nimic nu a fost scris. Reîncarcă și confirmă din nou.',
 }
 // r = răspunsul supabase.rpc (data, error, status) → { fel: 'ok' | 'deja' | 'lipsa_migrare' | 'refuz' | 'necunoscut', text }
 export function clasificaFinalizare(r) {
@@ -65,11 +70,12 @@ export function clasificaFinalizare(r) {
   return { fel: 'necunoscut', text: `Finalizarea are rezultat necunoscut (${err.message || err.code || 'rețea'}). Reîncarcă lista: dacă lotul apare finalizat, e gata; dacă nu, apasă din nou „Finalizează” — se retrimite aceeași încercare, nimic nu se dublează.` }
 }
 
-// registrul intenției în browser (L05): o intrare pe lot, scrisă și RECITITĂ înainte de trimitere (eșec = nu se trimite)
+// registrul intenției în browser (L05): o intrare pe lot, scrisă și RECITITĂ înainte de trimitere (eșec = nu se trimite);
+// ștergerea DOAR cu cheia proprie (altă filă poate să fi notat între timp altă încercare — nu i se șterge dovada)
 const CHEIE_REG = lotId => `productie_lot_finalizare:${lotId}`
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export function registruIntentie(storage = globalThis.localStorage) {
-  return {
+  const reg = {
     citeste(lotId) {
       try {
         const v = storage?.getItem(CHEIE_REG(lotId)); const o = v ? JSON.parse(v) : null
@@ -80,8 +86,41 @@ export function registruIntentie(storage = globalThis.localStorage) {
       const text = JSON.stringify({ cheie, cantitate, cost, la: new Date().toISOString() })
       try { storage.setItem(CHEIE_REG(lotId), text); return storage.getItem(CHEIE_REG(lotId)) === text } catch { return false }
     },
-    sterge(lotId) { try { storage?.removeItem(CHEIE_REG(lotId)) } catch { /* nimic de făcut */ } },
+    sterge(lotId, cheie) {
+      if (typeof cheie !== 'string') return false
+      try {
+        if (reg.citeste(lotId)?.cheie !== cheie) return false
+        storage.removeItem(CHEIE_REG(lotId)); return reg.citeste(lotId) === null
+      } catch { return false }
+    },
   }
+  return reg
+}
+// Trimiterea sub lacătul între file (Web Locks). pending = încercarea citită de ecran la deschidere / la apăsare (sau null); cant / cost =
+// conținutul de trimis (la pending: cel notat; altfel: cel confirmat acum); trimite(params) = apelul RPC (întoarce răspunsul supabase).
+// Întoarce { fel, text, r, cheie, cantitate, cost }: fel ∈ ok / deja / refuz / lipsa_migrare / necunoscut (din clasificaFinalizare) sau
+// fara_lacat / alta_fila / lamurita / fara_registru (nimic trimis).
+export async function finalizeazaCuIntentie({ lotId, pending, cant, cost, reg, trimite, locks = globalThis.navigator?.locks }) {
+  if (typeof locks?.request !== 'function') {
+    return { fel: 'fara_lacat', text: 'Browserul nu permite coordonarea între file (Web Locks lipsește); nimic nu a fost trimis. Folosește un browser actual (Chrome / Edge / Firefox / Safari recente).' }
+  }
+  return locks.request(CHEIE_REG(lotId), { mode: 'exclusive' }, async () => {
+    const acum = reg.citeste(lotId)   // sub lacăt: ce e în registru ACUM, nu ce a văzut ecranul înainte de confirmare
+    if (acum && acum.cheie !== pending?.cheie) {
+      return { fel: 'alta_fila', pending: acum, text: 'Altă filă a pornit între timp o încercare de finalizare pentru acest lot; nimic nu a fost trimis de aici. Reîncarcă lista: dacă lotul nu apare finalizat, apasă din nou — se retrimite încercarea aceea.' }
+    }
+    if (pending && !acum) {
+      return { fel: 'lamurita', text: 'Încercarea anterioară a fost lămurită între timp din altă filă; nimic nu a fost trimis. Reîncarcă lista.' }
+    }
+    const cheie = pending?.cheie || cheieNoua()
+    if (!pending && !reg.scrie(lotId, cheie, cant, cost)) {
+      return { fel: 'fara_registru', text: 'Nu pot nota încercarea în browser (stocarea e blocată); nimic nu a fost trimis. Încearcă din alt browser sau fără modul privat.' }
+    }
+    const r = await trimite({ p_cheie: cheie, p_lot_id: lotId, p_cantitate: cant, p_cost_total: cost })
+    const c = clasificaFinalizare(r)
+    if (c.fel !== 'necunoscut') reg.sterge(lotId, cheie)   // rezultat dovedit → doar cheia proprie; necunoscut → rămâne pentru retrimitere identică
+    return { ...c, r, cheie, cantitate: cant, cost }
+  })
 }
 export function cheieNoua() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()

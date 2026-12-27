@@ -85,13 +85,15 @@ CREATE TEMP TABLE proba_incomplete_0 ON COMMIT DROP AS
           OR EXISTS (SELECT 1 FROM public.productie_serii s WHERE s.lot_id = l.id AND s.magazie_bucata_id IS NULL)
           OR coalesce((SELECT sum(m.cantitate) FROM public.productie_stoc_miscari m WHERE m.lot_id = l.id AND m.tip = 'intrare_productie'), 0) <> l.cantitate);
 DO $bilant$
-DECLARE v_lot int; v_fin int; v_ser int; v_dub int; v_inc int; v_ids text;
+DECLARE v_lot int; v_fin int; v_ser int; v_dub int; v_inc int; v_ids text; v_tr text;
 BEGIN
   SELECT count(*), count(*) FILTER (WHERE status = 'finalizat') INTO v_lot, v_fin FROM public.productie_loturi;
   SELECT count(*) INTO v_ser FROM public.productie_serii;
   SELECT count(*) INTO v_dub FROM (SELECT serie FROM public.productie_serii GROUP BY serie HAVING count(*) > 1) d;
   SELECT count(*), coalesce(string_agg(id::text, ',' ORDER BY id), '-') INTO v_inc, v_ids FROM proba_incomplete_0;
-  RAISE NOTICE 'OK inainte: % loturi (% finalizate); % serii; % dubluri de serie; % loturi finalizate incomplete (id: %)', v_lot, v_fin, v_ser, v_dub, v_inc, v_ids;
+  -- TRUNCATE la rolurile de client pe componente (migrarea refuza daca exista): se vede INAINTE, ca sa se retraga intai
+  SELECT coalesce(string_agg(r, ',' ORDER BY r), 'niciunul') INTO v_tr FROM unnest(ARRAY['anon', 'authenticated']) r WHERE has_table_privilege(r, 'public.productie_lot_componente', 'TRUNCATE');
+  RAISE NOTICE 'OK inainte: % loturi (% finalizate); % serii; % dubluri de serie; % loturi finalizate incomplete (id: %); TRUNCATE client pe componente: %', v_lot, v_fin, v_ser, v_dub, v_inc, v_ids, v_tr;
   IF v_dub > 0 THEN RAISE NOTICE 'ATENTIE: migrarea va REFUZA (serii dublate) - se lamuresc intai cu omul'; END IF;
 END $bilant$;
 
@@ -147,6 +149,12 @@ BEGIN
     IF SQLERRM <> 'CHEIE_ALT_CONTINUT' THEN RAISE EXCEPTION 'PROBA RPC: aceeasi cheie cu alt cost = PT409 dar mesajul e %', SQLERRM; END IF;
   END;
   BEGIN
+    r2 := public.fn_productie_lot_finalizeaza(v_k1, v_lot, 2, 100.001);
+    RAISE EXCEPTION 'PROBA RPC: costul cu 3 zecimale a TRECUT: %', r2;
+  EXCEPTION WHEN SQLSTATE '22023' THEN
+    IF SQLERRM <> 'COST_PRECIZIE' THEN RAISE EXCEPTION 'PROBA RPC: cost cu 3 zecimale = 22023 dar mesajul e %', SQLERRM; END IF;
+  END;
+  BEGIN
     UPDATE public.productie_lot_componente SET valoare_lei = 101 WHERE lot_id = v_lot;
     RAISE EXCEPTION 'PROBA RPC: componenta unui lot finalizat s-a schimbat (garda lipseste)';
   EXCEPTION WHEN SQLSTATE 'PT409' THEN
@@ -168,7 +176,7 @@ BEGIN
   IF (SELECT sum(valoare_lei) FROM public.productie_lot_componente WHERE lot_id = v_lot) <> 100 THEN RAISE EXCEPTION 'PROBA RPC: componenta s-a schimbat dupa finalizare'; END IF;
   IF EXISTS (SELECT 1 FROM public.v_productie_loturi_incomplete v WHERE v.lot_id = v_lot) THEN RAISE EXCEPTION 'PROBA RPC: lotul finalizat prin RPC apare ca incomplet'; END IF;
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN RAISE EXCEPTION 'PROBA RPC: portile Izometrie rosii dupa scrierile RPC: %', public.fn_izo_porti_lipsa(); END IF;
-  RAISE NOTICE 'OK RPC (date de proba, anulate imediat): 2 bucati + 2 serii + 1 miscare + lot finalizat cu cheie + cost; aceeasi cheie = deja; alt continut = PT409 CHEIE_ALT_CONTINUT; alta cheie = PT409 LOT_FINALIZAT; componenta pe lot finalizat = PT409 LOT_INCHIS';
+  RAISE NOTICE 'OK RPC (date de proba, anulate imediat): 2 bucati + 2 serii + 1 miscare + lot finalizat cu cheie + cost; aceeasi cheie = deja; alt continut = PT409 CHEIE_ALT_CONTINUT; alta cheie = PT409 LOT_FINALIZAT; cost cu 3 zecimale = 22023 COST_PRECIZIE; componenta pe lot finalizat = PT409 LOT_INCHIS';
 END $rpc$;
 ROLLBACK TO SAVEPOINT proba_rpc;
 DO $curat$ BEGIN

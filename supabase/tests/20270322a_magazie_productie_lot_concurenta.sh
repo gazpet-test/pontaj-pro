@@ -17,6 +17,11 @@
 #       pg_locks in H arata lacatul consultativ tinut. Fara FOR SHARE in garda, scrierile pe componente ar trece (00000).
 #   C3: intr-o singura tranzactie S: RPC pe A, apoi UPDATE pe componenta lui A = PT409 LOT_INCHIS (ce vede o schimbare pornita dupa commit-ul
 #       RPC-ului: lotul finalizat e inchis), apoi ROLLBACK.
+#   C4 (r3, Jakarinos P2 - tranzactii compuse): H tine lotul A exclusiv (UPDATE pe lot) si S tine lotul B exclusiv; apoi H reparenteaza
+#       componenta lui B spre A (garda: FOR SHARE pe A - al lui - si pe B - tinut de S -> asteapta), iar S reparenteaza componenta lui A spre B
+#       (asteapta pe A) = ciclu. Asteptat: detectorul de deadlock al Postgres (deadlock_timeout, 1 s) opreste EXACT una din ele cu 40P01 si
+#       cealalta merge mai departe (00000); nimic comis (ambele dau ROLLBACK). Dovedeste ca o tranzactie straina care ia loturile in alta
+#       ordine decat cea crescatoare ajunge la un refuz curat, nu la o stare gresita. lock_timeout in S e peste deadlock_timeout (1,5 s > 1 s).
 # Iesire: "PROBA_CONCURENTA_GATA" si cod 0; orice abatere = cod 1 (datele de proba se sterg oricum, in trap).
 set -euo pipefail
 [ "${PROBA_322_CLONA_SCRIE:-}" = da ] || { echo 'PROBA_CONCURENTA: lipseste PROBA_322_CLONA_SCRIE=da (scrie date de proba pe clona); nimic facut'; exit 2; }
@@ -114,6 +119,30 @@ opreste_h 10
 S=$(sesiune_s "SELECT public.fn_productie_lot_finalizeaza('$K1', $LOTA, 1, 10); UPDATE public.productie_lot_componente SET valoare_lei = 13 WHERE lot_id = $LOTA;")
 [ "$S" = PT409 ] || esec "C3: componenta pe lot finalizat trebuia refuzata (PT409), a dat $S"
 echo "OK C3 lot finalizat -> schimbarea componentei refuzata (PT409 LOT_INCHIS)"
+
+# C4: doua tranzactii compuse cu lock-uri exclusive pe loturi diferite, reparentari in sensuri opuse -> deadlock detectat, una cade cu 40P01
+porneste_h
+pas_h 11 'BEGIN;'; pas_h 12 "$CA_OM"
+pas_h 13 "UPDATE public.productie_loturi SET note = 'c4' WHERE id = $LOTA;"; [ "$REZ" = 00000 ] || esec "C4 lotul A exclusiv in H: $REZ"
+# H trimite reparentarea B -> A FARA sa astepte marcajul (se va bloca pe B, tinut de S); S ia B exclusiv, apoi reparenteaza A -> B
+: > "$TMP/h.c4"
+printf '%s\n\\warn PAS_14 :SQLSTATE\n' "UPDATE public.productie_lot_componente SET lot_id = $LOTA WHERE lot_id = $LOTB;" >&"$HIN"
+S=$(sesiune_s "UPDATE public.productie_loturi SET note = 'c4' WHERE id = $LOTB; UPDATE public.productie_lot_componente SET lot_id = $LOTB WHERE lot_id = $LOTA;")
+# acum citim marcajul lui H (reparentarea lui s-a terminat intr-un fel: 00000 daca S a fost victima, 40P01 daca H a fost)
+while IFS= read -r -t 60 -u "$HOUT" l; do
+  printf '%s\n' "$l" >> "$TMP/h.err"
+  case "$l" in "PAS_14 "*) REZ=${l#"PAS_14 "}; break ;; esac
+done
+[ "${REZ:-}" = 00000 ] || [ "${REZ:-}" = 40P01 ] || esec "C4: reparentarea din H trebuia sa fie 00000 sau 40P01, a dat ${REZ:-nimic}"
+if [ "$S" = 40P01 ]; then
+  [ "$REZ" = 00000 ] || esec "C4: ambele tranzactii au cazut ($S / $REZ); asteptat exact una"
+elif [ "$S" = 00000 ]; then
+  [ "$REZ" = 40P01 ] || esec "C4: niciuna n-a cazut ($S / $REZ): ciclul nu a fost detectat sau lock-urile nu s-au luat"
+else
+  esec "C4: S trebuia sa dea 40P01 sau 00000, a dat $S (55P03 = lock_timeout inaintea detectorului de deadlock: mareste lock_timeout)"
+fi
+echo "OK C4 tranzactii compuse in ordine inversa -> deadlock detectat de Postgres (exact una cade cu 40P01: S=$S, H=$REZ), nimic comis"
+opreste_h 15
 
 DUPA=$("${PSQL[@]}" -At -c "$AMPRENTA")
 [ "$INAINTE" = "$DUPA" ] || esec "randurile de proba s-au schimbat (ceva s-a comis): $DUPA"

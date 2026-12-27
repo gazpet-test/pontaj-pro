@@ -60,7 +60,7 @@ BEGIN
   SELECT p.prosecdef, p.provolatile, p.proconfig, md5(replace(p.prosrc, chr(13), '')) AS m, pg_get_userbyid(p.proowner) AS owner,
          p.prorettype::regtype::text AS ret INTO v_p
     FROM pg_proc p WHERE p.oid = 'public.fn_productie_lot_finalizeaza(uuid,bigint,integer,numeric)'::regprocedure;
-  IF v_p.m IS DISTINCT FROM '032dc6f43a600a434eaed93959302192' OR v_p.prosecdef OR v_p.provolatile <> 'v' OR v_p.owner <> 'postgres' OR v_p.ret <> 'jsonb'
+  IF v_p.m IS DISTINCT FROM '669534c5ca2522c7f8683cc6c7736af6' OR v_p.prosecdef OR v_p.provolatile <> 'v' OR v_p.owner <> 'postgres' OR v_p.ret <> 'jsonb'
      OR v_p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
      OR has_function_privilege('anon', 'public.fn_productie_lot_finalizeaza(uuid,bigint,integer,numeric)', 'EXECUTE')
      OR NOT has_function_privilege('authenticated', 'public.fn_productie_lot_finalizeaza(uuid,bigint,integer,numeric)', 'EXECUTE')
@@ -74,7 +74,7 @@ BEGIN
   SELECT p.prosecdef, p.provolatile, p.proconfig, md5(replace(p.prosrc, chr(13), '')) AS m, pg_get_userbyid(p.proowner) AS owner,
          p.prorettype::regtype::text AS ret INTO v_g
     FROM pg_proc p WHERE p.oid = 'public.fn_productie_lot_componente_garda()'::regprocedure;
-  IF v_g.m IS DISTINCT FROM '253d5f518ffe37336705464304c627c6' OR v_g.prosecdef OR v_g.owner <> 'postgres' OR v_g.ret <> 'trigger'
+  IF v_g.m IS DISTINCT FROM '11390aa7831fe86c98d58822bf88a616' OR v_g.prosecdef OR v_g.owner <> 'postgres' OR v_g.ret <> 'trigger'
      OR v_g.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
      OR EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
                  WHERE p.oid = 'public.fn_productie_lot_componente_garda()'::regprocedure AND (a.grantee = 0 OR a.grantee <> p.proowner)) THEN

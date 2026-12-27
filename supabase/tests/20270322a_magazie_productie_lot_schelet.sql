@@ -196,6 +196,9 @@ CREATE POLICY productie_loturi_all ON public.productie_loturi FOR ALL TO authent
 CREATE POLICY productie_lot_componente_all ON public.productie_lot_componente FOR ALL TO authenticated USING (auth.uid() IS NOT NULL) WITH CHECK (auth.uid() IS NOT NULL);
 CREATE POLICY productie_serii_auth ON public.productie_serii FOR ALL TO authenticated USING (auth.uid() IS NOT NULL) WITH CHECK (auth.uid() IS NOT NULL);
 CREATE POLICY productie_stoc_miscari_all ON public.productie_stoc_miscari FOR ALL TO authenticated USING (auth.uid() IS NOT NULL) WITH CHECK (auth.uid() IS NOT NULL);
+-- ca pe productie dupa 20260930i: rolurile de client nu au TRUNCATE (ocoleste triggerele de rand si RLS-ul)
+REVOKE TRUNCATE ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE TRUNCATE ON TABLES FROM anon, authenticated;
 
 -- --- STUB-urile portilor Izometrie (forma din 20270315a_marketing_schelet.sql) ------------------------------------------------------------------
 CREATE FUNCTION public.fn_izo_porti_definitii() RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$
