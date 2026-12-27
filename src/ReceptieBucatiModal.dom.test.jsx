@@ -19,6 +19,7 @@ function pregateste({ updatePl = () => ({ data: [{ id: 7 }], error: null }), ocr
         { id: 1, nume: 'Țeavă test', categorie: 'teava', um_implicit: 'buc', are_serie: true, are_lungime: true, activ: true },
         { id: 2, nume: 'Flanșă test', categorie: 'flansa', um_implicit: 'buc', are_serie: false, are_lungime: false, activ: true },
         { id: 3, nume: 'Curbă test', categorie: 'fiting', um_implicit: 'buc', are_serie: true, are_lungime: false, activ: true },
+        { id: 12, nume: 'Fitinguri test', categorie: 'fiting', um_implicit: 'buc', are_serie: true, are_lungime: false, activ: true },
       ],
     },
     scrieri: [],
@@ -240,6 +241,122 @@ domObligatoriu('ReceptieBucatiModal: închiderea amânată de după salvare', ()
       expect(ins[0].payload[0]).toMatchObject({ tip_material_id: 3, cantitate: 1, unghi_curba: 45, serie: 'C-1', lungime_m: null })
       expect(m.text()).toContain('1 bucăți recepționate')
     })
+  })
+
+  // review r2 #1537 (P1): dublura din formular = cheia registrului (curbă = serie + șarjă + unghi; țeava = seria canonică), nu „seria unică”
+  describe('dublurile din formular pe regulile registrului', () => {
+    /** urcă packing list-ul (OCR simulat cu `n` bucăți) și apasă „Recepționează” */
+    async function receptioneazaOcr(m, n) {
+      await m.pana(() => m.text().includes('OCR packing list'))
+      await m.alegeFisier(m.d.querySelector('input[type=file]'), new m.j.window.File([new Uint8Array(16)], 'pl.pdf', { type: 'application/pdf' }))
+      await m.pana(() => m.text().includes(`OCR: ${n} bucăți extrase`))
+      await m.apasa(m.buton(`Recepționează ${n} rânduri`))
+    }
+    // exemplul din supabase/tests/izometrie_e3.test.sql (E11d–f)
+    it('două curbe cu seria 870 / șarja 2520914 la 22,5° și 30° → INSERT cu ambele (pe fb743146 recepția era refuzată „seria apare de două ori”)', async () => {
+      pregateste({ ocrLinii: [{ tip_material: 'curba', serie: '870', sarja: '2520914', unghi_curba: 22.5, cantitate: 1 }, { tip_material: 'curba', serie: '870', sarja: '2520914', unghi_curba: 30, cantitate: 1 }] })
+      const onSuccess = vi.fn()
+      const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={() => {}} onSuccess={onSuccess} />)
+      await receptioneazaOcr(m, 2)
+      const ins = B.scrieri.filter(s => s.tabel === 'magazie_bucati')
+      expect(ins).toHaveLength(1)
+      expect(ins[0].payload.map(r => [r.tip_material_id, r.serie, r.sarja, r.unghi_curba, r.cantitate])).toEqual([[3, '870', '2520914', 22.5, 1], [3, '870', '2520914', 30, 1]])
+      expect(onSuccess).toHaveBeenCalledWith(2)
+      expect(m.text()).toContain('2 bucăți recepționate')
+    })
+    it('două curbe cu seria 870 / șarja 2520914 la același unghi → refuz cu șarja și unghiul, niciun INSERT', async () => {
+      pregateste({ ocrLinii: [{ tip_material: 'curba', serie: '870', sarja: '2520914', unghi_curba: 30 }, { tip_material: 'curba', serie: '870', sarja: '2520914', unghi_curba: 30 }] })
+      const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={() => {}} onSuccess={() => {}} />)
+      await receptioneazaOcr(m, 2)
+      expect(B.scrieri.filter(s => s.tabel === 'magazie_bucati')).toHaveLength(0)
+      expect(m.text()).toContain('Curba „870” / șarja „2520914” la 30° apare de două ori în formular (rândurile 1 și 2)')
+    })
+    it('țeava „999TS00101” și „999 TS 00101” = aceeași serie (seria canonică) → refuz, niciun INSERT (pe fb743146 plecau două bucăți)', async () => {
+      pregateste({ ocrLinii: [{ tip_material: 'teava', serie: '999TS00101', lungime_m: 12, cantitate: 1 }, { tip_material: 'teava', serie: '999 TS 00101', lungime_m: 12, cantitate: 1 }] })
+      const onSuccess = vi.fn()
+      const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={() => {}} onSuccess={onSuccess} />)
+      await receptioneazaOcr(m, 2)
+      expect(B.scrieri.filter(s => s.tabel === 'magazie_bucati')).toHaveLength(0)
+      expect(onSuccess).not.toHaveBeenCalled()
+      expect(m.text()).toContain('Seria „999TS00101” apare de două ori în formular (rândurile 1 și 2 („999 TS 00101” e aceeași serie scrisă altfel))')
+    })
+  })
+
+  // review r2 #1537 (P1): OCR-ul pune un cot de 45° la „fitinguri” (tip fără unghi) → pe fb743146 unghiul pleca NULL tăcut (main trimitea 45)
+  describe('unghi citit din packing list pe un tip fără unghi', () => {
+    const COT = [{ tip_material: 'fitinguri', serie: 'F-1', unghi_curba: 45, cantitate: 1 }]
+    async function deschideCuCot() {
+      pregateste({ ocrLinii: COT })
+      const onSuccess = vi.fn()
+      const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={() => {}} onSuccess={onSuccess} />)
+      await m.pana(() => m.text().includes('OCR packing list'))
+      await m.alegeFisier(m.d.querySelector('input[type=file]'), new m.j.window.File([new Uint8Array(16)], 'pl.pdf', { type: 'application/pdf' }))
+      await m.pana(() => m.text().includes('OCR: 1 bucăți extrase'))
+      const selTip = [...m.d.querySelectorAll('select')].find(s => [...s.options].some(o => o.textContent === 'Fitinguri test'))
+      expect(selTip.value).toBe('12')
+      const unghi = [...selTip.parentElement.querySelectorAll('input')].find(i => i.value === '45')
+      return { m, onSuccess, selTip, unghi }
+    }
+    it('salvarea e refuzată cu rândul, unghiul și tipul; câmpul unghiului e editabil (nu dezactivat cu valoarea captivă); niciun INSERT', async () => {
+      const { m, onSuccess, unghi } = await deschideCuCot()
+      expect(unghi).toBeTruthy()
+      expect(unghi.disabled).toBe(false)
+      await m.apasa(m.buton('Recepționează 1 rânduri'))
+      const ins = B.scrieri.filter(s => s.tabel === 'magazie_bucati')
+      expect(ins.map(s => s.payload.map(r => r.unghi_curba))).toEqual([])   // la picare arată ce ar fi plecat (fb743146: [[null]])
+      expect(onSuccess).not.toHaveBeenCalled()
+      expect(m.text()).toContain('Rândul 1: unghiul „45” citit din packing list nu se poate salva pe tipul „Fitinguri test” (nu e curbă)')
+    })
+    it('omul corectează tipul în curbă → INSERT cu unghiul 45 păstrat', async () => {
+      const { m, selTip } = await deschideCuCot()
+      await m.scrie(selTip, '3')
+      await m.apasa(m.buton('Recepționează 1 rânduri'))
+      const ins = B.scrieri.filter(s => s.tabel === 'magazie_bucati')
+      expect(ins).toHaveLength(1)
+      expect(ins[0].payload[0]).toMatchObject({ tip_material_id: 3, serie: 'F-1', unghi_curba: 45 })
+      expect(m.text()).toContain('1 bucăți recepționate')
+    })
+    it('omul șterge unghiul (renunțare explicită) → INSERT pe fitinguri cu unghi null', async () => {
+      const { m, unghi } = await deschideCuCot()
+      await m.scrie(unghi, '')
+      expect(unghi.disabled).toBe(true)   // fără valoare de rezolvat, câmpul redevine inactiv pe tipul fără unghi
+      await m.apasa(m.buton('Recepționează 1 rânduri'))
+      const ins = B.scrieri.filter(s => s.tabel === 'magazie_bucati')
+      expect(ins).toHaveLength(1)
+      expect(ins[0].payload[0]).toMatchObject({ tip_material_id: 12, serie: 'F-1', unghi_curba: null })
+    })
+  })
+
+  // review r2 #1537 (P2): greutatea citită e negativă → pe fb743146 recepția era refuzată („greutatea: „-5” nu e o cantitate validă”) fără câmp editabil
+  it('greutate negativă din packing list: câmp gol + notă pe rând (salvată în observații), recepția merge (pe fb743146: refuz fără ieșire)', async () => {
+    pregateste({ ocrLinii: [{ tip_material: 'teava', serie: 'T-1', lungime_m: 12, greutate_kg: -5, cantitate: 1 }] })
+    const onSuccess = vi.fn()
+    const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={() => {}} onSuccess={onSuccess} />)
+    await m.pana(() => m.text().includes('OCR packing list'))
+    await m.alegeFisier(m.d.querySelector('input[type=file]'), new m.j.window.File([new Uint8Array(16)], 'pl.pdf', { type: 'application/pdf' }))
+    await m.pana(() => m.text().includes('OCR: 1 bucăți extrase'))
+    expect(m.text()).toContain('1 cu greutatea necitită (vezi nota de pe rând)')
+    expect(m.text()).toContain('Greutatea citită din packing list („-5” kg) nu e validă')
+    await m.apasa(m.buton('Recepționează 1 rânduri'))
+    const ins = B.scrieri.filter(s => s.tabel === 'magazie_bucati')
+    expect(ins).toHaveLength(1)
+    expect(ins[0].payload[0]).toMatchObject({ serie: 'T-1', lungime_m: 12, greutate_kg: null })
+    expect(ins[0].payload[0].observatii).toContain('„-5” kg')
+    expect(onSuccess).toHaveBeenCalledWith(1)
+    expect(m.text()).not.toContain('greutatea: ')
+  })
+
+  // review r2 #1537 (P2): temporizatorul mesajului OCR (4,2 s) ștergea avertizarea de atașare dacă omul salva chiar înainte să expire
+  it('un mesaj nou anulează temporizatorul mesajului vechi: avertizarea de atașare nu mai e ștearsă de temporizatorul mesajului OCR', async () => {
+    pregateste({ updatePl: () => ({ data: [], error: null }) })
+    const spyTimer = vi.spyOn(globalThis, 'setTimeout'), spyClear = vi.spyOn(globalThis, 'clearTimeout')
+    const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={() => {}} onSuccess={() => {}} />)
+    await receptioneazaCuPackingList(m)
+    expect(m.text()).toContain('packing list-ul NU s-a putut lega de comandă')
+    const mesaje = spyTimer.mock.calls.map((c, i) => [c[1], spyTimer.mock.results[i].value]).filter(([ms]) => ms === 4200)
+    expect(mesaje.length).toBeGreaterThanOrEqual(2)      // mesajul OCR, apoi mesajul salvării
+    const idOcr = mesaje[0][1]
+    expect(spyClear.mock.calls.some(c => c[0] === idOcr)).toBe(true)   // pe fb743146 temporizatorul mesajului OCR rămânea și ștergea avertizarea
   })
 
   // r7 (P1): răspunsul legării packing list-ului sosește DUPĂ ce omul a închis A și a deschis B → temporizatorul se crea după demontare și închidea B

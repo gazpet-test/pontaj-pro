@@ -18,7 +18,7 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
-import { seriiDuplicate } from './receptieBucatiSerii.js'
+import { seriiDuplicate, areLungime, areUnghi } from './receptieBucatiSerii.js'
 import { citesteCantitateRo } from './sumeRo.js'
 
 const G = {
@@ -56,11 +56,15 @@ const uniq8 = () => Math.random().toString(36).slice(2, 10)
 // numerele scrise de om pe rând trec prin cititorul comun (review r3 #1527: „1 250” pleca drept 1, „1.234,56” drept 1,234);
 // o formă neînțeleasă sau ambiguă („12.500”) = refuz la validare, cu rândul și câmpul, nu o valoare tăiată.
 // Câmpurile care depind de tip (lungimea, unghiul) se validează și se salvează DOAR când tipul le are (jak r9, P2: o lungime rămasă într-un
-// câmp dezactivat după schimbarea tipului bloca recepția, deși nu s-ar fi salvat) — aceeași condiție la validare, la salvare și pe ecran.
-const areLungime = tip => !!tip?.are_lungime
-const areUnghi = tip => tip?.categorie === 'fiting' && (tip?.nume || '').toLowerCase().includes('curb')
+// câmp dezactivat după schimbarea tipului bloca recepția, deși nu s-ar fi salvat) — aceeași condiție la validare, la salvare și pe ecran
+// (areLungime / areUnghi stau în receptieBucatiSerii.js, folosite și la cheia de dublură).
 const CAMPURI_NUMERICE = [['cantitate', 'cantitatea', () => true], ['lungime_m', 'lungimea', areLungime], ['greutate_kg', 'greutatea', () => true], ['unghi_curba', 'unghiul', areUnghi]]
 const nr = v => citesteCantitateRo(v).valoare
+// Unghiul CITIT din packing list (rândul poartă `_unghi_doc`) pe un tip care n-are unghi (OCR-ul pune un cot de 45° la „fitinguri”): nu pleacă
+// NULL tăcut (review r2 #1537, P1 — main trimitea 45, PR-ul NULL). Omul alege: corectează tipul (curbă → unghiul se salvează) sau șterge
+// unghiul din câmp (renunțare explicită). Câmpul rămâne editabil cât are o valoare de rezolvat. O valoare scrisă de om pe o curbă și
+// rămasă după schimbarea tipului NU e în această situație (nu e din document): se pierde ca lungimea, regula r9.
+const unghiDeRezolvat = (l, tip) => !areUnghi(tip) && l._unghi_doc != null && String(l.unghi_curba ?? '').trim() !== ''
 
 // linie editabilă goală
 const linieGoala = (tip_material_id = null) => ({
@@ -111,7 +115,14 @@ export default function ReceptieBucatiModal({
   const tipuriMap = useMemo(() => Object.fromEntries(tipuri.map(t => [t.id, t])), [tipuri])
   const proiecteMap = useMemo(() => Object.fromEntries(proiecte.map(p => [p.id, p])), [proiecte])
 
-  const flash = useCallback((kind, msg) => { setToast({ kind, msg }); setTimeout(() => setToast(null), 4200) }, [])
+  // un mesaj nou anulează temporizatorul celui vechi (r2 #1537, P2: temporizatorul mesajului OCR ștergea avertizarea de atașare a packing
+  // list-ului după 100 ms, dacă omul salva la 4,1 s după citire)
+  const toastTimer = useRef(null)
+  const flash = useCallback((kind, msg) => {
+    clearTimeout(toastTimer.current)
+    setToast({ kind, msg })
+    toastTimer.current = setTimeout(() => setToast(null), 4200)
+  }, [])
   const setH = (k, v) => setHead(h => ({ ...h, [k]: v }))
 
   useEffect(() => {
@@ -188,16 +199,24 @@ export default function ReceptieBucatiModal({
         standard: prev.standard || h.standard || '',
         data_receptie: h.data || prev.data_receptie,
       }))
-      const noi = (data?.linii || []).map(l => ({
-        _k: uniq8(),
-        tip_material_id: OCR_TIP_TO_ID[l.tip_material] ?? null,
-        serie: l.serie || '', sarja: l.sarja || '', dimensiune: l.dimensiune || '',
-        grad_otel: l.grad_otel || '', lungime_m: l.lungime_m ?? '', greutate_kg: l.greutate_kg ?? '',
-        unghi_curba: l.unghi_curba ?? '', cantitate: l.cantitate ?? 1, observatii: '',
-      }))
+      const noi = (data?.linii || []).map(l => {
+        // greutatea nu are câmp pe ecran: o valoare citită pe care cititorul o refuză (negativă, neînțeleasă) ar bloca recepția fără să poată
+        // fi corectată (r2 #1537, P2) → câmp gol + notă pe rând (salvată în observații), nu refuz
+        const g = l.greutate_kg
+        const greutateRea = g != null && g !== '' && !!citesteCantitateRo(g).eroare
+        return {
+          _k: uniq8(),
+          tip_material_id: OCR_TIP_TO_ID[l.tip_material] ?? null,
+          serie: l.serie || '', sarja: l.sarja || '', dimensiune: l.dimensiune || '',
+          grad_otel: l.grad_otel || '', lungime_m: l.lungime_m ?? '', greutate_kg: greutateRea ? '' : (g ?? ''),
+          unghi_curba: l.unghi_curba ?? '', _unghi_doc: l.unghi_curba ?? null, cantitate: l.cantitate ?? 1,
+          observatii: greutateRea ? `Greutatea citită din packing list („${g}” kg) nu e validă (negativă sau neînțeleasă): lăsată necompletată, de verificat pe document.` : '',
+        }
+      })
       setLinii(prev => [...prev, ...noi])
       setOcrInfo({ count: noi.length, confidence: data?.confidence ?? null })
-      flash('ok', `OCR: ${noi.length} bucăți extrase (încredere ${data?.confidence ?? '—'}%). Verifică și corectează înainte de salvare.`)
+      const faraGreutate = noi.filter(l => l.observatii).length
+      flash('ok', `OCR: ${noi.length} bucăți extrase (încredere ${data?.confidence ?? '—'}%).${faraGreutate ? ` ${faraGreutate} cu greutatea necitită (vezi nota de pe rând).` : ''} Verifică și corectează înainte de salvare.`)
     } catch (e) {
       console.error(e)
       flash('err', 'OCR eșuat: ' + (e?.message || 'eroare necunoscută') + '. Poți adăuga manual.')
@@ -229,6 +248,7 @@ export default function ReceptieBucatiModal({
       // tipul trebuie să fie în nomenclatorul ÎNCĂRCAT (review r4 #1527, P1): fără el nu se știe ce câmpuri are rândul, iar unghiul unei curbe
       // citite din packing list ar fi plecat NULL (areUnghi(undefined)); refuz înainte de orice scriere, nu valoare pierdută
       if (!tip) return `Rândul ${i + 1}: tipul de material (id ${l.tip_material_id}) nu e în nomenclatorul încărcat (nomenclatorul nu s-a putut citi sau tipul e inactiv). Reîncarcă pagina și reia recepția; nimic nu s-a salvat.`
+      if (unghiDeRezolvat(l, tip)) return `Rândul ${i + 1}: unghiul „${String(l.unghi_curba).trim()}” citit din packing list nu se poate salva pe tipul „${tip.nume}” (nu e curbă). Alege tipul corect (curbă) sau șterge unghiul din rând dacă renunți la el; nimic nu s-a salvat.`
       for (const [camp, eticheta, activ] of CAMPURI_NUMERICE) {
         if (!activ(tip)) continue
         const r = citesteCantitateRo(l[camp])
@@ -237,7 +257,7 @@ export default function ReceptieBucatiModal({
       const c = nr(l.cantitate)
       if (c == null || c <= 0) return 'Cantitatea trebuie să fie > 0 pe fiecare rând.'
     }
-    const dup = seriiDuplicate(linii)
+    const dup = seriiDuplicate(linii, tipuriMap)
     if (dup) return dup
     return null
   }
@@ -456,6 +476,7 @@ export default function ReceptieBucatiModal({
                     const tip = tipuriMap[l.tip_material_id]
                     const showLung = areLungime(tip)
                     const showUnghi = areUnghi(tip)
+                    const unghiRamas = !!tip && unghiDeRezolvat(l, tip)   // unghi din document pe un tip fără unghi: editabil, marcat, de rezolvat
                     return (
                       <div key={l._k} style={{ display:'grid', gridTemplateColumns:'1.6fr 1.2fr 1fr 1fr 0.8fr 0.7fr 0.7fr 0.6fr 32px',
                         gap:6, padding:'6px 10px', borderTop:`1px solid ${G.border}`, alignItems:'center' }}>
@@ -468,10 +489,13 @@ export default function ReceptieBucatiModal({
                         <input style={{ ...S.input, padding:'6px 8px', fontSize:12.5 }} value={l.sarja} onChange={e => updLinie(l._k, 'sarja', e.target.value)} placeholder="heat" />
                         <input style={{ ...S.input, padding:'6px 8px', fontSize:12.5 }} value={l.dimensiune} onChange={e => updLinie(l._k, 'dimensiune', e.target.value)} placeholder="508x8.0" />
                         <input style={{ ...S.input, padding:'6px 8px', fontSize:12.5, opacity: showLung ? 1 : 0.4 }} value={l.lungime_m} disabled={!showLung} onChange={e => updLinie(l._k, 'lungime_m', e.target.value)} placeholder={showLung ? 'm' : '—'} />
-                        <input style={{ ...S.input, padding:'6px 8px', fontSize:12.5, opacity: showUnghi ? 1 : 0.4 }} value={l.unghi_curba} disabled={!showUnghi} onChange={e => updLinie(l._k, 'unghi_curba', e.target.value)} placeholder={showUnghi ? '45' : '—'} />
+                        <input style={{ ...S.input, padding:'6px 8px', fontSize:12.5, opacity: (showUnghi || unghiRamas) ? 1 : 0.4, borderColor: unghiRamas ? G.red : G.border2 }}
+                          value={l.unghi_curba} disabled={!showUnghi && !unghiRamas} onChange={e => updLinie(l._k, 'unghi_curba', e.target.value)} placeholder={showUnghi ? '45' : '—'}
+                          title={unghiRamas ? 'Unghi citit din packing list pe un tip fără unghi: alege tipul „curbă” sau șterge unghiul' : undefined} />
                         <input style={{ ...S.input, padding:'6px 8px', fontSize:12.5 }} value={l.grad_otel} onChange={e => updLinie(l._k, 'grad_otel', e.target.value)} placeholder="L360" />
                         <input style={{ ...S.input, padding:'6px 8px', fontSize:12.5 }} value={l.cantitate} onChange={e => updLinie(l._k, 'cantitate', e.target.value)} />
                         <button onClick={() => delLinie(l._k)} title="Șterge rând" style={{ background:'transparent', border:'none', color:G.red, cursor:'pointer', fontSize:16 }}>🗑</button>
+                        {l.observatii && <div style={{ gridColumn:'1 / -1', fontSize:11.5, color:G.yellow }}>⚠ {l.observatii}</div>}
                       </div>
                     )
                   })}
