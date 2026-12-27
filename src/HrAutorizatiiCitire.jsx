@@ -81,17 +81,19 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
     const actuala = generatieNoua(genReload)
     incarcRef.current = true
     setLoad(true); setDocs([]); setProp([]); setLegate(new Set())
+    // review r6 P2: paginarea nu continuă după demontare / după o reîncărcare mai nouă — fabrica e chemată înaintea FIECĂREI pagini și refuză
+    const sursa = f => () => { if (!actuala()) throw new Error('reîncărcare anulată'); return f() }
     try {
       // audit 26.12.2026 D5: citire COMPLETĂ pe pagini — .limit(6000) nu trecea de plafonul PostgREST (1000): veneau cele mai VECHI 1000 de
       // documente, deci documentele noi nu ajungeau niciodată la „necitite”. La fel propunerile și legăturile (o legătură necitită = document
       // recitit pe bani). Eroare = nimic afișat, cu mesaj (L18).
       const [docs, prop, legaturi] = await Promise.all([
-        citesteToate(() => supabase.from('hr_documente_personale')
+        citesteToate(sursa(() => supabase.from('hr_documente_personale')
           .select('id, employee_id, numar_document, emitent, data_emitere, observatii, fisier_path, fisier_mime, tip:hr_documente_personale_tipuri(cod, denumire), emp:employees(name)')
-          .eq('activ', true).is('deleted_at', null)),
-        citesteToate(() => supabase.from('hr_autorizatii_propuneri')
-          .select('*, doc:hr_documente_personale(id, observatii, fisier_path, tip:hr_documente_personale_tipuri(denumire)), emp:employees(name), aut:hr_autorizatii!hr_autorizatii_propuneri_autorizatie_potrivita_id_fkey(id, numar_autorizatie, tip:hr_autorizatii_tipuri(denumire))')),
-        citesteToate(() => supabase.from('hr_autorizatii').select('id, document_personal_id').is('deleted_at', null).not('document_personal_id', 'is', null)),
+          .eq('activ', true).is('deleted_at', null))),
+        citesteToate(sursa(() => supabase.from('hr_autorizatii_propuneri')
+          .select('*, doc:hr_documente_personale(id, observatii, fisier_path, tip:hr_documente_personale_tipuri(denumire)), emp:employees(name), aut:hr_autorizatii!hr_autorizatii_propuneri_autorizatie_potrivita_id_fkey(id, numar_autorizatie, tip:hr_autorizatii_tipuri(denumire))'))),
+        citesteToate(sursa(() => supabase.from('hr_autorizatii').select('id, document_personal_id').is('deleted_at', null).not('document_personal_id', 'is', null))),
       ])
       if (!actuala()) return   // o reîncărcare mai nouă e în curs: rezultatul acesta nu se mai aplică
       setDocs(docs)
@@ -152,13 +154,15 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
         if (error || data?.error || data?.eroare) erori++
         else { ok++; if (data.este_autorizatie) aut++ }
       } catch (e) { erori++ }
+      if (demontat.current) return   // ecranul a fost părăsit în timpul apelului: nimic de afișat, nicio reîncărcare (review r5/r6 P2)
       setToate(t => t ? { ...t, facute: ok + erori } : t)
     }
-    if (demontat.current) return   // ecranul a fost părăsit în timpul citirii: nimic de afișat, nicio reîncărcare
+    if (demontat.current) return
     const oprit = opresc.current
     opresc.current = false
     setToate(null)
     await reload()
+    if (demontat.current) return   // părăsit în timpul reîncărcării: fără toast
     showToast?.(`Citite ${ok} din ${lista.length}` + (oprit ? ' (oprit de tine)' : '') +
       ` · ${aut} sunt autorizații` + (erori ? ` · ${erori} cu eroare` : ''), erori ? 'warn' : 'success')
   }

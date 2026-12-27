@@ -8,7 +8,7 @@
 import React, { useState } from 'react'
 import { afterEach, it, expect, vi } from 'vitest'
 
-const st = vi.hoisted(() => ({ tabele: {}, cereri: [], erori: {}, invocari: 0, asteapta: {} }))
+const st = vi.hoisted(() => ({ tabele: {}, cereri: [], erori: {}, invocari: 0, asteapta: {}, inZbor: 0 }))
 vi.mock('./lib/supabase.js', async () => {
   const { creeazaClientFals } = await import('./lib/supabaseFalsPlafon.js')
   const baza = creeazaClientFals(st)
@@ -19,7 +19,7 @@ vi.mock('./lib/supabase.js', async () => {
       q.in = (c, vals) => { q.filtre.push(r => vals.includes(r[c])); return q }
       // st.asteapta[tabel] = promisiune: răspunsul tabelului e ținut în așteptare până se rezolvă (simulează o reîncărcare lentă)
       const raspunde = q.then
-      q.then = (ok, ko) => { const p = st.asteapta[t]; return p ? p.then(() => raspunde(ok, ko)) : raspunde(ok, ko) }
+      q.then = (ok, ko) => { const p = st.asteapta[t]; if (!p) return raspunde(ok, ko); st.inZbor++; return p.then(() => raspunde(ok, ko)) }
       return q
     },
     functions: { invoke: async () => { st.invocari++; if (st.asteaptaAI) await st.asteaptaAI; return { data: { este_autorizatie: true }, error: null } } },
@@ -29,7 +29,7 @@ vi.mock('./lib/supabase.js', async () => {
 import HrAutorizatiiCitire from './HrAutorizatiiCitire.jsx'
 import { domObligatoriu, monteaza, curataTot } from './restDecontat/restDecontat.testutil.jsx'
 
-afterEach(() => { curataTot(); st.tabele = {}; st.cereri = []; st.erori = {}; st.invocari = 0; st.asteapta = {}; st.asteaptaAI = null })
+afterEach(() => { curataTot(); st.tabele = {}; st.cereri = []; st.erori = {}; st.invocari = 0; st.asteapta = {}; st.asteaptaAI = null; st.inZbor = 0 })
 const amana = () => { let res; const p = new Promise(r => { res = r }); return { p, res } }
 const doc = (id, extra = {}) => ({ id, employee_id: 7, observatii: 'Autorizatie ISCIR sudor', fisier_path: `dosar/${id}.pdf`, activ: true, deleted_at: null, tip: { cod: 'alte', denumire: 'Alt document' }, emp: { name: 'POP ION' }, ...extra })
 const citiri = tabel => st.cereri.filter(c => c.tabel === tabel && c.op === 'select').length
@@ -112,6 +112,34 @@ domObligatoriu('HR > Citire autorizații (jsdom + react-dom)', () => {
     expect(st.invocari).toBe(1)                                     // codul vechi: continua cu documentele 2 și 3 (încă două citiri plătite)
     expect(citiri('hr_documente_personale')).toBe(citiriInainte)    // nicio reîncărcare după demontare
     expect(toasturi.filter(([, m]) => /Citite/.test(m))).toEqual([])
+  })
+
+  it('review Jakarinos r6 P2: ecranul părăsit în timpul REÎNCĂRCĂRII — paginarea nu mai cere pagina următoare și, după citire, nu mai apare toast-ul „Citite”', async () => {
+    // (a) demontare cât prima pagină e în zbor: pagina a doua (cea goală, de sfârșit) nu se mai cere
+    st.tabele = { hr_documente_personale: [doc(1)], hr_autorizatii_propuneri: [], hr_autorizatii: [] }
+    const pagina = amana()
+    st.asteapta = { hr_documente_personale: pagina.p }
+    const u = await monteaza(<HrAutorizatiiCitire profile={{ id: 'p1' }} canEdit showToast={() => {}} />)
+    await u.pana(() => st.inZbor === 1)                             // prima pagină e cerută și ținută în zbor
+    await u.demonteaza()
+    pagina.res(); st.asteapta = {}
+    await u.asteapta(8)
+    expect(citiri('hr_documente_personale')).toBe(1)                // codul vechi: și pagina 2 (paginarea continua după demontare)
+    curataTot()
+    // (b) demontare cât reîncărcarea de după citire e în zbor: fără toast de succes
+    st.cereri = []; st.invocari = 0
+    const toasturi = []
+    const u2 = await monteaza(<HrAutorizatiiCitire profile={{ id: 'p1' }} canEdit showToast={(m, k) => toasturi.push([k, m])} />)
+    await u2.pana(() => u2.text().includes('Necitite (1)'))
+    u2.j.window.confirm = () => true
+    const lent = amana()
+    st.asteapta = { hr_documente_personale: lent.p }
+    await u2.apasa(u2.buton('Citește documentele'))
+    await u2.pana(() => st.invocari === 1 && u2.text().includes('Se încarcă'))
+    await u2.demonteaza()
+    lent.res(); st.asteapta = {}
+    await u2.asteapta(8)
+    expect(toasturi.filter(([, m]) => /Citite/.test(m))).toEqual([])   // codul vechi: „Citite 1 din 1 …” după ce omul plecase
   })
 
   it('sub React.StrictMode (main.jsx; în dezvoltare montare → curățenie → montare) ecranul se încarcă normal: semnalele de demontare se resetează la remontare', async () => {
