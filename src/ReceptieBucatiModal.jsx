@@ -91,8 +91,14 @@ export default function ReceptieBucatiModal({
   const [salvat, setSalvat] = useState(false)
   // închiderea amânată de după salvare se anulează la demontare / închidere (review r2, P1: temporizatorul vechi — 4 s după o eroare la
   // packing list — închidea următoarea recepție deschisă între timp, cu datele introduse pierdute)
+  // `deschis` = formularul e pe ecran: o salvare al cărei răspuns sosește DUPĂ închidere nu mai atinge ecranul și nu mai programează
+  // închiderea (review r7: temporizatorul creat după demontare ar fi închis tot următoarea recepție)
   const inchidereAmanata = useRef(null)
-  useEffect(() => () => { clearTimeout(inchidereAmanata.current); inchidereAmanata.current = null }, [open])
+  const deschis = useRef(false)
+  useEffect(() => {
+    deschis.current = !!open
+    return () => { deschis.current = false; clearTimeout(inchidereAmanata.current); inchidereAmanata.current = null }
+  }, [open])
 
   const tipuriMap = useMemo(() => Object.fromEntries(tipuri.map(t => [t.id, t])), [tipuri])
   const proiecteMap = useMemo(() => Object.fromEntries(proiecte.map(p => [p.id, p])), [proiecte])
@@ -280,8 +286,10 @@ export default function ReceptieBucatiModal({
         } catch (ePl) { console.error('packing_list_path update:', ePl); notaPl = ` ATENȚIE: packing list-ul NU s-a putut lega de comandă (${ePl?.message || 'eroare'}) — leagă-l din comandă.` }
       }
 
-      flash(notaPl ? 'err' : 'ok', `${rows.length} bucăți recepționate (stare „sosit"). Urmează PV recepție cantitativă/calitativă (MP).${notaPl}`)
       onSuccess?.(rows.length)
+      // închis / demontat cât aștepta răspunsul: părintele a fost anunțat (reîncarcă), dar nimic pe ecran și niciun temporizator
+      if (!deschis.current) return
+      flash(notaPl ? 'err' : 'ok', `${rows.length} bucăți recepționate (stare „sosit"). Urmează PV recepție cantitativă/calitativă (MP).${notaPl}`)
       inchidereAmanata.current = setTimeout(() => onClose?.(), notaPl ? 4000 : 900)
     } catch (e) {
       console.error(e)

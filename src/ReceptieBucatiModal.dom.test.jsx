@@ -3,7 +3,7 @@
 // packing list-ului) rămânea programată și după demontare → închidea URMĂTOAREA recepție deschisă între timp, cu datele introduse pierdute.
 import { afterEach, it, expect, vi } from 'vitest'
 vi.mock('./lib/supabase.js', () => ({ supabase: {} }))
-import { domObligatoriu, monteaza, curataTot } from './restDecontat/restDecontat.testutil.jsx'
+import { domObligatoriu, monteaza, curataTot, amana } from './restDecontat/restDecontat.testutil.jsx'
 import { supabase } from './lib/supabase.js'
 import ReceptieBucatiModal from './ReceptieBucatiModal.jsx'
 
@@ -85,27 +85,56 @@ domObligatoriu('ReceptieBucatiModal: închiderea amânată de după salvare', ()
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  /** deschide cu packing list urcat prin OCR (Storage + funcția edge, simulate → mtcPath) și apasă „Recepționează” */
+  async function receptioneazaCuPackingList(m) {
+    await m.pana(() => m.text().includes('OCR packing list'))
+    await m.alegeFisier(m.d.querySelector('input[type=file]'), new m.j.window.File([new Uint8Array(16)], 'pl.pdf', { type: 'application/pdf' }))
+    await m.pana(() => m.text().includes('OCR: 1 bucăți extrase'))
+    await m.apasa(m.buton('Recepționează 1 rânduri'))
+    expect(B.scrieri.filter(s => s.tabel === 'magazie_bucati')).toHaveLength(1)
+    expect(B.scrieri.filter(s => s.tabel === 'comenzi_furnizor' && s.op === 'update')).toHaveLength(1)
+  }
+
   // r2 (P2): UPDATE-ul packing list-ului fără rând întors raporta succes; o excepție la atașare raporta recepția ca eșuată deși INSERT-ul reușise
   for (const [nume, updatePl] of [['0 rânduri la UPDATE', () => ({ data: [], error: null })], ['excepție la UPDATE', () => { throw new Error('rețea picată') }]]) {
-    it(`packing list urcat, ${nume}: recepția e salvată, mesajul spune că legarea a picat (nu „Salvare eșuată”), închiderea amânată e anulată la demontare`, async () => {
+    it(`packing list urcat, ${nume}: recepția e salvată, mesajul spune că legarea a picat (nu „Salvare eșuată”); temporizatorul de 4 s e anulat la demontare`, async () => {
       pregateste({ updatePl })
       const onClose = vi.fn(), onSuccess = vi.fn()
+      const spyTimer = vi.spyOn(globalThis, 'setTimeout'), spyClear = vi.spyOn(globalThis, 'clearTimeout')
       const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={onClose} onSuccess={onSuccess} />)
-      await m.pana(() => m.text().includes('OCR packing list'))
-      // documentul urcat prin OCR (Storage + funcția edge, simulate) dă mtcPath → după INSERT se încearcă legarea de comandă
-      await m.alegeFisier(m.d.querySelector('input[type=file]'), new m.j.window.File([new Uint8Array(16)], 'pl.pdf', { type: 'application/pdf' }))
-      await m.pana(() => m.text().includes('OCR: 1 bucăți extrase'))
-      await m.apasa(m.buton('Recepționează 1 rânduri'))
-      expect(B.scrieri.filter(s => s.tabel === 'magazie_bucati')).toHaveLength(1)
-      expect(B.scrieri.filter(s => s.tabel === 'comenzi_furnizor' && s.op === 'update')).toHaveLength(1)
+      await receptioneazaCuPackingList(m)
       expect(m.text()).toContain('1 bucăți recepționate')
       expect(m.text()).toContain('packing list-ul NU s-a putut lega de comandă')
       expect(m.text()).not.toContain('Salvare eșuată')
       expect(onSuccess).toHaveBeenCalledWith(1)
       expect(m.buton('✓ Salvat')).toBeTruthy()
+      // temporizatorul de 4 s (nota de eroare) a fost programat; demontarea îl anulează exact pe el (nu așteptăm 4 s în test)
+      const apel4s = spyTimer.mock.calls.findIndex(c => c[1] === 4000)
+      expect(apel4s).toBeGreaterThanOrEqual(0)
+      const id4s = spyTimer.mock.results[apel4s].value
       await m.demonteaza()
-      await dormi(300)
+      expect(spyClear.mock.calls.some(c => c[0] === id4s)).toBe(true)
       expect(onClose).not.toHaveBeenCalled()
     })
   }
+
+  // r7 (P1): răspunsul legării packing list-ului sosește DUPĂ ce omul a închis A și a deschis B → temporizatorul se crea după demontare și închidea B
+  it('închis cât legarea packing list-ului aștepta răspunsul: la sosirea lui nu se mai programează nicio închidere (B rămâne deschis), părintele e anunțat', async () => {
+    const raspuns = amana()
+    pregateste({ updatePl: () => raspuns.p })
+    const onClose = vi.fn(), onSuccess = vi.fn()
+    const spyTimer = vi.spyOn(globalThis, 'setTimeout')
+    const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={onClose} onSuccess={onSuccess} />)
+    await receptioneazaCuPackingList(m)
+    expect(m.text()).toContain('Se salvează…')         // INSERT făcut, legarea încă așteaptă
+    expect(onSuccess).not.toHaveBeenCalled()
+    await m.demonteaza()                                // omul a închis A (părintele a demontat modalul) și deschide B
+    const inainte = spyTimer.mock.calls.length
+    raspuns.res({ data: [], error: null })              // acum sosește răspunsul pentru A
+    await dormi(50)
+    expect(onSuccess).toHaveBeenCalledWith(1)           // recepția A există în bază: părintele reîncarcă
+    expect(spyTimer.mock.calls.slice(inainte).filter(c => c[1] === 4000 || c[1] === 900)).toEqual([])   // niciun temporizator de închidere
+    await dormi(1200)
+    expect(onClose).not.toHaveBeenCalled()
+  })
 })

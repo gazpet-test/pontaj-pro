@@ -37,7 +37,9 @@ describe('ReceptieBucatiModal: comportamentul de azi + două gărzi locale, făr
     expect(src).not.toMatch(/\/\* nu blochează recepția \*\//)
   })
   it('închiderea amânată de după salvare stă într-un ref și se anulează la demontare / închidere (r2, P1)', () => {
-    expect(src).toMatch(/const inchidereAmanata = useRef\(null\)\n\s*useEffect\(\(\) => \(\) => \{ clearTimeout\(inchidereAmanata\.current\); inchidereAmanata\.current = null \}, \[open\]\)/)
+    expect(src).toMatch(/const inchidereAmanata = useRef\(null\)\n\s*const deschis = useRef\(false\)\n\s*useEffect\(\(\) => \{\n\s*deschis\.current = !!open\n\s*return \(\) => \{ deschis\.current = false; clearTimeout\(inchidereAmanata\.current\); inchidereAmanata\.current = null \}\n\s*\}, \[open\]\)/)
+    // r7: răspunsul sosit după închidere nu mai programează temporizatorul (părintele e totuși anunțat)
+    expect(src).toMatch(/onSuccess\?\.\(rows\.length\)\n\s*\/\/[^\n]*\n\s*if \(!deschis\.current\) return\n\s*flash\(notaPl \? 'err' : 'ok'/)
     expect(src).toMatch(/inchidereAmanata\.current = setTimeout\(\(\) => onClose\?\.\(\), notaPl \? 4000 : 900\)/)
     expect(src).not.toMatch(/\n\s*setTimeout\(\(\) => onClose/)
   })
