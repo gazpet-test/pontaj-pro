@@ -422,21 +422,42 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
           : 'Postarea aleasă nu mai corespunde (alt text, altă oră sau e deja legată de altă postare). Verifică din nou.' }, 409);
       }
       const deCine = post.programat_de || post.aprobat_de || null;
+      // 20270318a r3 (Jakarinos P1-04): legatura se scrie conditionat si de codurile citite la inceput (fb_video_id / fb_post_id: null sau
+      // aceleasi): un cod aparut pe rand intre citire si scriere (alt tab, ceasul) nu e suprascris - 0 randuri = conflict.
+      const scrieLegatura = async (patch: Record<string, unknown>) => {
+        // deno-lint-ignore no-explicit-any -- lanțul de filtre condiționat depășește adâncimea tipurilor supabase-js
+        let q: any = db.from('marketing_postari').update({ ...patch, publicat_de: deCine, publicat_la: c.la, updated_at: new Date().toISOString() })
+          .eq('id', post.id).eq('status', 'de_verificat').eq('publicare_incercare', incercareVazuta);
+        for (const col of ['fb_video_id', 'fb_post_id'] as const) q = post[col] == null ? q.is(col, null) : q.eq(col, String(post[col]));
+        const { data, error } = await q.select('id');
+        if (error) return json({ error: 'legătura nu a putut fi salvată (poate e deja folosită de altă postare)' }, 409);
+        if (!data?.length) return json({ error: 'Starea postării s-a schimbat între timp; reîncarcă pagina.' }, 409);
+        return null;
+      };
       let patch: Record<string, unknown>;
       let stare = 'publicata';
       if (c.video) {
-        const s = await stareClip(c.id, PT);
+        let s: { gata: boolean; eroare: string | null; permalink: string } | null = null;
+        let motivNecitit = '';
+        try { s = await stareClip(c.id, PT); } catch (e) { motivNecitit = (e as Error)?.message || String(e); }
+        if (!s) {
+          // P1-04: starea nu se stie, dar clipul ales e al nostru (omul l-a ales, serverul l-a regasit: acelasi text, fereastra incercarii,
+          // nelegat de alt rand): codul se PASTREAZA pe rand - de_verificat cu cod protejat (fara „Nu a aparut”: ecran + trigger-ul din
+          // baza; fara reaprobare, deci fara a doua trimitere); „Verifica acum” ii citeste starea direct, dupa cod. Nimic nu se retrimite.
+          const mesaj = `Clipul ales e legat de postare (codul e salvat), dar Facebook nu i-a spus starea acum (${motivNecitit}). Nu se retrimite: apasă „Verifică acum” mai târziu.`;
+          // (starea nu se scrie: ramane cea din filtru, de_verificat; trecerea IN de_verificat o face doar in_publicare / raspunsul neclar)
+          const refuz = await scrieLegatura({ fb_video_id: c.id, fb_post_id: c.id, fb_permalink: c.permalink, eroare: mesaj });
+          if (refuz) return refuz;
+          return json({ ok: true, stare: 'de_verificat', permalink: c.permalink, mesaj });
+        }
         stare = s.gata ? 'publicata' : s.eroare ? 'de_verificat' : 'in_procesare';
         if (stare === 'de_verificat') return json({ error: `Clipul găsit are o eroare la Facebook (${s.eroare}); nu l-am legat.` }, 409);
         patch = { fb_video_id: c.id, fb_post_id: c.id, fb_permalink: s.permalink || c.permalink };
       } else {
         patch = { fb_post_id: c.id, fb_video_id: null, fb_permalink: c.permalink };
       }
-      const { data: scris, error: es } = await db.from('marketing_postari')
-        .update({ ...patch, status: stare, publicat_de: deCine, publicat_la: c.la, eroare: null, updated_at: new Date().toISOString() })
-        .eq('id', post.id).eq('status', 'de_verificat').eq('publicare_incercare', incercareVazuta).select('id');
-      if (es) return json({ error: 'legătura nu a putut fi salvată (poate e deja folosită de altă postare)' }, 409);
-      if (!scris?.length) return json({ error: 'Starea postării s-a schimbat între timp; reîncarcă pagina.' }, 409);
+      const refuz = await scrieLegatura({ ...patch, status: stare, eroare: null });
+      if (refuz) return refuz;
       return json({ ok: true, stare, permalink: patch.fb_permalink });
     }
 
@@ -548,6 +569,10 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
       const scris = await scrie({ status: 'in_procesare', fb_video_id: rezultat.videoId, fb_post_id: rezultat.postId, publicat_de: deCine, publicat_la: momentul, eroare: null });
       if (!scris) return { ok: true, stare: 'in_procesare', avertisment: 'Clipul a plecat, dar starea nu s-a salvat; se verifică automat.', clip: true, fb_video_id: rezultat.videoId };
       const v = await verificaPost({ ...ps, status: 'in_procesare', fb_video_id: rezultat.videoId, publicare_incercare: inc }, rezultat.PT);
+      // 20270318a r3 (Jakarinos P2-01): clipul e acceptat si codul salvat; daca prima citire a starii nu are rezultat (stare necitibila,
+      // consemnare nescrisa), publicarea NU a esuat: se spune ca avertisment, nu ca `error` (ecranul ar zice „Publicarea a eșuat”).
+      // Eroarea de prelucrare spusa de Facebook (stare 'eroare') ramane eroare.
+      if (!v.ok && v.stare === 'in_procesare') return { ok: true, stare: 'in_procesare', clip: true, poze: 0, fb_video_id: rezultat.videoId, avertisment: v.error };
       return { ...v, ok: true, clip: true, poze: 0, fb_video_id: rezultat.videoId };
     }
     let permalink = '';
@@ -622,21 +647,26 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
         // clipul cu codul NOSTRU (fb_video_id, intors de Facebook la trimitere) se citeste direct, nu prin candidati (descrierea poate fi
         // schimbata pe Facebook): gata -> publicata, eroare -> eroare, "se prelucreaza" -> inapoi in_procesare (Facebook l-a confirmat: nu e
         // nimic de verificat pe pagina si nicio cale de republicare); necitibil -> ramane la om, cu motivul spus.
-        let notaClip = '';
         if (ps.fb_video_id != null && ID_GRAPH.test(String(ps.fb_video_id))) {
           let s: { gata: boolean; eroare: string | null; permalink: string } | null = null;
+          let motivNecitit = '';
           try { s = await stareClip(String(ps.fb_video_id), PT); }
-          catch (e) { notaClip = ` Starea clipului trimis nu a putut fi citită acum (${(e as Error)?.message || e}).`; }
+          catch (e) { motivNecitit = (e as Error)?.message || String(e); }
           if (s) {
             const r = await rezultatClip(s);
             if (r) return r;
             return dupaScriere(await casClip({ status: 'in_procesare', eroare: null }),
               { ok: true, stare: 'in_procesare', mesaj: 'Facebook confirmă că încă prelucrează clipul trimis; se verifică din nou automat și NU se retrimite.' });
           }
+          // 20270318a r3 (Jakarinos P2-02): codul e cunoscut, iar starea nu s-a putut citi: alt clip de pe pagina nu poate fi legat oricum
+          // (`confirma` il refuza), iar „Nu a aparut” nu exista pentru acest rand → fara cautare pe pagina si fara candidati; doar motivul
+          // si ce poate face omul.
+          return { ok: true, stare, candidati: [], incompleta: false, incercare: ps.publicare_incercare,
+            mesaj: `Clipul are codul primit de la Facebook, dar starea lui nu a putut fi citită acum (${motivNecitit}). Nu se retrimite și nu se leagă de alt clip: apasă „Verifică acum” mai târziu.` };
         }
         const { lista: candidati, incompleta } = await cautaCandidati(ps, paginaId, PT);
         const liberi = candidati.filter((c) => c.legata_de == null);
-        const nota = notaClip + (incompleta ? ' Nu am putut citi toată pagina de Facebook: uită-te și tu pe pagină.' : '');
+        const nota = incompleta ? ' Nu am putut citi toată pagina de Facebook: uită-te și tu pe pagină.' : '';
         return {
           ok: true, stare, candidati, incompleta, incercare: ps.publicare_incercare,
           mesaj: (liberi.length

@@ -99,7 +99,16 @@ Valoarea curentă nu a putut fi citită din sesiunea de cod: de verificat la apl
    neatins; celelalte reguli 20270315a rămân cum sunt. „Verifică acum” citește clipul direct după cod, nu prin căutarea după text
    (descrierea poate fi schimbată pe Facebook): gata → `publicata` (cu linkul); eroare → `eroare` (se poate reaproba); „se
    prelucrează” → înapoi `in_procesare` (Facebook l-a confirmat; dacă nici această consemnare nu se poate scrie, răspunsul e eroare,
-   nu „ok”); necitibil → rămâne `de_verificat`, cu motivul spus omului.
+   nu „ok”); necitibil → rămâne `de_verificat`, cu motivul spus omului, **fără candidați** (r3, P2-02: alt clip nu poate fi legat
+   oricum, iar „Nu a apărut” nu există pentru rândul cu cod; ecranul nu mai oferă butoane fără rost).
+11. **Codul ales de om se păstrează** (r3, Jakarinos P1-04): la „Da, asta e” pe un clip (regăsit de server: același text, fereastra
+   încercării, nelegat de alt rând), dacă Facebook răspunde fără `video_status` (stare necunoscută), codul se scrie pe rând
+   (`fb_video_id` / `fb_post_id` / link), postarea rămâne `de_verificat` cu cod protejat (punctul 10: fără „Nu a apărut”, fără
+   reaprobare, deci fără a doua trimitere), iar „Verifică acum” îi citește starea direct după cod (și după ce descrierea e schimbată pe
+   pagină). Înainte, cererea pica (500) și codul se pierdea: clipul putea fi legat de alt id sau republicat. Scrierea legăturii e
+   condiționată atomic de stare, încercare **și codurile citite la început** (`fb_video_id` / `fb_post_id`: nule sau aceleași): un cod
+   apărut între timp (alt tab, ceasul) nu e suprascris (409 „s-a schimbat între timp”). Tot r3 (P2-01): clipul acceptat de Facebook (cod
+   salvat) cu prima citire a stării fără rezultat nu mai e raportat ecranului ca `error` („Publicarea a eșuat”), ci ca avertisment.
 
 ## Facebook (Graph v22.0) — de confirmat în documentația Meta
 
@@ -141,7 +150,9 @@ Testele folosesc doar un Facebook simulat (`supabase/functions/meta-publish/p1_c
   aprobator retras, clip, postare liberă, statistici, mutanți; 20270318a r2: clipul rămâne în prelucrare și după o zi, codul cunoscut
   nu se înlocuiește, selecția cron = ceasul, rezultatul scris din ambele stări, 200 fără stare ≠ „se prelucrează”, eroarea de scriere;
   r5: „se prelucrează” cu consemnarea refuzată = eroare spusă, iar postarea programată din fixtura t7 trece prin handlerul real până la
-  `publicata`).
+  `publicata`; r3 pe #1526: scenariul P1-04 cap-coadă — trimitere expirată, candidați, „Da, asta e” cu răspuns fără stare → cod păstrat,
+  alt clip / „Publică” refuzate, recunoaștere după cod la „gata” —, codul apărut între timp nesuprascris, avertismentul P2-01, fără
+  candidați la cod cunoscut necitibil, cu mutanții fiecărei apărări).
 - Ceasul (20270318a): `supabase/tests/20270318a_marketing_cron_clipuri.test.js` (corp verbatim, amprente — și a funcției trigger —,
   paritatea pragurilor cu `acces.ts`, `index.ts` și ecranul, textele numărate de proba de clonă și de scriptul de concurență regăsite
   exact de atâtea ori în corpul nou, forma trigger-ului și traducerea codului în ecran), `supabase/tests/pglite/20270318a_marketing_cron_local.mjs`

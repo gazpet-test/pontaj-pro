@@ -299,6 +299,28 @@ domObligatoriu('Marketing › ecran (postări libere, clip, publicare o singură
     expect(m.text()).not.toContain('Publicarea a eșuat')
   })
 
+  // 20270318a r3 (P2-01 / P1-04): clipul acceptat cu starea necitită = avertisment, nu eșec; „Da, asta e” fără stare de la Facebook = legat, cod păstrat
+  it('clip acceptat cu starea necitită: „codul e salvat”, nu „Publicarea a eșuat”; „Da, asta e” cu stare necunoscută: mesajul serverului, nu eroare', async () => {
+    const clip = pL({ status: 'aprobata', clip: '20/0f0e0d0c-0b0a-4908-8706-050403020100.mp4', clip_durata_sec: 42 })
+    let m = await deschide({ postari: [clip], invoke: { publica: () => ({ data: { ok: true, stare: 'in_procesare', clip: true, fb_video_id: 'v1', avertisment: 'Facebook nu a spus starea clipului (fără stare)' }, error: null }) } })
+    await m.apasa(m.buton('Publică pe Facebook'))
+    await m.pana(() => m.text().includes('codul lui e salvat'))
+    expect(m.text()).toContain('nu a spus starea clipului'); expect(m.text()).toContain('nu se retrimite'); expect(m.text()).not.toContain('Publicarea a eșuat')
+    curataTot()
+    const I = 'bbbbbbbb-0000-4000-8000-000000000001'
+    m = await deschide({ postari: [pL({ status: 'de_verificat', clip: '20/a.mp4', eroare: 'neclar', publicare_incercare: I })], invoke: {
+      verifica: () => ({ data: { ok: true, stare: 'de_verificat', incercare: I, incompleta: false, mesaj: 'Am găsit pe pagină 2 postări cu același text.',
+        candidati: [{ id: '4004', video: true, permalink: 'https://www.facebook.com/pg/videos/4004/', la: T0, legata_de: null }, { id: '5005', video: true, permalink: 'https://www.facebook.com/pg/videos/5005/', la: T0, legata_de: null }] }, error: null }),
+      confirma: () => ({ data: { ok: true, stare: 'de_verificat', permalink: 'https://www.facebook.com/pg/videos/4004/', mesaj: 'Clipul ales e legat de postare (codul e salvat), dar Facebook nu i-a spus starea acum (fără stare). Nu se retrimite: apasă „Verifică acum” mai târziu.' }, error: null }),
+    } })
+    await m.apasa(m.buton('Verifică acum'))
+    await m.pana(() => m.butoane().filter((b) => b.textContent.includes('Da, asta e')).length === 2)
+    await m.apasa(m.butoane().filter((b) => b.textContent.includes('Da, asta e'))[0])
+    await m.pana(() => m.text().includes('codul e salvat'))
+    expect(B.invocari.find((b) => b.actiune === 'confirma')).toEqual({ actiune: 'confirma', postare_id: 20, fb_id: '4004', incercare: I })
+    expect(m.text()).not.toContain('Eroare'); expect(scrieriPostari('update').length).toBe(0)
+  })
+
   it('publicarea unei postări cu poze: confirmarea spune numărul de poze; fără confirmare nu pleacă nimic', async () => {
     const m = await deschide({ postari: [{ ...pS, status: 'aprobata', poze: ['r/1.jpg', 'r/2.jpg'] }], confirm: false })
     await m.apasa(m.buton('Publică pe Facebook'))

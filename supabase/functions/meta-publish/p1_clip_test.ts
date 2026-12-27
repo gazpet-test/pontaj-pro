@@ -395,7 +395,7 @@ Deno.test('mutanți r3: pagina goală tratată ca sfârșit / continuarea fără
   })
 })
 Deno.test('mutanți r2: confirmare fără verificarea încercării / căutare doar pe prima pagină', async () => {
-  await cuSursaModificata(ENTRY, [["if (post.publicare_incercare !== incercareVazuta) return json(", "if (false) return json("], [".eq('publicare_incercare', incercareVazuta).select('id');", ".select('id');"]], async (u) => {
+  await cuSursaModificata(ENTRY, [["if (post.publicare_incercare !== incercareVazuta) return json(", "if (false) return json("], [".eq('id', post.id).eq('status', 'de_verificat').eq('publicare_incercare', incercareVazuta);", ".eq('id', post.id).eq('status', 'de_verificat');"]], async (u) => {
     const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
     const s = baza(); Object.assign(s.tabele.marketing_postari[0], { status: 'de_verificat', publicare_incercare: IB2, publicare_inceput_la: '2026-12-01T10:00:20+00:00', eroare: 'neclar' })
     s.extern = facebook({ 'GET /v22.0/pg/posts': (u2) => candidatX(u2) })
@@ -693,11 +693,11 @@ Deno.test('de_verificat cu codul clipului cunoscut, „Verifică acum”: „se 
   post(20).updated_at = inUrma(7 * 3600e3)
   r = await corp(await h(cerere({ actiune: 'publica_programate' }, CRON)))
   assert.deepEqual(r.j.verificate.map((v: any) => [v.id, v.stare]), [[20, 'in_procesare']])
-  // necitibil → rămâne de_verificat, motivul spus, candidații căutați (nimic scris)
+  // necitibil → rămâne de_verificat, motivul spus, FĂRĂ candidați căutați pe pagină (r3, P2-02), nimic scris
   j = pregateste(faraCandidati(timeout))
   r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
   assert.equal(r.j.stare, 'de_verificat', JSON.stringify(r.j)); assert.match(r.j.mesaj, /nu a putut fi citită/); assert.equal(post(20).status, 'de_verificat')
-  assert.equal(scrieriPostari(j).length, 0)
+  assert.equal(scrieriPostari(j).length, 0); assert.deepEqual(r.j.candidati, []); assert.equal(apeluri(j, 'GET /v22.0/pg/videos'), 0)
   pregateste(faraCandidati(eroareFb))
   r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
   assert.equal(r.j.stare, 'eroare'); assert.equal(post(20).status, 'eroare'); assert.match(post(20).eroare, /codec/)
@@ -791,9 +791,13 @@ Deno.test('P2-03: răspuns 200 fără video_status (sau cu valoare necunoscută)
     r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
     assert.equal(r.j.stare, 'de_verificat', nume); assert.match(r.j.mesaj, /nu a spus starea clipului/, nume); assert.equal(post(20).status, 'de_verificat', nume)
     assert.equal(scrieriPostari(j).length, 0, nume)
-    // ... iar „confirma” pe același cod nu-l leagă: starea lui nu e cunoscută
+    // ... și nu caută candidați pe pagină (r3, P2-02: alt clip nu poate fi legat oricum, „Nu a apărut” nu există pentru rândul cu cod)
+    assert.deepEqual(r.j.candidati, [], nume); assert.equal(apeluri(j, 'GET /v22.0/pg/videos'), 0, nume); assert.match(r.j.mesaj, /nu se leagă de alt clip/, nume)
+    // ... iar „confirma” pe același cod nu inventează o stare: rămâne de_verificat, codul rămâne (r3, P1-04), nimic retrimis
+    j = pregateste(laOmCuCod(rasp))
     r = await corp(await h(cerere({ actiune: 'confirma', postare_id: 20, fb_id: '4004', incercare: IB }, bearer('tok-apr'))))
-    assert.equal(r.status, 500, nume + ' ' + JSON.stringify(r.j)); assert.equal(post(20).status, 'de_verificat', nume)
+    assert.equal(r.status, 200, nume + ' ' + JSON.stringify(r.j)); assert.equal(r.j.stare, 'de_verificat', nume)
+    assert.equal(post(20).status, 'de_verificat', nume); assert.equal(post(20).fb_video_id, '4004', nume); assert.equal(j.extern.filter((e) => e.metoda === 'POST').length, 0, nume)
   }
   // eroare la scriere (baza refuză UPDATE-ul): „nu a putut fi salvat”, nu „s-a schimbat între timp”; starea raportată = cea de dinainte
   const s = inProcesare(VECHI_25H, gata('v1')); s.eroriScriere = { marketing_postari: 'statement timeout (proba)' }
@@ -805,6 +809,149 @@ Deno.test('P2-03: răspuns 200 fără video_status (sau cu valoare necunoscută)
   pregateste(s2)
   r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
   assert.match(r.j.error, /nu a putut fi salvat/, JSON.stringify(r.j)); assert.equal(r.j.stare, 'de_verificat'); assert.equal(post(20).status, 'de_verificat')
+})
+
+// ── 20270318a r3 (Jakarinos P1-04, P2-01, P2-02) ──
+// Pagina cu două clipuri cu textul postării 20 în fereastra încercării pornite la `inceput`: 4004 (al nostru) și 5005; starea lui 4004 = `st4004`.
+const paginaDouaClipuri = (inceput: string, st4004: Raspuns, descriere4004 = 'Sarbatori fericite!') => facebook({
+  'GET /v22.0/pg/videos': () => ok({ data: [
+    { id: '4004', description: descriere4004, created_time: oraGraph(inceput, 5000), permalink_url: '/pg/videos/4004/' },
+    { id: '5005', description: 'Sarbatori fericite!', created_time: oraGraph(inceput, 9000), permalink_url: '/pg/videos/5005/' },
+  ] }),
+  'GET /v22.0/4004': st4004, 'GET /v22.0/5005': gata('5005'),
+})
+const faraStare = () => ok({ id: '4004', permalink_url: '/pg/videos/4004/' })   // HTTP 200 cu id și link, fără video_status (scenariul din verificare)
+Deno.test('P1-04: trimiterea expiră; omul alege clipul 4004, Facebook nu-i spune starea → codul se PĂSTREAZĂ (de_verificat cu cod protejat), fără republicare; mai târziu „Verifică acum” îl recunoaște după cod', async () => {
+  // 1. trimiterea inițială expiră fără răspuns → de_verificat, fără cod
+  let j = pregateste(baza({ extern: facebook({ 'POST /v22.0/pg/videos': timeout }) }))
+  assert.equal((await corp(await publica(20))).j.stare, 'de_verificat')
+  const inceput = post(20).publicare_inceput_la
+  assert.equal(post(20).fb_video_id, null); assert.equal(post(20).fb_post_id, null)
+  // 2. „Verifică acum”: ambele clipuri sunt candidați (nelegate)
+  j = pregateste({ ...baza(), tabele: tabele(), extern: paginaDouaClipuri(inceput, faraStare) })
+  let r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+  assert.deepEqual(r.j.candidati.map((c: any) => [c.id, c.legata_de]), [['4004', null], ['5005', null]], JSON.stringify(r.j))
+  const incercare = r.j.incercare
+  // 3. „Da, asta e” pe 4004: Facebook răspunde 200 cu id și link, dar fără video_status → 200, codul salvat, rămâne de_verificat, nimic retrimis
+  r = await corp(await h(cerere({ actiune: 'confirma', postare_id: 20, fb_id: '4004', incercare }, bearer('tok-apr'))))
+  assert.equal(r.status, 200, JSON.stringify(r.j)); assert.equal(r.j.ok, true); assert.equal(r.j.stare, 'de_verificat'); assert.match(r.j.mesaj, /codul e salvat/); assert.match(r.j.mesaj, /Verifică acum/)
+  let p = post(20)
+  assert.equal(p.status, 'de_verificat'); assert.equal(p.fb_video_id, '4004'); assert.equal(p.fb_post_id, '4004'); assert.equal(p.fb_permalink, 'https://www.facebook.com/pg/videos/4004/')
+  assert.equal(p.publicare_incercare, incercare); assert.match(p.eroare, /codul e salvat/); assert.equal(p.publicat_de, 'u-apr')
+  assert.equal(j.extern.filter((e) => e.metoda === 'POST').length, 0, 'nimic retrimis')
+  // scrierea legăturii: o singură scriere, condiționată de stare + încercare + codurile de dinainte (nule)
+  const w = scrieriPostari(j)
+  assert.equal(w.length, 1); assert.equal(w[0].corp.status, undefined, 'starea nu se atinge (rămâne de_verificat prin filtru)'); assert.equal(w[0].corp.fb_video_id, '4004')
+  assert.equal(param(w[0], 'status'), 'eq.de_verificat'); assert.equal(param(w[0], 'publicare_incercare'), `eq.${incercare}`)
+  assert.equal(param(w[0], 'fb_video_id'), 'is.null'); assert.equal(param(w[0], 'fb_post_id'), 'is.null')
+  // 4. fără republicare: alt clip (5005) e refuzat înaintea oricărui apel la Facebook; „Publică” e refuzat (nu e aprobată); codul rămâne
+  j = pregateste({ ...baza(), tabele: tabele(), extern: paginaDouaClipuri(inceput, faraStare) })
+  r = await corp(await h(cerere({ actiune: 'confirma', postare_id: 20, fb_id: '5005', incercare }, bearer('tok-apr'))))
+  assert.equal(r.status, 409, JSON.stringify(r.j)); assert.match(r.j.error, /deja codul primit de la Facebook/); assert.equal(apeluriFb(j), 0)
+  assert.equal((await corp(await publica(20))).status, 409); assert.equal(apeluri(j, 'POST /v22.0/pg/videos'), 0)
+  assert.equal(post(20).fb_video_id, '4004'); assert.equal(post(20).status, 'de_verificat'); assert.equal(scrieriPostari(j).length, 0)
+  // „Verifică acum” cât starea tot nu se citește: rămâne la om, fără candidați (alt clip nu se poate lega), nimic scris
+  r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+  assert.equal(r.j.stare, 'de_verificat', JSON.stringify(r.j)); assert.deepEqual(r.j.candidati, []); assert.match(r.j.mesaj, /nu se leagă de alt clip/)
+  assert.equal(post(20).status, 'de_verificat'); assert.equal(scrieriPostari(j).length, 0)
+  // 5. mai târziu: descrierea schimbată pe Facebook (nu mai e candidat după text) și clipul gata → recunoscut după cod → publicata
+  j = pregateste({ ...baza(), tabele: tabele(), extern: paginaDouaClipuri(inceput, gata('4004'), 'Text schimbat pe Facebook') })
+  r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+  assert.equal(r.j.stare, 'publicata', JSON.stringify(r.j))
+  p = post(20)
+  assert.equal(p.status, 'publicata'); assert.equal(p.fb_video_id, '4004'); assert.equal(p.fb_permalink, 'https://www.facebook.com/pg/videos/4004/'); assert.equal(p.eroare, null)
+  assert.equal(j.extern.filter((e) => e.metoda === 'POST').length, 0)
+  // 6. același drum, cu „se prelucrează” la confirmare: codul salvat și clipul înapoi la ceas (in_procesare), ca până acum
+  j = pregateste(baza({ extern: facebook({ 'POST /v22.0/pg/videos': timeout }) }))
+  await (await publica(20)).body?.cancel()
+  j = pregateste({ ...baza(), tabele: tabele(), extern: paginaDouaClipuri(post(20).publicare_inceput_la, inPrelucrare) })
+  r = await corp(await h(cerere({ actiune: 'confirma', postare_id: 20, fb_id: '4004', incercare: post(20).publicare_incercare }, bearer('tok-apr'))))
+  assert.equal(r.j.stare, 'in_procesare', JSON.stringify(r.j)); assert.equal(post(20).status, 'in_procesare'); assert.equal(post(20).fb_video_id, '4004'); assert.equal(post(20).eroare, null)
+  assert.equal(param(scrieriPostari(j)[0], 'fb_video_id'), 'is.null')
+})
+
+Deno.test('P1-04: un cod apărut pe rând între citire și scriere (alt tab, ceasul) nu e suprascris de confirmare: 409 „s-a schimbat între timp”, codul nou rămâne', async () => {
+  for (const [nume, st4004] of [['stare necunoscută', faraStare], ['gata', gata('4004')], ['se prelucrează', inPrelucrare]] as [string, Raspuns][]) {
+    const s = baza()
+    Object.assign(s.tabele.marketing_postari[1], { status: 'de_verificat', publicare_incercare: IB, publicare_inceput_la: VECHI_25H, eroare: 'neclar' })
+    s.extern = paginaDouaClipuri(VECHI_25H, st4004)
+    // cât se caută candidații, alt proces leagă rândul de clipul v9 (ex. o confirmare din alt tab)
+    const lume = s.extern
+    s.extern = (u, init) => { if (u.pathname === '/v22.0/pg/videos') Object.assign(post(20), { fb_video_id: 'v9', fb_post_id: 'v9' }); return lume(u, init) }
+    const j = pregateste(s)
+    const r = await corp(await h(cerere({ actiune: 'confirma', postare_id: 20, fb_id: '4004', incercare: IB }, bearer('tok-apr'))))
+    assert.equal(r.status, 409, nume + ' ' + JSON.stringify(r.j)); assert.match(r.j.error, /s-a schimbat între timp/, nume)
+    assert.equal(post(20).fb_video_id, 'v9', nume); assert.equal(post(20).fb_post_id, 'v9', nume); assert.equal(post(20).status, 'de_verificat', nume)
+    const w = scrieriPostari(j)
+    assert.equal(w.length, 1, nume); assert.equal(param(w[0], 'fb_video_id'), 'is.null', nume); assert.equal(param(w[0], 'fb_post_id'), 'is.null', nume)
+  }
+  // postarea cu poze: codul anterior (fb_post_id) e și el în condiție
+  const s = baza(); Object.assign(s.tabele.marketing_postari[0], { status: 'de_verificat', publicare_incercare: IB, publicare_inceput_la: T0, eroare: 'neclar' })
+  s.extern = facebook({ 'GET /v22.0/pg/posts': (u) => { Object.assign(post(10), { fb_post_id: '999_9' }); return candidatX(u) } })
+  const j = pregateste(s)
+  const r = await corp(await h(cerere({ actiune: 'confirma', postare_id: 10, fb_id: '555_1', incercare: IB }, bearer('tok-apr'))))
+  assert.equal(r.status, 409, JSON.stringify(r.j)); assert.equal(post(10).fb_post_id, '999_9'); assert.equal(post(10).status, 'de_verificat')
+  assert.equal(param(scrieriPostari(j)[0], 'fb_post_id'), 'is.null'); assert.equal(param(scrieriPostari(j)[0], 'fb_video_id'), 'is.null')
+})
+
+Deno.test('P2-01: clipul acceptat (codul salvat) cu prima citire a stării fără rezultat NU e raportat ca eșec: ok + avertisment, fără `error`; eroarea de prelucrare rămâne eroare', async () => {
+  let j = pregateste(baza({ extern: facebook({ 'GET /v22.0/v1': () => ok({ id: 'v1' }) }) }))
+  let r = await corp(await publica(20))
+  assert.equal(r.status, 200, JSON.stringify(r.j)); assert.equal(r.j.ok, true); assert.equal(r.j.stare, 'in_procesare'); assert.equal(r.j.clip, true); assert.equal(r.j.fb_video_id, 'v1')
+  assert.equal(r.j.error, undefined); assert.match(r.j.avertisment, /nu a spus starea clipului/)
+  assert.equal(post(20).status, 'in_procesare'); assert.equal(post(20).fb_video_id, 'v1'); assert.equal(apeluri(j, 'POST /v22.0/pg/videos'), 1)
+  // consemnarea verificării (updated_at) refuzată de bază DUPĂ ce codul s-a scris: tot avertisment, nu eșec (clipul a plecat, codul e salvat);
+  // `eroriScriere` e același obiect în banc (pregateste copiază doar tabelele), deci se poate porni când Facebook răspunde
+  const s = baza(); const erori: Record<string, string> = {}; s.eroriScriere = erori
+  s.extern = facebook({ 'GET /v22.0/v1': () => { erori.marketing_postari = 'statement timeout (proba)'; return inPrelucrare() } })
+  j = pregateste(s)
+  r = await corp(await publica(20))
+  assert.equal(r.j.ok, true, JSON.stringify(r.j)); assert.equal(r.j.stare, 'in_procesare'); assert.equal(r.j.error, undefined); assert.match(r.j.avertisment, /nu a putut fi salvat/)
+  assert.equal(post(20).fb_video_id, 'v1'); assert.equal(post(20).status, 'in_procesare')
+  // starea clipului „se prelucrează” citită normal: fără avertisment, ca până acum
+  pregateste(baza())
+  r = await corp(await publica(20))
+  assert.equal(r.j.ok, true); assert.equal(r.j.stare, 'in_procesare'); assert.equal(r.j.avertisment, undefined); assert.equal(r.j.error, undefined)
+  // eroare de prelucrare spusă de Facebook imediat: eșec real, spus ca atare
+  pregateste(baza({ extern: facebook({ 'GET /v22.0/v1': eroareFb }) }))
+  r = await corp(await publica(20))
+  assert.equal(r.j.stare, 'eroare', JSON.stringify(r.j)); assert.match(r.j.error, /codec/); assert.equal(post(20).status, 'eroare')
+})
+
+Deno.test('mutanți 20270318a r3: codul ales pierdut când starea nu se citește / scrierea fără codul anterior / avertismentul raportat ca eșec / candidați căutați la cod cunoscut necitibil', async () => {
+  // P1-04: fără păstrarea codului (forma de dinainte: eroarea urcă → 500) → codul ales de om se pierde
+  await cuSursaModificata(ENTRY, [['try { s = await stareClip(c.id, PT); } catch (e) { motivNecitit = (e as Error)?.message || String(e); }', 's = await stareClip(c.id, PT);']], async (u) => {
+    const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
+    const s = baza(); Object.assign(s.tabele.marketing_postari[1], { status: 'de_verificat', publicare_incercare: IB, publicare_inceput_la: VECHI_25H, eroare: 'neclar' })
+    s.extern = paginaDouaClipuri(VECHI_25H, faraStare)
+    pregateste(s)
+    const r = await corp(await hm(cerere({ actiune: 'confirma', postare_id: 20, fb_id: '4004', incercare: IB }, bearer('tok-apr'))))
+    assert.equal(r.status, 500, 'mutantul răspunde 500'); assert.equal(post(20).fb_video_id, null, 'mutantul pierde codul ales de om')
+  })
+  // P1-04: scrierea fără condiția pe codul anterior → codul apărut între timp e suprascris
+  await cuSursaModificata(ENTRY, [["for (const col of ['fb_video_id', 'fb_post_id'] as const) q = post[col] == null ? q.is(col, null) : q.eq(col, String(post[col]));", '']], async (u) => {
+    const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
+    const s = baza(); Object.assign(s.tabele.marketing_postari[1], { status: 'de_verificat', publicare_incercare: IB, publicare_inceput_la: VECHI_25H, eroare: 'neclar' })
+    const lume = paginaDouaClipuri(VECHI_25H, gata('4004'))
+    s.extern = (u2, init) => { if (u2.pathname === '/v22.0/pg/videos') Object.assign(post(20), { fb_video_id: 'v9', fb_post_id: 'v9' }); return lume(u2, init) }
+    pregateste(s)
+    await (await hm(cerere({ actiune: 'confirma', postare_id: 20, fb_id: '4004', incercare: IB }, bearer('tok-apr')))).body?.cancel()
+    assert.equal(post(20).fb_video_id, '4004', 'mutantul scrie peste codul apărut între timp')
+  })
+  // P2-01: citirea fără rezultat raportată ca `error` → ecranul spune „Publicarea a eșuat” deși clipul a plecat
+  await cuSursaModificata(ENTRY, [["if (!v.ok && v.stare === 'in_procesare') return { ok: true, stare: 'in_procesare', clip: true, poze: 0, fb_video_id: rezultat.videoId, avertisment: v.error };", '']], async (u) => {
+    const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
+    pregateste(baza({ extern: facebook({ 'GET /v22.0/v1': () => ok({ id: 'v1' }) }) }))
+    const r = await corp(await hm(cerere({ actiune: 'publica', postare_id: 20 }, bearer('tok-apr'))))
+    assert.match(String(r.j.error), /nu a spus starea clipului/, 'mutantul raportează eșec')
+  })
+  // P2-02: la cod cunoscut cu stare necitibilă se caută candidați → omului i se oferă clipuri pe care serverul le refuză
+  await cuSursaModificata(ENTRY, [['return { ok: true, stare, candidati: [], incompleta: false, incercare: ps.publicare_incercare,', 'if (false) return { ok: true, stare, candidati: [], incompleta: false, incercare: ps.publicare_incercare,']], async (u) => {
+    const hm = await incarcaEntrypoint(u, { ANTHROPIC_API_KEY: 'cheie-ai-test' })
+    pregateste(laOmCuCod(timeout))
+    const r = await corp(await hm(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+    assert.equal(r.j.candidati?.length ?? 0, 2, 'mutantul oferă candidați care nu pot fi legați')
+  })
 })
 
 // r5 Jakarinos P2: la „se prelucrează”, scrierea rotației (updated_at) are rezultat: nescrisă → spusă ca atare (nu „ok”); rândul schimbat
