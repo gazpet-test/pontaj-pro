@@ -67,7 +67,8 @@ async function monteaza(props) {
     await asteapta()
   }
   const elibereaza = async (i, rezultat) => { await act(async () => { cereri[i].res(rezultat) }); await asteapta() }
-  return { d, q, apasa, scrie, elibereaza, randeaza, copiate, actualizari }
+  const scoate = async () => { await act(async () => { root.render(null) }); await asteapta() }   // rubrica demontată, ecranul rămâne
+  return { d, q, apasa, scrie, elibereaza, randeaza, scoate, copiate, actualizari }
 }
 
 dom(numeDom('RubricaRezumat'), () => {
@@ -123,6 +124,13 @@ dom(numeDom('RubricaRezumat'), () => {
     await u.elibereaza(0, { data: [{ ...RAPORT, rezumat_text: 'Pentru 7', rezumat_sursa: 'editat' }], error: null })
     expect(u.actualizari).toEqual([])
     expect(u.q('text').textContent).toBe('Raportul 8')
+  })
+  it('răspunsul care sosește după demontarea rubricii (altă lucrare încărcată) nu mai ajunge la ecran (#1539 r5 P1)', async () => {
+    const u = await monteaza({ raport: RAPORT })
+    await u.apasa('corecteaza'); await u.scrie('Pentru 7'); await u.apasa('salveaza')
+    await u.scoate()
+    await u.elibereaza(0, { data: [{ ...RAPORT, versiune_salvare: 4 }], error: null })
+    expect(u.actualizari).toEqual([])
   })
   it('editat: autorul, „Revino la automat” (sursa automat, textul îl scrie serverul), avertisment la corectură mai veche decât raportul', async () => {
     const r = { ...RAPORT, rezumat_sursa: 'editat', rezumat_de: '00000000-0000-4000-8000-000000000002',

@@ -51,6 +51,8 @@ export default function RubricaRezumat({ raport, poateEdita, onActualizat, compa
 
   // alt raport = altă rubrică: se închide editarea, se uită erorile și răspunsurile în zbor
   useEffect(() => { idRef.current = raport?.id; genRef.current++; setEditez(false); setEroare(null); setCopiat(false) }, [raport?.id])
+  // demontată (altă lucrare / zi, ieșire din ecran) = răspunsul în zbor nu mai ajunge la formularul care i-a luat locul (Astra 6.3, #1539 r5 P1)
+  useEffect(() => () => { genRef.current++ }, [])
 
   // numele celui care a corectat (doar afișare; fără nume = „un utilizator”)
   useEffect(() => {

@@ -810,11 +810,12 @@ function RaportZilnic({ profile, sites, onBack }) {
           {raportSalvat && 'rezumat_sursa' in raportSalvat && (
             <Section title="📝 Rezumat (pentru WhatsApp / director)" hint="al raportului salvat">
               <RubricaRezumat raport={raportSalvat} poateEdita={!saving} compact
-                onActualizat={(row) => {
-                  if (row.id !== existingId) return
+                onActualizat={((genRandare) => (row) => {
+                  // doar pentru formularul în care a pornit corectura: altă lucrare / zi între timp = versiunea lui nu se atinge (CAS-ul rămâne valid)
+                  if (genRandare !== genRef.current || row.id !== existingId) return
                   setRaportSalvat(r => (r && r.id === row.id ? { ...r, ...row } : r))
                   if (Number.isInteger(row.versiune_salvare)) setVersiune(row.versiune_salvare)
-                }} />
+                })(genRef.current)} />
             </Section>
           )}
           {/* Personal auto din pontaj */}
