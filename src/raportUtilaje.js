@@ -29,7 +29,10 @@ export function combinaUtilaje({ prevSnapshot, dataPrev, alimentari, azi }) {
   // STAREA se moștenește: un utilaj defect ieri e defect și azi până îl trece managerul înapoi pe
   // funcțional (înainte se reseta silențios și defectele dispăreau — sesizat Răzvan 04.08.2026).
   ;(Array.isArray(prevSnapshot) ? prevSnapshot : []).forEach(u => {
-    const it = { active_id: u.active_id ?? null, cod: u.cod || '', inmatriculare: u.inmatriculare || '', nume: u.nume || u.cod || '?', tip: u.tip || null, ore: u.ore ?? null, km: u.km ?? null, ultima_alimentare: null, stare: u.stare === 'nefunctional' ? 'nefunctional' : 'functional', motiv: u.stare === 'nefunctional' ? (u.motiv || '') : '', alimentat: false, manual: !u.cod && !u.active_id, dinRaport: true }
+    // declarat_la (review r7 P1): momentul declarării avariei din raportul anterior se poartă mai departe (utilajul rămas defect e aceeași
+    // avarie, nu una nouă la fiecare zi); fără el, ecranul pune momentul raportului anterior
+    const it = { active_id: u.active_id ?? null, cod: u.cod || '', inmatriculare: u.inmatriculare || '', nume: u.nume || u.cod || '?', tip: u.tip || null, ore: u.ore ?? null, km: u.km ?? null, ultima_alimentare: null, stare: u.stare === 'nefunctional' ? 'nefunctional' : 'functional', motiv: u.stare === 'nefunctional' ? (u.motiv || '') : '', alimentat: false, manual: !u.cod && !u.active_id, dinRaport: true,
+      declarat_la: u.stare === 'nefunctional' && typeof u.declarat_la === 'string' && u.declarat_la ? u.declarat_la : null }
     map.set(keyOf(it), it)
   })
   // 2) alimentări din ultimele 14 zile: îmbogățesc ce e deja în listă, dar ADAUGĂ doar ce e nou.
