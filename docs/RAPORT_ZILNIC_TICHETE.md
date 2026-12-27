@@ -19,6 +19,9 @@ oricând („Reîncearcă tichetele”), fără să dubleze ceva.
 | R8 | Cererea închisă sau ștearsă nu se redeschide și nu se dublează: răspunsul o spune, omul sună la Achiziții. Ștearsă de altcineva chiar între citirea id-ului și lock-ul pe rând = tot „stearsa”, nimic refăcut. |
 | R9 | Responsabilul = implicitul departamentului din `tichete_default_responsabili` (logistica / comercial), dacă are `receive_tichete_<dep>` sau e owner — aceeași sursă ca ecranul Tichete. Lipsă = tichet „deschis” fără responsabil, spus în răspuns. |
 | R10 | Utilajul fără fișă în Logistica (adăugat manual) nu primește tichet automat; e listat în răspuns, omul îl deschide din „🎫 Raportare problemă”. |
+| R11 | **A doua avarie a zilei** (verificarea 6.3 r6): snapshot-ul poartă `declarat_la` = momentul apăsării ✕ pe telefon (lipsă = client vechi / pre-completat din Logistica). Evidența ține tichetul judecat atunci (nou sau existent) și momentul lui. La reeditare / reluare: tichetul de atunci **deschis** = aceeași avarie (`deja`); **închis** sau șters și ✕ apăsat **din nou după închidere** (`declarat_la` mai nou decât cel din evidență și decât `greatest(data_rezolvare, data_inchidere)`; închidere fără timp = înainte) = avarie nouă — fluxul obișnuit, rândul evidenței se rescrie (cel vechi rămâne în `rezultat.anterioare`); închis fără ✕ nou = `deja` + `tichet_inchis: true` (nu se redeschide). Starea tichetului se **citește din evidență**, nu se ghicește din Logistica. |
+| R11b | **Varianta sigură a reluării**: avaria declarată la `declarat_la`, dar un tichet de avarie al utilajului a fost închis **după** acel moment (mecanicul a reparat între apăsarea ✕ și sosirea apelului: reluare după eșec, telefon lent) = **nu** se deschide altul, starea din Logistica nu se atinge, problema nu se scrie; răspunsul `tichet: 'reparat_intre_timp'` (avertisment pe ecran: „dacă e tot defect, apasă ✕ din nou” — apăsarea nouă e mai nouă decât închiderea și deschide tichet). Fără `declarat_la` regula nu se aplică (R5 veche). **Rest neacoperit**: o reparație făcută doar din Logistica (starea schimbată de mână, fără tichet) nu e văzută. |
+| R12 | **Necesarul șters din raport** după ce cererea plecase: cererea deschisă **rămâne** (nu se închide singură — decizia e a Achizițiilor), dar primește **o singură dată** o notă vizibilă în descriere („⚠️ Necesarul a fost ȘTERS din raportul zilnic <moment> (<cine>). Verificați cu șantierul înainte de comandă; dacă nu mai e nevoie, închideți cererea.”) și răspunsul `stare: 'golita'` (avertisment pe ecran). Textul pus la loc = `actualizata` (descrierea se rescrie, nota dispare). Cererea închisă / ștearsă + necesar gol = `fara`. Responsabilul se spune și la `exista` (tichet de avarie deschis fără nimeni = alarmă pe ecran, nu „la mecanic”). |
 
 Autorul tichetelor = contul logat (`auth.uid()`); dreptul = `fn_raport_santier_drept` (owner sau lucrare alocată). Numărul tichetului îl pune
 triggerul existent `trg_tichete_numar` (preflight-ul migrării cere: activ în sesiunea normală, BEFORE INSERT, FOR EACH ROW, fără WHEN).
@@ -39,16 +42,22 @@ NULL / default / identity, definițiile constrângerilor și ale indexurilor) ș
 
 ```json
 { "ok": true, "raport_id": 55, "zi": "azi",
-  "avarii": [{ "activ_id": 7, "eticheta": "EX01", "tichet": "nou|exista", "tichet_id": 901, "numar_tichet": "TKT-2026-0901", "responsabil": true,
-               "problema": "noua|nota|nota_exista", "problema_id": 300, "stare": "Nefunctional", "stare_schimbata": true, "deja": false }],
+  "avarii": [{ "activ_id": 7, "eticheta": "EX01", "tichet": "nou|exista|reparat_intre_timp", "tichet_id": 901, "numar_tichet": "TKT-2026-0901", "responsabil": true,
+               "problema": "noua|nota|nota_exista|null", "problema_id": 300, "stare": "Nefunctional", "stare_schimbata": true, "deja": false,
+               "tichet_inchis": false, "declarat_la": "2026-12-27T08:15:00.000+02:00" }],
   "manuale": ["Generator"],
-  "aprovizionare": { "stare": "noua|actualizata|neschimbata|inchisa|stearsa|fara|zi_trecuta", "tichet_id": 902, "numar_tichet": "TKT-2026-0902", "responsabil": true } }
+  "aprovizionare": { "stare": "noua|actualizata|neschimbata|golita|inchisa|stearsa|fara|zi_trecuta", "tichet_id": 902, "numar_tichet": "TKT-2026-0902", "responsabil": true } }
 ```
 
-Pe ecran textul îl face `src/raportZilnicTichete.js` (`mesajTichete`). O eroare a apelului (rețea, drept) lasă raportul salvat și arată
-„Reîncearcă tichetele”.
+`responsabil` e `true` / `false` pentru tichetul nou sau existent (R9 / R12), `null` la `reparat_intre_timp`; `tichet_inchis` apare doar cu `deja`
+(tichetul judecat atunci e închis între timp, R11); `declarat_la` repetă momentul din snapshot (sau `null`).
+
+Pe ecran textul îl face `src/raportZilnicTichete.js` (`mesajTichete`): ce a plecat e informativ; `reparat_intre_timp`, `golita`, `exista` fără
+responsabil, tichet fără responsabil, cerere închisă / ștearsă, utilaj fără fișă sunt avertismente (ecranul rămâne deschis). O eroare a
+apelului (rețea, drept) lasă raportul salvat și arată „Reîncearcă tichetele”; dacă omul modifică raportul între timp, reluarea dispare și
+rămâne „Actualizează raportul” (salvează modificarea și reia tichetele — niciodată „succes + închidere” peste modificări nesalvate).
 
 ## Probe
-- `scripts/pglite/test_raport_zilnic_tichete_local.mjs` — local (PGlite): reguli, drepturi, revenire, mutanți, `entitate_id` bigint și text.
-- `scripts/probe/proba_20270323a_concurenta.sh` — pe clonă, două sesiuni reale, cu barieră pe lock-ul exact (`pg_locks` + `pg_blocking_pids`): același raport din două telefoane (I1); același utilaj din două rapoarte (I2); cererea ștearsă între citire și lock (I3); revenirea cât funcția scrie (I4: se așteaptă `RowExclusiveLock`-ul funcției acordat, refuz pe NOWAIT cât sesiunea e încă în tranzacție). Fixture pe id-uri 9009xx, verificate libere înainte; curățenia șterge doar ce a creat rularea și se verifică (rânduri rămase = scriptul pică, nu declară succes).
+- `scripts/pglite/test_raport_zilnic_tichete_local.mjs` — local (PGlite): reguli R1–R12, drepturi, revenire, mutanți, `entitate_id` bigint și text, „azi” cu fusul sesiunii mutat pe altă zi decât a României (t11).
+- `scripts/probe/proba_20270323a_concurenta.sh` — pe clonă, două sesiuni reale, cu barieră pe lock-ul exact (`pg_locks` + `pg_blocking_pids`): același raport din două telefoane (I1); același utilaj din două rapoarte (I2); cererea ștearsă între citire și lock (I3); revenirea cât funcția scrie (I4: se așteaptă `RowExclusiveLock`-ul funcției acordat, refuz pe NOWAIT cât sesiunea e încă în tranzacție); a doua avarie a zilei după reparație și resalvarea aceleiași avarii (I5), reparat între timp (I5b), necesarul șters (I6). Fixture pe id-uri 9009xx, verificate libere înainte; curățenia șterge doar ce a creat rularea și se verifică (rânduri rămase = scriptul pică, nu declară succes).
 - Revenire: `supabase/revenire/20270323a_raport_zilnic_tichete_rpc_ROLLBACK.sql` (refuză dacă evidența are rânduri).

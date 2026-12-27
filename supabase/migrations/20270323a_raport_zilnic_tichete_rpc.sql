@@ -12,7 +12,7 @@
 --   * functia NOUA public.fn_raport_zilnic_tichete(p_raport_id) - SECURITY DEFINER, EXECUTE doar authenticated. Telefonul o cheama DUPA
 --     fn_raport_zilnic_salveaza (20261208a), cu id-ul raportului, si arata raspunsul; o poate rechema oricand (reluare) fara efecte noi.
 --     Citeste raportul SALVAT (utilaje_snapshot, aprovizionare, data, santier), nu parametri din telefon (L08 / L09).
--- REGULILE (R1-R10), aceleasi la prima trimitere, la reeditare si la reluare:
+-- REGULILE (R1-R12), aceleasi la prima trimitere, la reeditare si la reluare:
 --   R1 Doar raportul ZILEI DE AZI (ora Romaniei): o zi trecuta se salveaza, dar nu deschide / nu schimba tichete si nici starea utilajelor.
 --   R2 Idempotenta: (raport, fel, utilaj) deja in evidenta = nimic nou; raspunsul repeta ce s-a facut atunci (deja = true), cu „responsabil”
 --      dupa starea de acum a tichetului (lipsa lui se spune si la reluare).
@@ -32,6 +32,21 @@
 --   R9 Responsabilul = implicitul departamentului din tichete_default_responsabili (logistica / comercial), daca are dreptul de a primi tichete
 --      (receive_tichete_<dep>) sau e owner - aceeasi sursa ca ecranul Tichete; lipsa = tichet „deschis” fara responsabil, spus in raspuns.
 --   R10 Utilajul fara fisa in Logistica (adaugat manual) nu primeste tichet automat; e listat in raspuns, omul deschide tichetul din ecran.
+--   R11 A doua avarie a zilei (verificarea 6.3 r6): snapshot-ul poarta `declarat_la` = momentul apasarii ✕ pe telefon (lipsa = client vechi /
+--      pre-completat din Logistica). Evidenta tine tichetul judecat atunci (nou sau existent) si momentul lui. La reeditare / reluare:
+--      tichetul de atunci DESCHIS = aceeasi avarie (deja); INCHIS sau sters si ✕ apasat DIN NOU dupa inchidere (declarat_la mai nou decat cel
+--      din evidenta si decat inchiderea = greatest(data_rezolvare, data_inchidere); inchidere fara timp = inainte) = avarie noua: fluxul
+--      obisnuit, randul evidentei se rescrie (cel vechi ramane in rezultat.anterioare); INCHIS fara ✕ nou = deja + tichet_inchis (nu se
+--      redeschide). Starea tichetului se CITESTE din evidenta, nu se ghiceste din Logistica.
+--   R11b Varianta sigura a reluarii: avarie declarata la `declarat_la`, dar un tichet de avarie al utilajului a fost INCHIS dupa acel moment
+--      (mecanicul a reparat intre apasarea ✕ si sosirea apelului: reluare dupa esec, telefon lent) = NU se deschide altul, starea din
+--      Logistica nu se atinge, problema nu se scrie; raspunsul `tichet: 'reparat_intre_timp'` (avertisment pe ecran: „daca e tot defect,
+--      apasa ✕ din nou” — apasarea noua e mai noua decat inchiderea si deschide tichet). Fara `declarat_la` regula nu se aplica (R5 veche).
+--      Rest neacoperit (documentat): o reparatie facuta DOAR din Logistica (stare schimbata de mana, fara tichet) nu e vazuta.
+--   R12 Necesarul STERS din raport dupa ce cererea plecase: cererea deschisa RAMANE (nu se inchide singura — decizia e a Achizitiilor), dar
+--      primeste O SINGURA data o nota vizibila in descriere („Necesarul a fost ȘTERS din raportul zilnic <moment> (<cine>) ...”) si raspunsul
+--      `stare: 'golita'` (avertisment pe ecran). Textul pus la loc = `actualizata` (descrierea se rescrie, nota dispare). Cererea inchisa /
+--      stearsa + necesar gol = `fara` (nimic de semnalat). Responsabilul se spune si la `exista` (tichet de avarie deschis fara nimeni = alarma).
 -- Ordinea lock-urilor (L06): pg_advisory_xact_lock(raport) -> logistica_active (randurile utilajelor, ORDER BY id, FOR NO KEY UPDATE:
 --   nu opreste FK-urile KEY SHARE ale altora) -> tichete (INSERT; la aprovizionare randul cererii FOR NO KEY UPDATE) -> tichete_asignati ->
 --   logistica_probleme -> logistica_probleme_jurnal -> raport_zilnic_tichete. Raportul (rapoarte_zilnice) se CITESTE fara lock: salvarea
@@ -100,6 +115,8 @@ BEGIN
       ('tichete', 'status', 'text|character varying'), ('tichete', 'deschis_de', 'uuid'),
       ('tichete', 'data_deschidere', 'timestamp with time zone|timestamp without time zone'), ('tichete', 'persoana_responsabila', 'uuid'),
       ('tichete', 'atribuit_de', 'uuid'), ('tichete', 'data_atribuire', 'timestamp with time zone|timestamp without time zone'),
+      -- R11 / R11b: momentul inchiderii unui tichet (scrise de ecranul Tichete la schimbarea starii)
+      ('tichete', 'data_rezolvare', 'timestamp with time zone|timestamp without time zone'), ('tichete', 'data_inchidere', 'timestamp with time zone|timestamp without time zone'),
       ('tichete_asignati', 'tichet_id', 'bigint'), ('tichete_asignati', 'profile_id', 'uuid'),
       ('logistica_active', 'id', 'integer|bigint'), ('logistica_active', 'stare', 'text|character varying'),
       ('logistica_probleme', 'id', 'bigint|integer'), ('logistica_probleme', 'activ_id', 'integer|bigint'),
@@ -160,6 +177,8 @@ DECLARE
   u jsonb; e record; v_activ integer; v_ids integer[] := ARRAY[]::integer[]; v_eticheta text; v_motiv text; v_auto boolean;
   v_stare text; v_stare_noua text; v_tichet bigint; v_numar text; v_tichet_stare text; v_prob bigint; v_nota bigint; v_prob_stare text;
   v_rez jsonb; v_avarii jsonb := '[]'::jsonb; v_manuale jsonb := '[]'::jsonb; v_aprov jsonb; v_descr text; v_ex record; v_in_evidenta boolean;
+  v_declarat timestamptz; v_declarat_ev timestamptz; v_inchis_la timestamptz; v_t_status text; v_resp boolean; v_reface boolean; v_rez_vechi jsonb;
+  v_nota_text text;
   c_deschise CONSTANT text[] := ARRAY['deschis', 'in_analiza', 'programat_service', 'in_service', 'atribuit', 'in_lucru'];
   c_inchise CONSTANT text[] := ARRAY['rezolvat', 'reparat', 'confirmat', 'inchis', 'respins'];
   c_prob_deschise CONSTANT text[] := ARRAY['deschisa', 'in_lucru', 'asteapta_piese', 'asteapta_service'];
@@ -207,19 +226,53 @@ BEGIN
     v_eticheta := coalesce(nullif(trim(coalesce(u->>'cod', '')), ''), nullif(trim(coalesce(u->>'inmatriculare', '')), ''),
                            nullif(trim(coalesce(u->>'nume', '')), ''), 'utilaj ' || v_activ::text);
     v_motiv := nullif(trim(coalesce(u->>'motiv', '')), '');
-    -- R2: deja facut pentru acest raport = raspunsul de atunci, nimic nou; „responsabil” se spune dupa starea DE ACUM a tichetului deschis
-    -- atunci (un tichet ramas fara responsabil se semnaleaza si la reluare / dupa un raspuns pierdut; unul atribuit intre timp nu mai e alarma)
-    SELECT g.rezultat, g.tichet_id INTO v_rez, v_tichet FROM public.raport_zilnic_tichete g WHERE g.raport_id = r.id AND g.fel = 'avarie' AND g.activ_id = v_activ;
+    -- R11: momentul declararii (apasarea ✕ pe telefon), daca e in snapshot si e o data valida; lipsa = client vechi / pre-completat din Logistica
+    v_declarat := NULL;
+    IF jsonb_typeof(u->'declarat_la') = 'string' THEN
+      BEGIN v_declarat := (u->>'declarat_la')::timestamptz; EXCEPTION WHEN OTHERS THEN v_declarat := NULL; END;
+    END IF;
+    -- R2: deja facut pentru acest raport = raspunsul de atunci, nimic nou; „responsabil” se spune dupa starea DE ACUM a tichetului judecat
+    -- atunci, nou SAU existent (un tichet ramas fara responsabil se semnaleaza si la reluare / dupa un raspuns pierdut; unul atribuit intre
+    -- timp nu mai e alarma). R11: tichetul de atunci INCHIS / sters + ✕ apasat din nou dupa inchidere = a doua avarie a zilei (flux nou).
+    v_reface := false; v_rez_vechi := NULL;
+    SELECT g.rezultat, coalesce(g.tichet_id, nullif(g.rezultat->>'tichet_id', '')::bigint) INTO v_rez, v_tichet
+      FROM public.raport_zilnic_tichete g WHERE g.raport_id = r.id AND g.fel = 'avarie' AND g.activ_id = v_activ;
     IF FOUND THEN
+      v_t_status := NULL; v_inchis_la := NULL; v_resp := NULL; v_declarat_ev := NULL;
       IF v_tichet IS NOT NULL THEN
-        v_rez := v_rez || jsonb_build_object('responsabil', coalesce((SELECT t.persoana_responsabila IS NOT NULL FROM public.tichete t WHERE t.id = v_tichet), false));
+        SELECT t.status, greatest(t.data_rezolvare, t.data_inchidere), t.persoana_responsabila IS NOT NULL INTO v_t_status, v_inchis_la, v_resp
+          FROM public.tichete t WHERE t.id = v_tichet;
       END IF;
-      v_avarii := v_avarii || (v_rez || jsonb_build_object('deja', true)); CONTINUE;
+      BEGIN v_declarat_ev := nullif(v_rez->>'declarat_la', '')::timestamptz; EXCEPTION WHEN OTHERS THEN v_declarat_ev := NULL; END;
+      IF v_t_status IS NOT NULL AND v_t_status <> ALL (c_inchise) THEN
+        -- tichetul de atunci e deschis: aceeasi avarie, nimic nou
+        v_avarii := v_avarii || (v_rez || jsonb_build_object('deja', true, 'responsabil', coalesce(v_resp, false))); CONTINUE;
+      END IF;
+      -- tichetul de atunci e inchis (reparat) sau sters
+      IF v_declarat IS NOT NULL AND (v_declarat_ev IS NULL OR v_declarat > v_declarat_ev) AND (v_inchis_la IS NULL OR v_inchis_la < v_declarat) THEN
+        v_reface := true; v_rez_vechi := v_rez;   -- ✕ apasat din nou DUPA inchidere: avarie noua, fluxul obisnuit; evidenta se rescrie la sfarsit
+      ELSE
+        v_avarii := v_avarii || (v_rez || jsonb_build_object('deja', true, 'tichet_inchis', true, 'responsabil', coalesce(v_resp, false))); CONTINUE;
+      END IF;
     END IF;
     SELECT a.stare INTO v_stare FROM public.logistica_active a WHERE a.id = v_activ;
     IF NOT FOUND THEN v_manuale := v_manuale || to_jsonb(v_eticheta); CONTINUE; END IF;
     -- R3
     v_auto := nullif(trim(coalesce(u->>'inmatriculare', '')), '') IS NOT NULL AND upper(trim(u->>'inmatriculare')) NOT LIKE 'NU %';
+    -- R11b (varianta sigura a reluarii): un tichet de avarie al utilajului a fost INCHIS DUPA momentul declararii (mecanicul a reparat intre
+    -- apasarea ✕ si sosirea acestui apel) = nu se deschide altul, starea nu se atinge, problema nu se scrie; o apasare noua pe ✕ deschide
+    v_tichet := NULL; v_numar := NULL; v_prob := NULL; v_nota := NULL; v_prob_stare := NULL; v_stare_noua := v_stare;
+    IF v_declarat IS NOT NULL THEN
+      SELECT t.id, t.numar_tichet INTO v_tichet, v_numar FROM public.tichete t
+       WHERE t.departament = 'logistica' AND t.subcategorie IN ('avarie_utilaj', 'defectiune_auto') AND t.entitate_tip IN ('activ', 'auto')
+         AND t.entitate_id::text = v_activ::text AND t.status = ANY (c_inchise) AND greatest(t.data_rezolvare, t.data_inchidere) > v_declarat
+       ORDER BY greatest(t.data_rezolvare, t.data_inchidere) DESC, t.id DESC LIMIT 1;
+    END IF;
+    IF v_tichet IS NOT NULL THEN
+      v_tichet_stare := 'reparat_intre_timp';
+      v_rez := jsonb_build_object('activ_id', v_activ, 'eticheta', v_eticheta, 'tichet', v_tichet_stare, 'tichet_id', v_tichet, 'numar_tichet', v_numar,
+                                  'responsabil', NULL, 'problema', NULL, 'problema_id', NULL, 'stare', v_stare, 'stare_schimbata', false, 'declarat_la', v_declarat);
+    ELSE
     -- R4
     IF v_stare = 'Functional' THEN
       UPDATE public.logistica_active SET stare = 'Nefunctional' WHERE id = v_activ;
@@ -227,8 +280,8 @@ BEGIN
     ELSE
       v_stare_noua := v_stare;
     END IF;
-    -- R5
-    SELECT t.id, t.numar_tichet INTO v_tichet, v_numar FROM public.tichete t
+    -- R5 („responsabil” si pentru tichetul existent: deschis fara nimeni = alarma, nu „la mecanic”)
+    SELECT t.id, t.numar_tichet, t.persoana_responsabila IS NOT NULL INTO v_tichet, v_numar, v_resp FROM public.tichete t
      WHERE t.departament = 'logistica' AND t.subcategorie IN ('avarie_utilaj', 'defectiune_auto') AND t.entitate_tip IN ('activ', 'auto')
        AND t.entitate_id::text = v_activ::text AND t.status = ANY (c_deschise)
      ORDER BY t.id LIMIT 1;
@@ -277,16 +330,51 @@ BEGIN
       v_prob_stare := 'noua';
     END IF;
     v_rez := jsonb_build_object('activ_id', v_activ, 'eticheta', v_eticheta, 'tichet', v_tichet_stare, 'tichet_id', v_tichet, 'numar_tichet', v_numar,
-                                'responsabil', (v_tichet_stare = 'nou' AND v_mec IS NOT NULL), 'problema', v_prob_stare, 'problema_id', v_prob,
-                                'stare', v_stare_noua, 'stare_schimbata', (v_stare_noua IS DISTINCT FROM v_stare));
-    INSERT INTO public.raport_zilnic_tichete (raport_id, fel, activ_id, tichet_id, problema_id, nota_id, rezultat, creat_de)
-    VALUES (r.id, 'avarie', v_activ, CASE WHEN v_tichet_stare = 'nou' THEN v_tichet END, CASE WHEN v_prob_stare = 'noua' THEN v_prob END,
-            CASE WHEN v_prob_stare = 'nota' THEN v_nota END, v_rez, v_uid);
+                                'responsabil', CASE WHEN v_tichet_stare = 'nou' THEN v_mec IS NOT NULL ELSE coalesce(v_resp, false) END,
+                                'problema', v_prob_stare, 'problema_id', v_prob,
+                                'stare', v_stare_noua, 'stare_schimbata', (v_stare_noua IS DISTINCT FROM v_stare), 'declarat_la', v_declarat);
+    END IF;   -- (R11b)
+    -- evidenta: rand nou sau, la a doua avarie a zilei (R11), randul de atunci rescris (ce era ramane in rezultat.anterioare)
+    IF v_reface THEN
+      UPDATE public.raport_zilnic_tichete
+         SET tichet_id = CASE WHEN v_tichet_stare = 'nou' THEN v_tichet END, problema_id = CASE WHEN v_prob_stare = 'noua' THEN v_prob END,
+             nota_id = CASE WHEN v_prob_stare = 'nota' THEN v_nota END,
+             rezultat = v_rez || jsonb_build_object('anterioare', coalesce(v_rez_vechi->'anterioare', '[]'::jsonb) || (v_rez_vechi - 'anterioare')),
+             creat_de = v_uid, creat_la = now()
+       WHERE raport_id = r.id AND fel = 'avarie' AND activ_id = v_activ;
+    ELSE
+      INSERT INTO public.raport_zilnic_tichete (raport_id, fel, activ_id, tichet_id, problema_id, nota_id, rezultat, creat_de)
+      VALUES (r.id, 'avarie', v_activ, CASE WHEN v_tichet_stare = 'nou' THEN v_tichet END, CASE WHEN v_prob_stare = 'noua' THEN v_prob END,
+              CASE WHEN v_prob_stare = 'nota' THEN v_nota END, v_rez, v_uid);
+    END IF;
     v_avarii := v_avarii || v_rez;
   END LOOP;
-  -- 4. aprovizionarea (R7, R8)
+  -- 4. aprovizionarea (R7, R8, R12)
   IF nullif(trim(coalesce(r.aprovizionare, '')), '') IS NULL THEN
+    -- R12: fara necesar in raport. Daca o cerere a acestui raport plecase (evidenta sau cererea veche legata de raport) si e inca deschisa,
+    -- ea RAMANE (nu se inchide singura), dar primeste o singura data o nota vizibila; raspunsul avertizeaza („golita”)
+    v_tichet := NULL;
+    SELECT g.tichet_id INTO v_tichet FROM public.raport_zilnic_tichete g WHERE g.raport_id = r.id AND g.fel = 'aprovizionare';
+    v_in_evidenta := FOUND;
+    IF NOT v_in_evidenta THEN
+      SELECT t.id INTO v_tichet FROM public.tichete t WHERE t.subcategorie = 'aprovizionare_santier' AND t.entitate_id::text = r.id::text ORDER BY t.id LIMIT 1;
+    END IF;
     v_aprov := jsonb_build_object('stare', 'fara');
+    IF v_tichet IS NOT NULL THEN
+      SELECT t.status, t.descriere, t.numar_tichet, t.persoana_responsabila INTO v_ex FROM public.tichete t WHERE t.id = v_tichet FOR NO KEY UPDATE;
+      IF FOUND AND NOT (v_ex.status = ANY (c_inchise)) THEN
+        v_nota_text := E'\n\n⚠️ Necesarul a fost ȘTERS din raportul zilnic ' || to_char(now() AT TIME ZONE 'Europe/Bucharest', 'YYYY-MM-DD HH24:MI')
+                       || ' (' || v_cine || '). Verificați cu șantierul înainte de comandă; dacă nu mai e nevoie, închideți cererea.';
+        IF coalesce(v_ex.descriere, '') NOT LIKE '%Necesarul a fost ȘTERS din raportul zilnic%' THEN
+          UPDATE public.tichete SET descriere = coalesce(descriere, '') || v_nota_text WHERE id = v_tichet;
+        END IF;
+        v_aprov := jsonb_build_object('stare', 'golita', 'tichet_id', v_tichet, 'numar_tichet', v_ex.numar_tichet, 'responsabil', v_ex.persoana_responsabila IS NOT NULL);
+        IF NOT v_in_evidenta THEN
+          INSERT INTO public.raport_zilnic_tichete (raport_id, fel, activ_id, tichet_id, rezultat, creat_de)
+          VALUES (r.id, 'aprovizionare', NULL, v_tichet, v_aprov || jsonb_build_object('adoptata', true), v_uid);
+        END IF;
+      END IF;
+    END IF;
   ELSE
     v_descr := 'Cerere de aprovizionare din raportul zilnic ' || to_char(r.data, 'YYYY-MM-DD') || coalesce(' — șantier ' || v_site, '')
                || ' (' || v_cine || '):' || E'\n\n' || trim(r.aprovizionare);
@@ -340,7 +428,7 @@ BEGIN
   RETURN jsonb_build_object('ok', true, 'raport_id', r.id, 'zi', 'azi', 'avarii', v_avarii, 'manuale', v_manuale, 'aprovizionare', v_aprov);
 END $fn$;
 COMMENT ON FUNCTION public.fn_raport_zilnic_tichete(bigint) IS
-  'Raport zilnic /m: tichetele automate (utilaj defect, aprovizionare) din raportul SALVAT, atomic si idempotent pe (raport, fel, utilaj); regulile R1-R10 in 20270323a.';
+  'Raport zilnic /m: tichetele automate (utilaj defect, aprovizionare) din raportul SALVAT, atomic si idempotent pe (raport, fel, utilaj); regulile R1-R12 in 20270323a.';
 REVOKE ALL ON FUNCTION public.fn_raport_zilnic_tichete(bigint) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_raport_zilnic_tichete(bigint) TO authenticated;
 
