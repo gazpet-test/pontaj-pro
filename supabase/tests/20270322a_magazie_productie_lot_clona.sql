@@ -4,10 +4,14 @@
 --   psql -X -v ON_ERROR_STOP=1 -f supabase/tests/20270322a_magazie_productie_lot_clona.sql        (din radacina repo-ului; fisierele
 --   migrarii si revenirii sunt LF prin .gitattributes; acest fisier e doar ASCII)
 -- Tot ce face e intr-O tranzactie ANULATA la final (ROLLBACK): clona ramane cum era. Ce dovedeste, pe DATELE clonei:
---   1. preconditii: 20270322a neaplicata, tabelele si tipul de material 16 exista, un profil cu care sa se faca proba RPC (id-ul nu se afiseaza);
+--   1. preconditii: 20270322a neaplicata, tabelele exista, un profil cu care sa se faca proba RPC (id-ul nu se afiseaza); tipul de material 16
+--      (produs finit productie): daca LIPSESTE pe clona, proba il pune singura, DOAR in aceasta tranzactie (anulata la final) - pe productie
+--      migrarea REFUZA daca lipseste, asta nu se schimba;
 --   2. fotografia "inainte" (catalog + date) + bilantul: loturi / finalizate / serii / dubluri de serie / loturi finalizate INCOMPLETE azi (N1,
---      doar id-urile) - de comparat cu lista auditului;
---   3. migrarea (cu marcajul runner-ului legat de txid): preflight + postconditii; dupa: view-ul arata EXACT loturile din bilant; RPC-ul,
+--      doar id-urile) / indexul unic existent pe serie (pe clona si pe productie: productie_serii_serie_key) - de comparat cu lista auditului;
+--   3. migrarea (cu marcajul runner-ului legat de txid): preflight + postconditii; dupa: view-ul arata EXACT loturile din bilant; indexul unic
+--      pe serie: cel existent PASTRAT neschimbat si al migrarii absent (sau, fara unul inainte, productie_serii_serie_unic creat), marcajul de
+--      pe coloana finalizare_cheie spune acelasi lucru; RPC-ul,
 --      exercitat ca utilizator authenticated pe DATE DE PROBA create aici (produs + lot + componenta, sub SAVEPOINT, anulate dupa): finalizare
 --      -> 2 bucati in magazia mare (tipul 16, gazpet, in afara registrului Izometrie) + 2 serii + 1 miscare + lotul finalizat cu cheia si costul;
 --      aceeasi cheie = "deja", aceeasi cheie cu alt cost = PT409 CHEIE_ALT_CONTINUT, alta cheie = PT409 LOT_FINALIZAT, o componenta a lotului
@@ -41,9 +45,14 @@ DO $pre$ BEGIN
   IF to_regclass('public.productie_loturi') IS NULL OR to_regclass('public.productie_serii') IS NULL OR to_regclass('public.magazie_bucati') IS NULL THEN
     RAISE EXCEPTION 'PROBA: tabelele de Productie / magazie_bucati lipsesc';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM public.magazie_tipuri_material WHERE id = 16) THEN RAISE EXCEPTION 'PROBA: tipul de material 16 lipseste'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.profiles WHERE is_owner) THEN RAISE EXCEPTION 'PROBA: niciun profil owner pentru proba RPC'; END IF;
-  RAISE NOTICE 'OK preconditii: 20270322a neaplicata, tabelele si tipul 16 exista';
+  IF NOT EXISTS (SELECT 1 FROM public.magazie_tipuri_material WHERE id = 16) THEN
+    -- clona poate sa nu aiba randul 16; il punem DOAR aici (tranzactia se anuleaza). Pe productie migrarea refuza daca lipseste.
+    INSERT INTO public.magazie_tipuri_material (id, nume, categorie) VALUES (16, 'Produs finit productie (PROBA 322)', 'altele');
+    RAISE NOTICE 'OK preconditii: 20270322a neaplicata, tabelele exista; tipul 16 LIPSEA pe clona: pus doar in aceasta tranzactie (anulata la final; pe productie migrarea refuza daca lipseste)';
+  ELSE
+    RAISE NOTICE 'OK preconditii: 20270322a neaplicata, tabelele si tipul 16 exista';
+  END IF;
 END $pre$;
 
 -- 2. fotografiile (catalog / date) si bilantul de azi
@@ -76,7 +85,14 @@ CREATE FUNCTION pg_temp.poza_date() RETURNS text LANGUAGE sql AS $f$
     (SELECT count(*) || ':' || coalesce(md5(string_agg(to_jsonb(c)::text, ';' ORDER BY c.id)), '-') FROM public.productie_lot_componente c),
     (SELECT count(*) || ':' || coalesce(md5(string_agg(to_jsonb(b)::text, ';' ORDER BY b.id)), '-') FROM public.magazie_bucati b)))
 $f$;
-CREATE TEMP TABLE proba_poza_0 ON COMMIT DROP AS SELECT pg_temp.poza_catalog() AS c, pg_temp.poza_date() AS d;
+-- indexurile unice EXACT pe productie_serii(serie) (o coloana, nepartiale, fara expresie): nume + definitii, ca sa se vada dupa migrare ca au ramas
+CREATE FUNCTION pg_temp.idx_serie() RETURNS text LANGUAGE sql AS $f$
+  SELECT coalesce(string_agg(c.relname || '=' || pg_get_indexdef(i.indexrelid), ',' ORDER BY c.relname), 'niciunul')
+    FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+   WHERE i.indrelid = 'public.productie_serii'::regclass AND i.indisunique AND i.indnatts = 1 AND i.indpred IS NULL AND i.indexprs IS NULL
+     AND i.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = i.indrelid AND a.attname = 'serie' AND NOT a.attisdropped)
+$f$;
+CREATE TEMP TABLE proba_poza_0 ON COMMIT DROP AS SELECT pg_temp.poza_catalog() AS c, pg_temp.poza_date() AS d, pg_temp.idx_serie() AS idx;
 -- loturile finalizate INCOMPLETE azi (aceeasi regula ca view-ul migrarii), doar id-urile
 CREATE TEMP TABLE proba_incomplete_0 ON COMMIT DROP AS
   SELECT l.id FROM public.productie_loturi l
@@ -85,7 +101,7 @@ CREATE TEMP TABLE proba_incomplete_0 ON COMMIT DROP AS
           OR EXISTS (SELECT 1 FROM public.productie_serii s WHERE s.lot_id = l.id AND s.magazie_bucata_id IS NULL)
           OR coalesce((SELECT sum(m.cantitate) FROM public.productie_stoc_miscari m WHERE m.lot_id = l.id AND m.tip = 'intrare_productie'), 0) <> l.cantitate);
 DO $bilant$
-DECLARE v_lot int; v_fin int; v_ser int; v_dub int; v_inc int; v_ids text; v_tr text;
+DECLARE v_lot int; v_fin int; v_ser int; v_dub int; v_inc int; v_ids text; v_tr text; v_idx text;
 BEGIN
   SELECT count(*), count(*) FILTER (WHERE status = 'finalizat') INTO v_lot, v_fin FROM public.productie_loturi;
   SELECT count(*) INTO v_ser FROM public.productie_serii;
@@ -93,7 +109,9 @@ BEGIN
   SELECT count(*), coalesce(string_agg(id::text, ',' ORDER BY id), '-') INTO v_inc, v_ids FROM proba_incomplete_0;
   -- TRUNCATE la rolurile de client pe componente (migrarea refuza daca exista): se vede INAINTE, ca sa se retraga intai
   SELECT coalesce(string_agg(r, ',' ORDER BY r), 'niciunul') INTO v_tr FROM unnest(ARRAY['anon', 'authenticated']) r WHERE has_table_privilege(r, 'public.productie_lot_componente', 'TRUNCATE');
-  RAISE NOTICE 'OK inainte: % loturi (% finalizate); % serii; % dubluri de serie; % loturi finalizate incomplete (id: %); TRUNCATE client pe componente: %', v_lot, v_fin, v_ser, v_dub, v_inc, v_ids, v_tr;
+  -- indexul unic existent pe serie (doar numele; pe clona si pe productie: productie_serii_serie_key) - migrarea il pastreaza
+  SELECT coalesce(string_agg(split_part(x, '=', 1), ',' ORDER BY x), 'niciunul') INTO v_idx FROM unnest(string_to_array(nullif((SELECT idx FROM proba_poza_0), 'niciunul'), ',')) x;
+  RAISE NOTICE 'OK inainte: % loturi (% finalizate); % serii; % dubluri de serie; % loturi finalizate incomplete (id: %); TRUNCATE client pe componente: %; index unic pe serie: %', v_lot, v_fin, v_ser, v_dub, v_inc, v_ids, v_tr, v_idx;
   IF v_dub > 0 THEN RAISE NOTICE 'ATENTIE: migrarea va REFUZA (serii dublate) - se lamuresc intai cu omul'; END IF;
 END $bilant$;
 
@@ -103,7 +121,7 @@ SELECT set_config('gazpet.livrare_migrare', '20270322a_magazie_productie_lot_fin
 SELECT set_config('gazpet.livrare_migrare', '', true);
 CREATE TEMP TABLE proba_poza_1 ON COMMIT DROP AS SELECT pg_temp.poza_catalog() AS c;
 DO $dupa$
-DECLARE v_n int; v_m int;
+DECLARE v_n int; v_m int; v_idx0 text; v_idx1 text; v_marcaj text; v_text text;
 BEGIN
   IF pg_temp.poza_date() IS DISTINCT FROM (SELECT d FROM proba_poza_0) THEN RAISE EXCEPTION 'PROBA: migrarea a schimbat DATE (nu avea voie)'; END IF;
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN RAISE EXCEPTION 'PROBA: portile Izometrie rosii dupa migrare: %', public.fn_izo_porti_lipsa(); END IF;
@@ -112,7 +130,23 @@ BEGIN
   IF v_n <> (SELECT count(*) FROM proba_incomplete_0) OR v_m <> v_n THEN
     RAISE EXCEPTION 'PROBA: view-ul arata % loturi (% din bilant), bilantul avea %', v_m, v_n, (SELECT count(*) FROM proba_incomplete_0);
   END IF;
-  RAISE NOTICE 'OK dupa migrare: view-ul = exact cele % loturi incomplete din bilant; portile verzi; nicio data schimbata', v_m;
+  -- indexul unic pe serie: cel existent PASTRAT neschimbat (nume + definitie) si al migrarii absent; fara unul inainte: al migrarii creat
+  SELECT idx INTO v_idx0 FROM proba_poza_0;
+  v_idx1 := pg_temp.idx_serie();
+  v_marcaj := split_part(coalesce(col_description('public.productie_loturi'::regclass,
+                (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attname = 'finalizare_cheie')), ''), ' | serie_unic=', 2);
+  IF v_idx0 = 'niciunul' THEN
+    IF v_idx1 <> 'productie_serii_serie_unic=CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii USING btree (serie)' OR v_marcaj <> 'creat:productie_serii_serie_unic' THEN
+      RAISE EXCEPTION 'PROBA: fara index unic pe serie inainte, migrarea trebuia sa creeze productie_serii_serie_unic (acum: %; marcaj: %)', v_idx1, v_marcaj;
+    END IF;
+    v_text := 'creat productie_serii_serie_unic';
+  ELSE
+    IF v_idx1 <> v_idx0 OR to_regclass('public.productie_serii_serie_unic') IS NOT NULL OR v_marcaj <> 'pastrat:' || split_part(v_idx0, '=', 1) THEN
+      RAISE EXCEPTION 'PROBA: indexul unic existent pe serie trebuia pastrat neschimbat, fara al migrarii (inainte: %; acum: %; marcaj: %)', v_idx0, v_idx1, v_marcaj;
+    END IF;
+    v_text := 'pastrat ' || split_part(v_idx0, '=', 1) || ' (neschimbat, al migrarii absent)';
+  END IF;
+  RAISE NOTICE 'OK dupa migrare: view-ul = exact cele % loturi incomplete din bilant; portile verzi; nicio data schimbata; indexul pe serie: %', v_m, v_text;
 END $dupa$;
 
 -- 3b. RPC-ul pe DATE DE PROBA (produs + lot + componenta create aici), ca utilizator authenticated, sub SAVEPOINT

@@ -4,7 +4,9 @@
 # O ruleaza sesiunea coordonatoare, DOAR pe clona, DUPA aplicarea migrarii 20270322a, cu variabilele PG* ale clonei in mediu si cu acordul
 # explicit ca pe clona se pot scrie date de proba:  PROBA_322_CLONA_SCRIE=da bash supabase/tests/20270322a_magazie_productie_lot_concurenta.sh
 # Ce scrie (COMIS, apoi STERS la final, si in trap): un produs de proba 'PROBA-CONC-322' (cod serie PRC322) cu doua loturi in lucru (A, B;
-# 1 buc fiecare) si cate o componenta de 10 lei. Toate operatiile de proba (RPC, UPDATE / INSERT / DELETE pe componente) sunt ANULATE
+# 1 buc fiecare) si cate o componenta de 10 lei; si, DOAR daca lipseste pe clona, randul 16 din magazie_tipuri_material (numit
+# 'PROBA-TIP16-322', sters la final tot de script, dupa ce verifica ca nicio bucata nu il foloseste). Toate operatiile de proba (RPC, UPDATE /
+# INSERT / DELETE pe componente) sunt ANULATE
 # (ROLLBACK in ambele sesiuni); la final se verifica: niciun rand in productie_serii / magazie_bucati / productie_stoc_miscari pentru
 # loturile de proba, loturile tot in_lucru, apoi datele de proba se sterg. Nimic nu ramane. NU pe productie.
 # Mecanica (tiparul 20261131h / 20270317a): sesiunea H (psql tinut deschis prin coproc) ia lock-urile si se opreste la un marcaj
@@ -29,7 +31,7 @@ set -euo pipefail
 [ "${PROBA_322_CLONA_SCRIE:-}" = da ] || { echo 'PROBA_CONCURENTA: lipseste PROBA_322_CLONA_SCRIE=da (scrie date de proba pe clona); nimic facut'; exit 2; }
 PSQL=(psql -X -q -v ON_ERROR_STOP=1)
 TMP=$(mktemp -d)
-HPID=''; H2PID=''; PROD=''
+HPID=''; H2PID=''; PROD=''; TIP16_PUS=''
 curata() {
   if [ -n "$HPID" ] && kill -0 "$HPID" 2>/dev/null; then
     printf 'ROLLBACK;\n\\q\n' >&"$HIN" 2>/dev/null || true
@@ -41,6 +43,12 @@ curata() {
   fi
   if [ -n "$PROD" ]; then
     "${PSQL[@]}" -c "DELETE FROM public.productie_loturi WHERE produs_id = $PROD; DELETE FROM public.productie_produse WHERE id = $PROD AND denumire = 'PROBA-CONC-322'" >/dev/null 2>&1 || echo "PROBA_CONCURENTA: datele de proba (produs $PROD) NU s-au putut sterge - de curatat manual"
+  fi
+  if [ -n "$TIP16_PUS" ]; then
+    # doar randul pus de script, si doar daca nicio bucata nu il foloseste (RPC-urile de proba au fost anulate; nimic comis pe el)
+    local n
+    n=$("${PSQL[@]}" -At -c "WITH d AS (DELETE FROM public.magazie_tipuri_material t WHERE t.id = 16 AND t.nume = 'PROBA-TIP16-322' AND NOT EXISTS (SELECT 1 FROM public.magazie_bucati b WHERE b.tip_material_id = 16) RETURNING t.id) SELECT count(*) FROM d" 2>/dev/null || echo x)
+    [ "$n" = 1 ] || echo "PROBA_CONCURENTA: tipul de material 16 (PROBA-TIP16-322) pus de script NU s-a putut sterge ($n) - de curatat manual"
   fi
   rm -rf "$TMP"
 }
@@ -55,6 +63,12 @@ UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 [[ "$UID_" =~ $UUID_RE ]] || esec 'niciun profil owner pentru claim-ul sub'
 [ "$("${PSQL[@]}" -At -c "SELECT count(*) FROM public.productie_produse WHERE denumire = 'PROBA-CONC-322'")" = 0 ] || esec 'a ramas un produs de proba de la o rulare anterioara - de curatat intai'
 AN=$("${PSQL[@]}" -At -c "SELECT extract(year FROM (now() AT TIME ZONE 'Europe/Bucharest'))::text")
+# tipul de material 16 (produs finit productie), cerut de RPC: daca lipseste pe clona, il punem pentru proba si il stergem la final (trap)
+if [ "$("${PSQL[@]}" -At -c "SELECT count(*) FROM public.magazie_tipuri_material WHERE id = 16")" = 0 ]; then
+  "${PSQL[@]}" -c "INSERT INTO public.magazie_tipuri_material (id, nume, categorie) VALUES (16, 'PROBA-TIP16-322', 'altele')" >/dev/null || esec 'tipul de material 16 lipseste pe clona si nu s-a putut pune pentru proba'
+  TIP16_PUS=1
+  echo 'PROBA_CONCURENTA: tipul de material 16 lipsea pe clona - pus pentru proba (PROBA-TIP16-322); se sterge la final'
+fi
 
 # 1. datele de proba (comise; sterse in trap)
 LINIE=$("${PSQL[@]}" -At -F ' ' -c "WITH p AS (INSERT INTO public.productie_produse (tip, denumire, dimensiune, clasa, cod_serie) VALUES ('altul', 'PROBA-CONC-322', 'p', NULL, 'PRC322') RETURNING id),

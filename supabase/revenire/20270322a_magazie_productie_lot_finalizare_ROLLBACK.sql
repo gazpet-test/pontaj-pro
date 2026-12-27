@@ -1,8 +1,13 @@
 -- REVENIRE 20270322a_magazie_productie_lot_finalizare. Versiunea 20270322100001. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard).
 -- Scoate EXACT ce a pus 20270322a: view-ul v_productie_loturi_incomplete, RPC-ul fn_productie_lot_finalizeaza, triggerul
--- trg_productie_lot_componente_garda + funcția lui fn_productie_lot_componente_garda, indexurile productie_loturi_finalizare_cheie_unic și
--- productie_serii_serie_unic (doar cel pus de migrare, recunoscut după comentariul lui) și coloanele productie_loturi.finalizare_cheie /
--- finalizare_cost. Bucățile / seriile / mișcările scrise prin RPC rămân — sunt date operaționale corecte, nu se ating (nicio scriere de date).
+-- trg_productie_lot_componente_garda + funcția lui fn_productie_lot_componente_garda, indexul productie_loturi_finalizare_cheie_unic, indexul
+-- productie_serii_serie_unic DOAR dacă migrarea l-a creat și coloanele productie_loturi.finalizare_cheie / finalizare_cost. Bucățile / seriile /
+-- mișcările scrise prin RPC rămân — sunt date operaționale corecte, nu se ating (nicio scriere de date).
+-- Indexul unic pe serie (r5, pct. 10 al migrării): decizia migrării stă în comentariul coloanei finalizare_cheie — „| serie_unic=creat:
+-- productie_serii_serie_unic” (migrarea l-a creat → se scoate, după verificarea definiției și a comentariului) sau „| serie_unic=pastrat:<nume>”
+-- (baza avea deja un index unic exact pe (serie), migrarea l-a păstrat → NU se atinge; revenirea cere ca el să fie tot acolo, exact pe (serie),
+-- valid, nepartial, iar indexul migrării să lipsească, și verifică la final că a rămas neschimbat). Marcaj lipsă / nerecunoscut / în contradicție
+-- cu catalogul = refuz, nimic schimbat. Pe producție și pe clonă: „pastrat:productie_serii_serie_key” (constrângerea UNIQUE existentă).
 -- DOVADA pentru reconciliere (r2, Jakarinos P2): cheile de intenție și costurile confirmate se pierd din tabel, dar ÎNAINTE de ștergere
 -- revenirea scrie câte un NOTICE pe fiecare lot finalizat prin RPC (id, cod, cheie, cost, data) + numărul lor → jurnalul runnerului le păstrează.
 -- Procedura: înainte de revenire se lămuresc cu Magazia încercările încă ambigue (ecranul lor arată „Lămurește încercarea anterioară”); după
@@ -45,14 +50,13 @@ LOCK TABLE public.productie_serii IN ACCESS EXCLUSIVE MODE;
 LOCK TABLE public.productie_lot_componente IN ACCESS EXCLUSIVE MODE;
 
 DO $pre$
-DECLARE v_p record; v_g record; v_t record; v_nr int; v_l record;
+DECLARE v_p record; v_g record; v_t record; v_nr int; v_l record; v_idx record; v_marcaj text; v_fel text; v_nume text;
 BEGIN
   IF to_regprocedure('public.fn_productie_lot_finalizeaza(uuid,bigint,integer,numeric)') IS NULL
      OR to_regprocedure('public.fn_productie_lot_componente_garda()') IS NULL
      OR NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.productie_lot_componente'::regclass AND t.tgname = 'trg_productie_lot_componente_garda')
      OR to_regclass('public.v_productie_loturi_incomplete') IS NULL
      OR to_regclass('public.productie_loturi_finalizare_cheie_unic') IS NULL
-     OR to_regclass('public.productie_serii_serie_unic') IS NULL
      OR (SELECT count(*) FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attname IN ('finalizare_cheie', 'finalizare_cost') AND NOT a.attisdropped) <> 2 THEN
     RAISE EXCEPTION '20270322a revenire: obiectele migrarii lipsesc (neaplicata sau deja revenita); nimic schimbat';
   END IF;
@@ -100,14 +104,42 @@ BEGIN
      OR NOT has_table_privilege('authenticated', 'public.v_productie_loturi_incomplete', 'SELECT') THEN
     RAISE EXCEPTION '20270322a revenire: v_productie_loturi_incomplete nu e exact view-ul migrarii (definitie / invoker / coloane / drepturi); nimic schimbat';
   END IF;
-  -- indexurile (definitia exacta + comentariul) si coloanele (tip)
-  IF obj_description('public.productie_serii_serie_unic'::regclass, 'pg_class') IS DISTINCT FROM
-       '20270322a: seriile produselor finite sunt unice in baza (nu doar prin numerotarea din ecran)'
-     OR pg_get_indexdef('public.productie_serii_serie_unic'::regclass) IS DISTINCT FROM 'CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii USING btree (serie)'
-     OR pg_get_indexdef('public.productie_loturi_finalizare_cheie_unic'::regclass) IS DISTINCT FROM 'CREATE UNIQUE INDEX productie_loturi_finalizare_cheie_unic ON public.productie_loturi USING btree (finalizare_cheie) WHERE (finalizare_cheie IS NOT NULL)'
+  -- indexul cheii (definitia exacta) si coloanele (tip)
+  IF pg_get_indexdef('public.productie_loturi_finalizare_cheie_unic'::regclass) IS DISTINCT FROM 'CREATE UNIQUE INDEX productie_loturi_finalizare_cheie_unic ON public.productie_loturi USING btree (finalizare_cheie) WHERE (finalizare_cheie IS NOT NULL)'
      OR (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attname = 'finalizare_cheie') IS DISTINCT FROM 'uuid'
      OR (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attname = 'finalizare_cost') IS DISTINCT FROM 'numeric' THEN
-    RAISE EXCEPTION '20270322a revenire: indexurile / coloanele nu sunt cele puse de migrare; nimic schimbat';
+    RAISE EXCEPTION '20270322a revenire: indexul cheii / coloanele nu sunt cele puse de migrare; nimic schimbat';
+  END IF;
+  -- indexul unic pe serie: decizia migrarii din marcajul coloanei finalizare_cheie (creat:… / pastrat:…), confruntata cu catalogul
+  v_marcaj := split_part(coalesce(col_description('public.productie_loturi'::regclass,
+                (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attname = 'finalizare_cheie')), ''), ' | serie_unic=', 2);
+  v_fel := split_part(v_marcaj, ':', 1); v_nume := split_part(v_marcaj, ':', 2);
+  SELECT count(*) AS nr, min(c.relname) AS nume, min(md5(pg_get_indexdef(i.indexrelid))) AS m INTO v_idx
+    FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am am ON am.oid = c.relam
+   WHERE i.indrelid = 'public.productie_serii'::regclass AND i.indisunique AND i.indimmediate
+     AND i.indnatts = 1 AND i.indnkeyatts = 1
+     AND i.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = i.indrelid AND a.attname = 'serie' AND NOT a.attisdropped)
+     AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indisvalid AND i.indisready AND i.indislive
+     AND am.amname = 'btree'
+     AND i.indclass[0] = (SELECT oc.oid FROM pg_opclass oc WHERE oc.opcname = 'text_ops' AND oc.opcmethod = am.oid)
+     AND i.indcollation[0] = (SELECT a.attcollation FROM pg_attribute a WHERE a.attrelid = i.indrelid AND a.attname = 'serie' AND NOT a.attisdropped);
+  IF v_fel = 'creat' THEN
+    IF v_nume <> 'productie_serii_serie_unic' OR to_regclass('public.productie_serii_serie_unic') IS NULL OR v_idx.nr <> 1 OR v_idx.nume <> 'productie_serii_serie_unic'
+       OR obj_description(to_regclass('public.productie_serii_serie_unic'), 'pg_class') IS DISTINCT FROM
+          '20270322a: seriile produselor finite sunt unice in baza (nu doar prin numerotarea din ecran)'
+       OR pg_get_indexdef(to_regclass('public.productie_serii_serie_unic')) IS DISTINCT FROM 'CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii USING btree (serie)' THEN
+      RAISE EXCEPTION '20270322a revenire: marcajul spune ca migrarea a creat productie_serii_serie_unic, dar indexul lipseste / nu e exact cel pus / nu e singurul pe serie (%); nimic schimbat', v_marcaj;
+    END IF;
+    PERFORM set_config('gazpet.r20270322a_serie_pastrat', '', true);
+  ELSIF v_fel = 'pastrat' THEN
+    IF to_regclass('public.productie_serii_serie_unic') IS NOT NULL OR v_idx.nr <> 1 OR v_idx.nume IS DISTINCT FROM v_nume OR v_nume = '' THEN
+      RAISE EXCEPTION '20270322a revenire: marcajul spune ca migrarea a pastrat indexul "%" pe serie, dar catalogul arata altceva (% indexuri unice exact pe serie: %; al migrarii: %); nimic schimbat',
+        v_nume, v_idx.nr, coalesce(v_idx.nume, '-'), coalesce(to_regclass('public.productie_serii_serie_unic')::text, 'lipsa');
+    END IF;
+    -- indexul pastrat NU se atinge; la final se verifica ca e tot acolo, cu aceeasi definitie
+    PERFORM set_config('gazpet.r20270322a_serie_pastrat', v_idx.m || ' ' || v_idx.nume, true);
+  ELSE
+    RAISE EXCEPTION '20270322a revenire: marcajul deciziei pe indexul seriei lipseste din comentariul coloanei finalizare_cheie (%); nimic schimbat', coalesce(nullif(v_marcaj, ''), '-');
   END IF;
   IF EXISTS (SELECT 1 FROM pg_depend d WHERE d.refclassid = 'pg_proc'::regclass
               AND d.refobjid IN ('public.fn_productie_lot_finalizeaza(uuid,bigint,integer,numeric)'::regprocedure, 'public.fn_productie_lot_componente_garda()'::regprocedure)
@@ -135,13 +167,32 @@ DROP FUNCTION public.fn_productie_lot_finalizeaza(uuid, bigint, integer, numeric
 DROP TRIGGER trg_productie_lot_componente_garda ON public.productie_lot_componente;
 DROP FUNCTION public.fn_productie_lot_componente_garda();
 DROP INDEX public.productie_loturi_finalizare_cheie_unic;
-DROP INDEX public.productie_serii_serie_unic;
+-- indexul seriei: doar cel creat de migrare (marcajul „creat”, verificat mai sus); cel pastrat nu se atinge
+DO $serie$ BEGIN
+  IF nullif(current_setting('gazpet.r20270322a_serie_pastrat', true), '') IS NULL THEN
+    DROP INDEX public.productie_serii_serie_unic;
+  ELSE
+    RAISE NOTICE '20270322a revenire: indexul unic pe serie "%" era dinaintea migrarii: ramane', substr(current_setting('gazpet.r20270322a_serie_pastrat', true), 34);
+  END IF;
+END $serie$;
 ALTER TABLE public.productie_loturi DROP COLUMN finalizare_cheie;
 ALTER TABLE public.productie_loturi DROP COLUMN finalizare_cost;
 
-DO $post$ BEGIN
+DO $post$
+DECLARE v_pastrat text := nullif(current_setting('gazpet.r20270322a_serie_pastrat', true), ''); v_idx record;
+BEGIN
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270322a_magazie_productie_lot_finalizare_ROLLBACK:' || txid_current() THEN
     RAISE EXCEPTION '20270322a revenire post: marcajul runnerului lipseste';
+  END IF;
+  -- indexul pastrat pe serie: tot acolo, exact pe (serie), valid, cu aceeasi definitie ca la verificare (nimic sters / redenumit)
+  IF v_pastrat IS NOT NULL THEN
+    SELECT count(*) AS nr, min(c.relname) AS nume, min(md5(pg_get_indexdef(i.indexrelid))) AS m INTO v_idx
+      FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+     WHERE i.indrelid = 'public.productie_serii'::regclass AND i.indisunique AND i.indisvalid AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indnatts = 1
+       AND i.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = i.indrelid AND a.attname = 'serie' AND NOT a.attisdropped);
+    IF v_idx.nr <> 1 OR v_idx.nume IS DISTINCT FROM substr(v_pastrat, 34) OR v_idx.m IS DISTINCT FROM left(v_pastrat, 32) THEN
+      RAISE EXCEPTION '20270322a revenire post: indexul unic pastrat pe serie ("%") nu mai e acolo neschimbat', substr(v_pastrat, 34);
+    END IF;
   END IF;
   IF to_regprocedure('public.fn_productie_lot_finalizeaza(uuid,bigint,integer,numeric)') IS NOT NULL
      OR to_regprocedure('public.fn_productie_lot_componente_garda()') IS NOT NULL

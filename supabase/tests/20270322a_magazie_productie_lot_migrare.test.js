@@ -14,6 +14,9 @@
 // (7) r3 (Jakarinos): trimiterea sub lacatul intre file (Web Locks) cu registru recitit sub lacat si stergere doar cu cheia proprie
 //     (src/productieLot.js, finalizeazaCuIntentie), costul normalizat la intrare (COST_PRECIZIE) + „deja” comparat exact, garda ia loturile
 //     in ordine crescatoare, preflight TRUNCATE pe componente, proba C4 (deadlock detectat) in scriptul de concurenta.
+// (8) r5: baza reala are deja indexul unic pe serie (productie_serii_serie_key): migrarea il pastreaza (nu il redenumeste / dubleaza / sterge),
+//     creeaza al ei doar daca lipseste, scrie decizia in comentariul coloanei finalizare_cheie; revenirea o citeste de acolo si nu atinge indexul
+//     pastrat; scheletul PGlite = schema reala; proba de clona isi pune singura tipul 16 (tranzactie anulata), cea de concurenta il pune si il sterge.
 // Comportamentul pe BD: supabase/tests/pglite/20270322a_magazie_productie_lot_local.mjs (PGlite, cu mutanti); concurenta pe doua sesiuni:
 // supabase/tests/20270322a_magazie_productie_lot_concurenta.sh (clona).
 import { describe, it, expect } from 'vitest'
@@ -30,7 +33,12 @@ const faraComentarii = t => t.split(NL).filter(l => !/^\s*--/.test(l)).join(NL)
 const CORP = MIG.slice(MIG.indexOf('AS $fn$') + 'AS $fn$'.length, MIG.indexOf('$fn$;'))
 const CORP_TG = MIG.slice(MIG.indexOf('AS $tg$') + 'AS $tg$'.length, MIG.indexOf('$tg$;'))
 const CONC = brut('supabase/tests/20270322a_magazie_productie_lot_concurenta.sh')
+const CLONA = brut('supabase/tests/20270322a_magazie_productie_lot_clona.sql')
+const SCHELET = brut('supabase/tests/20270322a_magazie_productie_lot_schelet.sql')
 const LIB = brut('src/productieLot.js').replace(/\r/g, '')
+// predicatul „index unic EXACT pe (serie)” (o coloana, fara expresie, nepartial, valid, btree text_ops, colationarea coloanei, nedeferabil)
+const PREDICAT_SERIE = 'AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indisvalid AND i.indisready AND i.indislive\n     AND am.amname = \'btree\'\n'
+  + "     AND i.indclass[0] = (SELECT oc.oid FROM pg_opclass oc WHERE oc.opcname = 'text_ops' AND oc.opcmethod = am.oid)"
 const STAMPILE = ['fn_izo_porti_definitii', 'fn_izo_porti_e3_definitii', 'fn_izo_porti_e3b_definitii', 'fn_izo_porti_e4_definitii', 'fn_izo_porti_e4b_definitii']
 
 describe('20270322a: forma pentru runner', () => {
@@ -117,6 +125,46 @@ describe('20270322a: RPC-ul fn_productie_lot_finalizeaza', () => {
     expect(MIG).toContain('CREATE UNIQUE INDEX productie_loturi_finalizare_cheie_unic ON public.productie_loturi (finalizare_cheie) WHERE finalizare_cheie IS NOT NULL;')
     expect(MIG).toContain('CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii (serie);')
   })
+  it('indexul unic existent pe serie (r5): pastrat daca e exact pe (serie), nepartial, valid; al migrarii doar daca lipseste; nimic sters / redenumit; decizia in marcajul coloanei', () => {
+    // preflight: clasificarea (predicatul complet, cu indimmediate si colationarea coloanei), refuzul „de alt fel sau mai multe”, decizia in parametrul local tranzactiei
+    expect(MIG.split(PREDICAT_SERIE).length).toBe(3)   // PRE + POST, acelasi predicat
+    expect(MIG).toContain("WHERE i.indrelid = 'public.productie_serii'::regclass AND i.indisunique AND i.indimmediate\n     AND i.indnatts = 1 AND i.indnkeyatts = 1")
+    expect(MIG).toContain("AND i.indcollation[0] = (SELECT a.attcollation FROM pg_attribute a WHERE a.attrelid = i.indrelid AND a.attname = 'serie' AND NOT a.attisdropped);")
+    expect(MIG).toContain("RAISE EXCEPTION '20270322a: productie_serii(serie) are indexuri unice de alt fel sau mai multe (%) — se revizuieste inainte; nimic schimbat'")
+    expect(MIG).toContain("PERFORM set_config('gazpet.m20270322a_serie_pastrat', CASE WHEN v_idx.nr = 1 THEN v_idx.m || ' ' || v_idx.nume ELSE '' END, true);")
+    expect(MIG).not.toContain("productie_serii(serie) are deja un index unic (alt nume) — se revizuieste inainte")
+    // pasul 2: crearea DOAR fara index existent; marcajul pe coloana in ambele cai; indexul pastrat nu primeste nici comentariu
+    const serie = MIG.slice(MIG.indexOf('DO $serie$'), MIG.indexOf('END $serie$;'))
+    expect(serie).toContain("DECLARE v_pastrat text := nullif(current_setting('gazpet.m20270322a_serie_pastrat', true), '');")
+    expect(serie).toContain('  IF v_pastrat IS NULL THEN\n    CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii (serie);\n    COMMENT ON INDEX public.productie_serii_serie_unic IS')
+    expect(serie).toContain("v_text || ' | serie_unic=creat:productie_serii_serie_unic'")
+    expect(serie).toContain("  ELSE\n    EXECUTE format('COMMENT ON COLUMN public.productie_loturi.finalizare_cheie IS %L', v_text || ' | serie_unic=pastrat:' || substr(v_pastrat, 34));\n  END IF;")
+    expect(serie.split('COMMENT ON INDEX').length).toBe(2)
+    // migrarea nu sterge / redenumeste / modifica niciun index sau constrangere existenta
+    expect(faraComentarii(MIG)).not.toMatch(/DROP (INDEX|CONSTRAINT)|ALTER INDEX|RENAME|REINDEX/)
+    // POST: exact un index unic exact pe serie; creat → definitia + comentariul + marcajul „creat”; pastrat → acelasi nume si definitie ca la PRE, al nostru lipsa, marcajul „pastrat:<nume>”
+    expect(MIG).toContain("RAISE EXCEPTION '20270322a post: % indexuri unice exact pe productie_serii(serie) (asteptat exact 1)', v_idx.nr;")
+    expect(MIG).toContain("OR v_marcaj IS DISTINCT FROM 'creat:productie_serii_serie_unic' THEN")
+    expect(MIG).toContain("IF to_regclass('public.productie_serii_serie_unic') IS NOT NULL OR v_idx.nume IS DISTINCT FROM substr(v_pastrat, 34) OR v_idx.m IS DISTINCT FROM left(v_pastrat, 32)\n       OR v_marcaj IS DISTINCT FROM 'pastrat:' || v_idx.nume THEN")
+    // revenirea: citeste marcajul, scoate indexul migrarii doar la „creat”, la „pastrat” cere indexul tot acolo si al migrarii lipsa, refuza marcaj lipsa; la final indexul pastrat neschimbat
+    expect(REV).toContain("' | serie_unic=', 2);\n  v_fel := split_part(v_marcaj, ':', 1); v_nume := split_part(v_marcaj, ':', 2);")
+    expect(REV).toContain("  IF v_fel = 'creat' THEN\n    IF v_nume <> 'productie_serii_serie_unic' OR to_regclass('public.productie_serii_serie_unic') IS NULL OR v_idx.nr <> 1 OR v_idx.nume <> 'productie_serii_serie_unic'")
+    expect(REV).toContain("  ELSIF v_fel = 'pastrat' THEN\n    IF to_regclass('public.productie_serii_serie_unic') IS NOT NULL OR v_idx.nr <> 1 OR v_idx.nume IS DISTINCT FROM v_nume OR v_nume = '' THEN")
+    expect(REV).toContain("PERFORM set_config('gazpet.r20270322a_serie_pastrat', v_idx.m || ' ' || v_idx.nume, true);")
+    expect(REV).toContain("RAISE EXCEPTION '20270322a revenire: marcajul deciziei pe indexul seriei lipseste din comentariul coloanei finalizare_cheie (%); nimic schimbat'")
+    expect(REV).toContain("  IF nullif(current_setting('gazpet.r20270322a_serie_pastrat', true), '') IS NULL THEN\n    DROP INDEX public.productie_serii_serie_unic;\n  ELSE\n    RAISE NOTICE")
+    expect(REV).toContain("RAISE EXCEPTION '20270322a revenire post: indexul unic pastrat pe serie (\"%\") nu mai e acolo neschimbat', substr(v_pastrat, 34);")
+    expect(faraComentarii(REV).match(/DROP INDEX/g).length).toBe(2)   // cheia + (conditionat) seria; nimic altceva
+    expect(faraComentarii(REV)).not.toMatch(/DROP CONSTRAINT|ALTER INDEX|RENAME/)
+    // scheletul PGlite = schema reala (constrangerea UNIQUE pe serie exista); probele: tipul 16 pus de proba de clona in tranzactia anulata, de cea de concurenta pus + sters
+    expect(SCHELET).toContain('ALTER TABLE ONLY public.productie_serii ADD CONSTRAINT productie_serii_serie_key UNIQUE (serie);')
+    expect(CLONA).toContain("INSERT INTO public.magazie_tipuri_material (id, nume, categorie) VALUES (16, 'Produs finit productie (PROBA 322)', 'altele');")
+    expect(CLONA).not.toContain("RAISE EXCEPTION 'PROBA: tipul de material 16 lipseste'")
+    expect(CLONA).toContain("IF v_idx1 <> v_idx0 OR to_regclass('public.productie_serii_serie_unic') IS NOT NULL OR v_marcaj <> 'pastrat:' || split_part(v_idx0, '=', 1) THEN")
+    expect(CONC).toContain("INSERT INTO public.magazie_tipuri_material (id, nume, categorie) VALUES (16, 'PROBA-TIP16-322', 'altele')")
+    expect(CONC).toContain("DELETE FROM public.magazie_tipuri_material t WHERE t.id = 16 AND t.nume = 'PROBA-TIP16-322' AND NOT EXISTS (SELECT 1 FROM public.magazie_bucati b WHERE b.tip_material_id = 16)")
+    expect(CONC.indexOf('TIP16_PUS=1')).toBeGreaterThan(CONC.indexOf('trap curata EXIT INT TERM'))
+  })
   it('seria: zerouri doar pana la 4 cifre (peste 9999 se lungeste, nu se taie)', () => {
     expect(CORP).toContain("lpad(v_nr::text, greatest(4, length(v_nr::text)), '0')")
     expect(CORP).not.toMatch(/lpad\(v_nr::text, 4, '0'\)/)
@@ -196,14 +244,17 @@ describe('20270322a: revenirea', () => {
       expect(a).toBeGreaterThan(0); expect(b).toBeGreaterThan(a); expect(c).toBeGreaterThan(b)
       expect(t.indexOf('DO $pre$')).toBeGreaterThan(c) // lock-urile INAINTEA verificarilor pe date
     }
-    expect(REV).toContain("obj_description('public.productie_serii_serie_unic'::regclass, 'pg_class') IS DISTINCT FROM\n       '20270322a: seriile produselor finite sunt unice in baza (nu doar prin numerotarea din ecran)'")
+    // indexul lipsa nu arunca 42P01 inaintea mesajului: to_regclass (NULL) in loc de ::regclass
+    expect(REV).toContain("OR obj_description(to_regclass('public.productie_serii_serie_unic'), 'pg_class') IS DISTINCT FROM\n          '20270322a: seriile produselor finite sunt unice in baza (nu doar prin numerotarea din ecran)'")
+    expect(REV).toContain("OR pg_get_indexdef(to_regclass('public.productie_serii_serie_unic')) IS DISTINCT FROM")
   })
   it('„exact acelasi obiect” (r2 P2): definitia view-ului prin md5-ul scris de migrare in comentariu, indexurile prin pg_get_indexdef, triggerul exact, drepturile exacte', () => {
     const DEF = "|| ' | def=' || md5(pg_get_viewdef('public.v_productie_loturi_incomplete'::regclass))"
     expect(MIG).toContain("EXECUTE format('COMMENT ON VIEW public.v_productie_loturi_incomplete IS %L',\n    obj_description('public.v_productie_loturi_incomplete'::regclass, 'pg_class') " + DEF)
     expect(REV).toContain("          " + DEF)
+    expect(MIG).toContain("pg_get_indexdef('public.productie_serii_serie_unic'::regclass) IS DISTINCT FROM 'CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii USING btree (serie)'")
+    expect(REV).toContain("pg_get_indexdef(to_regclass('public.productie_serii_serie_unic')) IS DISTINCT FROM 'CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii USING btree (serie)'")
     for (const t of [MIG, REV]) {
-      expect(t).toContain("pg_get_indexdef('public.productie_serii_serie_unic'::regclass) IS DISTINCT FROM 'CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii USING btree (serie)'")
       expect(t).toContain("pg_get_indexdef('public.productie_loturi_finalizare_cheie_unic'::regclass) IS DISTINCT FROM 'CREATE UNIQUE INDEX productie_loturi_finalizare_cheie_unic ON public.productie_loturi USING btree (finalizare_cheie) WHERE (finalizare_cheie IS NOT NULL)'")
     }
     expect(REV).toContain("IF v_t.tgtype <> 31 OR v_t.tgenabled <> 'O' OR v_t.tgnargs <> 0 OR NOT v_t.fara_when OR v_t.tgfoid <> 'public.fn_productie_lot_componente_garda()'::regprocedure")

@@ -35,8 +35,16 @@
 --       scriptul de concurență arată exact asta.
 --   (9) TRUNCATE ocolește triggerele de rând și RLS-ul: preflight-ul REFUZĂ dacă anon sau authenticated au TRUNCATE pe
 --       productie_lot_componente (retras pe toată schema de 20260930i; se verifică efectiv pe baza țintă, nu se presupune).
---   (3) Seriile unice în bază: index unic pe productie_serii(serie) — azi unicitatea stă doar în numerotarea din ecran. Dacă există deja
---       dubluri, migrarea REFUZĂ (le numește) și nu schimbă nimic: dublurile se lămuresc întâi cu omul (nu se șterg aici).
+--   (3) Seriile unice în bază: index unic pe productie_serii(serie). Dacă există deja dubluri, migrarea REFUZĂ (le numește) și nu schimbă
+--       nimic: dublurile se lămuresc întâi cu omul (nu se șterg aici).
+--  (10) Indexul unic EXISTENT pe serie (r5, auditul clonei + producției 26.12.2026: constrângerea productie_serii_serie_key UNIQUE (serie) e deja
+--       acolo): dacă baza are deja un index unic EXACT pe (serie) — o singură coloană, fără expresie, nepartial, valid și gata, btree cu clasa
+--       de operatori implicită (text_ops) și colaționarea coloanei, nedeferabil — migrarea îl PĂSTREAZĂ: nu îl redenumește, nu îl dublează
+--       cu al ei, nu îl comentează; creează productie_serii_serie_unic DOAR dacă nu există niciunul. Un index unic pe serie de ALT fel
+--       (parțial, invalid, altă clasă de operatori, deferabil) sau mai multe = refuz, se revizuiește întâi. Decizia se scrie la aplicare în
+--       comentariul coloanei finalizare_cheie („| serie_unic=creat:productie_serii_serie_unic” sau „| serie_unic=pastrat:<nume>”), iar
+--       revenirea o citește de acolo: scoate indexul migrării doar dacă ea l-a creat, și verifică la final că indexul păstrat e tot acolo,
+--       neschimbat. Pe producție și pe clonă calea e „pastrat:productie_serii_serie_key”.
 --   (4) Citirea loturilor rămase incomplete: public.v_productie_loturi_incomplete (security_invoker) — loturile „finalizat” cu alt număr
 --       de serii decât cantitatea, cu serii fără bucată în magazie sau fără mișcare „intrare_productie” pe cantitate; coloana lipsuri
 --       spune ce lipsește. Ecranul le arată într-o casetă; reconcilierea lor rămâne pas uman (date reale, pct. 3), nu o face migrarea.
@@ -47,12 +55,15 @@
 --   Ritualul porților (docs/izometrie/PORTI_REGULA.md): PRE verde → schimbarea → ștampilele calculate → POST verde; la fel în revenire.
 -- Preflight: obiectele și coloanele citite / scrise au forma așteptată (nume + tip), tipul de material 16 („Produs finit producție”, cel din
 --   ecran) există, RLS activ pe tabelele atinse, obiectele noi lipsesc (inclusiv: niciun trigger pe productie_lot_componente), fără dubluri de
---   serie; lock-urile în ordinea productie_loturi (ACCESS EXCLUSIVE — ADD COLUMN) → productie_serii (SHARE — indexul) → productie_lot_componente
---   (SHARE ROW EXCLUSIVE — triggerul), ÎNAINTEA verificărilor pe date (L06; la fel în revenire).
+--   serie, indexul unic existent pe serie clasificat (pct. 10); lock-urile în ordinea productie_loturi (ACCESS EXCLUSIVE — ADD COLUMN) →
+--   productie_serii (SHARE — indexul) → productie_lot_componente (SHARE ROW EXCLUSIVE — triggerul), ÎNAINTEA verificărilor pe date (L06; la fel
+--   în revenire). Decizia pe index trece din preflight în pasul 2 și în POST printr-un parametru local tranzacției
+--   (gazpet.m20270322a_serie_pastrat = md5-ul definiției + numele indexului păstrat, sau gol).
 -- Lock-urile din RPC (L06): rândul lotului FOR UPDATE → produsul FOR SHARE → lacătul consultativ pe prefix → scrieri. Triggerul componentelor:
 --   rândul componentei (implicit) → lotul FOR SHARE; RPC-ul nu blochează rânduri de componente → fără ciclu. Niciun alt modul.
 -- Revenire: supabase/revenire/20270322a_magazie_productie_lot_finalizare_ROLLBACK.sql (scoate view-ul, funcția, triggerul + funcția lui,
---   indexurile puse aici și coloanele finalizare_cheie / finalizare_cost — cheile de intenție și costurile confirmate se pierd din tabel, dar
+--   indexurile puse aici — pe serie DOAR dacă migrarea l-a creat, după marcaj; indexul păstrat NU se șterge — și coloanele finalizare_cheie /
+--   finalizare_cost — cheile de intenție și costurile confirmate se pierd din tabel, dar
 --   revenirea le scrie pe fiecare într-un NOTICE (dovada rămâne în jurnalul runnerului, pentru reconcilierea încercărilor încă ambigue); bucățile /
 --   seriile / mișcările scrise prin RPC rămân, sunt date operaționale corecte).
 -- Proba cu două sesiuni (ce nu se poate în PGlite): supabase/tests/20270322a_magazie_productie_lot_concurenta.sh, pe clonă.
@@ -94,7 +105,7 @@ LOCK TABLE public.productie_lot_componente IN SHARE ROW EXCLUSIVE MODE;
 
 -- ─── 1. Preflight: formele coloanelor, tipul de material, RLS, obiectele noi lipsesc, fără dubluri de serie, PRE porți ──────────────
 DO $pre$
-DECLARE v_dubluri text; v_nr int; v_col text; v_nume text;
+DECLARE v_dubluri text; v_nr int; v_col text; v_nume text; v_idx record; v_alte text;
 BEGIN
   -- coloanele citite / scrise de RPC și de view (nume:tip) — o schimbare de formă = refuz, nu o scriere într-o coloană greșită
   SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY a.attname) INTO v_col FROM pg_attribute a
@@ -169,9 +180,31 @@ BEGIN
   IF v_nr > 0 THEN
     RAISE EXCEPTION '20270322a: % serii dublate in productie_serii (%): nimic schimbat — se lamuresc intai cu omul', v_nr, v_dubluri;
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = 'public.productie_serii'::regclass AND i.indisunique
-              AND i.indnatts = 1 AND i.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = 'public.productie_serii'::regclass AND a.attname = 'serie')) THEN
-    RAISE EXCEPTION '20270322a: productie_serii(serie) are deja un index unic (alt nume) — se revizuieste inainte';
+  -- indexul unic existent pe serie (pct. 10): EXACT pe (serie) — o coloana, fara expresie, nepartial, valid si gata, btree cu clasa implicita
+  -- (text_ops) si colationarea coloanei, nedeferabil → se PASTREAZA (nu se creeaza al nostru); de alt fel / mai multe → refuz, se revizuieste
+  SELECT count(*) AS nr, min(c.relname) AS nume, min(md5(pg_get_indexdef(i.indexrelid))) AS m INTO v_idx
+    FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am am ON am.oid = c.relam
+   WHERE i.indrelid = 'public.productie_serii'::regclass AND i.indisunique AND i.indimmediate
+     AND i.indnatts = 1 AND i.indnkeyatts = 1
+     AND i.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = i.indrelid AND a.attname = 'serie' AND NOT a.attisdropped)
+     AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indisvalid AND i.indisready AND i.indislive
+     AND am.amname = 'btree'
+     AND i.indclass[0] = (SELECT oc.oid FROM pg_opclass oc WHERE oc.opcname = 'text_ops' AND oc.opcmethod = am.oid)
+     AND i.indcollation[0] = (SELECT a.attcollation FROM pg_attribute a WHERE a.attrelid = i.indrelid AND a.attname = 'serie' AND NOT a.attisdropped);
+  SELECT string_agg(c.relname || ' [' || pg_get_indexdef(i.indexrelid) || ']', ', ' ORDER BY c.relname) INTO v_alte
+    FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+   WHERE i.indrelid = 'public.productie_serii'::regclass AND i.indisunique AND i.indnatts = 1
+     AND i.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = i.indrelid AND a.attname = 'serie' AND NOT a.attisdropped)
+     AND (v_idx.nr <> 1 OR c.relname <> v_idx.nume);
+  IF v_alte IS NOT NULL OR v_idx.nr > 1 THEN
+    RAISE EXCEPTION '20270322a: productie_serii(serie) are indexuri unice de alt fel sau mai multe (%) — se revizuieste inainte; nimic schimbat',
+      coalesce(v_alte, v_idx.nr::text || ' exact pe serie');
+  END IF;
+  PERFORM set_config('gazpet.m20270322a_serie_pastrat', CASE WHEN v_idx.nr = 1 THEN v_idx.m || ' ' || v_idx.nume ELSE '' END, true);
+  IF v_idx.nr = 1 THEN
+    RAISE NOTICE '20270322a: productie_serii(serie) are deja indexul unic "%" exact pe (serie), nepartial si valid: se PASTREAZA, productie_serii_serie_unic nu se creeaza', v_idx.nume;
+  ELSE
+    RAISE NOTICE '20270322a: productie_serii(serie) nu are index unic: se creeaza productie_serii_serie_unic';
   END IF;
   -- bilantul de azi (informativ): loturile finalizate care ar aparea in v_productie_loturi_incomplete
   SELECT count(*) INTO v_nr FROM public.productie_loturi l
@@ -188,14 +221,24 @@ END $pre$;
 
 -- ─── 2. Cheia intenției pe lot + seriile unice ────────────────────────────────────────────────────────────────────────────────────
 ALTER TABLE public.productie_loturi ADD COLUMN finalizare_cheie uuid;
-COMMENT ON COLUMN public.productie_loturi.finalizare_cheie IS
-  '20270322a: cheia intentiei cu care lotul a fost finalizat prin fn_productie_lot_finalizeaza (reincercarea cu aceeasi cheie = raspunsul deja scris). NULL = finalizat pe calea veche / in lucru.';
 ALTER TABLE public.productie_loturi ADD COLUMN finalizare_cost numeric;
 COMMENT ON COLUMN public.productie_loturi.finalizare_cost IS
   '20270322a: costul total confirmat de om la finalizarea prin RPC (continutul legat de finalizare_cheie, L04): aceeasi cheie cu alt cost / alta cantitate = refuz CHEIE_ALT_CONTINUT.';
 CREATE UNIQUE INDEX productie_loturi_finalizare_cheie_unic ON public.productie_loturi (finalizare_cheie) WHERE finalizare_cheie IS NOT NULL;
-CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii (serie);
-COMMENT ON INDEX public.productie_serii_serie_unic IS '20270322a: seriile produselor finite sunt unice in baza (nu doar prin numerotarea din ecran)';
+-- seriile unice (pct. 10): indexul migrarii DOAR daca preflight-ul n-a gasit unul exact pe (serie); decizia ramane in comentariul coloanei
+-- finalizare_cheie (marcajul „| serie_unic=creat:… / pastrat:…”), de unde o citeste revenirea. Indexul pastrat nu se atinge (nici comentariu).
+DO $serie$
+DECLARE v_pastrat text := nullif(current_setting('gazpet.m20270322a_serie_pastrat', true), '');
+        v_text text := '20270322a: cheia intentiei cu care lotul a fost finalizat prin fn_productie_lot_finalizeaza (reincercarea cu aceeasi cheie = raspunsul deja scris). NULL = finalizat pe calea veche / in lucru.';
+BEGIN
+  IF v_pastrat IS NULL THEN
+    CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii (serie);
+    COMMENT ON INDEX public.productie_serii_serie_unic IS '20270322a: seriile produselor finite sunt unice in baza (nu doar prin numerotarea din ecran)';
+    EXECUTE format('COMMENT ON COLUMN public.productie_loturi.finalizare_cheie IS %L', v_text || ' | serie_unic=creat:productie_serii_serie_unic');
+  ELSE
+    EXECUTE format('COMMENT ON COLUMN public.productie_loturi.finalizare_cheie IS %L', v_text || ' | serie_unic=pastrat:' || substr(v_pastrat, 34));
+  END IF;
+END $serie$;
 
 -- ─── 3. RPC-ul: finalizarea într-o singură tranzacție ─────────────────────────────────────────────────────────────────────────────
 -- SECURITY INVOKER (RLS-ul omului, ca scrierile directe de azi). Corpul nu are SQL dinamic și nu schimbă calea de căutare: intră în
@@ -385,7 +428,7 @@ COMMENT ON VIEW public.v_productie_loturi_incomplete IS
 
 -- ─── 5. Postcondiții + ștampilele porților + POST ────────────────────────────────────────────────────────────────────────────────
 DO $post$
-DECLARE v_p record; v_t record;
+DECLARE v_p record; v_t record; v_idx record; v_pastrat text; v_marcaj text;
 BEGIN
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270322a_magazie_productie_lot_finalizare:' || txid_current() THEN
     RAISE EXCEPTION '20270322a post: marcajul runnerului lipseste';
@@ -420,13 +463,41 @@ BEGIN
                       'nr_serii:bigint,nr_serii_fara_bucata:bigint,nr_miscari:bigint,cantitate_miscari:numeric,lipsuri:text[]' THEN
     RAISE EXCEPTION '20270322a post: coloanele view-ului';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid = 'public.productie_serii_serie_unic'::regclass AND i.indisunique AND i.indisvalid)
-     OR NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid = 'public.productie_loturi_finalizare_cheie_unic'::regclass AND i.indisunique AND i.indisvalid)
-     OR pg_get_indexdef('public.productie_serii_serie_unic'::regclass) IS DISTINCT FROM 'CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii USING btree (serie)'
+  IF NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid = 'public.productie_loturi_finalizare_cheie_unic'::regclass AND i.indisunique AND i.indisvalid)
      OR pg_get_indexdef('public.productie_loturi_finalizare_cheie_unic'::regclass) IS DISTINCT FROM 'CREATE UNIQUE INDEX productie_loturi_finalizare_cheie_unic ON public.productie_loturi USING btree (finalizare_cheie) WHERE (finalizare_cheie IS NOT NULL)'
      OR (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attname = 'finalizare_cheie') IS DISTINCT FROM 'uuid'
      OR (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attname = 'finalizare_cost') IS DISTINCT FROM 'numeric' THEN
-    RAISE EXCEPTION '20270322a post: indexurile / coloanele finalizare_cheie, finalizare_cost';
+    RAISE EXCEPTION '20270322a post: indexul / coloanele finalizare_cheie, finalizare_cost';
+  END IF;
+  -- seriile unice (pct. 10): EXACT un index unic, valid, nepartial, exact pe (serie); al migrarii doar daca preflight-ul n-a gasit unul, altfel cel
+  -- gasit, neschimbat (acelasi nume, aceeasi definitie ca la preflight) si al nostru lipsa; marcajul de pe coloana spune acelasi lucru
+  SELECT count(*) AS nr, min(c.relname) AS nume, min(md5(pg_get_indexdef(i.indexrelid))) AS m INTO v_idx
+    FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am am ON am.oid = c.relam
+   WHERE i.indrelid = 'public.productie_serii'::regclass AND i.indisunique AND i.indimmediate
+     AND i.indnatts = 1 AND i.indnkeyatts = 1
+     AND i.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = i.indrelid AND a.attname = 'serie' AND NOT a.attisdropped)
+     AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indisvalid AND i.indisready AND i.indislive
+     AND am.amname = 'btree'
+     AND i.indclass[0] = (SELECT oc.oid FROM pg_opclass oc WHERE oc.opcname = 'text_ops' AND oc.opcmethod = am.oid)
+     AND i.indcollation[0] = (SELECT a.attcollation FROM pg_attribute a WHERE a.attrelid = i.indrelid AND a.attname = 'serie' AND NOT a.attisdropped);
+  v_pastrat := nullif(current_setting('gazpet.m20270322a_serie_pastrat', true), '');
+  v_marcaj := split_part(coalesce(col_description('public.productie_loturi'::regclass,
+                (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attname = 'finalizare_cheie')), ''), ' | serie_unic=', 2);
+  IF v_idx.nr <> 1 THEN
+    RAISE EXCEPTION '20270322a post: % indexuri unice exact pe productie_serii(serie) (asteptat exact 1)', v_idx.nr;
+  END IF;
+  IF v_pastrat IS NULL THEN
+    IF v_idx.nume <> 'productie_serii_serie_unic'
+       OR pg_get_indexdef('public.productie_serii_serie_unic'::regclass) IS DISTINCT FROM 'CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii USING btree (serie)'
+       OR obj_description('public.productie_serii_serie_unic'::regclass, 'pg_class') IS DISTINCT FROM '20270322a: seriile produselor finite sunt unice in baza (nu doar prin numerotarea din ecran)'
+       OR v_marcaj IS DISTINCT FROM 'creat:productie_serii_serie_unic' THEN
+      RAISE EXCEPTION '20270322a post: indexul productie_serii_serie_unic (definitie / comentariu) sau marcajul coloanei (%)', v_marcaj;
+    END IF;
+  ELSE
+    IF to_regclass('public.productie_serii_serie_unic') IS NOT NULL OR v_idx.nume IS DISTINCT FROM substr(v_pastrat, 34) OR v_idx.m IS DISTINCT FROM left(v_pastrat, 32)
+       OR v_marcaj IS DISTINCT FROM 'pastrat:' || v_idx.nume THEN
+      RAISE EXCEPTION '20270322a post: indexul unic pastrat pe serie nu e cel de la preflight, neschimbat (% / %), sau marcajul coloanei (%)', v_idx.nume, substr(v_pastrat, 34), v_marcaj;
+    END IF;
   END IF;
   -- triggerul componentelor: exact unul, BEFORE ROW INSERT / UPDATE / DELETE (tgtype 31), fara WHEN / argumente, activ, pe functia INVOKER
   SELECT t.tgtype, t.tgenabled, t.tgnargs, (t.tgqual IS NULL) AS fara_when, p.prosecdef, p.proconfig, p.prosrc,
@@ -453,5 +524,6 @@ BEGIN
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
     RAISE EXCEPTION '20270322a post: portile Izometrie nu sunt verzi dupa: %', public.fn_izo_porti_lipsa();
   END IF;
-  RAISE NOTICE '20270322a: RPC fn_productie_lot_finalizeaza + garda componentelor + v_productie_loturi_incomplete + finalizare_cheie / finalizare_cost + serii unice — gata';
+  RAISE NOTICE '20270322a: RPC fn_productie_lot_finalizeaza + garda componentelor + v_productie_loturi_incomplete + finalizare_cheie / finalizare_cost + serii unice (%) — gata',
+    CASE WHEN v_pastrat IS NULL THEN 'index creat: productie_serii_serie_unic' ELSE 'index existent pastrat: ' || v_idx.nume END;
 END $post$;

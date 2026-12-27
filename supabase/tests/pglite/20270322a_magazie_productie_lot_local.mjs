@@ -1,18 +1,22 @@
 // Proba LOCALĂ a migrării 20270322a (Magazie / Producție: finalizarea lotului într-o singură tranzacție — RPC cu cheie de intenție, serii
 // unice, view-ul loturilor incomplete) pe PGlite 0.4.x (PostgreSQL 17) — NU atinge nicio bază reală.
 // Baza: rolurile Supabase + auth.uid() (claim-ul sub), postgres NOSUPERUSER ca proprietar (ca pe Supabase), scheletul
-// supabase/tests/20270322a_magazie_productie_lot_schelet.sql (formele reale din auditul de noapte 26.12.2026) + date de probă.
+// supabase/tests/20270322a_magazie_productie_lot_schelet.sql (SCHEMA REALĂ din dump-ul auditului de noapte 26.12.2026, inclusiv constrângerea
+// productie_serii_serie_key UNIQUE (serie), care EXISTĂ pe producție și pe clonă) + date de probă.
+// Două baze (r5): „cu index” = scheletul ca atare (calea producției: migrarea PĂSTREAZĂ indexul existent, nu creează al ei, revenirea nu îl
+// atinge) și „fără index” (constrângerea scoasă înainte de migrare: migrarea creează productie_serii_serie_unic, revenirea îl scoate).
 // Secțiuni (--sectiune t0,t1,t4,t5,t6; implicit toate):
-//   t0  validatorul runnerului (dacă python3 e disponibil); refuzurile (fără marcaj, serii dublate, poarta Izometrie roșie); aplicarea
-//       (NOTICE-urile), a doua aplicare refuzată; md5 al corpului RPC = constanta din revenire; corpul curat pentru închiderea citirilor
-//   t1  comportamentul, ca utilizator authenticated: finalizare completă (bucăți + serii + mișcare + lot), aceeași cheie = „deja”, altă cheie =
-//       PT409, cheie refolosită, cantitate / cost schimbate, lot anulat / cantitate zecimală / inexistent / cod de serie lipsă, anon / fără
-//       utilizator, ATOMICITATE (o scriere picată = nimic scris), numerotarea continuă peste seriile existente, view-ul loturilor incomplete,
-//       indexurile unice
-//   t4  revenirea: refuz fără migrare / fără marcaj / cu RPC-ul schimbat / cu un obiect dependent; aplicare → revenire → stare identică →
-//       reaplicare → același comportament
-//   t5  MUTANȚI ai migrării și ai revenirii (fiecare TREBUIE prins: de postcondiții sau de comportament)
-//   t6  scriptul de clonă (psql, ASCII) rulat pe baza locală printr-un mini-psql (\set ignorat, \ir inclus) + migrare mutantă sub el
+//   t0  validatorul runnerului (dacă python3 e disponibil); refuzurile (fără marcaj, serii dublate, index unic parțial pe serie, poarta Izometrie
+//       roșie, TRUNCATE la client); aplicarea pe ambele baze (NOTICE-urile, marcajul de pe coloană, indexul existent neatins / al migrării creat),
+//       a doua aplicare refuzată; md5 al corpului RPC = constanta din revenire; corpul curat pentru închiderea citirilor
+//   t1  comportamentul, ca utilizator authenticated (pe ambele baze): finalizare completă (bucăți + serii + mișcare + lot), aceeași cheie = „deja”,
+//       altă cheie = PT409, cheie refolosită, cantitate / cost schimbate, lot anulat / cantitate zecimală / inexistent / cod de serie lipsă, anon /
+//       fără utilizator, ATOMICITATE (o scriere picată = nimic scris), numerotarea continuă peste seriile existente, view-ul loturilor incomplete,
+//       indexurile unice (exact unul pe serie, cel așteptat)
+//   t4  revenirea (pe ambele baze): refuz fără migrare / fără marcaj / cu RPC-ul schimbat / cu un obiect dependent / cu marcajul în contradicție
+//       cu catalogul; aplicare → revenire → stare identică (indexul existent tot acolo) → reaplicare → același comportament
+//   t5  MUTANȚI ai migrării și ai revenirii (fiecare TREBUIE prins: de postcondiții sau de comportament), fiecare pe baza unde calea lui rulează
+//   t6  scriptul de clonă (psql, ASCII) rulat pe baza locală printr-un mini-psql (\set ignorat, \ir inclus), pe ambele baze + mutanți sub el
 // Rulare (din rădăcina repo-ului): PGLITE_DIR=<folder cu node_modules/@electric-sql/pglite> node supabase/tests/pglite/20270322a_magazie_productie_lot_local.mjs
 import { readFileSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -66,12 +70,12 @@ const SN = n => `GZP-NUM-${AN}-${String(n).padStart(4, '0')}`
 const DATE = `
 INSERT INTO public.profiles (id, name, is_owner) VALUES ('${U.owner}', 'OWNER_T', true), ('${U.editor}', 'EDITOR_T', false), ('${U.viewer}', 'VIEWER_T', false);
 INSERT INTO public.sites (id, name) VALUES (1, 'SITE_T');
-INSERT INTO public.productie_produse (id, tip, denumire, dimensiune, clasa, cod_serie) VALUES
+INSERT INTO public.productie_produse (id, tip, denumire, dimensiune, clasa, cod_serie) OVERRIDING SYSTEM VALUE VALUES
   (1, 'flansa_multifunctionala', 'Flanșă multifuncțională', '8"', '#300', 'FM8'),
   (2, 'fiting_refulare', 'Fiting de refulare', '2"', NULL, NULL),
   (3, 'altul', '---', NULL, NULL, NULL),
   (4, 'altul', 'Număr mare', NULL, NULL, 'NUM');
-INSERT INTO public.productie_loturi (id, produs_id, cod_lot, cantitate, status, data_finalizare, created_by) VALUES
+INSERT INTO public.productie_loturi (id, produs_id, cod_lot, cantitate, status, data_finalizare, created_by) OVERRIDING SYSTEM VALUE VALUES
   (1, 1, 'L-001', 3, 'in_lucru', NULL, '${U.editor}'),
   (2, 1, 'L-002', 2, 'in_lucru', NULL, '${U.editor}'),
   (3, 2, NULL, 1, 'in_lucru', NULL, '${U.editor}'),
@@ -127,18 +131,31 @@ const numar = async db => (await q1(db, `SELECT (SELECT count(*) FROM public.mag
 const lot = async (db, id) => q1(db, 'SELECT id, status, cantitate::text AS cantitate, data_finalizare::text AS data_finalizare, finalizare_cheie, finalizare_cost::text AS finalizare_cost FROM public.productie_loturi WHERE id = $1', [id])
 const costLot = async (db, id) => Number(await val(db, 'SELECT coalesce(sum(valoare_lei), 0)::text FROM public.productie_lot_componente WHERE lot_id = $1', [id]))
 
-async function bazaNoua() {
+// faraIndexSerie: scoate constrângerea reală productie_serii_serie_key (calea „migrarea creează indexul ei”); implicit baza e ca producția
+async function bazaNoua({ faraIndexSerie = false } = {}) {
   const db = await PGlite.create()
   for (const s of BOOT) await db.exec(s)
   await db.exec('SET SESSION AUTHORIZATION postgres')
   const r = (await db.query("SELECT current_user::text AS cu, (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS s")).rows[0]
   if (r.cu !== 'postgres' || r.s !== false) throw new Error('bazaNoua: rolul de livrare nu e postgres NOSUPERUSER: ' + JSON.stringify(r))
   await db.exec(SCHELET)
+  if (faraIndexSerie) await db.exec('ALTER TABLE public.productie_serii DROP CONSTRAINT productie_serii_serie_key')
   await db.exec(DATE)
   const porti = await val(db, 'SELECT public.fn_izo_porti_lipsa() AS p')
   if (!Array.isArray(porti) || porti.length) throw new Error('bazaNoua: portile nu sunt verzi la pornire: ' + JSON.stringify(porti))
+  db.serieDinainte = !faraIndexSerie
   return db
 }
+const ETICHETA = db => (db.serieDinainte ? 'baza CU index pe serie (ca producția)' : 'baza FĂRĂ index pe serie')
+// indexurile unice EXACT pe productie_serii(serie): nume + definiție (predicatul testului, independent de cel din migrare)
+const indexuriSerie = db => pg(db, `SELECT c.relname AS nume, pg_get_indexdef(i.indexrelid) AS def, i.indpred IS NULL AS nepartial, i.indisvalid AS valid
+    FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+   WHERE i.indrelid = 'public.productie_serii'::regclass AND i.indisunique AND i.indnatts = 1
+     AND i.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = i.indrelid AND a.attname = 'serie') ORDER BY c.relname`)
+const DEF_SERIE_KEY = 'CREATE UNIQUE INDEX productie_serii_serie_key ON public.productie_serii USING btree (serie)'
+const DEF_SERIE_UNIC = 'CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii USING btree (serie)'
+const marcajSerie = db => val(db, `SELECT split_part(coalesce(col_description('public.productie_loturi'::regclass,
+  (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attname = 'finalizare_cheie')), ''), ' | serie_unic=', 2) AS m`)
 // fotografia completă (catalog + date) pentru „revenirea lasă starea identică”
 const STARE = async db => (await q1(db, `SELECT jsonb_build_object(
   'col', (SELECT string_agg(c.relname || '.' || a.attname || ':' || format_type(a.atttypid, a.atttypmod) || ':' || a.attnotnull || ':' || coalesce(col_description(a.attrelid, a.attnum), '-'), ',' ORDER BY c.relname, a.attnum)
@@ -281,6 +298,15 @@ async function verifica(db) {
   const d1 = await caRol(db, 'authenticated', U.editor, `INSERT INTO public.productie_serii (produs_id, lot_id, serie) VALUES (1, 7, $1)`, [S(7)])
   const d2 = await caRol(db, 'authenticated', U.editor, `UPDATE public.productie_loturi SET finalizare_cheie = $1 WHERE id = 7`, [K.k1])
   cere(d1.err === '23505' && d2.err === '23505', `indexurile unice: serie dublată 23505, cheie refolosită 23505 → ${JSON.stringify([d1, d2])}`)
+  // 13. indexul unic pe serie (r5): EXACT unul, cel așteptat pe baza respectivă (existent păstrat neschimbat / al migrării creat), marcajul la fel
+  const ix = await indexuriSerie(db), mk = await marcajSerie(db)
+  if (db.serieDinainte) {
+    cere(ix.length === 1 && ix[0].nume === 'productie_serii_serie_key' && ix[0].def === DEF_SERIE_KEY && ix[0].nepartial && ix[0].valid && mk === 'pastrat:productie_serii_serie_key',
+      `indexul existent productie_serii_serie_key păstrat neschimbat (singurul pe serie), al migrării absent, marcajul „pastrat” → ${JSON.stringify([ix, mk])}`)
+  } else {
+    cere(ix.length === 1 && ix[0].nume === 'productie_serii_serie_unic' && ix[0].def === DEF_SERIE_UNIC && ix[0].nepartial && ix[0].valid && mk === 'creat:productie_serii_serie_unic',
+      `indexul migrării productie_serii_serie_unic creat (singurul pe serie), marcajul „creat” → ${JSON.stringify([ix, mk])}`)
+  }
   return ab
 }
 
@@ -294,14 +320,10 @@ if (ruleaza('t0')) {
     } else ok(v.ok && /^OK \d+ /.test(v.out), `${f} trece validatorul (fără plafon): ${v.out.slice(0, 200)}`)
   }
   ok(!!MD5_REV, `revenirea are constanta md5 a corpului RPC: ${MD5_REV}`)
+  // A. baza ca producția: constrângerea productie_serii_serie_key UNIQUE (serie) e deja acolo
   let db = await bazaNoua()
   const s0 = await STARE(db)
   ok(/garda start invalida/.test(await eroare(aplicaMig(db, MIG, { marcaj: false })) || ''), 'fără marcajul runnerului: refuz')
-  // serii dublate → refuz numit
-  await pg(db, `INSERT INTO public.productie_serii (produs_id, lot_id, serie) VALUES (1, 9, '${S(5)}')`)
-  const eDub = await eroare(aplicaMig(db))
-  ok(/1 serii dublate in productie_serii \(GZP-FM8-\d{4}-0005 x2\)/.test(eDub || ''), `serii dublate: refuz care le numește → ${eDub}`)
-  await pg(db, `DELETE FROM public.productie_serii WHERE ctid = (SELECT max(ctid) FROM public.productie_serii WHERE serie = '${S(5)}')`)
   // poarta Izometrie roșie înainte → refuz
   await poarta(db, true)
   const eP = await eroare(aplicaMig(db))
@@ -312,10 +334,25 @@ if (ruleaza('t0')) {
   const eT = await eroare(aplicaMig(db))
   ok(/au TRUNCATE pe productie_lot_componente/.test(eT || ''), `TRUNCATE acordat lui authenticated pe componente: refuz → ${eT}`)
   await pg(db, 'REVOKE TRUNCATE ON public.productie_lot_componente FROM authenticated')
+  // un al doilea index unic pe serie, de ALT fel (parțial), pe lângă cel exact → refuz care îl numește; scos → merge
+  await pg(db, 'CREATE UNIQUE INDEX proba_serie_partial ON public.productie_serii (serie) WHERE lot_id IS NOT NULL')
+  const ePart = await eroare(aplicaMig(db))
+  ok(/indexuri unice de alt fel sau mai multe \(proba_serie_partial \[CREATE UNIQUE INDEX proba_serie_partial ON public\.productie_serii USING btree \(serie\) WHERE \(lot_id IS NOT NULL\)\]\)/.test(ePart || ''),
+    `index unic parțial pe serie pe lângă cel exact: refuz care îl numește → ${ePart}`)
+  await pg(db, 'DROP INDEX public.proba_serie_partial')
   ok(JSON.stringify(await STARE(db)) === JSON.stringify(s0), 'după refuzuri: starea identică')
   const jurnal = await aplicaMig(db)
-  ok(jurnal.some(m => /tipul de material 16 = "Produs finit producție"/.test(m)) && jurnal.some(m => /^20270322a: 2 loturi finalizate azi cu serii \/ bucati \/ miscare incomplete/.test(m)) && jurnal.some(m => /— gata$/.test(m)),
-    `aplicarea: NOTICE cu tipul 16, 2 loturi incomplete azi (6 și 9), gata → ${jurnal.join(' | ').slice(0, 400)}`)
+  ok(jurnal.some(m => /tipul de material 16 = "Produs finit producție"/.test(m)) && jurnal.some(m => /^20270322a: 2 loturi finalizate azi cu serii \/ bucati \/ miscare incomplete/.test(m))
+     && jurnal.some(m => m === '20270322a: productie_serii(serie) are deja indexul unic "productie_serii_serie_key" exact pe (serie), nepartial si valid: se PASTREAZA, productie_serii_serie_unic nu se creeaza')
+     && jurnal.some(m => /serii unice \(index existent pastrat: productie_serii_serie_key\) — gata$/.test(m)),
+    `aplicarea (${ETICHETA(db)}): NOTICE cu tipul 16, 2 loturi incomplete azi (6 și 9), indexul existent PĂSTRAT, gata → ${jurnal.join(' | ').slice(0, 600)}`)
+  {
+    const ix = await indexuriSerie(db)
+    ok(ix.length === 1 && ix[0].nume === 'productie_serii_serie_key' && ix[0].def === DEF_SERIE_KEY && await marcajSerie(db) === 'pastrat:productie_serii_serie_key'
+       && (await val(db, "SELECT to_regclass('public.productie_serii_serie_unic')::text AS r")) === null
+       && (await val(db, "SELECT obj_description('public.productie_serii_serie_key'::regclass, 'pg_class') AS c")) === null,
+      `după aplicare: productie_serii_serie_key neschimbat (definiție, fără comentariu), singurul pe serie; productie_serii_serie_unic lipsă; marcajul coloanei „pastrat:productie_serii_serie_key” → ${JSON.stringify(ix)}`)
+  }
   ok(/obiectele exista deja/.test(await eroare(aplicaMig(db)) || ''), 'a doua aplicare: refuz (există deja)')
   const m5 = await md5Corp(db)
   ok(m5 === MD5_REV, `md5 al corpului RPC pe PG17 (${m5}) = constanta din revenire`)
@@ -329,16 +366,37 @@ if (ruleaza('t0')) {
      && tg.m === (REV.match(/IF v_g\.m IS DISTINCT FROM '([0-9a-f]{32})' OR/) || [])[1],
     `garda componentelor: trigger BEFORE ROW INSERT / UPDATE / DELETE (tgtype 31), activ, funcție INVOKER cu FOR SHARE pe lot, fără magazie_bucati, fără EXECUTE pentru authenticated; md5 = constanta din revenire → ${JSON.stringify([tg?.tgtype, tg?.tgenabled, tg?.m])}`)
   await db.close()
+  // B. baza FĂRĂ index pe serie: dublurile refuzate cu nume; aplicarea creează indexul migrării, cu comentariul și marcajul lui
+  db = await bazaNoua({ faraIndexSerie: true })
+  const s0b = await STARE(db)
+  await pg(db, `INSERT INTO public.productie_serii (produs_id, lot_id, serie) VALUES (1, 9, '${S(5)}')`)
+  const eDub = await eroare(aplicaMig(db))
+  ok(/1 serii dublate in productie_serii \(GZP-FM8-\d{4}-0005 x2\)/.test(eDub || ''), `serii dublate (${ETICHETA(db)}): refuz care le numește → ${eDub}`)
+  await pg(db, `DELETE FROM public.productie_serii WHERE ctid = (SELECT max(ctid) FROM public.productie_serii WHERE serie = '${S(5)}')`)
+  ok(JSON.stringify(await STARE(db)) === JSON.stringify(s0b), 'după refuz: starea identică')
+  const jurnalB = await aplicaMig(db)
+  ok(jurnalB.some(m => m === '20270322a: productie_serii(serie) nu are index unic: se creeaza productie_serii_serie_unic') && jurnalB.some(m => /serii unice \(index creat: productie_serii_serie_unic\) — gata$/.test(m)),
+    `aplicarea (${ETICHETA(db)}): NOTICE „se creeaza productie_serii_serie_unic”, gata → ${jurnalB.join(' | ').slice(0, 400)}`)
+  {
+    const ix = await indexuriSerie(db)
+    ok(ix.length === 1 && ix[0].nume === 'productie_serii_serie_unic' && ix[0].def === DEF_SERIE_UNIC && await marcajSerie(db) === 'creat:productie_serii_serie_unic'
+       && (await val(db, "SELECT obj_description('public.productie_serii_serie_unic'::regclass, 'pg_class') AS c")) === '20270322a: seriile produselor finite sunt unice in baza (nu doar prin numerotarea din ecran)',
+      `după aplicare: productie_serii_serie_unic creat (definiție + comentariu), singurul pe serie; marcajul coloanei „creat:productie_serii_serie_unic” → ${JSON.stringify(ix)}`)
+  }
+  ok(/obiectele exista deja/.test(await eroare(aplicaMig(db)) || ''), 'a doua aplicare: refuz (există deja)')
+  await db.close()
 }
 
 if (ruleaza('t1')) {
-  console.log('t1. comportamentul (ca utilizator), atomicitatea, view-ul, indexurile')
-  const db = await bazaNoua()
-  await aplicaMig(db)
-  const ab = await verifica(db)
-  for (const a of ab) ok(false, a)
-  ok(ab.length === 0, `comportamentul după 20270322a: ${ab.length} abateri`)
-  await db.close()
+  console.log('t1. comportamentul (ca utilizator), atomicitatea, view-ul, indexurile — pe ambele baze')
+  for (const faraIndexSerie of [false, true]) {
+    const db = await bazaNoua({ faraIndexSerie })
+    await aplicaMig(db)
+    const ab = await verifica(db)
+    for (const a of ab) ok(false, a)
+    ok(ab.length === 0, `comportamentul după 20270322a (${ETICHETA(db)}): ${ab.length} abateri`)
+    await db.close()
+  }
 }
 
 if (ruleaza('t4')) {
@@ -376,10 +434,23 @@ if (ruleaza('t4')) {
   await pg(db, 'CREATE VIEW public.v_proba_dep AS SELECT lot_id FROM public.v_productie_loturi_incomplete')
   ok(/alt obiect depinde de RPC \/ garda \/ view/.test(await eroare(revino(db)) || ''), 'revenire cu un view dependent: refuz')
   await pg(db, 'DROP VIEW public.v_proba_dep')
+  // r5: marcajul „pastrat” în contradicție cu catalogul (cineva a pus între timp și indexul migrării) → refuz; scos → merge
+  await pg(db, 'CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii (serie)')
+  const eIx = await eroare(revino(db))
+  ok(/marcajul spune ca migrarea a pastrat indexul "productie_serii_serie_key" pe serie, dar catalogul arata altceva \(2 indexuri unice exact pe serie/.test(eIx || ''),
+    `revenire cu al doilea index unic pe serie (al migrării, pus manual) sub marcajul „pastrat”: refuz → ${(eIx || '').slice(0, 200)}`)
+  await pg(db, 'DROP INDEX public.productie_serii_serie_unic')
+  // r5: marcajul deciziei șters din comentariul coloanei → refuz (revenirea nu ghicește); pus la loc → merge
+  const comentariuCheie = await val(db, "SELECT col_description('public.productie_loturi'::regclass, (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attname = 'finalizare_cheie')) AS c")
+  ok(/ \| serie_unic=pastrat:productie_serii_serie_key$/.test(comentariuCheie || ''), `comentariul coloanei finalizare_cheie poartă decizia → ${String(comentariuCheie).slice(-60)}`)
+  await pg(db, "COMMENT ON COLUMN public.productie_loturi.finalizare_cheie IS 'altceva'")
+  ok(/marcajul deciziei pe indexul seriei lipseste/.test(await eroare(revino(db)) || ''), 'revenire fără marcajul deciziei pe coloană: refuz')
+  await pg(db, `COMMENT ON COLUMN public.productie_loturi.finalizare_cheie IS '${String(comentariuCheie).replace(/'/g, "''")}'`)
   ok(JSON.stringify(await STARE(db)) === JSON.stringify(s1), 'după refuzurile revenirii: starea de după migrare, identică')
   const j = await revino(db)
   ok(j.some(m => /^20270322a revenire: 0 loturi finalizate prin RPC isi pierd cheia/.test(m)), `revenirea: NOTICE cu loturile care pierd cheia (0 aici) → ${j.join(' | ').slice(0, 300)}`)
-  ok(JSON.stringify(await STARE(db)) === JSON.stringify(s0), 'aplicare → revenire: stare identică cu cea de dinainte (catalog + date)')
+  ok(j.some(m => m === '20270322a revenire: indexul unic pe serie "productie_serii_serie_key" era dinaintea migrarii: ramane'), 'revenirea: NOTICE că indexul existent pe serie rămâne')
+  ok(JSON.stringify(await STARE(db)) === JSON.stringify(s0), 'aplicare → revenire: stare identică cu cea de dinainte (catalog + date; productie_serii_serie_key tot acolo)')
   ok(/obiectele migrarii lipsesc/.test(await eroare(revino(db)) || ''), 'a doua revenire: refuz')
   await aplicaMig(db)
   ok(JSON.stringify(await STARE(db)) === JSON.stringify(s1), 'reaplicarea: stare identică cu prima aplicare')
@@ -395,15 +466,38 @@ if (ruleaza('t4')) {
      && dovezi[2] === `20270322a revenire: dovada lot 3 (-): cheie ${K.k6}, cost confirmat 0, finalizat ${AZI}` && /dovada lot 11 \(L-011\): cheie 0000000a-0000-4000-8000-000000000010, cost confirmat 0/.test(dovezi[3]),
     `revenirea după 4 finalizări prin RPC: NOTICE „4 loturi … pierd cheia” + 4 NOTICE-uri „dovada lot … cheie … cost …”, bucățile / seriile / mișcările rămân → ${dovezi.join(' | ').slice(0, 400)}`)
   await db.close()
+  // baza FĂRĂ index pe serie: revenirea scoate indexul migrării; marcajul „creat” fără index → refuz; pus la loc → merge
+  console.log('     revenirea pe baza fără index pe serie')
+  {
+    const db2 = await bazaNoua({ faraIndexSerie: true })
+    const s0b = await STARE(db2)
+    await aplicaMig(db2)
+    const s1b = await STARE(db2)
+    await pg(db2, 'DROP INDEX public.productie_serii_serie_unic')
+    ok(/marcajul spune ca migrarea a creat productie_serii_serie_unic, dar indexul lipseste/.test(await eroare(revino(db2)) || ''), `revenire cu indexul migrării șters sub marcajul „creat”: refuz (${ETICHETA(db2)})`)
+    await pg(db2, DEF_SERIE_UNIC)
+    await pg(db2, `COMMENT ON INDEX public.productie_serii_serie_unic IS '20270322a: seriile produselor finite sunt unice in baza (nu doar prin numerotarea din ecran)'`)
+    ok(JSON.stringify(await STARE(db2)) === JSON.stringify(s1b), 'indexul migrării pus la loc (starea de după migrare)')
+    const jb = await revino(db2)
+    ok(!jb.some(m => /era dinaintea migrarii: ramane/.test(m)) && (await indexuriSerie(db2)).length === 0, 'revenirea scoate indexul migrării (niciun index unic pe serie rămas, fără NOTICE „ramane”)')
+    ok(JSON.stringify(await STARE(db2)) === JSON.stringify(s0b), `aplicare → revenire (${ETICHETA(db2)}): stare identică cu cea de dinainte`)
+    await aplicaMig(db2)
+    ok(JSON.stringify(await STARE(db2)) === JSON.stringify(s1b), 'reaplicarea: stare identică cu prima aplicare')
+    const ab = await verifica(db2)
+    for (const a of ab) ok(false, a)
+    ok(ab.length === 0, `comportamentul după reaplicare (${ETICHETA(db2)}): ${ab.length} abateri`)
+    await db2.close()
+  }
 }
 
 if (ruleaza('t5')) {
   console.log('t5. MUTANȚI (fiecare trebuie prins: postcondiții sau comportament)')
+  // [din, in_, ori = 1]: textul trebuie găsit de EXACT `ori` ori (implicit o dată); „ori” > 1 doar când aceeași gardă e scrisă în PRE și în POST
   const aplica = (text, lista) => {
     let t = text
-    for (const [din, in_] of lista) {
+    for (const [din, in_, ori = 1] of lista) {
       const n = t.split(din).length - 1
-      if (n !== 1) throw new Error(`mutantul găsește textul de ${n} ori: ` + din.slice(0, 90))
+      if (n !== ori) throw new Error(`mutantul găsește textul de ${n} ori (așteptat ${ori}): ` + din.slice(0, 90))
       t = t.split(din).join(in_)
     }
     return t
@@ -438,14 +532,33 @@ if (ruleaza('t5')) {
     ['view-ul nu mai spune „fara miscare de stoc”', [["CASE WHEN m.nr_miscari = 0 THEN 'fara miscare de stoc'", "CASE WHEN false THEN 'fara miscare de stoc'"]]],
     ['view-ul fără security_invoker', [['CREATE VIEW public.v_productie_loturi_incomplete WITH (security_invoker = on) AS', 'CREATE VIEW public.v_productie_loturi_incomplete AS']]],
     ['anon primește EXECUTE', [['FROM PUBLIC, anon;\nGRANT EXECUTE', 'FROM PUBLIC;\nGRANT EXECUTE']]],
-    ['indexul unic pe serie lipsește', [['CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii (serie);', 'CREATE INDEX productie_serii_serie_unic ON public.productie_serii (serie);']]],
-    ['preflight-ul nu mai refuză seriile dublate', [["IF v_nr > 0 THEN\n    RAISE EXCEPTION '20270322a: % serii dublate", "IF false THEN\n    RAISE EXCEPTION '20270322a: % serii dublate"]], 'dubluri'],
+    ['indexul unic pe serie lipsește (baza fără index)', [['    CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii (serie);', '    CREATE INDEX productie_serii_serie_unic ON public.productie_serii (serie);']], null, 'fara'],
+    ['preflight-ul nu mai refuză seriile dublate (baza fără index)', [["IF v_nr > 0 THEN\n    RAISE EXCEPTION '20270322a: % serii dublate", "IF false THEN\n    RAISE EXCEPTION '20270322a: % serii dublate"]], 'dubluri', 'fara'],
     ['fără PRE pe porțile Izometrie', [[PRE_PORTI, '']], 'poarta'],
+    // r5: indexul unic existent pe serie
+    ['migrarea creează indexul ei și când există unul (dublare)', [['  IF v_pastrat IS NULL THEN\n    CREATE UNIQUE INDEX', '  IF true THEN\n    CREATE UNIQUE INDEX']]],
+    ['migrarea înlocuiește indexul existent cu al ei (șters + creat sub același marcaj)', [[
+      "    EXECUTE format('COMMENT ON COLUMN public.productie_loturi.finalizare_cheie IS %L', v_text || ' | serie_unic=pastrat:' || substr(v_pastrat, 34));",
+      "    EXECUTE format('ALTER TABLE public.productie_serii DROP CONSTRAINT %I', substr(v_pastrat, 34));\n    CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii (serie);\n"
+        + "    EXECUTE format('COMMENT ON COLUMN public.productie_loturi.finalizare_cheie IS %L', v_text || ' | serie_unic=pastrat:' || substr(v_pastrat, 34));"]]],
+    ['marcajul deciziei („pastrat”) nu se scrie pe coloană (revenirea n-ar mai ști)', [["v_text || ' | serie_unic=pastrat:' || substr(v_pastrat, 34));", 'v_text);']]],
+    ['preflight-ul ia un index parțial drept index exact pe serie (baza fără index + index parțial)', [['AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indisvalid AND i.indisready AND i.indislive', 'AND i.indexprs IS NULL AND i.indisvalid AND i.indisready AND i.indislive', 2]], 'partial', 'fara'],
   ]
-  for (const [nume, lista, mod] of MUT) {
+  for (const [nume, lista, mod, baza] of MUT) {
     let text
     try { text = aplica(MIG, lista) } catch (e) { ok(false, `mutantul „${nume}”: ${e.message}`); continue }
-    const db = await bazaNoua()
+    const db = await bazaNoua({ faraIndexSerie: baza === 'fara' })
+    if (mod === 'partial') {
+      // un index unic PARȚIAL pe serie: originalul refuză („alt fel”); mutantul îl ia drept bun, nu creează al lui → comportamentul îl prinde
+      await pg(db, 'CREATE UNIQUE INDEX proba_serie_partial ON public.productie_serii (serie) WHERE lot_id IS NOT NULL')
+      const eOrig = await eroare(aplicaMig(db))
+      ok(/indexuri unice de alt fel sau mai multe \(proba_serie_partial/.test(eOrig || ''), `mutantul „${nume}”: originalul refuză indexul parțial (${(eOrig || '').slice(0, 100)})`)
+      const e = await eroare(aplicaMig(db, text))
+      if (e) { ok(true, `mutantul „${nume}”: prins la aplicare (${e.slice(0, 110)})`); await db.close(); continue }
+      const ab = await verifica(db)
+      ok(ab.length > 0, `mutantul „${nume}”: prins de comportament (${ab.length} abateri; prima: ${(ab[0] || '').slice(0, 140)})`)
+      await db.close(); continue
+    }
     if (mod === 'poarta') {
       // PRE-ul porților e singura plasă: POST-ul recalculează ștampilele (poarta redevine verde), deci fără PRE mutantul TRECE pe o poartă roșie
       await poarta(db, true)
@@ -481,19 +594,22 @@ if (ruleaza('t5')) {
     ok(/nu e exact cea pusa/.test(eOrig || '') && eMut === null, `mutantul revenirii „fără amprenta corpului”: originalul refuză un RPC schimbat, mutantul l-ar șterge → amprenta e plasa (${eMut || 'a trecut'})`)
     await db.close()
   }
-  for (const [nume, lista] of [
+  for (const [nume, lista, baza] of [
     ['coloana finalizare_cheie nu se scoate', [['ALTER TABLE public.productie_loturi DROP COLUMN finalizare_cheie;\n', '']]],
     ['coloana finalizare_cost nu se scoate', [['ALTER TABLE public.productie_loturi DROP COLUMN finalizare_cost;\n', '']]],
-    ['indexul seriilor nu se scoate', [['DROP INDEX public.productie_serii_serie_unic;\n', '']]],
+    ['indexul seriilor (al migrării) nu se scoate (baza fără index)', [['    DROP INDEX public.productie_serii_serie_unic;\n', '']], 'fara'],
+    ['revenirea șterge indexul existent păstrat (baza ca producția)', [[
+      `    RAISE NOTICE '20270322a revenire: indexul unic pe serie "%" era dinaintea migrarii: ramane', substr(current_setting('gazpet.r20270322a_serie_pastrat', true), 34);`,
+      "    EXECUTE format('ALTER TABLE public.productie_serii DROP CONSTRAINT %I', substr(current_setting('gazpet.r20270322a_serie_pastrat', true), 34));"]]],
     ['view-ul nu se scoate', [['DROP VIEW public.v_productie_loturi_incomplete;\n', '']]],
     ['triggerul componentelor nu se scoate', [['DROP TRIGGER trg_productie_lot_componente_garda ON public.productie_lot_componente;\n', '']]],
     ['funcția gărzii nu se scoate', [['DROP FUNCTION public.fn_productie_lot_componente_garda();\n', '']]],
   ]) {
     let text
     try { text = aplica(REV, lista) } catch (e) { ok(false, `mutantul revenirii „${nume}”: ${e.message}`); continue }
-    const db = await bazaNoua(); await aplicaMig(db)
+    const db = await bazaNoua({ faraIndexSerie: baza === 'fara' }); await aplicaMig(db)
     const e = await eroare(revino(db, text))
-    ok(!!e && /mai exista|depinde|depend on it|does not exist|nu sunt verzi/.test(e), `mutantul revenirii „${nume}”: prins (${(e || 'A TRECUT').slice(0, 120)})`)
+    ok(!!e && /mai exista|depinde|depend on it|does not exist|nu sunt verzi|nu mai e acolo neschimbat/.test(e), `mutantul revenirii „${nume}”: prins (${(e || 'A TRECUT').slice(0, 120)})`)
     await db.close()
   }
 }
@@ -513,13 +629,37 @@ if (ruleaza('t6')) {
     try { await db.exec(text, { onNotice: n => note.push(n.message) }); return { note } }
     catch (e) { try { await db.exec('ROLLBACK') } catch { /* deja anulată */ } return { note, err: e.message } }
   }
+  // baza fără index (calea „creat”) și, la urmă, baza ca producția (calea „pastrat”) — pe aceasta rulează și mutanții de sub script
+  {
+    const dbF = await bazaNoua({ faraIndexSerie: true })
+    const sF = await STARE(dbF)
+    const rF = await ruleazaClona(dbF, inlinat(CLONA))
+    ok(!rF.err && rF.note.some(m => m.startsWith('PROBA_20270322a_GATA')), `scriptul de clonă trece pe ${ETICHETA(dbF)}: ${rF.err || rF.note.filter(m => /^OK /.test(m)).join(' / ').slice(0, 300)}`)
+    ok(rF.note.some(m => /; index unic pe serie: niciunul$/.test(m)) && rF.note.some(m => /^OK dupa migrare: .*indexul pe serie: creat productie_serii_serie_unic/.test(m)),
+      `bilanțul „înainte” fără index + „dupa migrare” cu indexul creat: ${rF.note.filter(m => /^OK (inainte|dupa migrare)/.test(m)).join(' / ')}`)
+    ok(JSON.stringify(await STARE(dbF)) === JSON.stringify(sF), 'după scriptul de clonă (ROLLBACK): starea identică')
+    await dbF.close()
+  }
   const db = await bazaNoua()
   const s0 = await STARE(db)
+  // tipul de material 16 lipsă pe „clonă” (bucățile fixturii mutate pe tipul 1 cât lipsește): scriptul îl pune singur, doar în tranzacția anulată (r5)
+  await pg(db, 'UPDATE public.magazie_bucati SET tip_material_id = 1 WHERE tip_material_id = 16')
+  await pg(db, 'DELETE FROM public.magazie_tipuri_material WHERE id = 16')
   const r = await ruleazaClona(db, inlinat(CLONA))
-  ok(!r.err && r.note.some(m => m.startsWith('PROBA_20270322a_GATA')), `scriptul de clonă trece pe baza locală: ${r.err || r.note.filter(m => /^OK /.test(m)).join(' / ').slice(0, 500)}`)
-  ok(r.note.some(m => /^OK inainte: 11 loturi \(4 finalizate\); 3 serii; 0 dubluri de serie; 2 loturi finalizate incomplete \(id: 6,9\); TRUNCATE client pe componente: niciunul$/.test(m)), `bilanțul „înainte” al scriptului: ${r.note.find(m => m.startsWith('OK inainte')) || '-'}`)
+  ok(!r.err && r.note.some(m => m.startsWith('PROBA_20270322a_GATA')), `scriptul de clonă trece pe ${ETICHETA(db)}: ${r.err || r.note.filter(m => /^OK /.test(m)).join(' / ').slice(0, 500)}`)
+  ok(r.note.some(m => /^OK preconditii: .*tipul 16 LIPSEA pe clona: pus doar in aceasta tranzactie/.test(m)) && Number(await val(db, 'SELECT count(*) FROM public.magazie_tipuri_material WHERE id = 16')) === 0,
+    `tipul 16 lipsă: pus de script în tranzacția anulată, absent după ROLLBACK → ${r.note.find(m => m.startsWith('OK preconditii')) || '-'}`)
+  await pg(db, "INSERT INTO public.magazie_tipuri_material (id, nume, categorie) VALUES (16, 'Produs finit producție', 'altele')")
+  await pg(db, 'UPDATE public.magazie_bucati SET tip_material_id = 16 WHERE id IN (500, 501)')
+  ok(JSON.stringify(await STARE(db)) === JSON.stringify(s0), 'după scriptul de clonă (ROLLBACK) + tipul 16 pus la loc: starea identică')
+  ok(r.note.some(m => /^OK inainte: 11 loturi \(4 finalizate\); 3 serii; 0 dubluri de serie; 2 loturi finalizate incomplete \(id: 6,9\); TRUNCATE client pe componente: niciunul; index unic pe serie: productie_serii_serie_key$/.test(m)), `bilanțul „înainte” al scriptului: ${r.note.find(m => m.startsWith('OK inainte')) || '-'}`)
+  ok(r.note.some(m => /^OK dupa migrare: .*indexul pe serie: pastrat productie_serii_serie_key \(neschimbat, al migrarii absent\)/.test(m)), `„dupa migrare”: indexul existent păstrat → ${r.note.find(m => m.startsWith('OK dupa migrare')) || '-'}`)
   ok(r.note.some(m => /^OK RPC \(date de proba, anulate imediat\).*COST_PRECIZIE.*LOT_INCHIS/.test(m)), 'scriptul exercită RPC-ul pe date de probă (finalizare, deja, alt conținut, precizia costului, PT409, garda componentelor)')
-  ok(JSON.stringify(await STARE(db)) === JSON.stringify(s0), 'după scriptul de clonă (ROLLBACK): starea identică')
+  // migrare mutantă sub scriptul de clonă: indexul existent înlocuit cu al migrării → fotografia catalogului după revenire ≠ cea de dinainte → proba pică
+  const rm0 = await ruleazaClona(db, inlinat(CLONA, MIG.split("    EXECUTE format('COMMENT ON COLUMN public.productie_loturi.finalizare_cheie IS %L', v_text || ' | serie_unic=pastrat:' || substr(v_pastrat, 34));")
+    .join("    EXECUTE format('ALTER TABLE public.productie_serii DROP CONSTRAINT %I', substr(v_pastrat, 34));\n    CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii (serie);\n"
+      + "    EXECUTE format('COMMENT ON COLUMN public.productie_loturi.finalizare_cheie IS %L', v_text || ' | serie_unic=pastrat:' || substr(v_pastrat, 34));")))
+  ok(!!rm0.err && !rm0.note.some(m => m.startsWith('PROBA_20270322a_GATA')), `scriptul de clonă prinde migrarea mutantă (indexul existent înlocuit): ${(rm0.err || 'A TRECUT').slice(0, 160)}`)
   // migrare mutantă sub scriptul de clonă: cheia nu se scrie → reîncercarea nu mai dă „deja” → proba pică
   const rm = await ruleazaClona(db, inlinat(CLONA, MIG.split('finalizare_cheie = p_cheie, finalizare_cost = p_cost_total\n   WHERE l.id = p_lot_id').join('finalizare_cheie = NULL, finalizare_cost = p_cost_total\n   WHERE l.id = p_lot_id')))
   ok(!!rm.err && !rm.note.some(m => m.startsWith('PROBA_20270322a_GATA')), `scriptul de clonă prinde migrarea mutantă (cheia nescrisă): ${(rm.err || 'A TRECUT').slice(0, 160)}`)
