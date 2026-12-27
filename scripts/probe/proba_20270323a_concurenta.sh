@@ -16,7 +16,9 @@
 #     închide (reparat, data_rezolvare = acum − 1 h) și pune utilajul Functional; fn(R6) cu ACELAȘI snapshot = deja + tichet_inchis, niciun
 #     tichet nou; snapshot-ul cu ✕ apăsat din nou (declarat_la = acum − 30 min) = tichet NOU (al doilea), evidența rescrisă (anterioare = 1),
 #     utilajul iar Nefunctional. I5b (R11b, varianta sigură): utilajul 900924 are un tichet de avarie ÎNCHIS la acum − 1 h, declarat la acum − 2 h
-#     → fn(R7) = reparat_intre_timp, niciun tichet nou, starea rămâne Functional.
+#     → fn(R7) = reparat_intre_timp, niciun tichet nou, starea rămâne Functional. I5c (review r7): utilajul 900925 are un tichet REPARAT la
+#     acum − 90 min (data_rezolvare) și ÎNCHIS administrativ la acum − 30 min; avaria declarată la acum − 60 min (după reparație, înaintea
+#     închiderii din birou) → fn(R9) = tichet NOU (reperul e reparația, nu închiderea administrativă), utilajul Nefunctional.
 # I6 (R12, necesarul șters — verificarea 6.3 r6): fn(R8) deschide cererea; necesarul golit în raport → fn(R8) = golita, cererea RĂMÂNE deschisă
 #     cu o notă în descriere; a doua trecere nu dublează nota; nicio cerere nouă.
 # Apoi revenirea cu rânduri în evidență: REFUZĂ (L14, cod ≠ 0, obiectele rămân); după ștergerea fixture-ului (verificată: 0 rânduri rămase,
@@ -30,7 +32,7 @@ Q="psql -X -q -At -v ON_ERROR_STOP=1 -h $H -p $P -U postgres -d postgres"
 M=supabase/migrations/20270323a_raport_zilnic_tichete_rpc.sql; R=supabase/revenire/20270323a_raport_zilnic_tichete_rpc_ROLLBACK.sql
 VM=20270323100000; VR=20270323100001
 UID_P=ffffffff-0000-4000-8000-000000900921
-SITES="900901, 900902, 900903, 900904, 900905, 900906, 900907"; ACTIVE="900921, 900922, 900923, 900924"
+SITES="900901, 900902, 900903, 900904, 900905, 900906, 900907, 900908"; ACTIVE="900921, 900922, 900923, 900924, 900925"
 log(){ echo "[$(date +%H:%M:%S.%N | cut -c1-12)] $*" | tee -a "$LOG"; }
 pica(){ log "PICAT: $*"; exit 1; }
 [ "$($Q -c "SELECT system_identifier FROM pg_control_system()")" = "$SIST" ] || pica "nu e clona"
@@ -136,11 +138,11 @@ INSERT INTO auth.users (id, instance_id, aud, role, email, encrypted_password, e
 INSERT INTO public.profiles (id, name, role, is_owner) VALUES ('$UID_P', 'PROBA 900921', 'manager_santier', false)
   ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, role = EXCLUDED.role, is_owner = false;
 INSERT INTO public.sites (id, name) VALUES (900901, 'PROBA-901'), (900902, 'PROBA-902'), (900903, 'PROBA-903'), (900904, 'PROBA-904'),
-  (900905, 'PROBA-905'), (900906, 'PROBA-906'), (900907, 'PROBA-907');
+  (900905, 'PROBA-905'), (900906, 'PROBA-906'), (900907, 'PROBA-907'), (900908, 'PROBA-908');
 INSERT INTO public.profile_sites (profile_id, site_id) VALUES ('$UID_P', 900901), ('$UID_P', 900902), ('$UID_P', 900903), ('$UID_P', 900904),
-  ('$UID_P', 900905), ('$UID_P', 900906), ('$UID_P', 900907);
+  ('$UID_P', 900905), ('$UID_P', 900906), ('$UID_P', 900907), ('$UID_P', 900908);
 INSERT INTO public.logistica_active (id, cod_intern, nr_inventar, stare) VALUES (900921, 'PROBA-921', 'PROBA-INV-921', 'Functional'), (900922, 'PROBA-922', 'PROBA-INV-922', 'Functional'),
-  (900923, 'PROBA-923', 'PROBA-INV-923', 'Functional'), (900924, 'PROBA-924', 'PROBA-INV-924', 'Functional');
+  (900923, 'PROBA-923', 'PROBA-INV-923', 'Functional'), (900924, 'PROBA-924', 'PROBA-INV-924', 'Functional'), (900925, 'PROBA-925', 'PROBA-INV-925', 'Functional');
 INSERT INTO public.rapoarte_zilnice (site_id, data, sef_santier, utilaje_snapshot, aprovizionare, created_by) VALUES
   (900901, (now() AT TIME ZONE 'Europe/Bucharest')::date, 'PROBA 900921', '[{"active_id": 900921, "cod": "PROBA-921", "stare": "nefunctional", "motiv": "proba"}]', 'proba materiale', '$UID_P'),
   (900902, (now() AT TIME ZONE 'Europe/Bucharest')::date, 'PROBA 900921', '[{"active_id": 900922, "cod": "PROBA-922", "stare": "nefunctional"}]', NULL, '$UID_P'),
@@ -151,17 +153,22 @@ INSERT INTO public.rapoarte_zilnice (site_id, data, sef_santier, utilaje_snapsho
      'declarat_la', to_char(now() - interval '2 hours', 'YYYY-MM-DD"T"HH24:MI:SS.MSOF'))), NULL, '$UID_P'),
   (900906, (now() AT TIME ZONE 'Europe/Bucharest')::date, 'PROBA 900921', jsonb_build_array(jsonb_build_object('active_id', 900924, 'cod', 'PROBA-924', 'stare', 'nefunctional',
      'declarat_la', to_char(now() - interval '2 hours', 'YYYY-MM-DD"T"HH24:MI:SS.MSOF'))), NULL, '$UID_P'),
-  (900907, (now() AT TIME ZONE 'Europe/Bucharest')::date, 'PROBA 900921', '[]', 'proba I6', '$UID_P');
+  (900907, (now() AT TIME ZONE 'Europe/Bucharest')::date, 'PROBA 900921', '[]', 'proba I6', '$UID_P'),
+  -- I5c (review r7): declarată acum 60 min — DUPĂ reparația de acum 90 min și ÎNAINTEA închiderii administrative de acum 30 min (tichetul de mai jos)
+  (900908, (now() AT TIME ZONE 'Europe/Bucharest')::date, 'PROBA 900921', jsonb_build_array(jsonb_build_object('active_id', 900925, 'cod', 'PROBA-925', 'stare', 'nefunctional', 'motiv', 'proba I5c',
+     'declarat_la', to_char(now() - interval '60 minutes', 'YYYY-MM-DD"T"HH24:MI:SS.MSOF'))), NULL, '$UID_P');
 INSERT INTO public.tichete (departament, subcategorie, titlu, descriere, entitate_tip, entitate_id, status, deschis_de, data_deschidere, data_inchidere)
   VALUES ('logistica', 'avarie_utilaj', 'PROBA-924 avarie inchisa', 'proba', 'activ', 900924, 'inchis', '$UID_P', now() - interval '3 hours', now() - interval '1 hour');
+INSERT INTO public.tichete (departament, subcategorie, titlu, descriere, entitate_tip, entitate_id, status, deschis_de, data_deschidere, data_rezolvare, data_inchidere)
+  VALUES ('logistica', 'avarie_utilaj', 'PROBA-925 avarie reparata, inchisa din birou', 'proba', 'activ', 900925, 'reparat', '$UID_P', now() - interval '3 hours', now() - interval '90 minutes', now() - interval '30 minutes');
 COMMIT;
 SQL
 trap curata EXIT
 rid(){ $Q -c "SELECT id FROM public.rapoarte_zilnice WHERE site_id = $1 AND data = (now() AT TIME ZONE 'Europe/Bucharest')::date"; }
-R1=$(rid 900901); R3=$(rid 900902); R4=$(rid 900903); R5=$(rid 900904); R6=$(rid 900905); R7=$(rid 900906); R8=$(rid 900907)
-[ -n "$R1" ] && [ -n "$R3" ] && [ -n "$R4" ] && [ -n "$R5" ] && [ -n "$R6" ] && [ -n "$R7" ] && [ -n "$R8" ] || pica "rapoartele de probă"
+R1=$(rid 900901); R3=$(rid 900902); R4=$(rid 900903); R5=$(rid 900904); R6=$(rid 900905); R7=$(rid 900906); R8=$(rid 900907); R9=$(rid 900908)
+[ -n "$R1" ] && [ -n "$R3" ] && [ -n "$R4" ] && [ -n "$R5" ] && [ -n "$R6" ] && [ -n "$R7" ] && [ -n "$R8" ] && [ -n "$R9" ] || pica "rapoartele de probă"
 [ "$($Q -c "SELECT count(*) FROM public.profiles WHERE id = '$UID_P' AND name = 'PROBA 900921'")" = "1" ] || pica "profilul de probă (triggerul handle_new_user?)"
-log "fixture: rapoartele $R1 (utilaj 900921 + aprovizionare), $R3 / $R4 (utilajul 900922 din două șantiere), $R5 (I4), $R6 (I5), $R7 (I5b), $R8 (I6)"
+log "fixture: rapoartele $R1 (utilaj 900921 + aprovizionare), $R3 / $R4 (utilajul 900922 din două șantiere), $R5 (I4), $R6 (I5), $R7 (I5b), $R8 (I6), $R9 (I5c)"
 
 log "== livrarea reală (runner)"
 run "$M" $VM || pica "livrarea: cod $?"
@@ -249,6 +256,18 @@ grep -q '"tichet": "reparat_intre_timp"' "$J/i5b.out" || pica "I5b: nu e reparat
 [ "$($Q -c "SELECT stare FROM public.logistica_active WHERE id = 900924")" = "Functional" ] || pica "I5b: starea utilajului a fost atinsă"
 [ "$($Q -c "SELECT count(*) FROM public.raport_zilnic_tichete WHERE raport_id = $R7")" = "1" ] || pica "I5b: evidența nu are rândul"
 log "   ok: reparat_intre_timp, niciun tichet / problemă, starea neatinsă"
+# reluarea (review r7 P2): același răspuns, deja, FĂRĂ tichet_inchis (nu e un tichet al acestui raport închis între timp)
+apel proba_s12b 0 "$R7" | $Q > "$J/i5b_2.out" 2>&1 || pica "I5b: reluarea a picat: $(cat "$J/i5b_2.out")"
+grep -q '"tichet": "reparat_intre_timp"' "$J/i5b_2.out" && grep -q '"deja": true' "$J/i5b_2.out" && ! grep -q '"tichet_inchis": true' "$J/i5b_2.out" || pica "I5b: reluarea nu e reparat_intre_timp + deja fără tichet_inchis: $(head -c 600 "$J/i5b_2.out")"
+[ "$($Q -c "SELECT count(*) FROM public.tichete WHERE deschis_de = '$UID_P' AND entitate_id::text = '900924'")" = "1" ] || pica "I5b: reluarea a deschis tichet"
+log "   ok: reluarea = reparat_intre_timp + deja, fără tichet_inchis"
+
+log "== I5c: reparat (data_rezolvare acum − 90 min), închis din birou acum − 30 min, declarat acum − 60 min pe $R9 / utilajul 900925 → avarie NOUĂ (review r7)"
+apel proba_s12c 0 "$R9" | $Q > "$J/i5c.out" 2>&1 || pica "I5c: apelul a picat: $(cat "$J/i5c.out")"
+grep -q '"tichet": "nou"' "$J/i5c.out" && ! grep -q 'reparat_intre_timp' "$J/i5c.out" || pica "I5c: avaria declarată după reparație nu a deschis tichet (închiderea administrativă luată drept reparație?): $(head -c 600 "$J/i5c.out")"
+[ "$($Q -c "SELECT count(*) FROM public.tichete WHERE deschis_de = '$UID_P' AND entitate_id::text = '900925'")" = "2" ] || pica "I5c: nu sunt exact 2 tichete (cel reparat + cel nou)"
+[ "$($Q -c "SELECT stare FROM public.logistica_active WHERE id = 900925")" = "Nefunctional" ] || pica "I5c: utilajul nu e Nefunctional"
+log "   ok: tichet nou peste tichetul reparat înainte de declarare (închis administrativ după), utilajul Nefunctional"
 
 log "== I6: necesarul șters din raport (R12) pe $R8"
 apel proba_s13 0 "$R8" | $Q > "$J/i6_1.out" 2>&1 || pica "I6: primul apel a picat: $(cat "$J/i6_1.out")"
@@ -306,4 +325,4 @@ run "$R" $VR || pica "revenirea finală: cod $?"
 [ "$(exista)" = "false" ] || pica "după revenire obiectele există"
 $Q -c "DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('$VM', '$VR')" >>"$LOG" 2>&1 || pica "istoricul migrării nu s-a putut curăța"
 [ "$(fixture_ramas)" = "0" ] || pica "au rămas urme ale probei după revenire"
-log "TOATE VERIFICARILE TRECUTE (I1 un tichet + o cerere, S2 deja; I2 un tichet + o problemă + o notă, S2 exista; I3 cererea ștearsă = stearsa; I4 revenirea refuză pe lacăt; I5 a doua avarie = al doilea tichet, resalvarea = deja; I5b reparat_intre_timp; I6 golita cu o notă; revenire refuzată cu rânduri, trecută după curățenie; 0 rânduri de probă rămase)"
+log "TOATE VERIFICARILE TRECUTE (I1 un tichet + o cerere, S2 deja; I2 un tichet + o problemă + o notă, S2 exista; I3 cererea ștearsă = stearsa; I4 revenirea refuză pe lacăt; I5 a doua avarie = al doilea tichet, resalvarea = deja; I5b reparat_intre_timp (și la reluare, fără tichet_inchis); I5c declarat după reparație, înaintea închiderii din birou = tichet nou; I6 golita cu o notă; revenire refuzată cu rânduri, trecută după curățenie; 0 rânduri de probă rămase)"

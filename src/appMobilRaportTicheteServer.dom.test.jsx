@@ -52,24 +52,33 @@ const SCRIERI = /^(tichete|tichete_asignati|logistica_active|logistica_probleme|
  * tichete = coada de răspunsuri ale funcției de tichete ({ data } sau { error }); gol = răspuns „ca serverul” din raportul salvat;
  * salvareEroare = fn_raport_zilnic_salveaza refuză
  */
-function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = null, salvareAmanata = false, sites = [{ id: 1, name: 'Lucrare test' }], meteo = [], urcari = [] } = {}) {
+// proiect = { id, activitati, unitati } = lucrarea (cu proiect_id) are deviz: activitățile / obiectele pe care se scriu cantitățile;
+// linii = cantitățile deja salvate pe raport ({ activitate_id, unitate_id, cantitate }); stareLogistica = starea utilajului 7 în Logistica
+function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = null, salvareAmanata = false, sites = [{ id: 1, name: 'Lucrare test' }], meteo = [], urcari = [],
+  proiect = null, linii = [], stareLogistica = 'Functional' } = {}) {
   const t = {
     profiles: [{ id: UID, name: 'TEST MP', role: 'manager', is_owner: false }],
     profile_sites: sites.map(s => ({ profile_id: UID, site_id: s.id, sites: { id: s.id, name: s.name } })),
-    sites: sites.map(s => ({ ...s, proiect_id: null, adresa: null, active: true })),
-    v_active_santier_recent: alimentari, logistica_active: [{ id: 7, stare: 'Functional' }],
+    sites: sites.map(s => ({ ...s, proiect_id: s.proiect_id ?? null, adresa: null, active: true })),
+    v_active_santier_recent: alimentari, logistica_active: [{ id: 7, stare: stareLogistica }],
     rapoarte_zilnice: raport ? [{ site_id: 1, data: AZI, versiune_salvare: 3, ...raport }] : [],
     meteo_cache: meteo, v_pontaj_personal_santier: [], logistica_alimentari: [],
+    executie_proiecte: proiect ? [{ id: proiect.id, raport_distributie: false }] : [],
+    proiect_activitati: (proiect?.activitati || []).map(a => ({ proiect_id: proiect.id, ...a })),
+    proiect_unitati: (proiect?.unitati || []).map(u => ({ proiect_id: proiect.id, ...u })),
+    v_executie_tinte: [],
+    raport_linii: linii.map(x => ({ ...x })),
   }
   // uidSesiune = contul sesiunii ACUM (testul îl poate schimba, ca o conectare cu alt cont în alt tab); ascultator = ascultătorul de cont al ecranului;
   // urcari = răspunsurile la urcarea pozelor, în ordine (null = reușește, { error } = pică), urcate = căile ajunse în Storage;
   // identitati = sub ce cont a plecat fiecare cerere a clientului legat (uid null = oprită: sesiunea nu mai era a contului legat);
-  // poartaMeteo = citirea vremii e ținută de test (ca un server lent) până o eliberează
-  const st = { t, cereri: [], salvari: [], apeluri: [], tichete, uidSesiune: UID, ascultator: null, raspUrcari: [...urcari], urcari: [], urcate: new Set(), identitati: [], poartaMeteo: null }
+  // poartaMeteo = citirea vremii e ținută de test (ca un server lent) până o eliberează; pica = tabelele a căror citire pică acum (rețea)
+  const st = { t, cereri: [], salvari: [], apeluri: [], tichete, uidSesiune: UID, ascultator: null, raspUrcari: [...urcari], urcari: [], urcate: new Set(), identitati: [], poartaMeteo: null, pica: new Set() }
   const executa = (tabel, f) => {
     st.cereri.push(`${tabel}:${f.op}`)
     const randuri = (t[tabel] ||= [])
     if (f.op !== 'select') return { data: null, error: { message: 'scriere directă neașteptată în test: ' + tabel, code: '42501' }, status: 403 }
+    if (st.pica.has(tabel)) return { data: null, error: { message: 'TypeError: Failed to fetch', code: '' }, status: 0 }
     let r = randuri.filter(x => f.filt.every(p => p(x)))
     if (f.lim != null) r = r.slice(0, f.lim)
     return { data: f.unul ? r[0] || null : r, error: null, status: 200 }
@@ -97,6 +106,7 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
         eq: (c, v) => { f.filt.push(x => String(x[c]) === String(v)); return q },
         in: (c, a) => { f.filt.push(x => a.map(String).includes(String(x[c]))); return q },
         lt: (c, v) => { f.filt.push(x => x[c] < v); return q },
+        gt: (c, v) => { f.filt.push(x => x[c] > v); return q },
         is: (c, v) => { f.filt.push(x => (v === null ? x[c] == null : x[c] === v)); return q },
         ilike: () => q, like: () => q, order: () => q, limit: n => { f.lim = n; return q },
         maybeSingle: () => { f.unul = true; return q }, single: () => { f.unul = true; return q },
@@ -106,7 +116,7 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
     },
     rpc: async (fn, args) => {
       const rand = () => t.rapoarte_zilnice.find(r => String(r.site_id) === String(args.p_site) && r.data === args.p_data) || null
-      if (fn === 'fn_raport_zilnic_citeste') { const r = rand(); return { data: { versiune: r ? r.versiune_salvare : 0, linii: [], raport: r ? { ...r } : null, distributie: [] }, error: null } }
+      if (fn === 'fn_raport_zilnic_citeste') { const r = rand(); return { data: { versiune: r ? r.versiune_salvare : 0, linii: r ? t.raport_linii.map(x => ({ ...x })) : [], raport: r ? { ...r } : null, distributie: [] }, error: null } }
       if (fn === 'fn_raport_zilnic_salveaza') {
         st.salvari.push(args)
         const salveaza = () => {
@@ -115,6 +125,8 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
           let r = rand()
           if (!r) { r = { id: RAPORT_ID, site_id: args.p_site, data: args.p_data, versiune_salvare: 0 }; t.rapoarte_zilnice.push(r) }
           Object.assign(r, args.p_antet, { versiune_salvare: v })
+          // ca RPC-ul real (20261208a): p_linii null = liniile nu se ating; listă = liniile devin exact lista (goală = șterse)
+          if (Array.isArray(args.p_linii)) t.raport_linii = args.p_linii.map(x => ({ ...x }))
           return { data: { ok: true, raport_id: r.id, versiune: v, versiune_curenta: v, duplicat: false }, error: null }
         }
         if (salvareAmanata) return new Promise(res => { st.elibereazaSalvarea = () => res(salveaza()) })   // răspunsul salvării vine când îl eliberează testul
@@ -203,6 +215,21 @@ const alegeZiua = async (m, zi) => {
 }
 // după o salvare reușită ecranul se întoarce singur în meniu (1,2 s); după una cu probleme rămâne
 const asteaptaIntoarcerea = async m => { await new Promise(r => setTimeout(r, 1500)); await m.asteapta() }
+// localStorage-ul telefonului (ciorna), păstrat cât ține testul; montarea îl pune pe fereastră înainte de a deschide raportul
+const storageNou = () => { const mem = new Map(); return { mem, storage: { get length() { return mem.size }, key: i => [...mem.keys()][i] ?? null, getItem: k => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => { mem.set(k, String(v)) }, removeItem: k => { mem.delete(k) } } } }
+const ciornaDin = mem => { const k = [...mem.keys()].find(x => x.startsWith('rz_ciorna|')); return k ? JSON.parse(mem.get(k)) : null }
+const monteazaCuStorage = async storage => {
+  const m = await monteaza(<MemoryRouter initialEntries={['/m']}><AppMobilManageri authProfile={PROFIL} authGata /></MemoryRouter>)
+  Object.defineProperty(m.j.window, 'localStorage', { value: storage, configurable: true })
+  return m
+}
+const redeschide = async m => { await m.apasa(m.buton('lucrare')); await m.pana(() => FORMULAR.test(m.text())) }
+// lucrarea 1 are proiect cu o activitate „Săpătură” (m), fără obiecte: un singur bloc, cantitatea se scrie direct
+const PROIECT = { id: 9, activitati: [{ id: 12, nume: 'Săpătură', um: 'm', ordine: 1, tip_raportare: 'cantitate', principala: false, sursa_executat: null, activ: true }], unitati: [] }
+const SITE_CU_PROIECT = [{ id: 1, name: 'Lucrare test', proiect_id: 9 }]
+const LINII_120 = [{ activitate_id: 12, unitate_id: null, cantitate: 120 }]
+const cantInput = m => m.d.querySelector('input[inputmode="decimal"][placeholder="0"]')
+const MSG_NECITITE = 'Cantitățile pe obiecte ale lucrării nu s-au putut citi'
 const scrieriDirecte = () => ref.bd.st.cereri.filter(c => SCRIERI.test(c))
 const RETEA = { message: 'TypeError: Failed to fetch', code: '' }
 
@@ -444,12 +471,9 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
 
   it('(5b) tichetele au picat, omul modifică raportul și apasă ← → ecranul se închide (raportul E salvat), iar la redeschidere ciorna cu modificarea așteaptă, nu e pierdută și nu e „trimisă”', async () => {
     ref.bd = bd({ tichete: [{ error: RETEA }] })
-    // localStorage-ul telefonului (ciorna), păstrat cât ține testul
-    const mem = new Map(), storage = { get length() { return mem.size }, key: i => [...mem.keys()][i] ?? null, getItem: k => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => { mem.set(k, String(v)) }, removeItem: k => { mem.delete(k) } }
-    const m = await monteaza(<MemoryRouter initialEntries={['/m']}><AppMobilManageri authProfile={PROFIL} authGata /></MemoryRouter>)
-    Object.defineProperty(m.j.window, 'localStorage', { value: storage, configurable: true })
-    await m.apasa(m.buton('lucrare'))
-    await m.pana(() => FORMULAR.test(m.text()))
+    const { mem, storage } = storageNou()
+    const m = await monteazaCuStorage(storage)
+    await redeschide(m)
     await bifeazaDefect(m, 'motor')
     await trimite(m)
     expect(m.buton('Reîncearcă tichetele')).toBeTruthy()
@@ -459,11 +483,124 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     expect(ref.bd.st.salvari).toHaveLength(1)                        // ieșirea nu salvează pe tăcute
     expect(ref.bd.st.apeluri).toHaveLength(1)                        // ... și nu reia tichetele pe tăcute
     expect([...mem.keys()].some(k => k.startsWith('rz_ciorna|'))).toBe(true)
-    await m.apasa(m.buton('lucrare'))
-    await m.pana(() => FORMULAR.test(m.text()))
+    await redeschide(m)
     expect(m.text()).toContain('Am reluat ce scriseseși')             // ce a scris după salvare e pe telefon, omul alege
     expect(lucrariInput(m).value).toBe('completare nesalvată')
     expect(ref.bd.st.t.rapoarte_zilnice[0].lucrari_efectuate ?? null).toBe(null)   // pe server e ce s-a salvat la apăsare, nu completarea
+  })
+
+  // ── review Jakarinos r7 (P1 cantitățile): ciorna păstrează DOAR ce a atins omul; cantitățile salvate nu se șterg și nu se pierd ──
+  it('(1a) r7: raport cu 120 m salvați; redeschis cât lucrarea nu se poate citi (cantități necitite) → omul schimbă textul și iese; redeschis cu citire bună → 120 m sunt tot acolo și pleacă la salvare (ciorna n-a acoperit cantitățile cu un bloc gol)', async () => {
+    ref.bd = bd({ sites: SITE_CU_PROIECT, proiect: PROIECT, raport: { id: RAPORT_ID, personal_snapshot: {}, poze: [], utilaje_snapshot: [] }, linii: LINII_120 })
+    const { mem, storage } = storageNou()
+    const m = await monteazaCuStorage(storage)
+    ref.bd.st.pica.add('sites')                                       // lucrarea (și proiectul ei) nu se poate citi: semnal slab
+    await redeschide(m)
+    expect(m.text()).toContain(MSG_NECITITE)                          // se spune; cantitățile nu se arată (nu se știu)
+    expect(cantInput(m)).toBe(null)
+    await m.scrie(lucrariInput(m), 'text modificat')
+    await m.apasa(m.buton('←'))
+    const c = ciornaDin(mem)
+    expect(c?.continut).toEqual({ lucrari: 'text modificat', cantitatiNecitite: true })   // doar ce a atins omul + marcajul; niciun bloc gol
+    expect(ref.bd.st.salvari).toHaveLength(0)
+    ref.bd.st.pica.delete('sites')                                    // semnalul a revenit
+    await redeschide(m)
+    expect(m.text()).toContain('Am reluat ce scriseseși')
+    expect(lucrariInput(m).value).toBe('text modificat')
+    expect(cantInput(m)?.value).toBe('120')                           // cantitatea salvată e la locul ei, nu goală
+    expect(m.text()).not.toContain(MSG_NECITITE)
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    expect(ref.bd.st.salvari[0].p_linii).toEqual(LINII_120)           // cantitățile pleacă neschimbate (nu [] = șterse)
+    expect(ref.bd.st.salvari[0].p_antet.lucrari_efectuate).toBe('text modificat')
+    expect(ref.bd.st.t.raport_linii).toEqual(LINII_120)
+    expect(m.text()).toContain('Raport actualizat')
+  })
+
+  it('(1b) r7: omul schimbă 120 → 160 m și iese (ciorna are 160); redeschis cât lucrarea nu se poate citi → salvarea e OPRITĂ cu mesaj, ciorna cu 160 rămâne; redeschis cu citire bună → 160 se aplică și pleacă', async () => {
+    ref.bd = bd({ sites: SITE_CU_PROIECT, proiect: PROIECT, raport: { id: RAPORT_ID, personal_snapshot: {}, poze: [], utilaje_snapshot: [] }, linii: LINII_120 })
+    const { mem, storage } = storageNou()
+    const m = await monteazaCuStorage(storage)
+    await redeschide(m)
+    expect(cantInput(m)?.value).toBe('120')
+    await m.scrie(cantInput(m), '160')
+    await m.apasa(m.buton('←'))
+    expect(ciornaDin(mem)?.continut).toEqual({ blocuri: [{ unitateId: null, valori: { 12: '160' }, toate: false }] })
+    ref.bd.st.pica.add('sites')
+    await redeschide(m)
+    expect(m.text()).toContain(MSG_NECITITE)
+    expect(m.text()).toContain('Cantitățile din ciornă NU s-au putut pune încă')   // omul află că cei 160 m așteaptă pe telefon
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(0)                        // nimic trimis: nici [] peste 120, nici null cu ciorna ștearsă
+    expect(m.text()).toContain('Raportul NU se trimite')
+    expect(ciornaDin(mem)?.continut.blocuri).toEqual([{ unitateId: null, valori: { 12: '160' }, toate: false }])   // cei 160 m sunt tot pe telefon
+    expect(ref.bd.st.t.raport_linii).toEqual(LINII_120)              // pe server tot 120
+    await m.scrie(lucrariInput(m), 'scris cât nu se citeau cantitățile')
+    await m.apasa(m.buton('←'))
+    // ciorna rescrisă cât cantitățile erau necitite: textul nou + cei 160 m păstrați neatinși + marcajul
+    expect(ciornaDin(mem)?.continut).toEqual({ lucrari: 'scris cât nu se citeau cantitățile', blocuri: [{ unitateId: null, valori: { 12: '160' }, toate: false }], cantitatiNecitite: true })
+    ref.bd.st.pica.delete('sites')
+    await redeschide(m)
+    expect(m.text()).toContain('Am reluat ce scriseseși')
+    expect(cantInput(m)?.value).toBe('160')
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    expect(ref.bd.st.salvari[0].p_linii).toEqual([{ activitate_id: 12, unitate_id: null, cantitate: 160 }])
+    expect(ref.bd.st.t.raport_linii).toEqual([{ activitate_id: 12, unitate_id: null, cantitate: 160 }])
+    expect(m.text()).toContain('Raport actualizat')
+    expect(ciornaDin(mem)).toBe(null)                                 // ciorna e cuprinsă în ce s-a salvat → nu mai are rost
+  })
+
+  it('(1c) r7: ciorna nu se creează doar din deschiderea unui raport cu cantități necitite (nimic atins = nimic de păstrat)', async () => {
+    ref.bd = bd({ sites: SITE_CU_PROIECT, proiect: PROIECT, raport: { id: RAPORT_ID, personal_snapshot: {}, poze: [], utilaje_snapshot: [] }, linii: LINII_120 })
+    const { mem, storage } = storageNou()
+    const m = await monteazaCuStorage(storage)
+    ref.bd.st.pica.add('sites')
+    await redeschide(m)
+    await m.apasa(m.buton('←'))
+    expect(ciornaDin(mem)).toBe(null)
+  })
+
+  // ── review Jakarinos r7 (P1 avaria): declarat_la mereu completat; la pre-completare = momentul raportului anterior ──
+  it('(4) r7: utilaj „nefuncțional” pre-completat din raportul anterior (Logistica îl ține Nefuncțional) → snapshot-ul pleacă cu declarat_la = momentul raportului anterior (nu null, nu „acum”); momentul din snapshot-ul anterior se păstrează', async () => {
+    const MOMENT_PREV = `${IERI}T15:00:00.000Z`
+    const prev = (snap, extra = {}) => ({ id: 54, data: IERI, updated_at: MOMENT_PREV, personal_snapshot: {}, poze: [], utilaje_snapshot: [snap], ...extra })
+    const EX01 = { active_id: 7, cod: 'EX01', nume: 'Excavator', tip: 'Utilaj', stare: 'nefunctional', motiv: 'furtun spart' }
+    ref.bd = bd({ raport: prev(EX01), stareLogistica: 'Nefunctional' })
+    const m = await deschideRaport()
+    expect(m.text()).toContain('EX01')
+    expect(m.d.querySelector('input[placeholder="Ce problemă are?"]')?.value).toBe('furtun spart')
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    expect(ref.bd.st.salvari[0].p_data).toBe(AZI)
+    expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot).toEqual([expect.objectContaining({ active_id: 7, stare: 'nefunctional', declarat_la: MOMENT_PREV })])
+    // snapshot-ul anterior avea deja momentul declarării (apăsarea ✕ de ieri): e aceeași avarie, momentul se poartă mai departe
+    curataTot()
+    const DECLARAT_IERI = `${IERI}T09:30:00.000Z`
+    ref.bd = bd({ raport: prev({ ...EX01, declarat_la: DECLARAT_IERI }), stareLogistica: 'Nefunctional' })
+    const m2 = await deschideRaport()
+    await trimite(m2)
+    expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot).toEqual([expect.objectContaining({ active_id: 7, stare: 'nefunctional', declarat_la: DECLARAT_IERI })])
+    // raport anterior fără moment de salvare (rând vechi) → începutul zilei lui, tot nu null
+    curataTot()
+    ref.bd = bd({ raport: prev(EX01, { updated_at: undefined }), stareLogistica: 'Nefunctional' })
+    const m3 = await deschideRaport()
+    await trimite(m3)
+    expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot[0].declarat_la).toBe(new Date(IERI).toISOString())
+    // Logistica l-a pus înapoi pe Funcțional → funcțional, fără moment (nu e avarie)
+    curataTot()
+    ref.bd = bd({ raport: prev(EX01), stareLogistica: 'Functional' })
+    const m4 = await deschideRaport()
+    await trimite(m4)
+    expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot).toEqual([expect.objectContaining({ active_id: 7, stare: 'functional', declarat_la: null })])
+  })
+
+  it('(4b) r7: raportul de AZI resalvat: utilajul rămas „nefuncțional” fără moment în snapshot (client vechi) pleacă cu momentul ultimei salvări a raportului, nu null', async () => {
+    const SALVAT_LA = `${AZI}T06:10:00.000Z`
+    ref.bd = bd({ raport: { id: RAPORT_ID, updated_at: SALVAT_LA, personal_snapshot: {}, poze: [], utilaje_snapshot: [{ active_id: 7, cod: 'EX01', nume: 'Excavator', tip: 'Utilaj', stare: 'nefunctional', motiv: 'motor' }] } })
+    const m = await deschideRaport()
+    await trimite(m)
+    expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot).toEqual([expect.objectContaining({ active_id: 7, stare: 'nefunctional', declarat_la: SALVAT_LA })])
   })
 
   it('(6) „azi” = ziua României: raportul nou pleacă pe data Europe/Bucharest, nu pe data UTC (T8 din raportZilnicEcran.dom.test.jsx acoperă trecerea de la 22:00 UTC)', async () => {

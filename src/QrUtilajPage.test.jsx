@@ -1,7 +1,7 @@
 // Pagina QR reală (react-dom în jsdom), „Rezervor șantier” (07.12.2026): butonul vine din rezervor_qr al șantierului (nu din id-uri scrise în cod),
-// cheia cererii se trimite doar la rezervor și se REFOLOSEȘTE la retrimitere după un răspuns necunoscut (5xx / rețea), o schimbare de litri = cheie
-// nouă, refuzul (4xx) rămâne în formular cu mesajul serverului, Rompetrol nu primește cheie. fetch FALS (funcțiile edge), valorile așteptate scrise de
-// mână (L25). jsdom nu e dependență a proiectului (ca la ActivitatiProiectPanel.test.jsx): fără el suita e SĂRITĂ VIZIBIL.
+// cheia cererii se trimite pe ORICE sursă (27.12.2026, review r63 P1; înainte doar la rezervor) și se REFOLOSEȘTE la retrimitere după un răspuns
+// necunoscut (5xx / rețea), o schimbare de litri = cheie nouă, refuzul (4xx) rămâne în formular cu mesajul serverului. fetch FALS (funcțiile edge),
+// valorile așteptate scrise de mână (L25). jsdom nu e dependență a proiectului (ca la ActivitatiProiectPanel.test.jsx): fără el suita e SĂRITĂ VIZIBIL.
 import React from 'react'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createRequire } from 'node:module'
@@ -424,7 +424,7 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(trimiteri[1].qr_cerere_id).not.toBe(k1)
   })
 
-  it('Rompetrol bon comun nou și Alte stații cu bonul altuia: fără cheie de cerere, aceleași câmpuri ca înainte', async () => {
+  it('Rompetrol bon comun nou și Alte stații cu bonul altuia: cheie de cerere UUID (alta după „Altă alimentare”), aceleași câmpuri ca înainte', async () => {
     const p = await monteaza([{ status: 200, corp: { success: true, alimentare_id: 8, message: 'OK_BC', bon_mode: 'creeaza_bon', bon_comun_cod: '1111' } },
       { status: 200, corp: { success: true, alimentare_id: 9, message: 'OK_LB' } }])
     await pana_la_sursa(p)
@@ -435,7 +435,7 @@ dom('pagina QR — Rezervor șantier', () => {
     await p.scrie('input[placeholder="0"]', '50')
     await p.apasa(/Creează bon \+ trimite/)
     expect(trimiteri[0]).toMatchObject({ qr_sursa: 'rompetrol', bon_mode: 'creeaza_bon', total_litri_bon: 500, cantitate_litri: 50, site_id: 4 })
-    expect('qr_cerere_id' in trimiteri[0]).toBe(false)
+    expect(trimiteri[0].qr_cerere_id).toMatch(RE_UUID)
     expect(p.text()).toMatch(/OK_BC/)
     await p.apasa(/Altă alimentare/)
     await pana_la_sursa(p)
@@ -449,7 +449,8 @@ dom('pagina QR — Rezervor șantier', () => {
     await p.scrie('input[placeholder="0"]', '20')
     await p.apasa(/Trimite alimentarea/)
     expect(trimiteri[1]).toMatchObject({ qr_sursa: 'benzinarie', bon_mode: 'leaga_bon', bon_comun_id: 77, bon_cod: '4321', cantitate_litri: 20 })
-    expect('qr_cerere_id' in trimiteri[1]).toBe(false)
+    expect(trimiteri[1].qr_cerere_id).toMatch(RE_UUID)
+    expect(trimiteri[1].qr_cerere_id).not.toBe(trimiteri[0].qr_cerere_id)   // intenție nouă („Altă alimentare”) = cheie nouă
     expect(p.text()).toMatch(/OK_LB/)
   })
 
@@ -526,8 +527,9 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(alerte).toEqual([])
   })
 
-  it('Rompetrol: fără cheie de cerere în trimitere (flux neschimbat)', async () => {
-    const p = await monteaza([{ status: 200, corp: { success: true, alimentare_id: 7, message: 'OK_R' } }])
+  // review r63 P1 (27.12.2026): cheia de deduplicare există pe orice sursă
+  it('Rompetrol: cheie de cerere UUID în trimitere; „deja” de la server = succes; CERERE_ALTA = panoul de decizie (fără „din rezervor”)', async () => {
+    const p = await monteaza([{ status: 200, corp: { success: true, alimentare_id: 7, deja: true, message: 'OK_R_DEJA' } }])
     await pana_la_sursa(p)
     await p.apasa(/Rompetrol \(CARD GAZPET\)/)
     await p.apasa(/Doar acest utilaj/)
@@ -536,8 +538,27 @@ dom('pagina QR — Rezervor șantier', () => {
     await p.apasa(/Trimite alimentarea/)
     expect(trimiteri).toHaveLength(1)
     expect(trimiteri[0].qr_sursa).toBe('rompetrol')
-    expect('qr_cerere_id' in trimiteri[0]).toBe(false)
-    expect(p.text()).toMatch(/OK_R/)
+    expect(trimiteri[0].qr_cerere_id).toMatch(RE_UUID)
+    expect(p.text()).toMatch(/OK_R_DEJA/)
+  })
+  it('Rompetrol: CERERE_ALTA (alimentarea salvată cu alte date) = panoul de decizie pe formularul Rompetrol, fără „din rezervor”; „înregistrez încă o alimentare” = cheie nouă', async () => {
+    const p = await monteaza([{ status: 409, corp: { error: 'ALTE_DATE_T', cod: 'CERERE_ALTA' } }, { status: 200, corp: { success: true, alimentare_id: 8, message: 'OK_R2' } }])
+    await pana_la_sursa(p)
+    await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+    await p.apasa(/Doar acest utilaj/)
+    await p.scrie('input[placeholder="ex: 3450"]', '1100')
+    await p.scrie('input[placeholder="0"]', '50')
+    await p.apasa(/Trimite alimentarea/)
+    expect(p.text()).toMatch(/Nimic nou trimis/)
+    expect(p.text()).toMatch(/pentru acest utilaj/)
+    expect(p.text()).not.toMatch(/din rezervor/)
+    expect(p.buton(/Alege mai sus ce faci/).disabled).toBe(true)
+    await p.apasa(/înregistrez ÎNCĂ o alimentare/)
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].qr_cerere_id).toMatch(RE_UUID)
+    expect(trimiteri[1].qr_cerere_id).not.toBe(trimiteri[0].qr_cerere_id)
+    expect(p.text()).toMatch(/OK_R2/)
   })
 
   // T4 (audit teren 26.12.2026): la Rompetrol / Alte stații orice problemă rămâne ÎN FORMULAR (înainte: ecranul „Eroare” cu un singur buton,
@@ -562,8 +583,8 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(p.text()).not.toMatch(/depășește capacitatea/)
   })
 
-  it('T4 Rompetrol: semnal căzut → formularul rămâne, mesajul spune că NU se știe dacă s-a salvat și că o a doua trimitere poate dubla', async () => {
-    const p = await monteaza(['retea'])
+  it('T4 Rompetrol: semnal căzut → formularul rămâne, „nu se dublează” (cheia există și aici, 27.12.2026); „Trimite din nou” pleacă cu ACEEAȘI cheie', async () => {
+    const p = await monteaza(['retea', { status: 200, corp: { success: true, alimentare_id: 7, message: 'OK_R3' } }])
     await pana_la_sursa(p)
     await p.apasa(/Rompetrol \(CARD GAZPET\)/)
     await p.apasa(/Doar acest utilaj/)
@@ -571,18 +592,21 @@ dom('pagina QR — Rezervor șantier', () => {
     await p.scrie('input[placeholder="0"]', '40')
     await p.apasa(/Trimite alimentarea/)
     expect(trimiteri).toHaveLength(1)
-    expect(p.text()).toMatch(/nu știm dacă alimentarea s-a înregistrat/)
-    expect(p.text()).toMatch(/poate înregistra alimentarea de două ori/)
-    expect(p.text()).not.toMatch(/nu se dublează/)                             // fără cheie de cerere nu promitem asta
+    expect(trimiteri[0].qr_cerere_id).toMatch(RE_UUID)
+    expect(p.text()).toMatch(/Nu știm dacă alimentarea s-a salvat/)
+    expect(p.text()).toMatch(/nu se dublează/)
+    expect(p.text()).not.toMatch(/poate înregistra alimentarea de două ori/)
     expect(p.buton(/^Închide$/)).toBeFalsy()
     expect(p.d.querySelector('input[placeholder="0"]').value).toBe('40')
-    expect(p.buton(/Trimite alimentarea/)).toBeTruthy()
+    await p.apasa(/Trimite din nou \(nu se dublează\)/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].qr_cerere_id).toBe(trimiteri[0].qr_cerere_id)
+    expect(p.text()).toMatch(/OK_R3/)
   })
 
-  // verificarea 6.3 (P1): mesajul rezervorului („nu se dublează” — adevărat doar cu cheia lui de cerere) nu trebuie să rămână pe formularul
-  // Rompetrol, unde nu există cheie și o a doua trimitere POATE dubla alimentarea
-  it('T4: Rezervor → semnal căzut → Înapoi → Rompetrol: mesajul rezervorului („nu se dublează”) NU rămâne pe formularul Rompetrol', async () => {
-    const p = await monteaza(['retea'])
+  // verificarea 6.3 (P1): mesajul rezervorului nu trebuie să rămână pe formularul Rompetrol
+  it('T4: Rezervor → semnal căzut → Înapoi → Rompetrol: mesajul rezervorului NU rămâne pe formularul Rompetrol; trimiterea Rompetrol pleacă cu aceeași cheie (a utilajului)', async () => {
+    const p = await monteaza(['retea', { status: 200, corp: { success: true, alimentare_id: 7, message: 'OK_R4' } }])
     await formular_rezervor(p)
     await p.apasa(/Trimite alimentarea/)
     expect(p.text()).toMatch(/nu se dublează/)                                  // la rezervor promisiunea e adevărată (cheie de cerere)
@@ -593,6 +617,49 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(p.text()).not.toMatch(/problemă de conexiune/)
     expect(p.buton(/Trimite din nou/)).toBeFalsy()
     expect(p.buton(/Trimite alimentarea/)).toBeTruthy()
+    await p.scrie('input[placeholder="ex: 3450"]', '1100')
+    await p.scrie('input[placeholder="0"]', '50')
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(2)
+    // cheia e a utilajului: o alimentare din rezervor salvată totuși (răspuns pierdut) e recunoscută de server pe cheie (CERERE_ALTA), nu dublată
+    expect(trimiteri[1].qr_cerere_id).toBe(trimiteri[0].qr_cerere_id)
+    expect(p.text()).toMatch(/OK_R4/)
+  })
+
+  // review r63 P1 (27.12.2026): răspunsul întârziat aparține sursei la care a plecat
+  it('Rezervor (răspuns ținut) → Înapoi → Rompetrol: răspunsul întârziat al rezervorului (necunoscut / refuz) NU apare pe formularul Rompetrol; trimiterea Rompetrol are cheia utilajului', async () => {
+    const p = await monteaza(['tine', 'tine', { status: 200, corp: { success: true, alimentare_id: 9, message: 'OK_R5' } }])
+    await formular_rezervor(p)
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(1)
+    await p.apasa(/← Înapoi/)
+    await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+    await p.apasa(/Doar acest utilaj/)
+    await p.scrie('input[placeholder="ex: 3450"]', '1100')
+    await p.scrie('input[placeholder="0"]', '50')
+    // răspunsul rezervorului sosește cât omul e pe Rompetrol: necunoscut (500) → niciun mesaj străin aici
+    await p.elibereaza(0, { status: 500, corp: { error: 'x', necunoscut: true } })
+    expect(p.d.querySelector('[role="alert"]')).toBeFalsy()
+    expect(p.text()).not.toMatch(/nu se dublează|problemă de conexiune/)
+    expect(p.buton(/Trimite din nou/)).toBeFalsy()
+    // trimiterea Rompetrol: aceeași cheie (cheia utilajului e „nesigură”); răspunsul ei ținut; un refuz întârziat (al altei chei nu există —
+    // deci al rezervorului nu mai poate veni) — Rompetrol-ul primește apoi succes
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1]).toMatchObject({ qr_sursa: 'rompetrol', qr_cerere_id: trimiteri[0].qr_cerere_id })
+    await p.elibereaza(1, { status: 200, corp: { success: true, alimentare_id: 9, message: 'OK_R5' } })
+    expect(p.text()).toMatch(/OK_R5/)
+  })
+  it('Rezervor (răspuns ținut) → Înapoi → Rompetrol: refuzul întârziat al rezervorului (4xx) NU apare pe Rompetrol', async () => {
+    const p = await monteaza(['tine'])
+    await formular_rezervor(p)
+    await p.apasa(/Trimite alimentarea/)
+    await p.apasa(/← Înapoi/)
+    await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+    await p.apasa(/Doar acest utilaj/)
+    await p.elibereaza(0, { status: 409, corp: { error: 'STOC_INSUFICIENT_T' } })
+    expect(p.text()).not.toMatch(/STOC_INSUFICIENT_T/)
+    expect(p.d.querySelector('[role="alert"]')).toBeFalsy()
   })
 
   // un 4xx fără corp JSON (pagină de eroare a unui proxy) nu e un refuz al funcției noastre: tot necunoscut (review r1 P2)
@@ -604,7 +671,7 @@ dom('pagina QR — Rezervor șantier', () => {
     await p.scrie('input[placeholder="ex: 3450"]', '1100')
     await p.scrie('input[placeholder="0"]', '50')
     await p.apasa(/Trimite alimentarea/)
-    expect(p.text()).toMatch(/nu știm dacă alimentarea s-a înregistrat/)
+    expect(p.text()).toMatch(/Nu știm dacă alimentarea s-a salvat/)
     expect(p.text()).not.toMatch(/refuzată/)
     expect(p.buton(/^Închide$/)).toBeFalsy()
     expect(p.d.querySelector('input[placeholder="0"]').value).toBe('50')

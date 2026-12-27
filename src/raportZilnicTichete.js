@@ -18,18 +18,19 @@ export function mesajTichete(rez) {
   // nimeni nu-l vede, deci e avertisment, nu confirmare (verificarea 6.3 r6, P2)
   const existente = avarii.filter(a => a.tichet === 'exista' && !a.deja && a.responsabil !== false)
   if (existente.length) parti.push(`🎫 ${existente.map(a => a.eticheta).join(', ')}: avaria era deja la mecanic (tichet deschis), nu s-a dublat.`)
-  // R11b: reparat între timp (tichetul de avarie al utilajului a fost închis DUPĂ apăsarea ✕): nu s-a redeschis nimic; dacă e tot defect, ✕ din nou
-  const reparate = avarii.filter(a => a.tichet === 'reparat_intre_timp' && !a.deja)
+  // R11b: reparat între timp (tichetul de avarie al utilajului a fost închis DUPĂ apăsarea ✕): nu s-a redeschis nimic; dacă e tot defect, ✕ din nou.
+  // Și la reluare (deja): atunci NU s-a deschis niciun tichet, deci avertismentul se repetă, nu „era deja trimis” (review r7 P2)
+  const reparate = avarii.filter(a => a.tichet === 'reparat_intre_timp')
   for (const a of reparate) avert.push(`${a.eticheta}: tichetul de avarie${nr(a)} a fost închis de mecanic DUPĂ ce ai apăsat ✕ — nu s-a redeschis nimic și starea din Logistica a rămas. Dacă utilajul e tot defect, apasă ✕ din nou și actualizează raportul.`)
   const probNoi = avarii.filter(a => a.problema === 'noua' && !a.deja).length
   if (probNoi) parti.push(`🔧 ${plural(probNoi, 'problemă nouă', 'probleme noi')} în Probleme Parc.`)
   const note = avarii.filter(a => a.problema === 'nota' && !a.deja)
   if (note.length) parti.push(`🔧 Notă adăugată la problema deja deschisă (${note.map(a => a.eticheta).join(', ')}).`)
-  const deja = avarii.filter(a => a.deja).length
+  const deja = avarii.filter(a => a.deja && a.tichet !== 'reparat_intre_timp').length
   if (deja) parti.push(`↩️ ${plural(deja, 'utilaj era deja trimis', 'utilaje erau deja trimise')} din acest raport (nimic nou).`)
   // R11: la reeditare, avaria trimisă din acest raport a fost între timp închisă de mecanic: aceeași avarie resalvată nu deschide alta (informativ);
-  // o defecțiune NOUĂ se declară apăsând ✕ din nou
-  const inchise = avarii.filter(a => a.deja && a.tichet_inchis === true)
+  // o defecțiune NOUĂ se declară apăsând ✕ din nou. (La `reparat_intre_timp` nu există tichet al acestui raport care să fi fost închis.)
+  const inchise = avarii.filter(a => a.deja && a.tichet_inchis === true && a.tichet !== 'reparat_intre_timp')
   if (inchise.length) parti.push(`ℹ️ ${inchise.map(a => `${a.eticheta}${nr(a)}`).join(', ')}: avaria raportată din acest raport a fost închisă de mecanic între timp; nu s-a redeschis. Altă defecțiune? Apasă ✕ din nou.`)
   for (const a of avarii) {
     // lipsa responsabilului se spune și la reluare (deja): tichetul deschis atunci de funcție e tot fără cineva care să-l vadă (review r1 P2-5)

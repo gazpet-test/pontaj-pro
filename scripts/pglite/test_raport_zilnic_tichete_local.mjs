@@ -109,14 +109,14 @@ INSERT INTO auth.users VALUES ('${ID.O}'), ('${ID.M}'), ('${ID.N}'), ('${ID.MEC}
 INSERT INTO public.profiles (id, name, is_owner, receive_tichete_logistica, receive_tichete_comercial) VALUES
   ('${ID.O}', 'OWNER TEST', true, false, false), ('${ID.M}', 'POPESCU ION', false, false, false), ('${ID.N}', 'IONESCU VASILE', false, false, false),
   ('${ID.MEC}', 'MECANIC TEST', false, true, false), ('${ID.KOS}', 'ACHIZITII TEST', false, false, true);
-INSERT INTO public.sites (name) SELECT 'Șantier ' || g FROM generate_series(1, 15) g;
-INSERT INTO public.profile_sites (profile_id, site_id, valid_until) SELECT '${ID.M}', g, NULL FROM generate_series(1, 15) g WHERE g <> 2 AND g <> 6;
+INSERT INTO public.sites (name) SELECT 'Șantier ' || g FROM generate_series(1, 17) g;
+INSERT INTO public.profile_sites (profile_id, site_id, valid_until) SELECT '${ID.M}', g, NULL FROM generate_series(1, 17) g WHERE g <> 2 AND g <> 6;
 INSERT INTO public.profile_sites (profile_id, site_id, valid_until) VALUES ('${ID.M}', 6, (now() AT TIME ZONE 'Europe/Bucharest')::date - 1), ('${ID.N}', 2, NULL);
 INSERT INTO public.tichete_default_responsabili (departament, profile_id) VALUES ('logistica', '${ID.MEC}'), ('comercial', '${ID.KOS}');
 INSERT INTO public.logistica_active (id, cod_intern, nr_inmatriculare, stare) VALUES
   (7, 'EX01', NULL, 'Functional'), (8, NULL, 'PH 01 ABC', 'Functional'), (9, 'EX09', 'NU ARE', 'In service'), (10, 'EX10', NULL, 'Functional'),
   (11, 'EX11', NULL, 'Functional'), (12, 'EX12', NULL, 'Functional'), (13, 'EX13', NULL, 'Functional'), (15, 'EX15', NULL, 'Functional'),
-  (16, 'EX16', NULL, 'Functional'), (17, 'EX17', NULL, 'Functional');
+  (16, 'EX16', NULL, 'Functional'), (17, 'EX17', NULL, 'Functional'), (18, 'EX18', NULL, 'Functional'), (19, 'EX19', NULL, 'Functional');
 -- 10: tichet de alt fel deschis (documente lipsa) - NU opreste avaria (R5); 13: avarie deschisa de mana, fara problema de parc (R6)
 INSERT INTO public.tichete (departament, subcategorie, titlu, entitate_tip, entitate_id, status, deschis_de) VALUES
   ('logistica', 'documente_lipsa', 'ITP expirat EX10', 'activ', 10, 'deschis', '${ID.O}'),
@@ -268,7 +268,8 @@ async function ruleaza(db) {
   F.R11 = await raport(db, 11, 0, [U(16, { motiv: 'nu pornește', declarat_la: D1 })], null)
   const c15 = await apel(db, ID.M, F.R11); F.f15 = fapte(c15); F.n15 = await numar(db)   // (raspunsul brut nu intra in F: are momente)
   const t16a = c15.avarii?.[0]?.tichet_id ?? -1
-  await db.query("UPDATE public.tichete SET status = 'reparat', data_rezolvare = now() - interval '1 hour' WHERE id = $1", [t16a])
+  // reparat la acum - 1 h; inchis ADMINISTRATIV (din birou) la acum - 10 min, DUPA apasarea D2 (review r7: reperul e reparatia, nu inchiderea)
+  await db.query("UPDATE public.tichete SET status = 'reparat', data_rezolvare = now() - interval '1 hour', data_inchidere = now() - interval '10 minutes' WHERE id = $1", [t16a])
   await db.query("UPDATE public.logistica_probleme SET status = 'rezolvata' WHERE activ_id = 16")
   await db.query("UPDATE public.logistica_active SET stare = 'Functional' WHERE id = 16")
   F.c16 = fapte(await apel(db, ID.M, F.R11))                                           // acelasi snapshot (D1): deja + tichet_inchis, nimic nou
@@ -290,9 +291,25 @@ async function ruleaza(db) {
   F.n18b = await numar(db)                                                             // (dupa tichetul inserat de proba)
   F.R12 = await raport(db, 12, 0, [U(17, { declarat_la: D1 })], null)
   F.c19 = fapte(await apel(db, ID.M, F.R12)); F.n19 = await numar(db); F.s17a = await stare(db, 17)
-  F.c20 = fapte(await apel(db, ID.M, F.R12))                                           // reluare: deja + tichet_inchis
+  F.c20 = fapte(await apel(db, ID.M, F.R12))                                           // reluare: deja + acelasi avertisment (review r7 P2)
   await snap(F.R12, [U(17, { declarat_la: D2 })])
   F.c21 = fapte(await apel(db, ID.M, F.R12)); F.n21 = await numar(db); F.s17b = await stare(db, 17)   // ✕ din nou, dupa inchidere: tichet nou
+  // review r7 (P1 vechi): EX18 reparat la acum - 90 min (data_rezolvare), inchis ADMINISTRATIV la acum - 30 min; avaria declarata la acum - 60 min,
+  // DUPA reparatie si INAINTEA inchiderii din birou = avarie NOUA (reperul e reparatia, nu inchiderea administrativa)
+  const D1h = await mom(60)
+  await db.query("INSERT INTO public.tichete (departament, subcategorie, titlu, entitate_tip, entitate_id, status, deschis_de, data_rezolvare, data_inchidere) VALUES ('logistica', 'avarie_utilaj', 'Avarie EX18 (reparata, inchisa din birou)', 'activ', 18, 'reparat', $1, now() - interval '90 minutes', now() - interval '30 minutes')", [ID.O])
+  F.n21c = await numar(db)
+  F.R16 = await raport(db, 16, 0, [U(18, { declarat_la: D1h })], null)
+  F.c21c = fapte(await apel(db, ID.M, F.R16)); F.n21d = await numar(db); F.s18 = await stare(db, 18)
+  // review r7 (P2): EX19 are o problema de ALT fel scrisa de mana („Scaun rupt”, deschisa): avaria din raport primeste problema EI, nu o nota pe scaun
+  await db.query("INSERT INTO public.logistica_probleme (activ_id, titlu, status, severitate, sursa, data_deschidere, created_by) VALUES (19, 'Scaun rupt', 'deschisa', 'minor', 'manual', (now() AT TIME ZONE 'Europe/Bucharest')::date, $1)", [ID.O])
+  F.n21e = await numar(db)
+  F.R17 = await raport(db, 17, 0, [U(19, { motiv: 'nu pornește' })], null)
+  F.c21e = fapte(await apel(db, ID.M, F.R17)); F.n21f = await numar(db)
+  F.p19 = await q1(db, `SELECT (SELECT count(*) FROM public.logistica_probleme WHERE activ_id = 19)::int AS probleme,
+    (SELECT count(*) FROM public.logistica_probleme_jurnal j JOIN public.logistica_probleme p ON p.id = j.problema_id WHERE p.activ_id = 19 AND p.titlu = 'Scaun rupt')::int AS note_scaun,
+    (SELECT sursa FROM public.logistica_probleme WHERE activ_id = 19 AND titlu <> 'Scaun rupt' LIMIT 1) AS sursa_noua`)
+  F.p19 = F.p19 && { probleme: Number(F.p19.probleme), note_scaun: Number(F.p19.note_scaun), sursa_noua: F.p19.sursa_noua }
   // fara declarat_la (client vechi / pre-completat): regula veche (R5) — tichetul inchis dupa orice moment NU opreste avaria
   await db.query("INSERT INTO public.tichete (departament, subcategorie, titlu, entitate_tip, entitate_id, status, deschis_de, data_inchidere) VALUES ('logistica', 'avarie_utilaj', 'Avarie EX12 (de mana)', 'activ', 12, 'inchis', $1, now())", [ID.O])
   F.n21b = await numar(db)                                                             // (dupa tichetul inserat de proba)
@@ -445,8 +462,10 @@ console.log('t10 verificarea 6.3 r6: R11 a doua avarie a zilei, R11b reparat int
   ok(F.c18.avarii[0].deja && !F.c18.avarii[0].ti && F.c18b.avarii[0].deja && !F.c18b.avarii[0].ti && egal(F.n18, F.n17), 'R11: reluarea si ✕ apasat iar (D3) cat tichetul nou e DESCHIS = deja, nimic nou (nu se dubleaza)', JSON.stringify([F.c18, F.c18b]))
   ok(F.c19.avarii[0].t === 'reparat_intre_timp' && F.c19.avarii[0].p === null && F.c19.avarii[0].nr && F.c19.avarii[0].sc === false && !F.c19.avarii[0].deja, 'R11b: tichet de avarie INCHIS dupa declarare (D1 < inchis) = reparat_intre_timp: fara tichet nou, fara problema, spus cu numarul tichetului inchis', JSON.stringify(F.c19))
   ok(F.n19.tichete === F.n18b.tichete && F.n19.probleme === F.n18b.probleme && F.n19.evidenta === F.n18b.evidenta + 1 && F.s17a === 'Functional', '... nicio scriere in tichete / probleme / Logistica (doar evidenta), utilajul ramane Functional', JSON.stringify([F.n18b, F.n19, F.s17a]))
-  ok(F.c20.avarii[0].deja && F.c20.avarii[0].ti && F.c20.avarii[0].t === 'reparat_intre_timp', 'R11b: reluarea = deja + tichet_inchis (nu „succes”)', JSON.stringify(F.c20))
+  ok(F.c20.avarii[0].deja && !F.c20.avarii[0].ti && F.c20.avarii[0].t === 'reparat_intre_timp', 'R11b: reluarea = deja + acelasi avertisment reparat_intre_timp, FARA tichet_inchis (review r7 P2: nu „era deja trimis”)', JSON.stringify(F.c20))
   ok(F.c21.avarii[0].t === 'nou' && !F.c21.avarii[0].deja && F.n21.tichete === F.n19.tichete + 1 && F.s17b === 'Nefunctional', 'R11b: ✕ apasat din nou DUPA inchidere (D2) = tichet nou, Nefunctional', JSON.stringify([F.c21, F.s17b]))
+  ok(F.c21c.avarii[0].t === 'nou' && !F.c21c.avarii[0].deja && F.n21d.tichete === F.n21c.tichete + 1 && F.s18 === 'Nefunctional', 'review r7: reparat la -90 min, inchis din birou la -30 min, declarat la -60 min = avarie NOUA (reperul e data_rezolvare, nu inchiderea administrativa)', JSON.stringify([F.c21c, F.n21c, F.n21d, F.s18]))
+  ok(F.c21e.avarii[0].t === 'nou' && F.c21e.avarii[0].p === 'noua' && F.p19 && F.p19.probleme === 2 && F.p19.note_scaun === 0 && F.p19.sursa_noua === 'raport' && F.n21f.probleme === F.n21e.probleme + 1 && F.n21f.note === F.n21e.note, 'R6 (review r7 P2): problema de alt fel scrisa de mana („Scaun rupt”) NU primeste nota; avaria primeste problema ei (sursa raport)', JSON.stringify([F.c21e, F.p19]))
   ok(F.c22.avarii[0].t === 'nou' && F.n22.tichete === F.n21b.tichete + 1, 'fara declarat_la (client vechi / pre-completat): regula veche R5 — tichetul inchis nu opreste avaria, tichet nou', JSON.stringify(F.c22))
   ok(F.f23.aprov.stare === 'noua', 'R12: necesarul „pietriș 1 mc” = cerere noua')
   ok(F.c24.aprov.stare === 'golita' && F.c24.aprov.nr && F.c24.aprov.resp === true && F.p24 && F.p24.st === 'atribuit' && F.p24.note === 1 && F.p24.cine && F.p24.text, 'R12: necesarul sters din raport = cererea RAMANE deschisa (atribuit), cu O nota vizibila (cine), textul vechi pastrat; raspuns golita', JSON.stringify([F.c24, F.p24]))
@@ -581,12 +600,17 @@ const MUTANTI = [
   ['R2: la reluare responsabilul ramane cel de atunci (nu cel de acum)', s => s.replace("v_avarii := v_avarii || (v_rez || jsonb_build_object('deja', true, 'responsabil', coalesce(v_resp, false))); CONTINUE;", "v_avarii := v_avarii || (v_rez || jsonb_build_object('deja', true)); CONTINUE;")],
   // verificarea 6.3 r6
   ['R11: tichetul inchis + ✕ din nou nu deschide nimic (ramane deja)', s => s.replace('IF v_declarat IS NOT NULL AND (v_declarat_ev IS NULL OR v_declarat > v_declarat_ev) AND (v_inchis_la IS NULL OR v_inchis_la < v_declarat) THEN', 'IF false THEN')],
-  ['R11: starea tichetului din evidenta ignorata (mereu deja)', s => s.replace('IF v_t_status IS NOT NULL AND v_t_status <> ALL (c_inchise) THEN', 'IF true THEN')],
-  ['R11: tichetul DESCHIS de atunci ignorat (✕ din nou dubleaza)', s => s.replace('IF v_t_status IS NOT NULL AND v_t_status <> ALL (c_inchise) THEN', 'IF false THEN')],
+  ['R11: starea tichetului din evidenta ignorata (mereu deja)', s => s.replace("IF v_t_status IS NOT NULL AND v_t_status <> ALL (c_inchise) AND (v_rez->>'tichet') IS DISTINCT FROM 'reparat_intre_timp' THEN", 'IF true THEN')],
+  ['R11: tichetul DESCHIS de atunci ignorat (✕ din nou dubleaza)', s => s.replace("IF v_t_status IS NOT NULL AND v_t_status <> ALL (c_inchise) AND (v_rez->>'tichet') IS DISTINCT FROM 'reparat_intre_timp' THEN", 'IF false THEN')],
   ['R11: ✕ apasat INAINTE de reparatie trece drept avarie noua', s => s.replace('AND (v_inchis_la IS NULL OR v_inchis_la < v_declarat) THEN', 'THEN')],
   ['R11: evidenta „exista” fara tichet (id-ul doar din evidenta.tichet_id)', s => s.replace("coalesce(g.tichet_id, nullif(g.rezultat->>'tichet_id', '')::bigint) INTO v_rez, v_tichet", 'g.tichet_id INTO v_rez, v_tichet')],
-  ['R11b: reparat intre timp nevazut (tichet nou peste reparatie)', s => s.replace('AND t.entitate_id::text = v_activ::text AND t.status = ANY (c_inchise) AND greatest(t.data_rezolvare, t.data_inchidere) > v_declarat', 'AND false')],
-  ['R11b: aplicata si fara declarat_la (orice tichet inchis opreste avaria)', s => s.replace("    IF v_declarat IS NOT NULL THEN\n      SELECT t.id, t.numar_tichet INTO v_tichet, v_numar FROM public.tichete t", '    IF true THEN\n      SELECT t.id, t.numar_tichet INTO v_tichet, v_numar FROM public.tichete t').replace("AND greatest(t.data_rezolvare, t.data_inchidere) > v_declarat", "AND greatest(t.data_rezolvare, t.data_inchidere) > coalesce(v_declarat, '-infinity'::timestamptz)")],
+  ['R11b: reparat intre timp nevazut (tichet nou peste reparatie)', s => s.replace('AND t.entitate_id::text = v_activ::text AND t.status = ANY (c_inchise) AND coalesce(t.data_rezolvare, t.data_inchidere) > v_declarat', 'AND false')],
+  ['R11b: aplicata si fara declarat_la (orice tichet inchis opreste avaria)', s => s.replace("    IF v_declarat IS NOT NULL THEN\n      SELECT t.id, t.numar_tichet INTO v_tichet, v_numar FROM public.tichete t", '    IF true THEN\n      SELECT t.id, t.numar_tichet INTO v_tichet, v_numar FROM public.tichete t').replace("AND coalesce(t.data_rezolvare, t.data_inchidere) > v_declarat", "AND coalesce(t.data_rezolvare, t.data_inchidere) > coalesce(v_declarat, '-infinity'::timestamptz)")],
+  // review r7
+  ['R11b: inchiderea administrativa drept reparatie (greatest in loc de coalesce)', s => s.replace('AND t.status = ANY (c_inchise) AND coalesce(t.data_rezolvare, t.data_inchidere) > v_declarat', 'AND t.status = ANY (c_inchise) AND greatest(t.data_rezolvare, t.data_inchidere) > v_declarat')],
+  ['R11: in evidenta, inchiderea administrativa drept reparatie (greatest)', s => s.replace('SELECT t.status, coalesce(t.data_rezolvare, t.data_inchidere), t.persoana_responsabila IS NOT NULL INTO v_t_status, v_inchis_la, v_resp', 'SELECT t.status, greatest(t.data_rezolvare, t.data_inchidere), t.persoana_responsabila IS NOT NULL INTO v_t_status, v_inchis_la, v_resp')],
+  ['R11b: la reluare reparat_intre_timp devine deja + tichet_inchis', s => s.replace("ELSIF (v_rez->>'tichet') = 'reparat_intre_timp' THEN", 'ELSIF false THEN')],
+  ['R6: nota pe problema de alt fel scrisa de mana', s => s.replace(" AND (p.sursa = 'raport' OR (v_tichet IS NOT NULL AND p.tichet_id = v_tichet))", '')],
   ['R12: necesarul sters nu lasa nota (fara)', s => s.replace('IF FOUND AND NOT (v_ex.status = ANY (c_inchise)) THEN', 'IF false THEN')],
   ['R12: nota dublata la fiecare trecere', s => s.replace("IF coalesce(v_ex.descriere, '') NOT LIKE '%Necesarul a fost ȘTERS din raportul zilnic%' THEN", 'IF true THEN')],
   ['R12: cererea se inchide singura', s => s.replace("UPDATE public.tichete SET descriere = coalesce(descriere, '') || v_nota_text WHERE id = v_tichet;", "UPDATE public.tichete SET descriere = coalesce(descriere, '') || v_nota_text, status = 'inchis' WHERE id = v_tichet;")],

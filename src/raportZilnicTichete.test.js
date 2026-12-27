@@ -51,6 +51,14 @@ describe('mesajTichete', () => {
     expect(m.text).not.toContain('rămâne „In service”')
     expect(m.text).not.toContain('tichet deschis la Logistică')
   })
+  it('R11b la RELUARE (review r7 P2): „reparat între timp” deja răspuns o dată → același avertisment, nu „era deja trimis” și nu „închisă de mecanic între timp”', () => {
+    const m = mesajTichete(rasp({ avarii: [av({ deja: true, tichet_inchis: true, tichet: 'reparat_intre_timp', problema: null, numar_tichet: 'TKT-2026-0700', stare: 'In service', stare_schimbata: false })] }))
+    expect(m.avert).toBe(true)
+    expect(m.text).toContain('EX01: tichetul de avarie (TKT-2026-0700) a fost închis de mecanic DUPĂ ce ai apăsat ✕')
+    expect(m.text).not.toContain('era deja trimis')
+    expect(m.text).not.toContain('închisă de mecanic între timp')
+    expect(m.text).not.toContain('tichet deschis la Logistică')
+  })
   it('R12: necesarul șters din raport → cererea rămâne DESCHISĂ la Achiziții, avertisment (nu se închide singură)', () => {
     const m = mesajTichete(rasp({ aprovizionare: { stare: 'golita', numar_tichet: 'TKT-2026-0902', responsabil: true } }))
     expect(m.avert).toBe(true)

@@ -34,15 +34,21 @@
 --   R10 Utilajul fara fisa in Logistica (adaugat manual) nu primeste tichet automat; e listat in raspuns, omul deschide tichetul din ecran.
 --   R11 A doua avarie a zilei (verificarea 6.3 r6): snapshot-ul poarta `declarat_la` = momentul apasarii ✕ pe telefon (lipsa = client vechi /
 --      pre-completat din Logistica). Evidenta tine tichetul judecat atunci (nou sau existent) si momentul lui. La reeditare / reluare:
---      tichetul de atunci DESCHIS = aceeasi avarie (deja); INCHIS sau sters si ✕ apasat DIN NOU dupa inchidere (declarat_la mai nou decat cel
---      din evidenta si decat inchiderea = greatest(data_rezolvare, data_inchidere); inchidere fara timp = inainte) = avarie noua: fluxul
---      obisnuit, randul evidentei se rescrie (cel vechi ramane in rezultat.anterioare); INCHIS fara ✕ nou = deja + tichet_inchis (nu se
---      redeschide). Starea tichetului se CITESTE din evidenta, nu se ghiceste din Logistica.
---   R11b Varianta sigura a reluarii: avarie declarata la `declarat_la`, dar un tichet de avarie al utilajului a fost INCHIS dupa acel moment
---      (mecanicul a reparat intre apasarea ✕ si sosirea apelului: reluare dupa esec, telefon lent) = NU se deschide altul, starea din
---      Logistica nu se atinge, problema nu se scrie; raspunsul `tichet: 'reparat_intre_timp'` (avertisment pe ecran: „daca e tot defect,
---      apasa ✕ din nou” — apasarea noua e mai noua decat inchiderea si deschide tichet). Fara `declarat_la` regula nu se aplica (R5 veche).
---      Rest neacoperit (documentat): o reparatie facuta DOAR din Logistica (stare schimbata de mana, fara tichet) nu e vazuta.
+--      tichetul de atunci DESCHIS = aceeasi avarie (deja); INCHIS sau sters si ✕ apasat DIN NOU dupa reparatie (declarat_la mai nou decat cel
+--      din evidenta si decat momentul reparatiei = coalesce(data_rezolvare, data_inchidere): REPARATIA (rezolvat / reparat), nu inchiderea
+--      administrativa de mai tarziu — review r7; fara timp = inainte) = avarie noua: fluxul obisnuit, randul evidentei se rescrie (cel vechi
+--      ramane in rezultat.anterioare); INCHIS fara ✕ nou = deja + tichet_inchis (nu se redeschide). Starea tichetului se CITESTE din evidenta,
+--      nu se ghiceste din Logistica.
+--   R11b Varianta sigura a reluarii: avarie declarata la `declarat_la`, dar un tichet de avarie al utilajului a fost REPARAT dupa acel moment
+--      (coalesce(data_rezolvare, data_inchidere) > declarat_la: mecanicul a reparat intre apasarea ✕ si sosirea apelului: reluare dupa esec,
+--      telefon lent) = NU se deschide altul, starea din Logistica nu se atinge, problema nu se scrie; raspunsul `tichet: 'reparat_intre_timp'`
+--      (avertisment pe ecran: „daca e tot defect, apasa ✕ din nou” — apasarea noua e mai noua decat reparatia si deschide tichet). La RELUARE
+--      (evidenta are deja acest raspuns, fara ✕ nou) raspunsul se repeta cu `deja` (fara `tichet_inchis`: niciun tichet al acestui raport nu a
+--      fost inchis — review r7 P2). Fara `declarat_la` regula nu se aplica (R5 veche); telefonul il trimite MEREU (precompletat = momentul
+--      raportului anterior; ✕ = apasarea; altfel momentul salvarii). Rest neacoperit (documentat): o reparatie facuta DOAR din Logistica
+--      (stare schimbata de mana, fara tichet) nu e vazuta.
+--   R6 (review r7 P2): nota „Semnalat din raportul zilnic” se pune DOAR pe o problema deschisa venita din raport (sursa = 'raport') sau legata de
+--      tichetul de avarie judecat acum; o problema de alt fel scrisa de mana (ex. „Scaun rupt”) nu primeste nota: avaria primeste problema ei.
 --   R12 Necesarul STERS din raport dupa ce cererea plecase: cererea deschisa RAMANE (nu se inchide singura — decizia e a Achizitiilor), dar
 --      primeste O SINGURA data o nota vizibila in descriere („Necesarul a fost ȘTERS din raportul zilnic <moment> (<cine>) ...”) si raspunsul
 --      `stare: 'golita'` (avertisment pe ecran). Textul pus la loc = `actualizata` (descrierea se rescrie, nota dispare). Cererea inchisa /
@@ -240,17 +246,24 @@ BEGIN
     IF FOUND THEN
       v_t_status := NULL; v_inchis_la := NULL; v_resp := NULL; v_declarat_ev := NULL;
       IF v_tichet IS NOT NULL THEN
-        SELECT t.status, greatest(t.data_rezolvare, t.data_inchidere), t.persoana_responsabila IS NOT NULL INTO v_t_status, v_inchis_la, v_resp
+        -- momentul REPARATIEI (rezolvat / reparat), nu al inchiderii administrative de mai tarziu (review r7): o avarie declarata dupa
+        -- reparatie, dar inaintea inchiderii din birou, e avarie noua
+        SELECT t.status, coalesce(t.data_rezolvare, t.data_inchidere), t.persoana_responsabila IS NOT NULL INTO v_t_status, v_inchis_la, v_resp
           FROM public.tichete t WHERE t.id = v_tichet;
       END IF;
       BEGIN v_declarat_ev := nullif(v_rez->>'declarat_la', '')::timestamptz; EXCEPTION WHEN OTHERS THEN v_declarat_ev := NULL; END;
-      IF v_t_status IS NOT NULL AND v_t_status <> ALL (c_inchise) THEN
+      -- (la `reparat_intre_timp` tichetul din evidenta e cel INCHIS al altcuiva, nu un tichet deschis de acest raport: nu e „aceeasi avarie”)
+      IF v_t_status IS NOT NULL AND v_t_status <> ALL (c_inchise) AND (v_rez->>'tichet') IS DISTINCT FROM 'reparat_intre_timp' THEN
         -- tichetul de atunci e deschis: aceeasi avarie, nimic nou
         v_avarii := v_avarii || (v_rez || jsonb_build_object('deja', true, 'responsabil', coalesce(v_resp, false))); CONTINUE;
       END IF;
-      -- tichetul de atunci e inchis (reparat) sau sters
+      -- tichetul de atunci e inchis (reparat) sau sters — sau raspunsul de atunci a fost „reparat intre timp” (niciun tichet deschis atunci)
       IF v_declarat IS NOT NULL AND (v_declarat_ev IS NULL OR v_declarat > v_declarat_ev) AND (v_inchis_la IS NULL OR v_inchis_la < v_declarat) THEN
-        v_reface := true; v_rez_vechi := v_rez;   -- ✕ apasat din nou DUPA inchidere: avarie noua, fluxul obisnuit; evidenta se rescrie la sfarsit
+        v_reface := true; v_rez_vechi := v_rez;   -- ✕ apasat din nou DUPA reparatie: avarie noua, fluxul obisnuit; evidenta se rescrie la sfarsit
+      ELSIF (v_rez->>'tichet') = 'reparat_intre_timp' THEN
+        -- R11b la reluare (review r7 P2): atunci nu s-a deschis nimic, avertismentul se repeta; fara `tichet_inchis` (nu e un tichet al
+        -- acestui raport inchis intre timp) — ecranul nu spune „era deja trimis”
+        v_avarii := v_avarii || (v_rez || jsonb_build_object('deja', true)); CONTINUE;
       ELSE
         v_avarii := v_avarii || (v_rez || jsonb_build_object('deja', true, 'tichet_inchis', true, 'responsabil', coalesce(v_resp, false))); CONTINUE;
       END IF;
@@ -259,14 +272,15 @@ BEGIN
     IF NOT FOUND THEN v_manuale := v_manuale || to_jsonb(v_eticheta); CONTINUE; END IF;
     -- R3
     v_auto := nullif(trim(coalesce(u->>'inmatriculare', '')), '') IS NOT NULL AND upper(trim(u->>'inmatriculare')) NOT LIKE 'NU %';
-    -- R11b (varianta sigura a reluarii): un tichet de avarie al utilajului a fost INCHIS DUPA momentul declararii (mecanicul a reparat intre
-    -- apasarea ✕ si sosirea acestui apel) = nu se deschide altul, starea nu se atinge, problema nu se scrie; o apasare noua pe ✕ deschide
+    -- R11b (varianta sigura a reluarii): un tichet de avarie al utilajului a fost REPARAT DUPA momentul declararii (mecanicul a reparat intre
+    -- apasarea ✕ si sosirea acestui apel) = nu se deschide altul, starea nu se atinge, problema nu se scrie; o apasare noua pe ✕ deschide.
+    -- Reperul e momentul reparatiei (coalesce(data_rezolvare, data_inchidere)), nu inchiderea administrativa de mai tarziu (review r7)
     v_tichet := NULL; v_numar := NULL; v_prob := NULL; v_nota := NULL; v_prob_stare := NULL; v_stare_noua := v_stare;
     IF v_declarat IS NOT NULL THEN
       SELECT t.id, t.numar_tichet INTO v_tichet, v_numar FROM public.tichete t
        WHERE t.departament = 'logistica' AND t.subcategorie IN ('avarie_utilaj', 'defectiune_auto') AND t.entitate_tip IN ('activ', 'auto')
-         AND t.entitate_id::text = v_activ::text AND t.status = ANY (c_inchise) AND greatest(t.data_rezolvare, t.data_inchidere) > v_declarat
-       ORDER BY greatest(t.data_rezolvare, t.data_inchidere) DESC, t.id DESC LIMIT 1;
+         AND t.entitate_id::text = v_activ::text AND t.status = ANY (c_inchise) AND coalesce(t.data_rezolvare, t.data_inchidere) > v_declarat
+       ORDER BY coalesce(t.data_rezolvare, t.data_inchidere) DESC, t.id DESC LIMIT 1;
     END IF;
     IF v_tichet IS NOT NULL THEN
       v_tichet_stare := 'reparat_intre_timp';
@@ -305,9 +319,12 @@ BEGIN
       END IF;
       v_tichet_stare := 'nou';
     END IF;
-    -- R6
+    -- R6: nota doar pe problema venita din raport sau legata de tichetul de avarie judecat acum; o problema de alt fel scrisa de mana (ex.
+    -- „Scaun rupt”) nu e aceasta avarie si nu primeste nota (review r7 P2) — avaria primeste problema ei
     v_nota := NULL;
-    SELECT p.id INTO v_prob FROM public.logistica_probleme p WHERE p.activ_id = v_activ AND p.status = ANY (c_prob_deschise) ORDER BY p.id LIMIT 1;
+    SELECT p.id INTO v_prob FROM public.logistica_probleme p
+     WHERE p.activ_id = v_activ AND p.status = ANY (c_prob_deschise) AND (p.sursa = 'raport' OR (v_tichet IS NOT NULL AND p.tichet_id = v_tichet))
+     ORDER BY p.id LIMIT 1;
     IF FOUND THEN
       SELECT j.id INTO v_nota FROM public.logistica_probleme_jurnal j
        WHERE j.problema_id = v_prob AND j.data = r.data AND j.text LIKE 'Semnalat din raportul zilnic%' ORDER BY j.id LIMIT 1;

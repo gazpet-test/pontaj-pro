@@ -1,6 +1,9 @@
 // Regulile ciornei raportului zilnic de pe telefon (src/raportCiorna.js), fără DOM: valorile așteptate sunt scrise de mână (L25).
+// Review r7 (Jakarinos, P1 cantitățile): ciorna e PARȚIALĂ — doar câmpurile atinse (diferite de server), aplicată PESTE ce e pe server;
+// marcajul „cantități necitite” păstrează cantitățile din ciorna veche neatinse.
 import { describe, it, expect } from 'vitest'
-import { cheiaCiorna, citesteCiorna, scrieCiorna, stergeCiorna, curataCiorneVechi, continutCiorna, egalCiorna, deciziaCiorna, etichetaMoment, PREFIX_CIORNA } from './raportCiorna.js'
+import { cheiaCiorna, citesteCiorna, scrieCiorna, stergeCiorna, curataCiorneVechi, continutCiorna, continutComplet, diferentaCiorna, aplicaPeste, cuprinsaIn,
+  areContinut, egalCiorna, deciziaCiorna, etichetaMoment, PREFIX_CIORNA } from './raportCiorna.js'
 
 // localStorage fals: aceeași interfață (getItem / setItem / removeItem / key / length); `plin` = setItem aruncă (cota depășită)
 function storageFals({ plin = false } = {}) {
@@ -12,7 +15,10 @@ function storageFals({ plin = false } = {}) {
   }
 }
 const UID = '00000000-0000-4000-8000-0000000000aa'
-const BAZA = { lucrari: '', masini: '', probleme: '', subcontractori: '', aprovizionare: '', planMaine: '', blocuri: [{ unitateId: 5, valori: {}, toate: false }] }
+// ce e pe server: raport cu 120 m pe activitatea 12, obiectul 5
+const B120 = [{ unitateId: 5, valori: { 12: '120' }, toate: false }]
+const B160 = [{ unitateId: 5, valori: { 12: '160' }, toate: false }]
+const SERVER = { lucrari: 'săpătură', masini: '', probleme: '', subcontractori: '', aprovizionare: '', planMaine: '', blocuri: B120 }
 const T0 = Date.parse('2026-12-26T16:42:00Z')   // 18:42 ora României (iarnă, UTC+2)
 
 describe('ciorna raportului zilnic (/m)', () => {
@@ -22,38 +28,87 @@ describe('ciorna raportului zilnic (/m)', () => {
     expect(cheiaCiorna(UID, 7, '2026-12-25')).not.toBe(cheiaCiorna(UID, 7, '2026-12-26'))
   })
 
-  it('se scrie necondiționat, cu versiunea raportului; se citește înapoi în forma canonică, cu momentul și versiunea', () => {
+  it('forma parțială: doar câmpurile prezente, cu tipuri sigure; personalul lipsește; marcajul doar dacă e true', () => {
+    expect(continutCiorna({ lucrari: 'x', personal: { sudori: 2 } })).toEqual({ lucrari: 'x' })
+    expect(continutCiorna({ lucrari: 42, blocuri: [null, { unitateId: '', valori: null }, { unitateId: '5', valori: { 12: 30, 13: '' }, toate: 'da' }] }))
+      .toEqual({ lucrari: '', blocuri: [{ unitateId: null, valori: {}, toate: false }, { unitateId: 5, valori: { 12: '30' }, toate: false }] })
+    expect(continutCiorna({ cantitatiNecitite: true, planMaine: 'p' })).toEqual({ planMaine: 'p', cantitatiNecitite: true })
+    expect(continutCiorna({ cantitatiNecitite: 'true' })).toEqual({})
+    expect(continutCiorna(null)).toEqual({})
+    expect(areContinut({})).toBe(false); expect(areContinut({ cantitatiNecitite: true })).toBe(false); expect(areContinut({ masini: '' })).toBe(true)
+    // forma completă: toate câmpurile, lipsă = gol
+    expect(continutComplet({ lucrari: 'x' })).toEqual({ lucrari: 'x', masini: '', probleme: '', subcontractori: '', aprovizionare: '', planMaine: '', blocuri: [] })
+  })
+
+  it('diferența față de server = doar ce a atins omul; readus la valoarea serverului = iese din ciornă', () => {
+    expect(diferentaCiorna(SERVER, SERVER)).toEqual({})
+    expect(diferentaCiorna({ ...SERVER, probleme: 'ploaie' }, SERVER)).toEqual({ probleme: 'ploaie' })
+    expect(diferentaCiorna({ ...SERVER, lucrari: '' }, SERVER)).toEqual({ lucrari: '' })                 // golirea unui text salvat E o atingere
+    expect(diferentaCiorna({ ...SERVER, blocuri: B160 }, SERVER)).toEqual({ blocuri: B160 })
+    // valorile goale din cantități nu contează
+    expect(diferentaCiorna({ ...SERVER, blocuri: [{ unitateId: 5, valori: { 12: '120', 13: '' }, toate: false }] }, SERVER)).toEqual({})
+  })
+
+  it('cantități necitite: blocurile curente NU intră (ecranul nu le are), cele din ciorna veche se păstrează, marcajul se pune', () => {
+    // ecranul fără cantități (bloc gol) + text modificat: NU acoperă cei 120 m de pe server
+    const d = diferentaCiorna({ ...SERVER, probleme: 'ploaie', blocuri: [{ unitateId: null, valori: {}, toate: false }] }, { ...SERVER, blocuri: [] }, { cantitatiNecitite: true })
+    expect(d).toEqual({ probleme: 'ploaie', cantitatiNecitite: true })
+    // ciorna veche avea 160 m: rămân în ciornă neatinse
+    expect(diferentaCiorna({ ...SERVER, blocuri: [] }, { ...SERVER, blocuri: [] }, { cantitatiNecitite: true, blocuriPastrate: B160 })).toEqual({ blocuri: B160, cantitatiNecitite: true })
+    // fără marcaj, aceeași situație ar fi scris blocuri goale (asta era P1)
+    expect(diferentaCiorna({ ...SERVER, blocuri: [] }, SERVER)).toEqual({ blocuri: [] })
+  })
+
+  it('aplicată peste server: ce nu e în ciornă rămâne ce e salvat (120 m), ce e în ciornă trece deasupra', () => {
+    expect(aplicaPeste(SERVER, { probleme: 'ploaie', cantitatiNecitite: true })).toEqual({ ...SERVER, probleme: 'ploaie' })
+    expect(aplicaPeste(SERVER, { blocuri: B160 })).toEqual({ ...SERVER, blocuri: B160 })
+    expect(aplicaPeste(SERVER, {})).toEqual(SERVER)
+    expect(aplicaPeste({ lucrari: 'a' }, { lucrari: '' })).toEqual({ ...continutComplet({}), lucrari: '' })
+  })
+
+  it('cuprinsă în ce s-a trimis: fiecare câmp al ciornei = valoarea trimisă (ștergerea după salvare se face doar atunci)', () => {
+    const trimis = { ...SERVER, probleme: 'ploaie', blocuri: B160 }
+    expect(cuprinsaIn({ probleme: 'ploaie' }, trimis)).toBe(true)
+    expect(cuprinsaIn({ probleme: 'ploaie', blocuri: B160 }, trimis)).toBe(true)
+    expect(cuprinsaIn({ blocuri: B120 }, trimis)).toBe(false)                    // cantitatea din ciornă nu e cea trimisă
+    expect(cuprinsaIn({ probleme: 'ploaie torențială' }, trimis)).toBe(false)
+    expect(cuprinsaIn({}, trimis)).toBe(true)
+  })
+
+  it('se scrie necondiționat, cu versiunea raportului; se citește înapoi în forma parțială, cu momentul și versiunea', () => {
     const st = storageFals(), k = cheiaCiorna(UID, 7, '2026-12-26')
-    const scris = { ...BAZA, lucrari: 'săpătură 120 m', personal: { sudori: 9 }, blocuri: [{ unitateId: '5', valori: { 12: '30', 13: '' }, toate: false }] }
-    expect(scrieCiorna(st, k, scris, 3, T0)).toBe('scris')
-    // personalul NU intră în ciornă (vine mereu din pontaj / raportul salvat)
-    expect(citesteCiorna(st, k)).toEqual({ la: T0, versiune: 3, continut: { ...BAZA, lucrari: 'săpătură 120 m', blocuri: [{ unitateId: 5, valori: { 12: '30' }, toate: false }] } })
-    // egal cu ce e pe server se scrie TOT (ecranul decide dacă o face; ștergerea e doar a omului / la recitire identică / la salvare confirmată)
-    expect(scrieCiorna(st, k, BAZA, 3, T0 + 1)).toBe('scris')
-    expect(citesteCiorna(st, k)).toEqual({ la: T0 + 1, versiune: 3, continut: BAZA })
+    expect(scrieCiorna(st, k, { lucrari: 'săpătură 120 m', personal: { sudori: 9 }, blocuri: [{ unitateId: '5', valori: { 12: '30', 13: '' }, toate: false }] }, 3, T0)).toBe('scris')
+    expect(citesteCiorna(st, k)).toEqual({ la: T0, versiune: 3, continut: { lucrari: 'săpătură 120 m', blocuri: [{ unitateId: 5, valori: { 12: '30' }, toate: false }] } })
+    // goală (nimic atins) se scrie TOT (ecranul decide dacă o face; ștergerea e doar a omului / la salvare confirmată)
+    expect(scrieCiorna(st, k, {}, 3, T0 + 1)).toBe('scris')
+    expect(citesteCiorna(st, k)).toEqual({ la: T0 + 1, versiune: 3, continut: {} })
     expect(stergeCiorna(st, k)).toBe(true)
     expect(st.length).toBe(0)
     // fără versiune validă nu se scrie (ciorna ar fi de neverificat la redeschidere)
-    expect(scrieCiorna(st, k, scris, null, T0)).toBe('fara'); expect(scrieCiorna(st, k, scris, -1, T0)).toBe('fara'); expect(scrieCiorna(st, k, scris, 1.5, T0)).toBe('fara')
+    expect(scrieCiorna(st, k, { lucrari: 'a' }, null, T0)).toBe('fara'); expect(scrieCiorna(st, k, { lucrari: 'a' }, -1, T0)).toBe('fara'); expect(scrieCiorna(st, k, { lucrari: 'a' }, 1.5, T0)).toBe('fara')
     expect(st.length).toBe(0)
   })
 
-  it('decizia la deschidere: fără ciornă = nimic; identică cu serverul = nimic de aplicat (rămâne); aceeași versiune = se aplică; altă versiune = omul alege', () => {
-    const c = (lucrari, versiune) => ({ la: T0, versiune, continut: continutCiorna({ ...BAZA, lucrari }) })
-    expect(deciziaCiorna(null, BAZA, 3)).toBe('nimic')
-    expect(deciziaCiorna(c('', 3), BAZA, 3)).toBe('identica')                     // recitit identic de pe server: nu se aplică, dar nici nu se șterge
-    expect(deciziaCiorna(c('', 1), BAZA, 3)).toBe('identica')                     // identic → la fel indiferent de versiune
-    expect(deciziaCiorna(c('TEXT A', 3), BAZA, 3)).toBe('aplica')
-    expect(deciziaCiorna(c('TEXT A', 3), BAZA, 4)).toBe('veche')                  // colegul a salvat versiunea 4 între timp (P1)
-    expect(deciziaCiorna(c('TEXT A', 0), BAZA, 1)).toBe('veche')                  // raport nou făcut între timp de pe alt telefon
-    expect(deciziaCiorna(c('TEXT A', 4), BAZA, 3)).toBe('veche')                  // nici „mai nouă” nu se aplică singură
+  it('decizia la deschidere: fără ciornă = nimic; goală sau fără efect peste server = identica (rămâne); aceeași versiune = se aplică; altă versiune = omul alege', () => {
+    const c = (continut, versiune) => ({ la: T0, versiune, continut: continutCiorna(continut) })
+    expect(deciziaCiorna(null, SERVER, 3)).toBe('nimic')
+    expect(deciziaCiorna(c({}, 3), SERVER, 3)).toBe('identica')
+    expect(deciziaCiorna(c({ cantitatiNecitite: true }, 1), SERVER, 3)).toBe('identica')
+    expect(deciziaCiorna(c({ lucrari: 'săpătură' }, 1), SERVER, 3)).toBe('identica')          // același text ca serverul → la fel indiferent de versiune
+    expect(deciziaCiorna(c({ lucrari: 'TEXT A' }, 3), SERVER, 3)).toBe('aplica')
+    expect(deciziaCiorna(c({ blocuri: B160 }, 3), SERVER, 3)).toBe('aplica')
+    expect(deciziaCiorna(c({ blocuri: B120 }, 3), SERVER, 3)).toBe('identica')                 // 120 m = ce e pe server
+    expect(deciziaCiorna(c({ lucrari: 'TEXT A' }, 3), SERVER, 4)).toBe('veche')                  // colegul a salvat versiunea 4 între timp (P1)
+    expect(deciziaCiorna(c({ lucrari: 'TEXT A' }, 0), SERVER, 1)).toBe('veche')                  // raport nou făcut între timp de pe alt telefon
+    expect(deciziaCiorna(c({ lucrari: 'TEXT A' }, 4), SERVER, 3)).toBe('veche')                  // nici „mai nouă” nu se aplică singură
   })
 
-  it('egalitatea nu depinde de valorile goale din cantități, nici de câmpurile care nu intră în ciornă', () => {
-    expect(egalCiorna({ ...BAZA, blocuri: [{ unitateId: 5, valori: { 9: '' }, toate: false }] }, BAZA)).toBe(true)
-    expect(egalCiorna({ ...BAZA, blocuri: [{ unitateId: 5, valori: { 9: '1' }, toate: false }] }, BAZA)).toBe(false)
-    expect(egalCiorna({ ...BAZA, personal: { sudori: 3 } }, BAZA)).toBe(true)
-    expect(egalCiorna({ ...BAZA, lucrari: 'x' }, BAZA)).toBe(false)
+  it('egalitatea a două ciorne: aceleași câmpuri și valori; valorile goale din cantități și câmpurile străine nu contează; marcajul contează', () => {
+    expect(egalCiorna({ blocuri: [{ unitateId: 5, valori: { 9: '' }, toate: false }] }, { blocuri: [{ unitateId: 5, valori: {}, toate: false }] })).toBe(true)
+    expect(egalCiorna({ blocuri: [{ unitateId: 5, valori: { 9: '1' }, toate: false }] }, { blocuri: [{ unitateId: 5, valori: {}, toate: false }] })).toBe(false)
+    expect(egalCiorna({ lucrari: 'x', personal: { sudori: 3 } }, { lucrari: 'x' })).toBe(true)
+    expect(egalCiorna({ lucrari: 'x' }, { lucrari: 'x', masini: '' })).toBe(false)             // „masini atins (golit)” ≠ „masini neatins”
+    expect(egalCiorna({ lucrari: 'x', cantitatiNecitite: true }, { lucrari: 'x' })).toBe(false)
   })
 
   it('ciornă stricată (JSON invalid / fără moment / fără versiune / fără conținut) = lipsă și se șterge; fără storage = lipsă', () => {
@@ -67,19 +122,13 @@ describe('ciorna raportului zilnic (/m)', () => {
     st.setItem(k, JSON.stringify({ la: T0, versiune: 3, continut: 'text' }))
     expect(citesteCiorna(st, k)).toBeNull()
     expect(citesteCiorna(null, k)).toBeNull()
-    expect(scrieCiorna(null, k, { ...BAZA, lucrari: 'a' }, 3, T0)).toBe('fara')
+    expect(scrieCiorna(null, k, { lucrari: 'a' }, 3, T0)).toBe('fara')
     expect(stergeCiorna(null, k)).toBe(false)
   })
 
   it('storage plin (setItem aruncă) = „fara”, fără excepție spre ecran', () => {
     const st = storageFals({ plin: true })
-    expect(scrieCiorna(st, cheiaCiorna(UID, 7, '2026-12-26'), { ...BAZA, lucrari: 'a' }, 3, T0)).toBe('fara')
-  })
-
-  it('continutCiorna: tipuri sigure (textul non-string = gol, blocuri invalide aruncate, personalul lipsește)', () => {
-    expect(continutCiorna({ lucrari: 42, personal: { sudori: 2 }, blocuri: [null, { unitateId: '', valori: null }] }))
-      .toEqual({ lucrari: '', masini: '', probleme: '', subcontractori: '', aprovizionare: '', planMaine: '', blocuri: [{ unitateId: null, valori: {}, toate: false }] })
-    expect('personal' in continutCiorna(null)).toBe(false)
+    expect(scrieCiorna(st, cheiaCiorna(UID, 7, '2026-12-26'), { lucrari: 'a' }, 3, T0)).toBe('fara')
   })
 
   it('curățenia: ciornele mai vechi de 14 zile și cele fără moment dispar; restul și cheile străine rămân', () => {

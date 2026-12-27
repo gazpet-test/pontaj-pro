@@ -29,7 +29,7 @@ DO $garda$ BEGIN
   -- amprenta livrata (scripts/pglite/test_raport_zilnic_tichete_local.mjs o recalculeaza din migrare si o compara cu catalogul)
   IF (SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || pg_get_userbyid(p.proowner) || '|'
                  || coalesce(p.proconfig::text, '') || '|' || p.provolatile::text)
-        FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_raport_zilnic_tichete(bigint)')) IS DISTINCT FROM '5943d404961086a995c5f25ba61cd203'
+        FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_raport_zilnic_tichete(bigint)')) IS DISTINCT FROM 'ee3a66803f95aa02872ff97e387b6445'
      -- ACL EXACT: beneficiar | cine a acordat | drept | transmisibil
      OR (SELECT array_agg(q.x ORDER BY q.x COLLATE "C") FROM (
            SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || pg_get_userbyid(a.grantor)

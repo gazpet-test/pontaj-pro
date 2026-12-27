@@ -15,7 +15,8 @@ type Config = {
   rateCount?: number;
   rpcOscar?: (args: Record<string, unknown>) => { data: unknown; error: unknown };
   upload?: (cale: string) => { error: unknown };
-  cerereSalvata?: boolean;
+  // true = rândul { id: 4242 }; obiect = rândul găsit (cu coloanele comparate); listă = răspunsurile căutărilor succesive (27.12.2026)
+  cerereSalvata?: boolean | Record<string, unknown> | Array<Record<string, unknown> | null>;
   cautareEroare?: boolean;
   utilajEroare?: boolean;
   pinEroare?: boolean;
@@ -49,6 +50,13 @@ function bazaFalsa(cfg: Config = {}) {
   let idLog = 7000;
   const ordine: string[] = [];   // r3: ordinea rezervării față de verificarea PIN-ului ("rezervare", "rpc:<nume>")
   let inserturiFacute = 0;
+  let cautariCerere = 0;
+  const randCerere = () => {
+    const c = cfg.cerereSalvata;
+    if (Array.isArray(c)) return c[Math.min(cautariCerere++, c.length - 1)] ?? null;
+    if (c && typeof c === "object") return c;
+    return c ? { id: 4242 } : null;
+  };
   // deno-lint-ignore no-explicit-any
   const rezultat = (op: Op, mod: "multi" | "single" | "maybe"): any => {
     if (op.tabel === "logistica_qr_submit_log" && op.tip === "select") {
@@ -80,7 +88,7 @@ function bazaFalsa(cfg: Config = {}) {
       return cfg.insertAlimEroare && (primul || !cfg.insertAlimEroareDoarPrimul) ? { data: null, error: cfg.insertAlimEroare } : { data: { id: ++idAlim }, error: null };
     }
     if (op.tabel === "logistica_alimentari" && op.tip === "select") {
-      return cfg.cautareEroare ? { data: null, error: { code: "57014", message: "timeout" } } : { data: cfg.cerereSalvata ? { id: 4242 } : null, error: null };
+      return cfg.cautareEroare ? { data: null, error: { code: "57014", message: "timeout" } } : { data: randCerere(), error: null };
     }
     if (op.tabel === "logistica_bonuri_comune" && op.tip === "insert") return { data: { id: 77 }, error: null };
     if (op.tabel === "logistica_bonuri_comune" && op.tip === "select") return { data: null, error: null };
@@ -393,12 +401,14 @@ Deno.test("rezervor: protecția ore↔km se aplică înaintea RPC-ului (mașina 
   assertEquals([a?.p_ore, a?.p_km], [null, 150000]);
 });
 
-Deno.test("Rompetrol / Alte stații / bon comun: aceleași scrieri ca înainte, fără RPC-ul de rezervor", async () => {
+Deno.test("Rompetrol / Alte stații / bon comun FĂRĂ cheie (pagina veche): aceleași scrieri ca înainte, fără căutarea cererii, fără RPC-ul de rezervor", async () => {
   const rp = await trimite({ active_id: 101, pin: "1234", qr_sursa: "rompetrol", cantitate_litri: 50, site_id: 4, ore_la_alimentare: 1300 });
   assertEquals(rp.status, 200);
   const ins = inserturiAlim(rp.ops)[0].date as Record<string, unknown>;
-  assertEquals([ins.statie_combustibil, ins.qr_status, ins.qr_sursa, ins.site_id, ins.sursa_alocare_santier, ins.ore_la_alimentare, ins.rezervor_id],
-    ["Rompetrol (pending QR match)", "pending_match", "rompetrol", 4, "qr", 1300, undefined]);
+  assertEquals([ins.statie_combustibil, ins.qr_status, ins.qr_sursa, ins.site_id, ins.sursa_alocare_santier, ins.ore_la_alimentare, ins.rezervor_id, ins.qr_cerere_id],
+    ["Rompetrol (pending QR match)", "pending_match", "rompetrol", 4, "qr", 1300, undefined, undefined]);
+  assertEquals("qr_cerere_id" in ins, false);
+  assertEquals(rp.ops.some(o => o.tabel === "logistica_alimentari" && o.tip === "select"), false);
   assertEquals(rp.corp.message, "✅ Alimentare 50L Rompetrol (CARD GAZPET) înregistrată.");
   assertEquals(rp.rpcuri.some(x => x.nume === "fn_qr_alimentare_oscar"), false);
 
@@ -414,6 +424,81 @@ Deno.test("Rompetrol / Alte stații / bon comun: aceleași scrieri ca înainte, 
   assertEquals(bc.ops.some(o => o.tabel === "logistica_bonuri_comune" && o.tip === "insert"), true);
   assertEquals((inserturiAlim(bc.ops)[0].date as Record<string, unknown>).bon_comun_id, 77);
   assertMatch(bc.corp.message, /^✅ Bon comun creat! COD: \d{4}\. Alimentare 100L înregistrată\. 400L rămași din 500L \(1 utilaje\)\.$/);
+});
+
+// ── Cheia cererii pe orice sursă (27.12.2026, review r63 P1) ──
+const RP_K = { active_id: 101, pin: "1234", qr_sursa: "rompetrol", cantitate_litri: 50, site_id: 4, ore_la_alimentare: 1300, qr_cerere_id: K };
+const RAND_RP = { id: 4242, active_id: 101, cantitate_litri: 50, qr_sursa: "rompetrol", qr_sofer_id: 500, qr_status: "pending_match" };
+
+Deno.test("cheie pe Rompetrol: căutată înaintea scrierii (filtru exact), scrisă la INSERT (minuscule); Alte stații la fel", async () => {
+  const rp = await trimite(RP_K);
+  assertEquals(rp.status, 200);
+  const cautare = rp.ops.find(o => o.tabel === "logistica_alimentari" && o.tip === "select");
+  assertEquals(cautare?.filtre, [["eq", "qr_cerere_id", K]]);
+  const ins = inserturiAlim(rp.ops)[0].date as Record<string, unknown>;
+  assertEquals([ins.qr_cerere_id, ins.statie_combustibil, ins.qr_status], [K, "Rompetrol (pending QR match)", "pending_match"]);
+  assertEquals(rp.corp.deja, undefined);
+  const mare = await trimite({ ...RP_K, qr_cerere_id: K.toUpperCase() });
+  assertEquals((inserturiAlim(mare.ops)[0].date as Record<string, unknown>).qr_cerere_id, K);
+  const bz = await trimite({ ...RP_K, qr_sursa: "benzinarie", foto_base64: POZA });
+  assertEquals((inserturiAlim(bz.ops)[0].date as Record<string, unknown>).qr_cerere_id, K);
+  // ordinea: căutarea cererii DUPĂ PIN (nu înainte: cheia nu confirmă PIN-ul) și ÎNAINTEA scrierii
+  const idx = (o: Op) => rp.ops.indexOf(o);
+  const sel = rp.ops.find(o => o.tabel === "logistica_alimentari" && o.tip === "select")!;
+  assert(rp.ordine.indexOf("rpc:fn_qr_lookup_pin") >= 0);
+  assert(idx(sel) < idx(inserturiAlim(rp.ops)[0]));
+});
+
+Deno.test("cheie pe Rompetrol DEJA salvată cu aceleași date = 200 „deja” (nimic scris, fără limita pe oră, fără poze); 429 nu se aplică", async () => {
+  const r = await trimite({ ...RP_K, qr_sursa: "benzinarie", foto_base64: POZA }, { rateCount: 5, cerereSalvata: { ...RAND_RP, qr_sursa: "benzinarie", qr_status: "review_birou" } });
+  assertEquals(r.status, 200);
+  assertEquals([r.corp.success, r.corp.deja, r.corp.alimentare_id, r.corp.status, r.corp.cantitate_litri, r.corp.sursa], [true, true, 4242, "review_birou", 50, "benzinarie"]);
+  assertEquals(r.corp.message, "✅ Alimentarea era deja înregistrată (nu s-a dublat): 50L.");
+  assertEquals(inserturiAlim(r.ops).length, 0);
+  assertEquals(r.uploaduri.length, 0);
+  assertEquals(citireLimitaOra(r.ops), false);
+  assertEquals(jurnal(r.ops).find(j => j.rezultat === "success")?.error_msg, "deja inregistrata (aceeasi cerere)");
+});
+
+Deno.test("cheie pe Rompetrol DEJA salvată cu ALTE date (litri / sursă / utilaj / șofer) = 409 CERERE_ALTA, nimic scris", async () => {
+  for (const alt of [{ cantitate_litri: 60 }, { qr_sursa: "oscar" }, { qr_sursa: "benzinarie" }, { active_id: 102 }, { qr_sofer_id: 501 }]) {
+    const r = await trimite(RP_K, { cerereSalvata: { ...RAND_RP, ...alt } });
+    assertEquals([r.status, r.corp.cod], [409, "CERERE_ALTA"], JSON.stringify(alt));
+    assertEquals(r.corp.error, mesajRefuzOscar({ cod: "CERERE_ALTA" }).mesaj);
+    assertEquals(inserturiAlim(r.ops).length, 0);
+  }
+  // Rezervor → Înapoi → Rompetrol cu aceeași cheie (a utilajului): alimentarea din rezervor deja salvată = CERERE_ALTA, nu a doua alimentare
+  const r = await trimite(RP_K, { cerereSalvata: { ...RAND_RP, qr_sursa: "oscar" } });
+  assertEquals([r.status, r.corp.cod], [409, "CERERE_ALTA"]);
+});
+
+Deno.test("cheie pe Rompetrol: căutarea picată = 503 necunoscut (aceeași cheie, mai târziu), nimic scris; cheie invalidă = 400 „reîncarcă”", async () => {
+  const r = await trimite(RP_K, { cautareEroare: true });
+  assertEquals([r.status, r.corp.necunoscut], [503, true]);
+  assertMatch(r.corp.error, /nu se dublează/);
+  assertEquals(inserturiAlim(r.ops).length, 0);
+  const inv = await trimite({ ...RP_K, qr_cerere_id: "nu-e-uuid" });
+  assertEquals(inv.status, 400);
+  assertMatch(inv.corp.error, /reîncarcă pagina/);
+  assertEquals(inv.ops.some(o => o.tabel === "logistica_active"), false);
+  // utilajul scos din uz: cererea deja salvată se reconciliază (ca la rezervor), cererea nouă rămâne 403
+  const inactiv = { ...UTILAJ, deep_sleep: true };
+  assertEquals((await trimite(RP_K, { utilaj: inactiv, cerereSalvata: RAND_RP })).status, 200);
+  assertEquals((await trimite(RP_K, { utilaj: inactiv })).status, 403);
+});
+
+Deno.test("cheie pe Rompetrol: 23505 pe qr_cerere_id la INSERT (a doua trimitere în zbor) → recitire → „deja” / CERERE_ALTA; recitirea picată = 503", async () => {
+  const dubla = { code: "23505", message: 'duplicate key value violates unique constraint "logistica_alimentari_qr_cerere_id_key"' };
+  const deja = await trimite(RP_K, { insertAlimEroare: dubla, cerereSalvata: [null, RAND_RP] });
+  assertEquals([deja.status, deja.corp.deja, deja.corp.alimentare_id], [200, true, 4242]);
+  assertEquals(inserturiAlim(deja.ops).length, 1);
+  const alta = await trimite(RP_K, { insertAlimEroare: dubla, cerereSalvata: [null, { ...RAND_RP, cantitate_litri: 70 }] });
+  assertEquals([alta.status, alta.corp.cod], [409, "CERERE_ALTA"]);
+  const nimic = await trimite(RP_K, { insertAlimEroare: dubla, cerereSalvata: [null, null] });
+  assertEquals([nimic.status, nimic.corp.necunoscut], [503, true]);
+  // alt 23505 (nu pe cheie) rămâne „Eroare salvare” (500) ca înainte
+  const alt = await trimite(RP_K, { insertAlimEroare: { code: "23505", message: "duplicate key value violates unique constraint \"alta_cheie\"" } });
+  assertEquals(alt.status, 500);
 });
 
 Deno.test("mesajRefuzOscar: un cod necunoscut = 500 (necunoscut), nu un refuz sigur", () => {
