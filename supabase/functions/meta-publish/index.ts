@@ -446,19 +446,19 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
           // baza; fara reaprobare, deci fara a doua trimitere); „Verifica acum” ii citeste starea direct, dupa cod. Nimic nu se retrimite.
           const mesaj = `Clipul ales e legat de postare (codul e salvat), dar Facebook nu i-a spus starea acum (${motivNecitit}). Nu se retrimite: apasă „Verifică acum” mai târziu.`;
           // (starea nu se scrie: ramane cea din filtru, de_verificat; trecerea IN de_verificat o face doar in_publicare / raspunsul neclar)
-          const refuz = await scrieLegatura({ fb_video_id: c.id, fb_post_id: c.id, fb_permalink: c.permalink, eroare: mesaj });
+          const refuz = await scrieLegatura({ fb_video_id: c.id, fb_post_id: c.id, ...cuLink(c.permalink), eroare: mesaj });
           if (refuz) return refuz;
-          return json({ ok: true, stare: 'de_verificat', permalink: c.permalink, mesaj });
+          return json({ ok: true, stare: 'de_verificat', permalink: c.permalink || post.fb_permalink || '', mesaj });
         }
         stare = s.gata ? 'publicata' : s.eroare ? 'de_verificat' : 'in_procesare';
         if (stare === 'de_verificat') return json({ error: `Clipul găsit are o eroare la Facebook (${s.eroare}); nu l-am legat.` }, 409);
-        patch = { fb_video_id: c.id, fb_post_id: c.id, fb_permalink: s.permalink || c.permalink };
+        patch = { fb_video_id: c.id, fb_post_id: c.id, ...cuLink(s.permalink || c.permalink) };
       } else {
-        patch = { fb_post_id: c.id, fb_video_id: null, fb_permalink: c.permalink };
+        patch = { fb_post_id: c.id, fb_video_id: null, ...cuLink(c.permalink) };
       }
       const refuz = await scrieLegatura({ ...patch, status: stare, eroare: null });
       if (refuz) return refuz;
-      return json({ ok: true, stare, permalink: patch.fb_permalink });
+      return json({ ok: true, stare, permalink: patch.fb_permalink || post.fb_permalink || '' });
     }
 
     return json({ error: `acțiune necunoscută: ${actiune}` }, 400);
@@ -623,7 +623,7 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
     let paginaId = '';
     // rezultatul citirii clipului nostru, comun pentru in_procesare si de_verificat (cu cod cunoscut); null = Facebook spune ca inca il prelucreaza
     const rezultatClip = async (s: { gata: boolean; eroare: string | null; permalink: string }) => {
-      if (s.gata) return dupaScriere(await casClip({ status: 'publicata', fb_permalink: s.permalink, eroare: null }), { ok: true, stare: 'publicata', permalink: s.permalink, mesaj: 'Clipul e pe pagină.' });
+      if (s.gata) return dupaScriere(await casClip({ status: 'publicata', ...cuLink(s.permalink), eroare: null }), { ok: true, stare: 'publicata', permalink: s.permalink || ps.fb_permalink || '', mesaj: 'Clipul e pe pagină.' });
       if (s.eroare) {
         const motiv = `Facebook nu a putut prelucra clipul: ${s.eroare}. Clipul nu a apărut; postarea se poate aproba din nou.`;
         return dupaScriere(await casClip({ status: 'eroare', eroare: motiv }), { ok: false, stare: 'eroare', error: motiv });
@@ -683,6 +683,9 @@ ${lucrari || '(niciun raport selectat — scrie despre progresul general al lucr
       return { ok: false, stare, error: `Verificarea nu a mers acum: ${(e as Error)?.message || e}${rotatie === 'ok' ? '' : ' (nici ultima verificare nu s-a putut consemna)'}` };
     }
   }
+
+  // r4 (Astra 6.3 P1-05): un link gol de la Facebook nu sterge linkul deja salvat pe rand (coloana lipseste din UPDATE).
+  function cuLink(link: string) { return link ? { fb_permalink: link } : {}; }
 
   // Starea clipului la Facebook. Doar valorile documentate ale lui video_status sunt un raspuns: 'ready' (gata cand si publicarea e
   // completa), 'error' (prelucrarea a esuat), 'processing' (se prelucreaza). Orice altceva - camp lipsa, alt text, raspuns 200 fara status

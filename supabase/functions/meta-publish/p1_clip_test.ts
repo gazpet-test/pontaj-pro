@@ -870,6 +870,29 @@ Deno.test('P1-04: trimiterea expiră; omul alege clipul 4004, Facebook nu-i spun
   assert.equal(param(scrieriPostari(j)[0], 'fb_video_id'), 'is.null')
 })
 
+Deno.test('P1-05: linkul deja salvat nu se pierde când Facebook răspunde „gata” fără permalink (al doilea tab / „Verifică acum”)', async () => {
+  pregateste(baza({ extern: facebook({ 'POST /v22.0/pg/videos': timeout }) }))
+  await (await publica(20)).body?.cancel()
+  const inceput = post(20).publicare_inceput_la
+  pregateste({ ...baza(), tabele: tabele(), extern: paginaDouaClipuri(inceput, faraStare) })
+  let r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+  const incercare = r.j.incercare
+  r = await corp(await h(cerere({ actiune: 'confirma', postare_id: 20, fb_id: '4004', incercare }, bearer('tok-apr'))))
+  const link = 'https://www.facebook.com/pg/videos/4004/'
+  assert.equal(post(20).fb_permalink, link)
+  // gata, dar fără link: și în listă, și la clip
+  const faraLink = facebook({
+    'GET /v22.0/pg/videos': () => ok({ data: [{ id: '4004', description: 'Sarbatori fericite!', created_time: oraGraph(inceput, 5000) }] }),
+    'GET /v22.0/4004': () => ok({ id: '4004', status: { video_status: 'ready', publishing_phase: { status: 'complete' } } }),
+  })
+  pregateste({ ...baza(), tabele: tabele(), extern: faraLink })
+  r = await corp(await h(cerere({ actiune: 'confirma', postare_id: 20, fb_id: '4004', incercare }, bearer('tok-apr'))))
+  if (r.status !== 200) r = await corp(await h(cerere({ actiune: 'verifica', postare_id: 20 }, bearer('tok-apr'))))
+  assert.equal(post(20).status, 'publicata', JSON.stringify(r.j))
+  assert.equal(post(20).fb_permalink, link, 'linkul salvat rămâne')
+  assert.equal(r.j.permalink, link)
+})
+
 Deno.test('P1-04: un cod apărut pe rând între citire și scriere (alt tab, ceasul) nu e suprascris de confirmare: 409 „s-a schimbat între timp”, codul nou rămâne', async () => {
   for (const [nume, st4004] of [['stare necunoscută', faraStare], ['gata', gata('4004')], ['se prelucrează', inPrelucrare]] as [string, Raspuns][]) {
     const s = baza()
