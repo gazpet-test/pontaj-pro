@@ -38,11 +38,11 @@ describe('ciorna raportului zilnic (/m)', () => {
     expect(st.length).toBe(0)
   })
 
-  it('decizia la deschidere: fără ciornă = nimic; identică cu serverul = se șterge; aceeași versiune = se aplică; altă versiune = omul alege', () => {
+  it('decizia la deschidere: fără ciornă = nimic; identică cu serverul = nimic de aplicat (rămâne); aceeași versiune = se aplică; altă versiune = omul alege', () => {
     const c = (lucrari, versiune) => ({ la: T0, versiune, continut: continutCiorna({ ...BAZA, lucrari }) })
     expect(deciziaCiorna(null, BAZA, 3)).toBe('nimic')
-    expect(deciziaCiorna(c('', 3), BAZA, 3)).toBe('sterge')                       // recitit identic de pe server
-    expect(deciziaCiorna(c('', 1), BAZA, 3)).toBe('sterge')                       // identic → se șterge indiferent de versiune
+    expect(deciziaCiorna(c('', 3), BAZA, 3)).toBe('identica')                     // recitit identic de pe server: nu se aplică, dar nici nu se șterge
+    expect(deciziaCiorna(c('', 1), BAZA, 3)).toBe('identica')                     // identic → la fel indiferent de versiune
     expect(deciziaCiorna(c('TEXT A', 3), BAZA, 3)).toBe('aplica')
     expect(deciziaCiorna(c('TEXT A', 3), BAZA, 4)).toBe('veche')                  // colegul a salvat versiunea 4 între timp (P1)
     expect(deciziaCiorna(c('TEXT A', 0), BAZA, 1)).toBe('veche')                  // raport nou făcut între timp de pe alt telefon

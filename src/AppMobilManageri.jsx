@@ -324,8 +324,8 @@ function RaportZilnic({ profile, sites, onBack }) {
   const uid = profile?.id || null
 
   // T3: după încărcare, formularul pornește din ciorna de pe telefon DACĂ există, diferă de ce e pe server și e pe aceeași versiune a raportului
-  // (src/raportCiorna.js, deciziaCiorna): identică = se șterge; altă versiune (raportul a fost salvat între timp, de pe alt telefon sau de aici)
-  // = NU se aplică singură peste ce e salvat, omul alege. Cheia e cont + lucrare + zi, deci textul unei lucrări nu ajunge niciodată pe alta (T10).
+  // (src/raportCiorna.js, deciziaCiorna): identică = nimic de aplicat (rămâne pe telefon); altă versiune (raportul a fost salvat între timp, de pe
+  // alt telefon sau de aici) = NU se aplică singură peste ce e salvat, omul alege. Cheia e cont + lucrare + zi: textul unei lucrări nu ajunge pe alta (T10).
   const puneInFormular = (k) => {
     setLucrari(k.lucrari); setMasini(k.masini); setProbleme(k.probleme); setSubcontractori(k.subcontractori); setAprovizionare(k.aprovizionare); setPlanMaine(k.planMaine)
     if (k.blocuri.length) setBlocuri(k.blocuri.map(b => ({ ...blocNou(b.unitateId), valori: b.valori, toate: b.toate })))
@@ -338,8 +338,7 @@ function RaportZilnic({ profile, sites, onBack }) {
     const st = storageCiorna()
     const c = citesteCiorna(st, cheie)
     const decizie = deciziaCiorna(c, bazaServer, versiuneServer)
-    if (decizie === 'sterge') stergeCiorna(st, cheie)
-    else if (decizie === 'aplica') { puneInFormular(c.continut); setCiornaReluata({ la: c.la }) }
+    if (decizie === 'aplica') { puneInFormular(c.continut); setCiornaReluata({ la: c.la }) }
     else if (decizie === 'veche') setCiornaVeche(c)
   }
 
@@ -347,7 +346,7 @@ function RaportZilnic({ profile, sites, onBack }) {
     if (!sid) return
     const zi = dataSel || azi()
     const gen = ++genRef.current
-    const viu = () => gen === genRef.current
+    const viu = () => gen === genRef.current && montatRef.current
     setIncarcat(null)
     setLoadingData(true)
     setMsg(null)
@@ -561,12 +560,12 @@ function RaportZilnic({ profile, sites, onBack }) {
     const b = bazaRef.current
     if (!cheieCiorna || b?.cheie !== cheieCiorna) return
     const continut = continutCurent()
+    // o ciornă pe altă versiune își așteaptă omul („Folosește ciorna” / „Renunț”): până alege, nu se scrie nimic peste ea (review r4 P1)
+    if (ciornaVeche) { ultimRef.current = null; return }
     const c = citesteCiorna(storageCiorna(), cheieCiorna)
     // ciorna de pe telefon e deja exact asta (de ex. tocmai a fost reluată) = nu se rescrie (își păstrează momentul); nimic schimbat față de ce e
-    // pe server și (nicio ciornă și nimic în așteptare, SAU o ciornă pe altă versiune care își așteaptă omul) = nimic de păstrat (altfel orice
-    // deschidere ar lăsa o ciornă, iar ciorna de dinaintea salvării colegului ar fi suprascrisă cu textul lui înainte ca omul să aleagă)
-    const neschimbat = egalCiorna(continut, b.server)
-    if (c ? (egalCiorna(continut, c.continut) || (neschimbat && ciornaVeche)) : (neschimbat && !ultimRef.current)) { ultimRef.current = null; return }
+    // pe server, nicio ciornă și nimic în așteptare = nimic de păstrat (altfel orice deschidere ar lăsa o ciornă)
+    if (c ? egalCiorna(continut, c.continut) : (egalCiorna(continut, b.server) && !ultimRef.current)) { ultimRef.current = null; return }
     ultimRef.current = { cheie: cheieCiorna, continut, versiune: versiuneRef.current }
     const t = setTimeout(scrieUltima, 300)
     return () => clearTimeout(t)
@@ -643,6 +642,8 @@ function RaportZilnic({ profile, sites, onBack }) {
     const continutTrimis = continutCurent()
     const semnTrimis = semnFormular()
     const cheieSalv = uid ? cheiaCiorna(uid, siteId, dataRaport) : null
+    // ce aștepta la întârziere se scrie ACUM (nu la confirmare: atunci ar putea acoperi ce a scris între timp altă filă — review r4 P1)
+    scrieUltima()
     try {
       // aceeași intenție (nimic schimbat în formular după o eroare de rețea) = aceeași cheie și același conținut, fără a reurca pozele (L04 / L05)
       const semn = JSON.stringify({ siteId, dataRaport, versiune, formular: semnTrimis })
@@ -723,22 +724,29 @@ function RaportZilnic({ profile, sites, onBack }) {
       // reluarea unei salvări deja înregistrate, după care altcineva a salvat raportul: NU se mai scrie nimic peste (distribuția, tichetele);
       // se reîncarcă starea de pe server (L05; review r2 P1-3). Dacă nimeni n-a salvat între timp, se continuă restul aceleiași intenții.
       if (rs.duplicat === true && rs.versiune_curenta !== rs.versiune) {
-        if (genSalvare === genRef.current) loadSiteData(intentie.site, intentie.data)
-        throw new Error('Salvarea fusese deja înregistrată, dar între timp altcineva a modificat raportul. L-am reîncărcat: verifică și completează.')
+        // doar dacă ecranul e deschis și tot pe această lucrare / zi (review r4 P2); mesajul vine DUPĂ reîncărcare (ea începe cu ștergerea mesajului)
+        if (!montatRef.current || genSalvare !== genRef.current) return
+        const reinc = loadSiteData(intentie.site, intentie.data), genReinc = genRef.current
+        await reinc
+        if (montatRef.current && genReinc === genRef.current) setMsg({ ok: false, text: 'Eroare: Salvarea fusese deja înregistrată, dar între timp altcineva a modificat raportul. L-am reîncărcat: verifică și completează.' })
+        return
       }
       if (genSalvare === genRef.current) {
         setVersiune(rs.versiune); setExistingId(rs.raport_id)
         if (bazaRef.current?.cheie === cheieSalv) bazaRef.current = { ...bazaRef.current, server: continutTrimis }   // de acum, „ce e pe server” = ce s-a salvat
       }
-      // T3: salvarea e confirmată de server → ce s-a trimis e pe server. Ciorna de pe telefon se șterge DOAR dacă e identică cu ce s-a salvat
-      // (întâi se scrie ce aștepta la întârziere); altfel — omul a modificat după apăsare, sau alt ecran a scris-o între timp — rămâne și,
-      // dacă ecranul e tot al acestei lucrări, i se spune. Nimic altceva nu se compară și nu se mută (review r1–r3 + verificarea 6.3).
+      // T3: salvarea e confirmată de server → ce s-a trimis e pe server. Ciorna de pe telefon se șterge DOAR dacă e identică cu ce s-a salvat;
+      // altfel rămâne. Ce aștepta la întârziere: egal cu ce s-a trimis = nu mai are ce scrie (nu acoperă ce a scris între timp altă filă),
+      // diferit = e ultima alegere a omului de aici și se scrie. „Rămasă” (i se spune omului, dacă ecranul e tot al acestei lucrări) e doar o
+      // ciornă pe versiunea de la care s-a trimis — adică ce a modificat după apăsare; o ciornă pe altă versiune își așteaptă omul la
+      // următoarea deschidere. Nimic altceva nu se compară și nu se mută (review r1–r4 + verificarea 6.3).
       const ciornaRamasa = (() => {
         if (!cheieSalv) return false
-        scrieUltima()
+        const p = ultimRef.current
+        if (p && p.cheie === cheieSalv && egalCiorna(p.continut, continutTrimis)) ultimRef.current = null; else scrieUltima()
         const st = storageCiorna(), c = citesteCiorna(st, cheieSalv)
         if (!c || egalCiorna(c.continut, continutTrimis)) { stergeCiorna(st, cheieSalv); return false }
-        return true
+        return c.versiune === intentie.versiune
       })()
       // (distribuția gaze s-a salvat deja, în aceeași tranzacție cu antetul și cantitățile)
       // ── Tichetele automate: utilaj defect → Logistica + mecanic + Probleme Parc; aprovizionare → Achiziții (src/raportZilnicTichete.js) ──
@@ -845,7 +853,7 @@ function RaportZilnic({ profile, sites, onBack }) {
           {/* ciorna e pe ALTĂ versiune a raportului (salvat între timp de pe alt telefon sau de aici): nu se pune singură peste ce e salvat — omul alege */}
           {ciornaVeche && (
             <div role="status" style={notaWarn}>
-              <div>✍️ Ai pe telefon o ciornă de la {etichetaMoment(ciornaVeche.la)}, dar raportul a fost salvat între timp (de pe alt telefon sau de tine). Ce vezi acum e ce e salvat.</div>
+              <div>✍️ Ai pe telefon o ciornă de la {etichetaMoment(ciornaVeche.la)}, dar raportul a fost salvat între timp (de pe alt telefon sau de tine). Ce vezi acum e ce e salvat. „Folosește ciorna” pune textele și cantitățile din ciornă în locul celor salvate (nu le îmbină). Până alegi, ce scrii aici nu se păstrează pe telefon.</div>
               <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
                 <button onClick={folosesteCiorna} disabled={saving} style={butonNota}>Folosește ciorna</button>
                 <button onClick={renuntaCiorna} disabled={saving} style={butonNota}>Renunț la ciornă</button>

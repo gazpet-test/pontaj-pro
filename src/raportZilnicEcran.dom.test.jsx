@@ -48,9 +48,11 @@ const amana = () => { let res; const p = new Promise(r => { res = r }); return {
  * baza falsă: rapoarte = { [site_id]: rândul raportului salvat pe AZI } (versiunea 3, ca un raport deja salvat de câteva ori); pontaj = rânduri
  * v_pontaj_personal_santier; eroriPontaj = câte citiri ale pontajului pică (în ordine); semnatePicate = căile pentru care URL-ul semnat nu
  * vine; urcari = lista răspunsurilor la upload, în ordine (null = reușește; { error } = pică).
- * Salvarea e ca pe server (20261208a): CAS pe versiune (a doua salvare din aceeași versiune = conflict, nimic scris), raportul salvat se
- * ține în memorie și e citit la următoarea deschidere; `poarta` ține răspunsul unei salvări (eliberat de test: '' = confirmare, 'eroare' =
- * rețea — nimic scris, 'refuz' = refuz cu cod SQL); `poartaUrcare` ține urcările pozelor până o eliberează testul.
+ * Salvarea e ca pe server (20261208a): CAS pe versiune (a doua salvare din aceeași versiune = conflict, nimic scris), cheia intenției
+ * deja înregistrată = nimic scris, răspuns `duplicat: true` cu versiunea produsă atunci și cea de acum; raportul salvat se ține în memorie
+ * și e citit la următoarea deschidere (`citiri` le numără); `poarta` ține răspunsul unei salvări (eliberat de test: '' = confirmare,
+ * 'eroare' = rețea — nimic scris, 'pierdut' = SCRIS, dar confirmarea nu ajunge la telefon, 'refuz' = refuz cu cod SQL); `poartaUrcare`
+ * ține urcările pozelor până o eliberează testul.
  */
 function bd({ rapoarte = {}, pontaj = [], eroriPontaj = [], semnatePicate = [], urcari = [], sites = [{ id: 1, name: 'Lucrare A' }, { id: 2, name: 'Lucrare B' }] } = {}) {
   const t = {
@@ -59,7 +61,7 @@ function bd({ rapoarte = {}, pontaj = [], eroriPontaj = [], semnatePicate = [], 
     sites: sites.map(s => ({ ...s, proiect_id: null, adresa: null, active: true })),
     v_pontaj_personal_santier: pontaj, v_active_santier_recent: [], logistica_active: [], tichete: [], tichete_asignati: [], logistica_probleme: [], logistica_probleme_jurnal: [],
   }
-  const st = { t, cereri: [], salvari: [], urcari: [], urcate: new Set(), eroriPontaj: [...eroriPontaj], raspUrcari: [...urcari], poarta: null, poartaUrcare: null,
+  const st = { t, cereri: [], salvari: [], urcari: [], urcate: new Set(), eroriPontaj: [...eroriPontaj], raspUrcari: [...urcari], poarta: null, poartaUrcare: null, citiri: 0, chei: {},
     rapoarte: Object.fromEntries(Object.entries(rapoarte).map(([k, v]) => [k, { ...v }])), versiuni: Object.fromEntries(Object.keys(rapoarte).map(k => [k, 3])) }
   const executa = (tabel, f) => {
     st.cereri.push(`${tabel}:${f.op}`)
@@ -95,23 +97,29 @@ function bd({ rapoarte = {}, pontaj = [], eroriPontaj = [], semnatePicate = [], 
     },
     rpc: async (fn, args) => {
       if (fn === 'fn_raport_zilnic_citeste') {
+        st.citiri++
         const r = args.p_data === AZI ? st.rapoarte[args.p_site] || null : null
         return { data: { versiune: r ? st.versiuni[args.p_site] || 0 : 0, linii: [], raport: r, distributie: [] }, error: null }
       }
       if (fn === 'fn_raport_zilnic_salveaza') {
         st.salvari.push(args)
+        let fel = ''
         if (st.poarta) {                                                  // serverul „ține” răspunsul (o singură cerere) până îl eliberează testul
           const p = st.poarta; st.poarta = null
-          const fel = await p
+          fel = await p
           if (fel === 'eroare') return { data: null, error: { message: 'TypeError: Failed to fetch' } }
           if (fel === 'refuz') return { data: null, error: { code: '23514', message: 'refuzat de server (test)' } }
         }
         const s = String(args.p_site), vCur = st.versiuni[s] || 0
+        // aceeași cheie de intenție, deja înregistrată: nimic scris; se spune versiunea produsă atunci și cea de acum (20261208a)
+        if (st.chei[args.p_cheie] != null) return { data: { ok: true, raport_id: st.rapoarte[s].id, versiune: st.chei[args.p_cheie], versiune_curenta: vCur, duplicat: true }, error: null }
         if ((args.p_versiune || 0) !== vCur) return { data: { ok: false, motiv: 'conflict', versiune_curenta: vCur }, error: null }   // CAS, ca în 20261208a
         const a = args.p_antet, id = st.rapoarte[s]?.id ?? 500 + Number(s)
         st.rapoarte[s] = { id, lucrari_efectuate: a.lucrari_efectuate, masini: a.masini, probleme: a.probleme, subcontractori: a.subcontractori, aprovizionare: a.aprovizionare,
           plan_maine: a.plan_maine, personal_snapshot: a.personal_snapshot, utilaje_snapshot: a.utilaje_snapshot, poze: a.poze }
         st.versiuni[s] = vCur + 1
+        st.chei[args.p_cheie] = vCur + 1
+        if (fel === 'pierdut') return { data: null, error: { message: 'TypeError: Failed to fetch' } }   // scris pe server, dar telefonul nu află
         return { data: { ok: true, raport_id: id, versiune: vCur + 1, versiune_curenta: vCur + 1, duplicat: false }, error: null }
       }
       return { data: false, error: null }
@@ -449,6 +457,172 @@ domObligatoriu('/m raport zilnic: reparațiile din auditul de teren (26.12.2026)
     expect(chei(storage)).toHaveLength(1)
     expect(ciorna(storage).continut.lucrari).toBe('TEXT B')                   // B e tot acolo
     expect(m.text()).toMatch(/NU a plecat/)                                   // fila 1 e anunțată că pe telefon e altceva decât ce a salvat
+  })
+
+  it('T3: trimis TEXT NOU, revenit la textul vechi, ieșit și REDESCHIS înainte de confirmare → revenirea (egală cu ce e pe server) NU e aruncată; după confirmare omul o poate folosi (review r4 P1)', async () => {
+    const storage = storageFals()
+    ref.bd = bd({ rapoarte: { 1: RAPORT_A } })                                 // serverul are „TEXT SALVAT A”
+    const poarta = amana(); ref.bd.st.poarta = poarta.p
+    let m = await monteazaM(storage)
+    await deschide(m, 1)
+    await m.scrie(lucrari(m), 'TEXT NOU')
+    await m.apasa(butonTrimite(m))
+    await m.pana(() => ref.bd.st.salvari.length === 1)                      // RPC-ul a plecat cu TEXT NOU, răspunsul e ținut
+    await m.scrie(lucrari(m), 'TEXT SALVAT A')                                // omul se răzgândește: înapoi la textul vechi
+    await pauza(m, 400)
+    expect(ciorna(storage).continut.lucrari).toBe('TEXT SALVAT A')
+    await m.apasa(m.butoane().find(b => b.textContent === '←'))            // iese…
+    await m.apasa(m.buton('lucrare'))                                       // …și redeschide înainte ca serverul să fi răspuns
+    await m.pana(() => !!m.d.querySelector('select'))
+    await alegeSite(m, 1)
+    expect(lucrari(m).value).toBe('TEXT SALVAT A')                            // ce e (încă) pe server
+    expect(m.text()).not.toMatch(/Am reluat|salvat între timp/)
+    expect(chei(storage)).toHaveLength(1)                                      // identică cu serverul, dar NU e ștearsă: o salvare mai veche e încă în drum
+    expect(ciorna(storage).continut.lucrari).toBe('TEXT SALVAT A')
+    poarta.res('')                                                            // confirmarea pentru TEXT NOU sosește
+    await m.pana(() => ref.bd.st.rapoarte[1].lucrari_efectuate === 'TEXT NOU')
+    await pauza(m, 100)
+    expect(chei(storage)).toHaveLength(1)                                      // revenirea e tot pe telefon
+    expect(ciorna(storage).continut.lucrari).toBe('TEXT SALVAT A')
+    expect(lucrari(m).value).toBe('TEXT SALVAT A')                            // ecranul redeschis nu e atins de confirmarea celui închis
+    curataTot()
+    m = await monteazaM(storage)
+    await deschide(m, 1)
+    expect(lucrari(m).value).toBe('TEXT NOU')                                 // ce e salvat acum
+    expect(m.text()).toMatch(/raportul a fost salvat între timp/)             // ciorna e pe versiunea 3, raportul e la 4 → omul alege
+    await m.apasa(m.buton('Folosește ciorna'))
+    expect(lucrari(m).value).toBe('TEXT SALVAT A')                            // ultima alegere a omului
+    await trimite(m)
+    expect(ref.bd.st.salvari[1]).toMatchObject({ p_versiune: 4 })
+    expect(ref.bd.st.rapoarte[1].lucrari_efectuate).toBe('TEXT SALVAT A')
+    expect(storage.length).toBe(0)
+  })
+
+  it('T3: textul A încă neajuns pe telefon (întârzierea de 300 ms) la apăsare → confirmarea NU îl scrie peste ciorna B a altei file și nu o șterge (review r4 P1)', async () => {
+    const storage = storageFals()
+    ref.bd = bd({ rapoarte: { 1: RAPORT_A } })
+    const poarta = amana(); ref.bd.st.poarta = poarta.p
+    const m = await monteazaM(storage)
+    await deschide(m, 1)
+    await m.scrie(lucrari(m), 'TEXT A')
+    await m.apasa(butonTrimite(m))                                           // sub 300 ms de la tastare: A nu era încă scris pe telefon
+    await m.pana(() => ref.bd.st.salvari.length === 1)
+    expect(ciorna(storage).continut.lucrari).toBe('TEXT A')                   // la apăsare, A e pus pe telefon pe loc
+    scrieCiorna(storage, cheiaCiorna(UID, 1, AZI), { lucrari: 'TEXT B', masini: '', probleme: 'PROBLEMA A', subcontractori: '', aprovizionare: '', planMaine: '', blocuri: [] }, 3)   // fila 2 scrie B
+    poarta.res('')
+    await m.pana(() => !m.text().includes('Se trimite'))
+    await pauza(m, 400)
+    expect(ref.bd.st.rapoarte[1].lucrari_efectuate).toBe('TEXT A')
+    expect(chei(storage)).toHaveLength(1)
+    expect(ciorna(storage).continut.lucrari).toBe('TEXT B')                   // B nu e acoperit de A și nu e șters
+    expect(m.text()).toMatch(/NU a plecat/)
+  })
+
+  it('T3: ciorna pe altă versiune, lăsată nerezolvată: ce se tastează între timp NU o înlocuiește; la redeschidere tot ea așteaptă alegerea (review r4 P1)', async () => {
+    const storage = storageFals()
+    ref.bd = bd({ rapoarte: { 1: RAPORT_A } })
+    ref.bd.st.versiuni[1] = 4                                                 // raportul e la versiunea 4; ciorna V e de pe versiunea 3
+    scrieCiorna(storage, cheiaCiorna(UID, 1, AZI), { lucrari: 'TEXT V', masini: '', probleme: 'PROBLEMA A', subcontractori: '', aprovizionare: '', planMaine: '', blocuri: [] }, 3)
+    let m = await monteazaM(storage)
+    await deschide(m, 1)
+    expect(m.text()).toMatch(/raportul a fost salvat între timp/)
+    await m.scrie(lucrari(m), 'TEXT B')                                       // tastează fără să aleagă
+    await pauza(m, 400)
+    expect(ciorna(storage)).toMatchObject({ versiune: 3, continut: expect.objectContaining({ lucrari: 'TEXT V' }) })   // V e neatinsă
+    await m.scrie(lucrari(m), 'TEXT SALVAT A')                                // înapoi la ce e salvat
+    await pauza(m, 400)
+    expect(ciorna(storage).continut.lucrari).toBe('TEXT V')
+    expect(m.text()).toMatch(/în locul celor salvate/)                        // i se spune că ciorna ÎNLOCUIEȘTE textele, nu le îmbină
+    curataTot()
+    m = await monteazaM(storage)
+    await deschide(m, 1)
+    expect(lucrari(m).value).toBe('TEXT SALVAT A')                            // ce e salvat, nu B
+    expect(m.text()).toMatch(/raportul a fost salvat între timp/)             // tot V își așteaptă omul
+    await m.apasa(m.buton('Folosește ciorna'))
+    expect(lucrari(m).value).toBe('TEXT V')
+    await trimite(m)
+    expect(ref.bd.st.salvari[0]).toMatchObject({ p_versiune: 4 })
+    expect(ref.bd.st.rapoarte[1].lucrari_efectuate).toBe('TEXT V')
+    expect(storage.length).toBe(0)
+  })
+
+  it('confirmarea pierdută după ce serverul a scris: reluarea aceleiași intenții NU scrie a doua oară; nimeni între timp → continuă ca o salvare reușită (ciorna dispare)', async () => {
+    const storage = storageFals()
+    ref.bd = bd({ rapoarte: { 1: RAPORT_A } })
+    const poarta = amana(); ref.bd.st.poarta = poarta.p
+    const m = await monteazaM(storage)
+    await deschide(m, 1)
+    await m.scrie(lucrari(m), 'TEXT NOU')
+    await m.apasa(butonTrimite(m))
+    await m.pana(() => ref.bd.st.salvari.length === 1)
+    poarta.res('pierdut')                                                     // scris pe server (versiunea 4), răspunsul nu ajunge
+    await m.pana(() => !m.text().includes('Se trimite'))
+    expect(m.text()).toMatch(/Eroare: .*Failed to fetch/)
+    expect(ref.bd.st.rapoarte[1].lucrari_efectuate).toBe('TEXT NOU')
+    expect(ciorna(storage).continut.lucrari).toBe('TEXT NOU')                 // textul e pe telefon până la o confirmare
+    await trimite(m)                                                          // omul apasă din nou
+    expect(ref.bd.st.salvari).toHaveLength(2)
+    expect(ref.bd.st.salvari[1].p_cheie).toBe(ref.bd.st.salvari[0].p_cheie)   // aceeași intenție (L05)
+    expect(ref.bd.st.versiuni[1]).toBe(4)                                     // o singură scriere pe server
+    expect(m.text()).toMatch(/Raportul .*actualizat|salvat/)
+    expect(m.text()).not.toMatch(/Eroare/)
+    expect(storage.length).toBe(0)                                            // confirmat identic → ciorna a dispărut
+  })
+
+  // confirmarea pierdută (scris pe server, răspunsul nu a ajuns), apoi un coleg salvează versiunea 5; omul apasă din nou
+  const pierdutaApoiColeg = async (m) => {
+    await m.scrie(lucrari(m), 'TEXT NOU')
+    const poarta = amana(); ref.bd.st.poarta = poarta.p
+    await m.apasa(butonTrimite(m))
+    await m.pana(() => ref.bd.st.salvari.length === 1)
+    poarta.res('pierdut')
+    await m.pana(() => !m.text().includes('Se trimite'))
+    ref.bd.st.rapoarte[1] = { ...ref.bd.st.rapoarte[1], lucrari_efectuate: 'TEXT COLEG' }; ref.bd.st.versiuni[1] = 5
+  }
+
+  it('confirmarea pierdută, apoi un coleg salvează: reluarea nu scrie peste ce a salvat el, reîncarcă ce e salvat și SPUNE (mesajul nu e înghițit de reîncărcare)', async () => {
+    const storage = storageFals()
+    ref.bd = bd({ rapoarte: { 1: RAPORT_A } })
+    const m = await monteazaM(storage)
+    await deschide(m, 1)
+    await pierdutaApoiColeg(m)
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(2)
+    expect(ref.bd.st.salvari[1].p_cheie).toBe(ref.bd.st.salvari[0].p_cheie)
+    expect(ref.bd.st.rapoarte[1].lucrari_efectuate).toBe('TEXT COLEG')        // nimic scris peste coleg
+    await m.pana(() => lucrari(m)?.value === 'TEXT COLEG')                    // reîncărcat ce e salvat
+    expect(m.text()).toMatch(/Salvarea fusese deja înregistrată, dar între timp altcineva a modificat raportul/)
+    expect(m.text()).toMatch(/raportul a fost salvat între timp/)             // ciorna TEXT NOU (versiunea 3) așteaptă alegerea omului
+  })
+
+  it('confirmarea pierdută, coleg între timp, omul IESE din ecran cât serverul răspunde la reluare → ecranul închis NU mai e reîncărcat (review r4 P2)', async () => {
+    const storage = storageFals()
+    ref.bd = bd({ rapoarte: { 1: RAPORT_A } })
+    const m = await monteazaM(storage)
+    await deschide(m, 1)
+    await pierdutaApoiColeg(m)
+    const poarta = amana(); ref.bd.st.poarta = poarta.p
+    await m.apasa(butonTrimite(m))
+    await m.pana(() => ref.bd.st.salvari.length === 2)
+    await m.apasa(m.butoane().find(b => b.textContent === '←'))            // iese cât serverul răspunde
+    const citiri = ref.bd.st.citiri
+    poarta.res('')
+    await pauza(m, 100)
+    expect(ref.bd.st.citiri).toBe(citiri)                                     // nicio reîncărcare în ecranul închis
+    expect(ref.bd.st.rapoarte[1].lucrari_efectuate).toBe('TEXT COLEG')
+  })
+
+  it('N2: previzualizarea unei poze salvate pică la ÎNCĂRCAREA imaginii (URL semnat bun, imagine indisponibilă) → poza rămâne în raport, cu locul ei marcat', async () => {
+    ref.bd = bd({ rapoarte: { 1: RAPORT_A } })
+    const m = await monteazaM()
+    await deschide(m, 1)
+    expect(m.d.querySelectorAll('img').length).toBe(4)
+    await m.act(async () => { m.d.querySelectorAll('img')[1].dispatchEvent(new m.j.window.Event('error')) })
+    expect(m.d.querySelectorAll('img').length).toBe(3)
+    expect(m.text()).toContain('previzualizarea nu s-a încărcat')
+    expect(m.text()).toContain('4/12')
+    await trimite(m)
+    expect(ref.bd.st.salvari[0].p_antet.poze).toEqual(RAPORT_A.poze)
   })
 
   it('T3: ciorna NU readuce personalul: făcută când pontajul era gol (0 oameni), la reluare cifrele vin din pontajul de ACUM (5), textul din ciornă (verificarea 6.3 P1)', async () => {

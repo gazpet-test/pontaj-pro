@@ -3,11 +3,13 @@
 // REGULA SIMPLĂ (după review-urile r1–r3 + verificarea 6.3, 27.12.2026 — „nimic mai deștept”):
 //   - o ciornă pe cheie = cont + lucrare + ziua raportului (textul unei lucrări nu se mută niciodată pe alta — T10);
 //   - ecranul o scrie la fiecare schimbare a formularului (nu se creează doar dacă formularul e identic cu ce e pe server și nu există deja una);
-//   - rămâne pe telefon PÂNĂ CÂND: (a) omul o închide („Renunț la ciornă”), (b) la deschidere raportul recitit de pe server e identic cu ea,
-//     (c) după o salvare confirmată de server ea e identică cu ce s-a salvat. Nimic altceva nu o șterge (nici o trimitere în curs, nici
-//     răspunsul serverului pentru alt conținut, nici alt ecran).
+//   - rămâne pe telefon PÂNĂ CÂND: (a) omul o închide („Renunț la ciornă”) sau (b) după o salvare confirmată de server ea e identică cu ce
+//     s-a salvat. Nimic altceva nu o șterge (nici o trimitere în curs, nici răspunsul serverului pentru alt conținut, nici alt ecran). La
+//     deschidere, o ciornă identică cu raportul recitit de pe server doar nu se aplică (rămâne pe telefon: ar putea fi alegerea omului de a
+//     reveni la textul vechi cât o salvare mai veche încă nu s-a confirmat — review r4 P1);
 //   - poartă VERSIUNEA raportului pe care a fost scrisă: la deschidere, dacă serverul are altă versiune (alt telefon / altă salvare a schimbat
 //     raportul între timp), ciorna NU se aplică singură peste ce a salvat colegul — omul alege („Folosește ciorna” / „Renunț la ciornă”);
+//     până alege, ecranul nu scrie nimic în ciornă (ce tastează între timp nu o înlocuiește — review r4 P1);
 //   - o ciornă stricată (JSON invalid, formă neașteptată, fără versiune) se aruncă, nu pică ecranul; fără localStorage (mod privat, browser
 //     vechi) totul e „fără ciornă”, ecranul merge ca înainte.
 // Nu intră în ciornă: pozele (fișierele nu se pot păstra), utilajele (vin din Logistica / raportul anterior), distribuția și PERSONALUL
@@ -69,14 +71,14 @@ export function stergeCiorna(storage, cheie) {
 
 /**
  * Decizia la deschiderea ecranului, cu ciorna citită (sau null), conținutul de pe server și versiunea lui:
- *   'nimic'  — nu există ciornă;
- *   'sterge' — ciorna e identică cu ce e pe server (recitit): nu mai păstrează nimic, se șterge;
- *   'aplica' — ciorna e pe aceeași versiune a raportului: formularul pornește din ea (cu notă);
- *   'veche'  — raportul a fost salvat între timp (altă versiune): NU se aplică singură, omul alege.
+ *   'nimic'    — nu există ciornă;
+ *   'identica' — ciorna e identică cu ce e pe server (recitit): nu e nimic de aplicat; rămâne pe telefon (nu se șterge — review r4 P1);
+ *   'aplica'   — ciorna e pe aceeași versiune a raportului: formularul pornește din ea (cu notă);
+ *   'veche'    — raportul a fost salvat între timp (altă versiune): NU se aplică singură, omul alege.
  */
 export function deciziaCiorna(ciorna, continutServer, versiuneServer) {
   if (!ciorna) return 'nimic'
-  if (egalCiorna(ciorna.continut, continutServer)) return 'sterge'
+  if (egalCiorna(ciorna.continut, continutServer)) return 'identica'
   return ciorna.versiune === versiuneServer ? 'aplica' : 'veche'
 }
 
