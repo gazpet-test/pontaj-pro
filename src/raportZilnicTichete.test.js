@@ -116,7 +116,18 @@ describe('mesajTichete', () => {
     expect(mesajTichete(rasp({ avarii: [av({ deja: true, responsabil: true, stare: 'In service', stare_schimbata: false })] })).avert).toBe(false)
   })
   it('răspuns lipsă / neașteptat → avertisment, nu „succes”', () => {
-    expect(mesajTichete(null).avert).toBe(true)
-    expect(mesajTichete({ ok: false }).avert).toBe(true)
+    expect(mesajTichete(null)).toMatchObject({ avert: true, neasteptat: true })
+    expect(mesajTichete({ ok: false })).toMatchObject({ avert: true, neasteptat: true })
+  })
+  it('răspuns INCOMPLET (r63 P2): { ok: true, zi: "azi" } fără liste / fără aprovizionare, sau zi necunoscută → neașteptat (nu „nimic de spus” + succes)', () => {
+    for (const r of [{ ok: true, zi: 'azi' }, { ok: true, zi: 'azi', avarii: [], manuale: [] }, { ok: true, zi: 'azi', avarii: [], aprovizionare: { stare: 'fara' } },
+      { ok: true, zi: 'azi', avarii: null, manuale: [], aprovizionare: { stare: 'fara' } }, { ok: true, zi: 'azi', avarii: [], manuale: [], aprovizionare: {} },
+      { ok: true, avarii: [], manuale: [], aprovizionare: { stare: 'fara' } }, { ok: true, zi: 'maine', avarii: [], manuale: [], aprovizionare: { stare: 'fara' } }]) {
+      expect(mesajTichete(r)).toMatchObject({ avert: true, neasteptat: true, text: expect.stringContaining('Răspuns neașteptat') })
+    }
+    // forma completă fără nimic de raportat = succes tăcut (nu neașteptat); zi trecută rămâne informativă
+    expect(mesajTichete(rasp())).toEqual({ text: '', avert: false })
+    expect(mesajTichete({ ok: true, zi: 'trecuta' })).toMatchObject({ avert: false })
+    expect(mesajTichete(rasp()).neasteptat).toBeUndefined()
   })
 })

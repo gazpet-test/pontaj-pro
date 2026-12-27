@@ -306,11 +306,18 @@ function RaportZilnic({ profile, sites, onBack }) {
   const [loadingData, setLoadingData] = useState(false)
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState(null)
-  // raportul e SALVAT: { raportId, prefix, semn, gata } — `semn` = formularul exact care s-a salvat (o modificare după salvare readuce
+  // raportul e SALVAT: { raportId, prefix, semn, versiune, gata } — `semn` = formularul exact care s-a salvat (o modificare după salvare readuce
   // „Actualizează raportul”: se salvează întâi, apoi se reiau tichetele — niciodată „succes + închidere” peste modificări nesalvate);
-  // `gata` = tichetele sunt confirmate de server (altfel butonul „Reîncearcă tichetele”: același apel, fără dubluri). La altă lucrare / altă zi se golește.
+  // `versiune` = versiunea CONFIRMATĂ de server la acea salvare; `gata` = tichetele sunt confirmate de server (altfel butonul „Reîncearcă
+  // tichetele”: același apel, fără dubluri). Se golește la altă lucrare / altă zi și la ÎNCEPUTUL oricărei salvări noi (Jakarinos r63 P1-1:
+  // o salvare nouă al cărei răspuns s-a pierdut poate fi scrisă pe server cu alt conținut — o reluare pe semnătura veche ar confirma pe
+  // ecran „5 kg” pentru o cerere trimisă cu „50 kg”); se pune la loc doar la un răspuns confirmat al salvării.
   const [dupaSalvare, setDupaSalvare] = useState(null)
   const formularRef = useRef('')                             // semnătura formularului la ultima redare: „s-a schimbat ceva după apăsare?”
+  // semnătura formularului așa cum a fost ÎNCĂRCAT sau SALVAT ultima dată (confirmat): „sunt modificări nesalvate?” — schimbarea lucrării /
+  // zilei cu modificări nesalvate cere confirmare înainte să golească formularul (Jakarinos r63 P1-2: „— alege lucrarea —” apăsat din
+  // greșeală și înapoi pe aceeași lucrare ștergea textele fără avertisment)
+  const bazaRef = useRef('')
   const inapoiRef = useRef(null)                             // întoarcerea automată în meniu după o salvare reușită
   const pozeInLucruRef = useRef(0)                           // poze alese, încă în comprimare (nu sunt încă în formular → întoarcerea automată așteaptă)
   const urcateRef = useRef(new Map())                        // poza nouă (File) → calea sub care a fost urcată de o salvare anterioară din acest ecran
@@ -325,7 +332,7 @@ function RaportZilnic({ profile, sites, onBack }) {
   // Răspunsul se aplică doar dacă ecranul e montat și tot pe aceeași lucrare / zi: `gen` = generația formularului din care a PORNIT
   // salvarea (nu cea de la sosirea răspunsului), comparată cu cea curentă (L24). `semnTrimis` = formularul la apăsare: ce a modificat omul
   // DUPĂ apăsare nu a plecat — i se spune, ecranul rămâne cu „Actualizează raportul”.
-  const ticheteDupaSalvare = async ({ raportId, prefix, gen, semnTrimis }) => {
+  const ticheteDupaSalvare = async ({ raportId, prefix, gen, semnTrimis, versiuneSalvata }) => {
     let rasp
     try { rasp = await supabase.rpc('fn_raport_zilnic_tichete', { p_raport_id: raportId }) }
     catch (e) { rasp = { data: null, error: { message: e?.message || String(e) } } }
@@ -333,16 +340,17 @@ function RaportZilnic({ profile, sites, onBack }) {
     const { data, error } = rasp || {}
     const schimbat = formularRef.current !== semnTrimis
     const nota = schimbat ? ' Ce ai modificat între timp (personal, utilaje, poze…) NU a plecat: nu ieși din ecran, apasă din nou „Actualizează raportul”.' : ''
-    if (error) {
-      // necunoscut (L05): raportul e salvat, tichetele poate da, poate nu; reluarea = același apel idempotent
-      setDupaSalvare(schimbat ? null : { raportId, prefix, semn: semnTrimis, gata: false })
-      setMsg({ ok: false, text: `${prefix} Dar tichetele automate (utilaje defecte, aprovizionare) NU sunt confirmate: ${error.message || 'eroare de rețea'}. Apasă „${schimbat ? 'Actualizează raportul' : 'Reîncearcă tichetele'}”; dacă tot nu merge, sună la mecanic (utilaje) / la Achiziții (materiale).${nota}` })
+    const m = error ? null : mesajTichete(data)
+    // eroare SAU răspuns incomplet (ex. { ok: true, zi: 'azi' } fără liste — r63 P2) = necunoscut (L05 / L18), nu succes: raportul e salvat,
+    // tichetele poate da, poate nu; reluarea = același apel idempotent
+    if (error || m.neasteptat) {
+      setDupaSalvare(schimbat ? null : { raportId, prefix, semn: semnTrimis, versiune: versiuneSalvata, gata: false })
+      setMsg({ ok: false, text: `${prefix} Dar tichetele automate (utilaje defecte, aprovizionare) NU sunt confirmate: ${error ? (error.message || 'eroare de rețea') : 'răspuns neașteptat de la server'}. Apasă „${schimbat ? 'Actualizează raportul' : 'Reîncearcă tichetele'}”; dacă tot nu merge, sună la mecanic (utilaje) / la Achiziții (materiale).${nota}` })
       return
     }
-    const m = mesajTichete(data)
     setMsg({ ok: !m.avert && !schimbat, avert: m.avert || schimbat, text: prefix + (m.text ? ' ' + m.text : '') + nota })
     if (schimbat) { setDupaSalvare(null); return }   // formularul rămâne cu „Actualizează raportul” (salvează modificările și reia tichetele)
-    setDupaSalvare({ raportId, prefix, semn: semnTrimis, gata: true })
+    setDupaSalvare({ raportId, prefix, semn: semnTrimis, versiune: versiuneSalvata, gata: true })
     // salvat și confirmat fără avertismente: întoarcere automată în meniu (ca înainte); cu avertisment ecranul rămâne, ca omul să citească
     // ce are de făcut. La declanșare se reverifică formularul: o modificare făcută între timp (sau poze alese, încă în comprimare, care nu
     // sunt încă în formular) lasă ecranul deschis, cu „Actualizează raportul” — nu se închide peste ce nu e salvat
@@ -359,7 +367,8 @@ function RaportZilnic({ profile, sites, onBack }) {
   // reia DOAR tichetele raportului deja salvat. Cu modificări nesalvate în formular REFUZĂ (nu „succes + închidere” peste ele): omul
   // apasă „Actualizează raportul”, care salvează întâi și reia tichetele (butonul reapare singur când formularul diferă de ce s-a salvat).
   const reincearcaTichete = async () => {
-    if (!dupaSalvare || dupaSalvare.gata || saving) return
+    // doar pentru ULTIMA salvare confirmată (versiunea din stare e cea confirmată atunci); altfel butonul nici nu se arată
+    if (!dupaSalvare || dupaSalvare.gata || saving || dupaSalvare.versiune !== versiune) return
     // poze alese, încă în comprimare: vor intra în formular (nesalvate) — întâi ele, apoi „Actualizează raportul” (salvează și reia tichetele)
     if (pozeInLucruRef.current > 0) { setMsg({ ok: false, text: 'Pozele alese se pregătesc încă — așteaptă o clipă, apoi apasă „Actualizează raportul” (salvează pozele și reia tichetele).' }); return }
     if (formularRef.current !== dupaSalvare.semn) {
@@ -368,9 +377,16 @@ function RaportZilnic({ profile, sites, onBack }) {
       return
     }
     setSaving(true)
-    try { await ticheteDupaSalvare({ raportId: dupaSalvare.raportId, prefix: dupaSalvare.prefix, gen: genRef.current, semnTrimis: dupaSalvare.semn }) }
+    try { await ticheteDupaSalvare({ raportId: dupaSalvare.raportId, prefix: dupaSalvare.prefix, gen: genRef.current, semnTrimis: dupaSalvare.semn, versiuneSalvata: dupaSalvare.versiune }) }
     finally { if (montatRef.current) setSaving(false) }
   }
+  // modificări nesalvate = formularul diferă de cum a fost încărcat / salvat (confirmat) ultima dată, sau poze alese încă în comprimare
+  const areNesalvate = () => !!siteId && !loadingData && (formularRef.current !== bazaRef.current || pozeInLucruRef.current > 0)
+  // schimbarea lucrării / zilei golește formularul (izolarea A → B, T10): cu modificări nesalvate se cere confirmarea omului ÎNAINTE;
+  // „Renunță” lasă selecția și textele exact cum erau (Jakarinos r63 P1-2)
+  const confirmaGolirea = () => !areNesalvate() || window.confirm('Ai modificări nesalvate în raport (texte, utilaje, poze). Dacă schimbi lucrarea sau ziua, se pierd. Continui?')
+  const schimbaLucrarea = (sid) => { if (confirmaGolirea()) setSiteId(sid) }
+  const schimbaZiua = (zi) => { if (confirmaGolirea()) setDataRaport(zi) }
 
   const loadSiteData = useCallback(async (sid, dataSel) => {
     if (!sid) return
@@ -566,6 +582,8 @@ function RaportZilnic({ profile, sites, onBack }) {
   }, [])
 
   useEffect(() => { if (siteId) loadSiteData(siteId, dataRaport) }, [siteId, dataRaport, loadSiteData])
+  // la sfârșitul oricărei încărcări (reușite sau nu) formularul de pe ecran e „baza”: față de el se judecă „ai modificări nesalvate?”
+  useEffect(() => { if (!loadingData) bazaRef.current = formularRef.current }, [loadingData])
 
   const setPers = (k, v) => setPersonal(p => ({ ...p, [k]: Math.max(0, parseInt(v) || 0) }))
   const setUtil = (idx, patch) => setUtilaje(list => list.map((u, i) => i === idx ? { ...u, ...patch } : u))
@@ -627,6 +645,9 @@ function RaportZilnic({ profile, sites, onBack }) {
     if (versiune == null) { setMsg({ ok: false, text: 'Raportul salvat deja pe această zi nu s-a putut citi — alege din nou data ca să-l reîncarci, apoi salvează.' }); return }
     if (!pozeOk) { setMsg({ ok: false, text: `Raportul se trimite cu minim ${MIN_POZE} poze de pe șantier (ai ${nrPoze}). Pozele ajung pe pagina firmei — fă-le cu lucrarea executată corect.` }); return }
     setSaving(true); setMsg(null)
+    // o salvare NOUĂ pornește: ce era confirmat până acum nu mai e „ultima încercare” (serverul poate ajunge pe alt conținut chiar dacă
+    // răspunsul se pierde) — „Reîncearcă tichetele” se pune la loc doar la răspunsul confirmat al ACESTEI salvări (r63 P1-1)
+    setDupaSalvare(null); clearTimeout(inapoiRef.current)
     // formularul pentru care se salvează (L24): un rezultat întârziat nu se aplică peste altă lucrare / altă zi încărcată între timp
     const genSalvare = genRef.current
     const semnTrimis = semnFormular()   // formularul la apăsare: după salvare, o modificare față de el readuce „Actualizează raportul”
@@ -703,13 +724,21 @@ function RaportZilnic({ profile, sites, onBack }) {
         if (genSalvare === genRef.current) loadSiteData(intentie.site, intentie.data)
         throw new Error('Salvarea fusese deja înregistrată, dar între timp altcineva a modificat raportul. L-am reîncărcat: verifică și completează.')
       }
-      if (genSalvare === genRef.current) { setVersiune(rs.versiune); setExistingId(rs.raport_id) }
+      if (genSalvare === genRef.current) {
+        setVersiune(rs.versiune); setExistingId(rs.raport_id)
+        bazaRef.current = semnTrimis   // formularul trimis e acum salvat (confirmat): nu mai e „modificare nesalvată”
+        // rezumatul salvat pe raport îl reface SERVERUL la fiecare salvare (20261216a): rubrica afișată / copiabilă se reîmprospătează din
+        // rândul salvat (r63 P2), fără să atingă versiunea din stare (cea confirmată acum e cea de la CAS). Un răspuns după alt ecran se aruncă.
+        Promise.resolve(supabase.from('rapoarte_zilnice').select('id, versiune_salvare, rezumat_text, rezumat_sursa, rezumat_la, rezumat_de, rezumat_eroare, updated_at').eq('id', rs.raport_id).maybeSingle())
+          .then(({ data: row }) => { if (row && row.id === rs.raport_id && montatRef.current && genSalvare === genRef.current) setRaportSalvat(r => ({ ...(r || {}), ...row })) })
+          .catch(() => { /* rubrica rămâne cu textul dinainte; raportul e salvat */ })
+      }
       // ── Tichetele automate (utilaj defect → mecanic + Probleme Parc; aprovizionare → Achiziții): pe SERVER (20270323a) ──
       // O singură funcție atomică, idempotentă pe (raport, fel, utilaj), care citește raportul SALVAT (nu formularul de acum); regulile
       // R1–R12 în docs/RAPORT_ZILNIC_TICHETE.md. O eroare aici NU strică raportul (deja salvat): mesajul spune că tichetele nu sunt
       // confirmate și oferă „Reîncearcă tichetele”. Se cheamă și dacă omul a ieșit din ecran (salvarea merge până la capăt); răspunsul
       // atinge ecranul doar dacă e montat și tot pe această lucrare / zi (L24).
-      await ticheteDupaSalvare({ raportId: rs.raport_id, prefix: existingId ? '✅ Raport actualizat!' : '✅ Raport trimis cu succes!', gen: genSalvare, semnTrimis })
+      await ticheteDupaSalvare({ raportId: rs.raport_id, prefix: existingId ? '✅ Raport actualizat!' : '✅ Raport trimis cu succes!', gen: genSalvare, semnTrimis, versiuneSalvata: rs.versiune })
     } catch (e) {
       if (montatRef.current) setMsg({ ok: false, text: 'Eroare: ' + (e.message || e) })
     } finally { if (montatRef.current) setSaving(false) }
@@ -729,7 +758,7 @@ function RaportZilnic({ profile, sites, onBack }) {
       <div style={{ marginBottom: 18 }}>
         <label style={labelStyle}>Ziua raportului</label>
         <input type="date" value={dataRaport} min={minData()} max={azi()} disabled={saving}
-          onChange={e => setDataRaport(e.target.value || azi())}
+          onChange={e => schimbaZiua(e.target.value || azi())}
           style={{ ...inputStyle }} />
         {dataRaport !== azi() && (
           <div style={{ marginTop: 6, fontSize: 12, color: G.yellow, fontWeight: 600 }}>
@@ -741,7 +770,7 @@ function RaportZilnic({ profile, sites, onBack }) {
       {/* Alege lucrarea */}
       <div style={{ marginBottom: 18 }}>
         <label style={labelStyle}>Lucrarea</label>
-        <select value={siteId || ''} disabled={saving} onChange={e => setSiteId(Number(e.target.value) || null)} style={{ ...inputStyle, appearance: 'none' }}>
+        <select value={siteId || ''} disabled={saving} onChange={e => schimbaLucrarea(Number(e.target.value) || null)} style={{ ...inputStyle, appearance: 'none' }}>
           <option value="">— alege lucrarea —</option>
           {sites.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
         </select>
@@ -933,8 +962,9 @@ function RaportZilnic({ profile, sites, onBack }) {
           })()}
 
           {/* raport salvat, formular neschimbat: fără „Trimite raportul”; dacă tichetele nu sunt confirmate, doar ele se reiau. O modificare
-              după salvare readuce „Actualizează raportul” (salvează întâi, apoi tichetele) — reluarea singură nu pleacă peste modificări nesalvate */}
-          {dupaSalvare && formularRef.current === dupaSalvare.semn ? (
+              după salvare readuce „Actualizează raportul” (salvează întâi, apoi tichetele) — reluarea singură nu pleacă peste modificări nesalvate.
+              Doar dacă versiunea confirmată atunci e tot cea din stare (nicio salvare / corectură de rezumat între timp) */}
+          {dupaSalvare && dupaSalvare.versiune === versiune && formularRef.current === dupaSalvare.semn ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 30 }}>
               {!dupaSalvare.gata && <button onClick={reincearcaTichete} disabled={saving} style={{
                 background: G.yellow, color: '#0D1117', border: 'none', borderRadius: 14, padding: '16px', width: '100%',

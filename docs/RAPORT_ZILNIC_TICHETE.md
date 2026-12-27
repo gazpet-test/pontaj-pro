@@ -70,6 +70,12 @@ responsabil, tichet fără responsabil, cerere închisă / ștearsă, utilaj fă
 raportului **închis** între timp (`tichet_inchis`) nu mai e „deschis fără responsabil” (un singur mesaj, fără contradicție). O eroare a
 apelului (rețea, drept) lasă raportul salvat și arată „Reîncearcă tichetele”; dacă omul modifică raportul între timp, reluarea dispare și
 rămâne „Actualizează raportul” (salvează modificarea și reia tichetele — niciodată „succes + închidere” peste modificări nesalvate).
+„Reîncearcă tichetele” e legat de ULTIMA salvare confirmată: la începutul oricărei salvări noi se retrage și revine doar la răspunsul
+confirmat al ei (versiunea confirmată = cea din ecran, formularul identic cu cel confirmat); o salvare al cărei răspuns s-a pierdut nu lasă
+nicio reluare în urmă (serverul poate avea deja alt conținut — r63 P1-1). Un răspuns incomplet al funcției (fără liste / aprovizionare)
+e tratat ca apel neconfirmat, nu ca succes (r63 P2). Schimbarea lucrării sau a zilei cu modificări nesalvate cere confirmare înainte să
+golească formularul; „Renunță” lasă selecția și textele cum erau (r63 P1-2). După o salvare confirmată rubrica „Rezumat” se recitește din
+rândul salvat (serverul o reface la fiecare salvare), fără să atingă versiunea din ecran.
 Întoarcerea automată în meniu (1,2 s după o confirmare fără avertismente) reverifică formularul la declanșare: o modificare făcută între
 timp lasă ecranul deschis; poze alese, dar încă în comprimare (nu sunt încă în formular), amână închiderea până intră în formular.
 

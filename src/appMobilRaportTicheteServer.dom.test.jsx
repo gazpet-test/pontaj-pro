@@ -56,9 +56,10 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 /**
  * baza falsă: raport = rândul raportului deja salvat (re-editare) sau null; alimentari = utilajele văzute pe șantier;
  * tichete = coada de răspunsuri ale funcției de tichete ({ data } sau { error }); gol = răspuns „ca serverul” din raportul salvat;
- * salvareEroare = fn_raport_zilnic_salveaza refuză; stareLogistica = starea utilajului 7 în Logistica
+ * salvareEroare = fn_raport_zilnic_salveaza refuză; stareLogistica = starea utilajului 7 în Logistica;
+ * raspunsSalvare = coada pe salvări: { pierdut: true } = serverul SCRIE raportul, dar răspunsul nu mai ajunge la telefon (eroare de rețea)
  */
-function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = null, salvareAmanata = false, sites = [{ id: 1, name: 'Lucrare test' }], meteo = [], stareLogistica = 'Functional' } = {}) {
+function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = null, salvareAmanata = false, sites = [{ id: 1, name: 'Lucrare test' }], meteo = [], stareLogistica = 'Functional', raspunsSalvare = [] } = {}) {
   const t = {
     profiles: [{ id: UID, name: 'TEST MP', role: 'manager', is_owner: false }],
     profile_sites: sites.map(s => ({ profile_id: UID, site_id: s.id, sites: { id: s.id, name: s.name } })),
@@ -115,10 +116,16 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
         st.salvari.push(args)
         const salveaza = () => {
           if (salvareEroare) return { data: null, error: salvareEroare }
-          const v = (args.p_versiune || 0) + 1
           let r = rand()
+          // CAS pe versiune, ca serverul (20261208a): versiunea trimisă ≠ cea salvată = conflict, nimic scris
+          if ((r ? r.versiune_salvare : 0) !== (args.p_versiune || 0)) return { data: { ok: false, motiv: 'conflict' }, error: null }
+          const v = (args.p_versiune || 0) + 1
           if (!r) { r = { id: RAPORT_ID, site_id: args.p_site, data: args.p_data, versiune_salvare: 0 }; t.rapoarte_zilnice.push(r) }
           Object.assign(r, args.p_antet, { versiune_salvare: v })
+          // rezumatul automat îl reface serverul la fiecare salvare (trigger 20261216a)
+          if (r.rezumat_sursa === 'automat') r.rezumat_text = `Rezumat automat v${v}`
+          const urm = raspunsSalvare.shift()
+          if (urm?.pierdut) return { data: null, error: RETEA }   // scris pe server, răspunsul pierdut pe drum
           return { data: { ok: true, raport_id: r.id, versiune: v, versiune_curenta: v, duplicat: false }, error: null }
         }
         if (salvareAmanata) return new Promise(res => { st.elibereazaSalvarea = () => res(salveaza()) })   // răspunsul salvării vine când îl eliberează testul
@@ -141,10 +148,10 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
       }),
     },
   }
-  return { client, st }
+  return { client, st, t }
 }
 
-const PROFIL = { id: UID, is_owner: false, module_access: [], module_access_levels: {} }
+const PROFIL ={ id: UID, is_owner: false, module_access: [], module_access_levels: {} }
 // butonul de jos al formularului (după o salvare reușită: „← Înapoi la meniu (raportul e salvat)”, cu „Reîncearcă tichetele” dacă nu-s confirmate)
 const FORMULAR = /Trimite raportul|Actualizează raportul|Înapoi la meniu \(raportul e salvat\)/
 const deschideRaport = async (site = null) => {
@@ -181,6 +188,9 @@ const alegeZiua = async (m, zi) => {
 const asteaptaIntoarcerea = async m => { await new Promise(r => setTimeout(r, 1500)); await m.asteapta() }
 const scrieriDirecte = () => ref.bd.st.cereri.filter(c => SCRIERI.test(c))
 const RETEA = { message: 'TypeError: Failed to fetch', code: '' }
+const areButon = (m, text) => m.butoane().some(b => b.textContent.includes(text))
+// fereastra de confirmare a browserului (schimbarea lucrării / zilei cu modificări nesalvate): în test răspunde cum îi spunem
+const confirmFals = (m, raspuns) => { const c = vi.fn(() => raspuns); m.j.window.confirm = c; return c }
 
 afterEach(() => { curataTot(); ref.bd = null })
 
@@ -366,11 +376,13 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
   it('de pe lucrarea A (utilaj ✕ + „50 kg” în aprovizionare) pe lucrarea B → formularul lui B e gol: nimic din A nu pleacă drept tichet pe B', async () => {
     ref.bd = bd({ sites: [{ id: 1, name: 'Lucrare A' }, { id: 2, name: 'Lucrare B' }] })
     const m = await deschideRaport(1)
+    const confirm = confirmFals(m, true)                               // modificări nesalvate pe A: ecranul întreabă (r63 P1-2), omul confirmă
     await bifeazaDefect(m, 'furtun hidraulic spart')
     await m.scrie(aprovInput(m), 'electrozi E7018 - 50 kg')
     await m.scrie(lucrariInput(m), 'text de pe A')
     expect(m.text()).toContain('EX01')
     await alegeSite(m, 2)
+    expect(confirm).toHaveBeenCalledTimes(1)
     expect(aprovInput(m).value).toBe('')
     expect(lucrariInput(m).value).toBe('')
     expect(m.text()).not.toContain('EX01')                            // utilajul (și avaria lui) e al lucrării A
@@ -405,6 +417,129 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     expect(m.text()).not.toContain('NU sunt confirmate')
     await asteaptaIntoarcerea(m)
     expect(m.text()).not.toMatch(FORMULAR)                            // acum da: totul e salvat și confirmat
+  })
+
+  // ── Jakarinos r63 P1-1: „Reîncearcă tichetele” e legat de ULTIMA salvare confirmată, nu de o semnătură veche a formularului ──
+  it('5 kg salvat (tichetele pică) → 50 kg, salvarea TRECE pe server dar răspunsul se pierde → înapoi la 5 kg: FĂRĂ „Reîncearcă tichetele”, fără apel de tichete; „Actualizează raportul” întâlnește conflictul de versiune (ca pe main), nimic confirmat pe ecran pentru alt conținut', async () => {
+    ref.bd = bd({ tichete: [{ error: RETEA }], raspunsSalvare: [null, { pierdut: true }] })
+    const m = await deschideRaport()
+    await m.scrie(aprovInput(m), 'electrozi E7018 - 5 kg')
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1); expect(ref.bd.st.apeluri).toHaveLength(1)
+    expect(m.text()).toContain('NU sunt confirmate')
+    expect(areButon(m, 'Reîncearcă tichetele')).toBe(true)
+    await m.scrie(aprovInput(m), 'electrozi E7018 - 50 kg')
+    expect(areButon(m, 'Reîncearcă tichetele')).toBe(false)
+    await trimite(m)                                                  // versiunea 2 (50 kg) e SCRISĂ pe server; răspunsul nu ajunge
+    expect(ref.bd.st.salvari).toHaveLength(2)
+    expect(ref.bd.t.rapoarte_zilnice[0]).toMatchObject({ aprovizionare: 'electrozi E7018 - 50 kg', versiune_salvare: 2 })
+    expect(m.text()).toContain('Eroare: TypeError: Failed to fetch')
+    expect(ref.bd.st.apeluri).toHaveLength(1)                        // tichetele nu se cheamă fără salvare confirmată
+    await m.scrie(aprovInput(m), 'electrozi E7018 - 5 kg')           // înapoi EXACT la formularul confirmat la versiunea 1
+    expect(areButon(m, 'Reîncearcă tichetele')).toBe(false)          // aici, înainte: butonul reapărea și confirma „5 kg” pentru cererea de 50 kg
+    expect(m.text()).not.toContain('Înapoi la meniu (raportul e salvat)')
+    expect(butonTrimite(m)?.textContent).toContain('Actualizează raportul')
+    await trimite(m)
+    expect(ref.bd.st.apeluri).toHaveLength(1)                        // niciun apel de tichete: salvarea celor 5 kg e refuzată (CAS)
+    expect(m.text()).toContain('Între timp altcineva a salvat acest raport')
+    expect(ref.bd.t.rapoarte_zilnice[0].aprovizionare).toBe('electrozi E7018 - 50 kg')
+    expect(areButon(m, 'Reîncearcă tichetele')).toBe(false)
+  })
+
+  it('a doua salvare reușește și tichetele ei pică → „Reîncearcă tichetele” e al versiunii noi: reluarea cheamă funcția pe raportul salvat și dispare la confirmare', async () => {
+    ref.bd = bd({ tichete: [{ error: RETEA }, { error: RETEA }] })
+    const m = await deschideRaport()
+    await m.scrie(aprovInput(m), 'electrozi - 5 kg')
+    await trimite(m)
+    await m.scrie(aprovInput(m), 'electrozi - 50 kg')
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(2); expect(ref.bd.st.apeluri).toHaveLength(2)
+    expect(ref.bd.t.rapoarte_zilnice[0]).toMatchObject({ aprovizionare: 'electrozi - 50 kg', versiune_salvare: 2 })
+    expect(areButon(m, 'Reîncearcă tichetele')).toBe(true)
+    await m.apasa(m.buton('Reîncearcă tichetele'))
+    await m.pana(() => m.text().includes('Cererea de aprovizionare a plecat'))
+    expect(ref.bd.st.apeluri).toHaveLength(3); expect(ref.bd.st.salvari).toHaveLength(2)
+    expect(areButon(m, 'Reîncearcă tichetele')).toBe(false)
+  })
+
+  // ── Jakarinos r63 P1-2: schimbarea lucrării / zilei cu modificări nesalvate cere confirmare; „Renunță” lasă totul cum era ──
+  it('texte nesalvate pe A → „— alege lucrarea —” / lucrarea B / altă zi cer confirmare; „Renunță” lasă selecția și textele neatinse; fără modificări nu întreabă; cu „OK” izolarea A → B rămâne (B gol, nimic din A nu pleacă)', async () => {
+    ref.bd = bd({ sites: [{ id: 1, name: 'Lucrare A' }, { id: 2, name: 'Lucrare B' }] })
+    const m = await deschideRaport(1)
+    const confirm = confirmFals(m, false)
+    const select = () => m.d.querySelector('select'), ziua = () => m.d.querySelector('input[type="date"]')
+    // fără modificări: schimbarea trece fără întrebare (și înapoi)
+    await alegeSite(m, 2); await alegeSite(m, 1)
+    expect(confirm).not.toHaveBeenCalled()
+    await m.scrie(lucrariInput(m), 'Montat 120 m')
+    await m.scrie(aprovInput(m), 'Electrozi 50 kg')
+    await m.scrie(select(), '')                                        // „— alege lucrarea —” din greșeală → întrebare → Renunță
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(select().value).toBe('1')
+    expect(lucrariInput(m).value).toBe('Montat 120 m'); expect(aprovInput(m).value).toBe('Electrozi 50 kg')
+    await m.scrie(select(), '2')                                       // altă lucrare → întrebare → Renunță
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(select().value).toBe('1'); expect(lucrariInput(m).value).toBe('Montat 120 m')
+    await m.scrie(ziua(), IERI)                                        // altă zi → întrebare → Renunță
+    expect(confirm).toHaveBeenCalledTimes(3)
+    expect(ziua().value).toBe(AZI); expect(m.text()).not.toContain('zi anterioară'); expect(aprovInput(m).value).toBe('Electrozi 50 kg')
+    expect(ref.bd.st.salvari).toHaveLength(0)
+    // omul confirmă pierderea: B se încarcă gol (T10), nimic din A nu pleacă drept tichet pe B
+    confirm.mockImplementation(() => true)
+    await alegeSite(m, 2)
+    expect(confirm).toHaveBeenCalledTimes(4)
+    expect(lucrariInput(m).value).toBe(''); expect(aprovInput(m).value).toBe('')
+    await trimite(m)
+    expect(ref.bd.st.salvari[0]).toMatchObject({ p_site: 2 })
+    expect(ref.bd.st.salvari[0].p_antet).toMatchObject({ aprovizionare: null, lucrari_efectuate: null })
+  })
+
+  it('după o salvare confirmată (tichetele au picat, ecranul rămâne) schimbarea lucrării NU întreabă (nimic nesalvat); o modificare făcută după salvare întreabă din nou', async () => {
+    ref.bd = bd({ sites: [{ id: 1, name: 'Lucrare A' }, { id: 2, name: 'Lucrare B' }], tichete: [{ error: RETEA }] })
+    const m = await deschideRaport(1)
+    const confirm = confirmFals(m, false)
+    await m.scrie(lucrariInput(m), 'text salvat')
+    await trimite(m)
+    expect(m.text()).toContain('NU sunt confirmate')
+    await alegeSite(m, 2)                                              // trece fără întrebare: formularul e salvat
+    expect(confirm).not.toHaveBeenCalled()
+    expect(lucrariInput(m).value).toBe('')
+    await m.scrie(lucrariInput(m), 'text pe B, nesalvat')
+    await m.scrie(m.d.querySelector('select'), '1')
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(m.d.querySelector('select').value).toBe('2'); expect(lucrariInput(m).value).toBe('text pe B, nesalvat')
+  })
+
+  // ── Jakarinos r63 P2 ──
+  it('răspuns INCOMPLET al funcției ({ ok: true, zi: "azi" } fără liste) = NU e succes: „NU sunt confirmate: răspuns neașteptat”, „Reîncearcă tichetele”, ecranul nu se închide; reluarea reușește', async () => {
+    ref.bd = bd({ tichete: [{ data: { ok: true, zi: 'azi' } }] })
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    await trimite(m)
+    expect(m.text()).toContain('NU sunt confirmate: răspuns neașteptat de la server')
+    expect(areButon(m, 'Reîncearcă tichetele')).toBe(true)
+    await asteaptaIntoarcerea(m)
+    expect(m.text()).toMatch(FORMULAR)                                // nu se închide pe un răspuns incomplet
+    await m.apasa(m.buton('Reîncearcă tichetele'))
+    await m.pana(() => m.text().includes('tichet deschis la Logistică'))
+    expect(ref.bd.st.apeluri).toHaveLength(2); expect(ref.bd.st.salvari).toHaveLength(1)
+    expect(areButon(m, 'Reîncearcă tichetele')).toBe(false)
+  })
+
+  it('după „Actualizează raportul” rubrica Rezumat arată rezumatul REFĂCUT de server pentru versiunea salvată, nu pe cel dinainte; versiunea din ecran rămâne cea confirmată (CAS)', async () => {
+    ref.bd = bd({ tichete: [{ error: RETEA }, { error: RETEA }], raport: { id: RAPORT_ID, personal_snapshot: {}, poze: [], utilaje_snapshot: [],
+      rezumat_sursa: 'automat', rezumat_text: 'Rezumat automat v3', rezumat_la: null, rezumat_de: null, rezumat_eroare: null, updated_at: null } })
+    const m = await deschideRaport()
+    expect(m.text()).toContain('Rezumat automat v3')
+    await m.scrie(lucrariInput(m), 'completare')
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    await m.pana(() => m.text().includes('Rezumat automat v4'))
+    expect(m.text()).not.toContain('Rezumat automat v3')
+    await m.scrie(lucrariInput(m), 'completare 2')
+    await trimite(m)
+    expect(ref.bd.st.salvari[1].p_versiune).toBe(4)
+    await m.pana(() => m.text().includes('Rezumat automat v5'))
   })
 
   // ── P1-5 (verificarea r63): declarat_la = PRIMA declarare a avariei, păstrat la resalvare; niciodată „acum” pentru o avarie veche ──
@@ -515,12 +650,14 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
   it('poze alese pe lucrarea A, lucrarea schimbată pe B cât se comprimă → la terminarea comprimării pozele NU intră în formularul lui B și nu pleacă pe B', async () => {
     ref.bd = bd({ sites: [{ id: 1, name: 'Lucrare A' }, { id: 2, name: 'Lucrare B' }] })
     const m = await deschideRaport(1)
+    const confirm = confirmFals(m, true)                               // pozele în comprimare sunt „nesalvate”: ecranul întreabă, omul confirmă
     const poarta = amana()
     const bitmapVechi = globalThis.createImageBitmap
     globalThis.createImageBitmap = () => poarta.p.then(() => ({ width: 100, height: 100 }))
     try {
       await alegePoze(m, [poza('a.jpg', 1), poza('b.jpg', 2)])
       await alegeSite(m, 2)                                          // B, cât pozele lui A încă se comprimă
+      expect(confirm).toHaveBeenCalledTimes(1)
       poarta.res(); await m.asteapta(12)
     } finally { globalThis.createImageBitmap = bitmapVechi }
     expect(m.d.querySelectorAll('img').length).toBe(0)

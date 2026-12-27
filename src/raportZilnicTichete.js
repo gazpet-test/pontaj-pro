@@ -7,10 +7,15 @@
 const plural = (n, unu, multe) => `${n} ${n === 1 ? unu : multe}`
 const nr = a => (a.numar_tichet ? ` (${a.numar_tichet})` : '')
 
+// `neasteptat` = răspunsul nu are forma funcției de server (lipsă, ok ≠ true, zi necunoscută, liste / aprovizionare lipsă): NU e succes și
+// NU e „nimic de spus” — ecranul îl tratează ca pe un apel neconfirmat (L18; r63 P2: { ok: true, zi: 'azi' } fără liste închidea ecranul)
+const NEASTEPTAT = () => ({ text: '⚠️ Răspuns neașteptat de la server pentru tichetele automate.', avert: true, neasteptat: true })
+
 export function mesajTichete(rez) {
-  if (!rez || rez.ok !== true) return { text: '⚠️ Răspuns neașteptat de la server pentru tichetele automate.', avert: true }
+  if (!rez || rez.ok !== true) return NEASTEPTAT()
   if (rez.zi === 'trecuta') return { text: 'ℹ️ Zi anterioară: tichetele automate (utilaje, aprovizionare) se trimit doar din raportul de azi.', avert: false }
-  const avarii = Array.isArray(rez.avarii) ? rez.avarii : []
+  if (rez.zi !== 'azi' || !Array.isArray(rez.avarii) || !Array.isArray(rez.manuale) || typeof rez.aprovizionare?.stare !== 'string') return NEASTEPTAT()
+  const avarii = rez.avarii
   const parti = [], avert = []
   const noi = avarii.filter(a => a.tichet === 'nou' && !a.deja)
   if (noi.length) parti.push(`🎫 ${plural(noi.length, 'tichet deschis', 'tichete deschise')} la Logistică pt. utilaje defecte (${noi.map(a => a.numar_tichet || a.eticheta).join(', ')}).`)
@@ -42,9 +47,9 @@ export function mesajTichete(rez) {
     if (a.deja) continue
     if (a.stare_schimbata === false && a.stare && a.stare !== 'Nefunctional' && a.tichet !== 'reparat_intre_timp') avert.push(`${a.eticheta} rămâne „${a.stare}” în Logistica (starea o ține mecanicul).`)
   }
-  const manuale = Array.isArray(rez.manuale) ? rez.manuale : []
+  const manuale = rez.manuale
   if (manuale.length) avert.push(`${manuale.map(m => `„${m}”`).join(', ')}: utilaj fără fișă în Logistica, nu primește tichet automat — deschide-l din 🎫 Raportare problemă.`)
-  const ap = rez.aprovizionare || {}
+  const ap = rez.aprovizionare
   if (ap.stare === 'noua') parti.push(`🛒 Cererea de aprovizionare a plecat la Achiziții${ap.numar_tichet ? ' (' + ap.numar_tichet + ')' : ''}.`)
   else if (ap.stare === 'actualizata') parti.push('🛒 Cererea de aprovizionare a fost actualizată la Achiziții.')
   else if (ap.stare === 'inchisa') avert.push('cererea de aprovizionare a acestui raport e deja ÎNCHISĂ la Achiziții, nu se redeschide: pentru materiale noi sună la Achiziții.')
