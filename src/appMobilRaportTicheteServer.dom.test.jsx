@@ -158,7 +158,10 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
     const c = {
       from: tabel => { const q = client.from(tabel); const then = q.then; q.then = (a, b) => poarta('select:' + tabel).then(ok => (ok ? then(a, b) : Promise.resolve(refuz()).then(a, b))); return q },
       rpc: async (fn, args) => ((await poarta('rpc:' + fn)) ? client.rpc(fn, args) : refuz()),
-      storage: { from: b => ({ ...client.storage.from(b), upload: async (...a) => ((await poarta('upload')) ? client.storage.from(b).upload(...a) : refuz()) }) },
+      // Storage nu trece prin garda REST: clientul real trimite cererea cu cheia publică (fără token de utilizator), iar bucket-ul o refuză
+      // prin politicile lui — aici răspunsul lui Storage la o scriere fără cont (403), tot fără să atingă „baza” (nimic urcat)
+      storage: { from: b => ({ ...client.storage.from(b), upload: async (...a) => ((await poarta('upload')) ? client.storage.from(b).upload(...a)
+        : { data: null, error: { statusCode: '403', error: 'Unauthorized', message: 'new row violates row-level security policy' } }) }) },
     }
     return { client: c, uid, inchide() { activ = false }, activ: () => activ }
   }
@@ -513,5 +516,29 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     expect(butonTrimite(m)?.textContent).toContain('Actualizează raportul')
     expect(lucrariInput(m).value).toBe('completare imediat după confirmare')
     expect(ref.bd.st.salvari).toHaveLength(1)                        // nimic salvat pe tăcute, nimic pierdut
+  })
+
+  it('(10) după confirmare, omul alege poze a căror comprimare durează peste fereastra de 1,2 s → ecranul NU se închide cât se comprimă; pozele intră în formular, rămâne „Actualizează raportul”', async () => {
+    ref.bd = bd()
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    await trimite(m)
+    expect(m.text()).toContain('Raport trimis cu succes')
+    // comprimarea (createImageBitmap) e ținută de test până o eliberează, ca pe un telefon lent cu poze mari
+    const poarta = amana()
+    const bitmapVechi = globalThis.createImageBitmap
+    globalThis.createImageBitmap = () => poarta.p.then(() => ({ width: 100, height: 100 }))
+    try {
+      await alegePoze(m, [poza('a.jpg', 1), poza('b.jpg', 2)])
+      await asteaptaIntoarcerea(m)                                   // trec cele 1,2 s cu pozele încă în lucru
+      expect(m.text()).toMatch(FORMULAR)                             // ecranul e tot deschis
+      poarta.res(); await m.asteapta(12)
+    } finally { globalThis.createImageBitmap = bitmapVechi }
+    expect(m.text()).toMatch(FORMULAR)
+    expect(butonTrimite(m)?.textContent).toContain('Actualizează raportul')   // pozele au intrat în formular: e de salvat
+    expect(m.d.querySelectorAll('img').length).toBe(2)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    await asteaptaIntoarcerea(m)
+    expect(m.text()).toMatch(FORMULAR)                               // nici mai târziu nu se închide peste pozele nesalvate
   })
 })

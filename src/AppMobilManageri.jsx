@@ -319,6 +319,7 @@ function RaportZilnic({ profile, sites, onBack }) {
   const bazaRef = useRef(null)                               // T3: { cheie, server } = ce e pe server (sau gol) pentru lucrarea + ziua încărcate
   const ultimRef = useRef(null)                              // T3: ciorna care așteaptă să fie scrisă (întârzierea scurtă de după tastare)
   const inapoiRef = useRef(null)                            // întoarcerea automată în meniu după o salvare reușită
+  const pozeInLucruRef = useRef(0)                          // poze alese, încă în comprimare (nu sunt încă în formular → întoarcerea automată așteaptă)
   // ecranul încă e deschis (L24): după ieșire (← sau alt ecran), o salvare / reluare care se termină abia acum nu mai atinge ecranul și nu mai
   // programează întoarcerea în meniu (care ar scoate omul din ecranul deschis între timp); tichetele însă se trimit până la capăt
   const montatRef = useRef(true)
@@ -374,8 +375,15 @@ function RaportZilnic({ profile, sites, onBack }) {
     // La declanșare se reverifică formularul (review r6 Jakarinos P1): dacă omul a apucat să modifice ceva în cele 1,2 s, ecranul NU se
     // închide (ar pierde modificarea; butonul e deja „Actualizează raportul”), rămâne deschis
     if (!m.avert) {
+      // poze alese, dar încă în comprimare (review r6 Jakarinos r2 P1): semnătura nu le vede încă → nu se închide cât sunt în lucru; se
+      // reverifică puțin mai târziu (după comprimare pozele intră în formular și semnătura diferă → rămâne deschis, cu „Actualizează raportul”)
+      const incearca = () => {
+        if (!montatRef.current || gen !== genRef.current || formularRef.current.semn !== semnTrimis) return
+        if (pozeInLucruRef.current > 0) { inapoiRef.current = setTimeout(incearca, 300); return }
+        onBack()
+      }
       clearTimeout(inapoiRef.current)
-      inapoiRef.current = setTimeout(() => { if (montatRef.current && gen === genRef.current && formularRef.current.semn === semnTrimis) onBack() }, 1200)
+      inapoiRef.current = setTimeout(incearca, 1200)
     }
   }
   // reia DOAR tichetele raportului deja salvat. Cu modificări nesalvate în formular REFUZĂ (nu „succes + închidere” peste ele): omul
@@ -688,7 +696,9 @@ function RaportZilnic({ profile, sites, onBack }) {
   const onPoze = async (e) => {
     const gen = genRef.current   // T10 / L24: pozele alese pe o lucrare nu ajung pe alta dacă omul schimbă lucrarea cât se comprimă
     const files = Array.from(e.target.files || [])
-    const comprimate = await Promise.all(files.map(comprimaPoza))
+    pozeInLucruRef.current += 1   // cât se comprimă, întoarcerea automată în meniu așteaptă (pozele nu sunt încă în formular)
+    let comprimate
+    try { comprimate = await Promise.all(files.map(comprimaPoza)) } finally { pozeInLucruRef.current -= 1 }
     if (gen !== genRef.current || !montatRef.current) return
     setPoze(p => [...p, ...comprimate].slice(0, Math.max(0, 12 - pozeExistente.length)))
   }
