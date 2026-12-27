@@ -71,7 +71,13 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
   // generația (L24) face ca doar ultima reîncărcare să scrie rezultatul (și „se încarcă”).
   const incarcRef = useRef(false)
   const genReload = useRef(0)
+  // Review Jakarinos #1530 r5 P2: la părăsirea ecranului bucla de citire se oprește după apelul în curs (nu se mai plătesc documentele rămase),
+  // iar o reîncărcare în zbor nu mai scrie nimic (generația e invalidată).
+  const demontat = useRef(false)
+  // (declarat ÎNAINTEA efectului care pornește reload: la montarea dublă din StrictMode, remontarea resetează întâi semnalele, apoi reîncarcă)
+  useEffect(() => { demontat.current = false; opresc.current = false; return () => { demontat.current = true; opresc.current = true; genReload.current++ } }, [])
   const reload = useCallback(async () => {
+    if (demontat.current) return
     const actuala = generatieNoua(genReload)
     incarcRef.current = true
     setLoad(true); setDocs([]); setProp([]); setLegate(new Set())
@@ -148,6 +154,7 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
       } catch (e) { erori++ }
       setToate(t => t ? { ...t, facute: ok + erori } : t)
     }
+    if (demontat.current) return   // ecranul a fost părăsit în timpul citirii: nimic de afișat, nicio reîncărcare
     const oprit = opresc.current
     opresc.current = false
     setToate(null)

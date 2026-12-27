@@ -22,14 +22,14 @@ vi.mock('./lib/supabase.js', async () => {
       q.then = (ok, ko) => { const p = st.asteapta[t]; return p ? p.then(() => raspunde(ok, ko)) : raspunde(ok, ko) }
       return q
     },
-    functions: { invoke: async () => { st.invocari++; return { data: { este_autorizatie: true }, error: null } } },
+    functions: { invoke: async () => { st.invocari++; if (st.asteaptaAI) await st.asteaptaAI; return { data: { este_autorizatie: true }, error: null } } },
     storage: { from: () => ({ createSignedUrl: async () => ({ data: { signedUrl: 'about:blank' }, error: null }) }) },
   } }
 })
 import HrAutorizatiiCitire from './HrAutorizatiiCitire.jsx'
 import { domObligatoriu, monteaza, curataTot } from './restDecontat/restDecontat.testutil.jsx'
 
-afterEach(() => { curataTot(); st.tabele = {}; st.cereri = []; st.erori = {}; st.invocari = 0; st.asteapta = {} })
+afterEach(() => { curataTot(); st.tabele = {}; st.cereri = []; st.erori = {}; st.invocari = 0; st.asteapta = {}; st.asteaptaAI = null })
 const amana = () => { let res; const p = new Promise(r => { res = r }); return { p, res } }
 const doc = (id, extra = {}) => ({ id, employee_id: 7, observatii: 'Autorizatie ISCIR sudor', fisier_path: `dosar/${id}.pdf`, activ: true, deleted_at: null, tip: { cod: 'alte', denumire: 'Alt document' }, emp: { name: 'POP ION' }, ...extra })
 const citiri = tabel => st.cereri.filter(c => c.tabel === tabel && c.op === 'select').length
@@ -93,6 +93,33 @@ domObligatoriu('HR > Citire autorizații (jsdom + react-dom)', () => {
     expect(u.text()).toContain('Necitite (1)')
     expect(u.buton('Citește documentele').disabled).toBe(false)
     expect(citiri('hr_documente_personale')).toBe(4)               // montare + o reîncărcare, fiecare în 2 pagini (a doua goală = sfârșit); nimic în plus
+  })
+
+  it('review Jakarinos r5 P2: ecranul PĂRĂSIT în timpul citirii — bucla se oprește după apelul în curs (documentele rămase nu se mai plătesc), fără reîncărcare după demontare', async () => {
+    st.tabele = { hr_documente_personale: [doc(1), doc(2), doc(3)], hr_autorizatii_propuneri: [], hr_autorizatii: [] }
+    const toasturi = []
+    const u = await monteaza(<HrAutorizatiiCitire profile={{ id: 'p1' }} canEdit showToast={(m, k) => toasturi.push([k, m])} />)
+    await u.pana(() => u.text().includes('Necitite (3)'))
+    u.j.window.confirm = () => true
+    const ai = amana()
+    st.asteaptaAI = ai.p                                            // primul apel AI rămâne în zbor
+    await u.apasa(u.buton('Citește documentele'))
+    await u.pana(() => st.invocari === 1)
+    const citiriInainte = citiri('hr_documente_personale')
+    await u.demonteaza()                                            // omul pleacă din ecran
+    ai.res(); st.asteaptaAI = null                                  // primul apel se termină abia acum
+    await u.asteapta(8)
+    expect(st.invocari).toBe(1)                                     // codul vechi: continua cu documentele 2 și 3 (încă două citiri plătite)
+    expect(citiri('hr_documente_personale')).toBe(citiriInainte)    // nicio reîncărcare după demontare
+    expect(toasturi.filter(([, m]) => /Citite/.test(m))).toEqual([])
+  })
+
+  it('sub React.StrictMode (main.jsx; în dezvoltare montare → curățenie → montare) ecranul se încarcă normal: semnalele de demontare se resetează la remontare', async () => {
+    st.tabele = { hr_documente_personale: [doc(1)], hr_autorizatii_propuneri: [], hr_autorizatii: [] }
+    const u = await monteaza(<React.StrictMode><HrAutorizatiiCitire profile={{ id: 'p1' }} canEdit showToast={() => {}} /></React.StrictMode>)
+    await u.pana(() => u.text().includes('Necitite (1)'))
+    expect(u.text()).not.toContain('Se încarcă')
+    expect(u.buton('Citește documentele').disabled).toBe(false)
   })
 
   it('showToast recreat la fiecare randare a părintelui (ca în HR.jsx) + eroare persistentă: o SINGURĂ citire, nu o buclă', async () => {
