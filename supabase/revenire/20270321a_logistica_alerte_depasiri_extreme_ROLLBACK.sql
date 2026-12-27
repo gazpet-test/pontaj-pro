@@ -6,7 +6,8 @@
 -- Ordinea lock-urilor (L06): alerte → declarație, ca în migrare (ALTER VIEW … OWNER TO postgres = fără efect, ia lock-ul doar pe view);
 -- proprietarul postgres e verificat ÎNAINTE de ALTER și din nou sub lock (r1 P2).
 -- După revenire: niciun rând de alertă nu apare în plus, iar cele care dispar sunt DOAR cele două feluri aduse de migrare — verificat într-O
--- SINGURĂ instrucțiune (definiția pusă de migrare inlinată ca CTE față de view-ul repus = o singură fotografie a datelor; r1 P2).
+-- SINGURĂ instrucțiune (definiția pusă de migrare inlinată ca CTE față de view-ul repus = o singură fotografie a datelor; r1 P2); un rând
+-- dispărut cu mesaj NULL nu e „al migrării” (predicatul se cere ADEVĂRAT, IS NOT TRUE — r2 P2).
 -- IZO_PORTI: neatins — doar view-urile de Logistică (alerte, declarație tehnică); nimic din perimetrul Izometrie / magazie_bucati
 DO $garda$ BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
@@ -36,7 +37,7 @@ ALTER VIEW public.v_logistica_alerte_globale OWNER TO postgres;
 ALTER VIEW public.v_declaratie_tehnica_status OWNER TO postgres;
 
 DO $pre$
-DECLARE v_m1 text; v_m2 text; v_vol text;
+DECLARE v_m1 text; v_m2 text; v_vol text; v_fn oid[]; v_fn_noi oid[];
 BEGIN
   IF (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = 'public.v_logistica_alerte_globale'::regclass) IS DISTINCT FROM 'postgres'
      OR (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = 'public.v_declaratie_tehnica_status'::regclass) IS DISTINCT FROM 'postgres' THEN
@@ -44,7 +45,7 @@ BEGIN
   END IF;
   v_m1 := md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true));
   v_m2 := md5(pg_get_viewdef('public.v_declaratie_tehnica_status'::regclass, true));
-  IF v_m1 IS DISTINCT FROM 'f8a8c6915aa61f87f363d09c46adff87' THEN
+  IF v_m1 IS DISTINCT FROM 'b7da06a906f887e997dc6ae82a9b5bf2' THEN
     RAISE EXCEPTION '20270321a revenire: v_logistica_alerte_globale nu e definitia pusa de migrare (md5 %); nimic schimbat', v_m1;
   END IF;
   IF v_m2 IS DISTINCT FROM 'ce4ea3a0e0983f4548a408153d1465e2' THEN
@@ -63,8 +64,9 @@ BEGIN
      IS DISTINCT FROM 'anon=DELETE,anon=INSERT,anon=REFERENCES,anon=SELECT,anon=TRIGGER,anon=UPDATE,authenticated=DELETE,authenticated=INSERT,authenticated=REFERENCES,authenticated=SELECT,authenticated=TRIGGER,authenticated=UPDATE,postgres=DELETE,postgres=INSERT,postgres=MAINTAIN,postgres=REFERENCES,postgres=SELECT,postgres=TRIGGER,postgres=TRUNCATE,postgres=UPDATE,service_role=DELETE,service_role=INSERT,service_role=MAINTAIN,service_role=REFERENCES,service_role=SELECT,service_role=TRIGGER,service_role=TRUNCATE,service_role=UPDATE' THEN
     RAISE EXCEPTION '20270321a revenire: drepturile v_declaratie_tehnica_status difera de cele revizuite; nimic schimbat';
   END IF;
-  -- fotografia unică din postcondiții cere funcții STABLE / IMMUTABLE în lanțul view-urilor (ca în migrare)
-  SELECT x.v INTO v_vol FROM (
+  -- fotografia unică din postcondiții cere funcții STABLE / IMMUTABLE în lanțul view-urilor (ca în migrare): (1) funcțiile numite de regulile
+  -- de rescriere (recursiv prin view-uri), (2) închiderea peste apelurile dintre funcții — pg_depend + numele din corpuri (prosrc; r2 P2)
+  SELECT coalesce(array_agg(x.objid), '{}'::oid[]) INTO v_fn FROM (
     WITH RECURSIVE dep(classid, objid) AS (
         SELECT 'pg_class'::regclass::oid, c.oid FROM pg_class c
          WHERE c.oid IN ('public.v_logistica_alerte_globale'::regclass, 'public.v_declaratie_tehnica_status'::regclass)
@@ -73,9 +75,20 @@ BEGIN
           FROM dep JOIN pg_rewrite r ON dep.classid = 'pg_class'::regclass::oid AND r.ev_class = dep.objid
           JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid
          WHERE d.refclassid IN ('pg_class'::regclass::oid, 'pg_proc'::regclass::oid))
-    SELECT string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text) AS v
-      FROM dep JOIN pg_proc p ON dep.classid = 'pg_proc'::regclass::oid AND p.oid = dep.objid
-     WHERE p.provolatile = 'v') x;
+    SELECT dep.objid FROM dep WHERE dep.classid = 'pg_proc'::regclass::oid) x;
+  LOOP
+    SELECT array_agg(DISTINCT q.oid) INTO v_fn_noi FROM (
+        SELECT d.refobjid AS oid FROM pg_depend d
+         WHERE d.classid = 'pg_proc'::regclass AND d.objid = ANY (v_fn) AND d.refclassid = 'pg_proc'::regclass
+      UNION ALL
+        SELECT p2.oid FROM pg_proc p JOIN pg_proc p2 ON p2.pronamespace = 'public'::regnamespace AND p2.oid <> p.oid
+         WHERE p.oid = ANY (v_fn) AND p2.proname ~ '^[A-Za-z_][A-Za-z0-9_]*$' AND p.prosrc ~* ('\m' || p2.proname || '\M')) q
+     WHERE q.oid <> ALL (v_fn);
+    EXIT WHEN v_fn_noi IS NULL;
+    v_fn := v_fn || v_fn_noi;
+  END LOOP;
+  SELECT string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text) FILTER (WHERE p.provolatile = 'v')
+    INTO v_vol FROM pg_proc p WHERE p.oid = ANY (v_fn);
   IF v_vol IS NOT NULL THEN
     RAISE EXCEPTION '20270321a revenire: functii VOLATILE in lantul view-urilor (%); nimic schimbat', v_vol;
   END IF;
@@ -361,7 +374,7 @@ BEGIN
                           ELSE 'aproape'::text
                       END AS nivel,
                       CASE
-                          WHEN (((uf.urm_km)::numeric - km.km_live) <= (- (50000)::numeric)) THEN (((((((('de verificat: revizie depășită sau kilometraj greșit — '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || abs(((uf.urm_km)::numeric - km.km_live))) || ' km peste '::text) || uf.urm_km) || ')'::text)
+                          WHEN (((uf.urm_km)::numeric - km.km_live) <= (- (50000)::numeric)) THEN (((((((('de verificat: revizie depășită sau kilometraj greșit — '::text || COALESCE(a.marca, ''::text)) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || abs(((uf.urm_km)::numeric - km.km_live))) || ' km peste '::text) || uf.urm_km) || ')'::text)
                           ELSE (((((((('Revizie km: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || ((uf.urm_km)::numeric - km.km_live)) || ' km până la '::text) || uf.urm_km) || ')'::text)
                       END AS mesaj
                  FROM ((public.logistica_active a
@@ -382,7 +395,7 @@ BEGIN
                           ELSE 'aproape'::text
                       END AS nivel,
                       CASE
-                          WHEN (((uf.urm_ore)::numeric - (km.ore_live)::numeric) <= (- (5000)::numeric)) THEN (((((((('de verificat: revizie depășită sau contor de ore greșit — '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || abs(((uf.urm_ore)::numeric - (km.ore_live)::numeric))) || ' ore peste '::text) || uf.urm_ore) || ')'::text)
+                          WHEN (((uf.urm_ore)::numeric - (km.ore_live)::numeric) <= (- (5000)::numeric)) THEN (((((((('de verificat: revizie depășită sau contor de ore greșit — '::text || COALESCE(a.marca, ''::text)) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || abs(((uf.urm_ore)::numeric - (km.ore_live)::numeric))) || ' ore peste '::text) || uf.urm_ore) || ')'::text)
                           ELSE (((((((('Revizie ore: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || ((uf.urm_ore)::numeric - (km.ore_live)::numeric)) || ' ore până la '::text) || uf.urm_ore) || ')'::text)
                       END AS mesaj
                  FROM ((public.logistica_active a
@@ -403,7 +416,7 @@ BEGIN
                           ELSE 'aproape'::text
                       END AS nivel,
                       CASE
-                          WHEN ((uf.urm_data - CURRENT_DATE) <= '-365'::integer) THEN (((((((('de verificat: revizie depășită sau dată greșită — '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' din '::text) || to_char((uf.urm_data)::timestamp with time zone, 'DD.MM.YYYY'::text)) || ' (acum '::text) || abs((uf.urm_data - CURRENT_DATE))) || ' zile)'::text)
+                          WHEN ((uf.urm_data - CURRENT_DATE) <= '-365'::integer) THEN (((((((('de verificat: revizie depășită sau dată greșită — '::text || COALESCE(a.marca, ''::text)) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' din '::text) || to_char((uf.urm_data)::timestamp with time zone, 'DD.MM.YYYY'::text)) || ' (acum '::text) || abs((uf.urm_data - CURRENT_DATE))) || ' zile)'::text)
                           WHEN ((uf.urm_data - CURRENT_DATE) < 0) THEN (((((((('Revizie DEPĂȘITĂ: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' din '::text) || to_char((uf.urm_data)::timestamp with time zone, 'DD.MM.YYYY'::text)) || ' (acum '::text) || abs((uf.urm_data - CURRENT_DATE))) || ' zile)'::text)
                           ELSE (((((((('Revizie programată: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' pe '::text) || to_char((uf.urm_data)::timestamp with time zone, 'DD.MM.YYYY'::text)) || ' ('::text) || (uf.urm_data - CURRENT_DATE)) || ' zile)'::text)
                       END AS mesaj
@@ -484,9 +497,10 @@ BEGIN
       SELECT a.tip, a.asset_id, a.nr_inmatriculare, a.marca, a.model, a.km_ramase, a.nivel, a.mesaj FROM alerte_acum a
     )
     SELECT (SELECT count(*) FROM noi)::integer AS noi,
+           -- un rând dispărut e „al migrării” doar dacă predicatul e ADEVĂRAT; NULL (mesaj NULL) = străin (IS NOT TRUE, nu NOT; r2 P2)
            (SELECT count(*) FROM disparute d
-             WHERE NOT (d.mesaj LIKE 'de verificat: revizie dep%' AND d.nivel = 'critic')
-               AND NOT (d.tip = 'revizie_ore' AND d.nivel = 'urgent' AND d.km_ramase IS NULL AND d.mesaj LIKE 'Service %(ore necunoscute, de verificat)%'))::integer AS straine
+             WHERE (d.mesaj LIKE 'de verificat: revizie dep%' AND d.nivel = 'critic') IS NOT TRUE
+               AND (d.tip = 'revizie_ore' AND d.nivel = 'urgent' AND d.km_ramase IS NULL AND d.mesaj LIKE 'Service %(ore necunoscute, de verificat)%') IS NOT TRUE)::integer AS straine
   ) x;
   IF v_noi <> 0 OR v_straine <> 0 THEN
     RAISE EXCEPTION '20270321a revenire: alertele difera altfel decat prin randurile aduse de migrare (noi=%, disparute straine=%)', v_noi, v_straine;

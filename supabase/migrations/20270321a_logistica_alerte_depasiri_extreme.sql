@@ -14,10 +14,12 @@
 --   al alertelor și textul 20270229d al declarației, citind alertele vechi) sunt inlinate ca CTE-uri și comparate cu view-urile noi într-O SINGURĂ
 --   instrucțiune SQL = o singură fotografie a datelor (în READ COMMITTED fiecare instrucțiune are propriul snapshot, iar lock-urile pe view-uri
 --   nu opresc scrierile în tabelele sursă: două instrucțiuni ar putea vedea date diferite și ar da refuzuri false — r1 P2). Funcțiile chemate de
---   lanțul view-urilor trebuie să fie STABLE / IMMUTABLE (verificat în preflight), altfel fotografia nu ar fi una singură. Se cere: niciun rând
---   vechi nu dispare / nu se schimbă, rândurile noi sunt DOAR de cele două feluri de mai sus, iar în declarație se schimbă doar service_ok /
---   poate_emite_declaratie, doar pentru activele acelor rânduri noi (altfel EXCEPTION). Rândul „depășit” cu ore necunoscute (restanțe + ore NULL)
---   exista deja înainte: mesajul lui rămâne neschimbat („de verificat” se adaugă DOAR la nivelul fara_ore — r1 P1).
+--   lanțul view-urilor trebuie să fie STABLE / IMMUTABLE (verificat în preflight, închis și peste apelurile dintre funcții — r2 P2), altfel
+--   fotografia nu ar fi una singură. Se cere: niciun rând vechi nu dispare / nu se schimbă, rândurile noi sunt DOAR de cele două feluri de mai
+--   sus, iar în declarație se schimbă doar service_ok / poate_emite_declaratie, doar pentru activele acelor rânduri noi (altfel EXCEPTION).
+--   Rândul „depășit” cu ore necunoscute (restanțe + ore NULL) exista deja înainte: mesajul lui rămâne neschimbat („de verificat” se adaugă
+--   DOAR la nivelul fara_ore — r1 P1). Mesajele NOI folosesc COALESCE(marca, ''): un activ cu marca necunoscută (NULL) ar fi avut altfel
+--   mesaj NULL, iar rândul lui nou n-ar fi fost recunoscut de postcondiții (refuz fals — r2 P1); mesajele vechi rămân textual identice.
 -- Preflight: proprietarul postgres al celor două view-uri, verificat ÎNAINTE de ALTER VIEW … OWNER (care ia lock-ul; r1 P2) și din nou sub lock;
 --   definițiile de azi (md5 pe pg_get_viewdef: alerte db2838940bd1921b49d3eee75cd9a1f4 = 20270302c aplicată; declarație
 --   8f6ccc095813657bf4345b5474b94ed4 = 20270229d), security_invoker, drepturi; lock ACCESS EXCLUSIVE doar pe cele două view-uri
@@ -57,7 +59,7 @@ ALTER VIEW public.v_declaratie_tehnica_status OWNER TO postgres;
 
 -- ─── 1. Preflight: proprietarul sub lock, definițiile revizuite, security_invoker, drepturile, coloanele, funcțiile din lanț ──────────
 DO $pre$
-DECLARE v_m1 text; v_m2 text; v_col text; v_vol text;
+DECLARE v_m1 text; v_m2 text; v_col text; v_vol text; v_lant text; v_fn oid[]; v_fn_noi oid[];
 BEGIN
   -- sub lock: proprietarul e tot postgres (ALTER-ul de mai sus a fost fără efect)
   IF (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = 'public.v_logistica_alerte_globale'::regclass) IS DISTINCT FROM 'postgres'
@@ -99,9 +101,10 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.v_ment_trepte_stare'::regclass AND a.attname = 'nivel' AND NOT a.attisdropped) THEN
     RAISE EXCEPTION '20270321a: v_ment_trepte_stare nu are coloana nivel — nimic schimbat';
   END IF;
-  -- fotografia unică din postcondiții (o singură instrucțiune) cere ca funcțiile chemate de lanțul celor două view-uri (recursiv, prin regulile
-  -- de rescriere) să fie STABLE / IMMUTABLE: o funcție VOLATILE ar citi cu propriul snapshot, în afara fotografiei
-  SELECT x.v INTO v_vol FROM (
+  -- fotografia unică din postcondiții (o singură instrucțiune) cere ca funcțiile chemate de lanțul celor două view-uri să fie STABLE / IMMUTABLE:
+  -- o funcție VOLATILE ar citi cu propriul snapshot, în afara fotografiei. (1) funcțiile numite de regulile de rescriere ale view-urilor
+  -- (recursiv prin view-urile de dedesubt: pg_rewrite → pg_depend)
+  SELECT coalesce(array_agg(x.objid), '{}'::oid[]) INTO v_fn FROM (
     WITH RECURSIVE dep(classid, objid) AS (
         SELECT 'pg_class'::regclass::oid, c.oid FROM pg_class c
          WHERE c.oid IN ('public.v_logistica_alerte_globale'::regclass, 'public.v_declaratie_tehnica_status'::regclass)
@@ -110,12 +113,29 @@ BEGIN
           FROM dep JOIN pg_rewrite r ON dep.classid = 'pg_class'::regclass::oid AND r.ev_class = dep.objid
           JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid
          WHERE d.refclassid IN ('pg_class'::regclass::oid, 'pg_proc'::regclass::oid))
-    SELECT string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text) AS v
-      FROM dep JOIN pg_proc p ON dep.classid = 'pg_proc'::regclass::oid AND p.oid = dep.objid
-     WHERE p.provolatile = 'v') x;
+    SELECT dep.objid FROM dep WHERE dep.classid = 'pg_proc'::regclass::oid) x;
+  -- (2) închiderea peste apelurile DINTRE funcții (r2 P2): o funcție STABLE poate chema una VOLATILE, iar corpurile plpgsql / sql scrise ca
+  -- text n-au dependențe în pg_depend → fiecare funcție din lanț aduce dependențele ei de funcții din pg_depend (corpurile SQL standard,
+  -- BEGIN ATOMIC) ȘI orice funcție din public al cărei nume apare ca un cuvânt întreg în corpul ei (prosrc; supra-aproximare: și un nume
+  -- dintr-un comentariu intră în lanț), până nu mai apare nimic nou
+  LOOP
+    SELECT array_agg(DISTINCT q.oid) INTO v_fn_noi FROM (
+        SELECT d.refobjid AS oid FROM pg_depend d
+         WHERE d.classid = 'pg_proc'::regclass AND d.objid = ANY (v_fn) AND d.refclassid = 'pg_proc'::regclass
+      UNION ALL
+        SELECT p2.oid FROM pg_proc p JOIN pg_proc p2 ON p2.pronamespace = 'public'::regnamespace AND p2.oid <> p.oid
+         WHERE p.oid = ANY (v_fn) AND p2.proname ~ '^[A-Za-z_][A-Za-z0-9_]*$' AND p.prosrc ~* ('\m' || p2.proname || '\M')) q
+     WHERE q.oid <> ALL (v_fn);
+    EXIT WHEN v_fn_noi IS NULL;
+    v_fn := v_fn || v_fn_noi;
+  END LOOP;
+  SELECT string_agg(p.oid::regprocedure::text, ', ' ORDER BY p.oid::regprocedure::text) FILTER (WHERE p.provolatile = 'v'),
+         string_agg(p.oid::regprocedure::text || ' ' || p.provolatile::text, ', ' ORDER BY p.oid::regprocedure::text)
+    INTO v_vol, v_lant FROM pg_proc p WHERE p.oid = ANY (v_fn);
   IF v_vol IS NOT NULL THEN
     RAISE EXCEPTION '20270321a: functii VOLATILE in lantul view-urilor (%) — fotografia datelor nu ar fi una singura; nimic schimbat', v_vol;
   END IF;
+  RAISE NOTICE '20270321a: functiile din lantul view-urilor (toate STABLE s / IMMUTABLE i): %', coalesce(v_lant, '-');
 END $pre$;
 
 -- ─── 2. v_logistica_alerte_globale ────────────────────────────────────────────────────────────────────────────────────────
@@ -159,7 +179,7 @@ BEGIN
                   END AS nivel,
                   CASE
                       -- D11: depășire extremă (cel puțin 50.000 km): până la 20270321a rândul era ascuns; acum cere verificare umană
-                      WHEN (((uf.urm_km)::numeric - km.km_live) <= (- (50000)::numeric)) THEN (((((((('de verificat: revizie depășită sau kilometraj greșit — '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || abs(((uf.urm_km)::numeric - km.km_live))) || ' km peste '::text) || uf.urm_km) || ')'::text)
+                      WHEN (((uf.urm_km)::numeric - km.km_live) <= (- (50000)::numeric)) THEN (((((((('de verificat: revizie depășită sau kilometraj greșit — '::text || COALESCE(a.marca, ''::text)) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || abs(((uf.urm_km)::numeric - km.km_live))) || ' km peste '::text) || uf.urm_km) || ')'::text)
                       ELSE (((((((('Revizie km: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || ((uf.urm_km)::numeric - km.km_live)) || ' km până la '::text) || uf.urm_km) || ')'::text)
                   END AS mesaj
              FROM ((public.logistica_active a
@@ -181,7 +201,7 @@ BEGIN
                   END AS nivel,
                   CASE
                       -- D11: depășire extremă (cel puțin 5.000 ore)
-                      WHEN (((uf.urm_ore)::numeric - (km.ore_live)::numeric) <= (- (5000)::numeric)) THEN (((((((('de verificat: revizie depășită sau contor de ore greșit — '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || abs(((uf.urm_ore)::numeric - (km.ore_live)::numeric))) || ' ore peste '::text) || uf.urm_ore) || ')'::text)
+                      WHEN (((uf.urm_ore)::numeric - (km.ore_live)::numeric) <= (- (5000)::numeric)) THEN (((((((('de verificat: revizie depășită sau contor de ore greșit — '::text || COALESCE(a.marca, ''::text)) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || abs(((uf.urm_ore)::numeric - (km.ore_live)::numeric))) || ' ore peste '::text) || uf.urm_ore) || ')'::text)
                       ELSE (((((((('Revizie ore: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' ('::text) || ((uf.urm_ore)::numeric - (km.ore_live)::numeric)) || ' ore până la '::text) || uf.urm_ore) || ')'::text)
                   END AS mesaj
              FROM ((public.logistica_active a
@@ -203,7 +223,7 @@ BEGIN
                   END AS nivel,
                   CASE
                       -- D11: depășire extremă (cel puțin 365 de zile)
-                      WHEN ((uf.urm_data - CURRENT_DATE) <= '-365'::integer) THEN (((((((('de verificat: revizie depășită sau dată greșită — '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' din '::text) || to_char((uf.urm_data)::timestamp with time zone, 'DD.MM.YYYY'::text)) || ' (acum '::text) || abs((uf.urm_data - CURRENT_DATE))) || ' zile)'::text)
+                      WHEN ((uf.urm_data - CURRENT_DATE) <= '-365'::integer) THEN (((((((('de verificat: revizie depășită sau dată greșită — '::text || COALESCE(a.marca, ''::text)) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' din '::text) || to_char((uf.urm_data)::timestamp with time zone, 'DD.MM.YYYY'::text)) || ' (acum '::text) || abs((uf.urm_data - CURRENT_DATE))) || ' zile)'::text)
                       WHEN ((uf.urm_data - CURRENT_DATE) < 0) THEN (((((((('Revizie DEPĂȘITĂ: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' din '::text) || to_char((uf.urm_data)::timestamp with time zone, 'DD.MM.YYYY'::text)) || ' (acum '::text) || abs((uf.urm_data - CURRENT_DATE))) || ' zile)'::text)
                       ELSE (((((((('Revizie programată: '::text || a.marca) || ' '::text) || COALESCE(a.nr_inmatriculare, ''::text)) || ' pe '::text) || to_char((uf.urm_data)::timestamp with time zone, 'DD.MM.YYYY'::text)) || ' ('::text) || (uf.urm_data - CURRENT_DATE)) || ' zile)'::text)
                   END AS mesaj

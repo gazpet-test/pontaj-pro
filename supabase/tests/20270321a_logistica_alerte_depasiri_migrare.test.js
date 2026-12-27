@@ -8,6 +8,8 @@
 // (6) r2: postconditiile pe date sunt O SINGURA instructiune (o singura fotografie a datelor), cu „martorul” inlinat ca CTE: in migrare textul
 //     VECHI (20270302c / 20270229d pe alertele vechi), in revenire textul NOU al migrarii — comparate aici pe textul SQL normalizat; proprietarul
 //     e verificat INAINTE de ALTER VIEW … OWNER; fara temporare.
+// (7) r3: mesajele NOI au COALESCE pe marca (marca NULL nu mai anuleaza mesajul); revenirea clasifica randurile disparute cu IS NOT TRUE
+//     (mesaj NULL = strain); lantul functiilor e inchis si peste apelurile dintre functii (pg_depend + numele din corpuri).
 // Comportamentul pe BD: supabase/tests/pglite/20270321a_logistica_alerte_depasiri_local.mjs (PGlite, cu mutanti).
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -87,7 +89,12 @@ describe('20270321a: lantul md5 si lock-urile', () => {
       expect(pre).toMatch(/proprietarul view-urilor nu e postgres \(sub lock\)/)
       // r1 P2: fotografia unica cere functii STABLE / IMMUTABLE in lantul view-urilor (verificare recursiva prin pg_rewrite / pg_depend)
       expect(pre).toContain('WITH RECURSIVE dep(classid, objid) AS (')
-      expect(pre).toContain("WHERE p.provolatile = 'v'")
+      expect(pre).toContain("FILTER (WHERE p.provolatile = 'v')")
+      // r2 P2: lantul e inchis si peste apelurile dintre functii: pg_depend (corpuri SQL standard) + numele din corpuri (prosrc), pana la punct fix
+      expect(pre).toContain("WHERE d.classid = 'pg_proc'::regclass AND d.objid = ANY (v_fn) AND d.refclassid = 'pg_proc'::regclass")
+      expect(pre).toContain("AND p.prosrc ~* ('\\m' || p2.proname || '\\M')")
+      expect(pre).toContain('EXIT WHEN v_fn_noi IS NULL')
+      expect(pre).toContain('INTO v_vol')
       // doar CREATE OR REPLACE VIEW: nimic din schema permanenta, nicio scriere de date, niciun drept schimbat, nicio temporara (r2)
       expect(s).not.toMatch(/\b(DROP (TABLE|VIEW|FUNCTION|POLICY|TRIGGER)|CREATE (TABLE|TEMP|TEMPORARY|FUNCTION|POLICY|TRIGGER|INDEX)|ALTER TABLE|INSERT INTO|UPDATE public|DELETE FROM|GRANT |REVOKE )/)
       expect(s).not.toContain('pg_temp.')
@@ -110,6 +117,9 @@ describe('20270321a: lantul md5 si lock-urile', () => {
     expect(corpAlerteNoi).toContain("'fara_ore'::text")
     expect(r).toContain(`SELECT x.* INTO v_noi, v_straine FROM ( WITH alerte_migrare AS ( ${corpAlerteNoi} ), alerte_acum AS (`)
     expect(r.split(' INTO v_').length).toBe(2)
+    // r2 P2: un rand disparut e „al migrarii” doar daca predicatul e ADEVARAT (IS NOT TRUE); NOT (…) ar lasa un mesaj NULL neclasificat
+    expect(r).toContain("WHERE (d.mesaj LIKE 'de verificat: revizie dep%' AND d.nivel = 'critic') IS NOT TRUE AND (d.tip = 'revizie_ore' AND d.nivel = 'urgent' AND d.km_ramase IS NULL AND d.mesaj LIKE 'Service %(ore necunoscute, de verificat)%') IS NOT TRUE")
+    expect(r).not.toMatch(/WHERE NOT \(d\.mesaj/)
   })
 })
 
@@ -125,6 +135,10 @@ describe('20270321a: continutul view-urilor', () => {
     expect(v).not.toContain('> (- (5000)::numeric)')
     expect(v).not.toContain("> '-365'::integer")
     expect(v.split('de verificat').length).toBe(5)
+    // r2 P1: cele 3 mesaje noi au COALESCE pe marca (marca NULL nu anuleaza mesajul); mesajele vechi raman textual ca in 20270302c
+    expect(v.split("— '::text || COALESCE(a.marca, ''::text))").length).toBe(4)
+    expect(v).not.toContain("— '::text || a.marca)")
+    expect(v.split("'::text || a.marca)").length).toBe(viewText(TREPTE, 'v_logistica_alerte_globale').split("'::text || a.marca)").length)
     expect(v).toContain("ARRAY['depasit'::text, 'aproape'::text, 'fara_ore'::text]")
     // r1 P1: „de verificat” DOAR la fara_ore; „depasit” cu ore necunoscute pastreaza mesajul vechi (rândul critic existent ramane identic)
     expect(v).toContain("WHEN (t.nivel = 'fara_ore'::text) THEN ' (ore necunoscute, de verificat)'::text WHEN (t.ore_ramase IS NULL) THEN ' (ore necunoscute)'::text")

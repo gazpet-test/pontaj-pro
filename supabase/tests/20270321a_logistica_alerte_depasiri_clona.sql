@@ -66,16 +66,18 @@ DO $lista$
 DECLARE r record; v_n integer;
 BEGIN
   SELECT count(*) INTO v_n FROM proba_ascunse;
-  RAISE NOTICE 'OK inainte: % alerte; % depasiri extreme ascunse azi; % utilaje pe trepte fara ore; % depasite cu ore necunoscute (raman identice)',
-    (SELECT count(*) FROM proba_alerte_0), v_n, (SELECT count(*) FROM proba_fara_ore), (SELECT count(*) FROM proba_depasit_fara_ore);
+  RAISE NOTICE 'OK inainte: % alerte; % depasiri extreme ascunse azi (% cu marca necunoscuta); % utilaje pe trepte fara ore; % depasite cu ore necunoscute (raman identice)',
+    (SELECT count(*) FROM proba_alerte_0), v_n, (SELECT count(*) FROM proba_ascunse p JOIN public.logistica_active a ON a.id = p.activ_id WHERE a.marca IS NULL),
+    (SELECT count(*) FROM proba_fara_ore), (SELECT count(*) FROM proba_depasit_fara_ore);
   FOR r IN SELECT f.activ_id, g.mesaj FROM proba_depasit_fara_ore f LEFT JOIN proba_alerte_0 g ON g.asset_id = f.activ_id AND g.tip = 'revizie_ore' ORDER BY 1 LOOP
     IF r.mesaj IS NULL OR r.mesaj NOT LIKE '%(ore necunoscute)%' THEN RAISE EXCEPTION 'PROBA: activul % (depasit, ore necunoscute) nu are randul critic asteptat: %', r.activ_id, r.mesaj; END IF;
     RAISE NOTICE '   depasit cu ore necunoscute: activ % (randul ramane identic dupa migrare)', r.activ_id;
   END LOOP;
-  FOR r IN SELECT p.activ_id, p.tip, p.val, d.service_ok, d.poate_emite_declaratie,
+  -- r2 P1: activele cu marca necunoscuta (NULL) primesc si ele mesajul nou (COALESCE); se listeaza ca sa se vada in proba
+  FOR r IN SELECT p.activ_id, p.tip, p.val, d.service_ok, d.poate_emite_declaratie, (a.marca IS NULL) AS marca_nula,
                   EXISTS (SELECT 1 FROM proba_alerte_0 g WHERE g.asset_id = p.activ_id AND g.tip = p.tip) AS are_rand
-             FROM proba_ascunse p LEFT JOIN proba_decl_0 d ON d.activ_id = p.activ_id ORDER BY p.activ_id, p.tip LOOP
-    RAISE NOTICE '   ascuns azi: activ % % (% peste scadenta) service_ok=% poate_emite=% are_rand_in_alerte=%', r.activ_id, r.tip, abs(r.val), r.service_ok, r.poate_emite_declaratie, r.are_rand;
+             FROM proba_ascunse p LEFT JOIN proba_decl_0 d ON d.activ_id = p.activ_id JOIN public.logistica_active a ON a.id = p.activ_id ORDER BY p.activ_id, p.tip LOOP
+    RAISE NOTICE '   ascuns azi: activ % % (% peste scadenta) service_ok=% poate_emite=% are_rand_in_alerte=% marca_necunoscuta=%', r.activ_id, r.tip, abs(r.val), r.service_ok, r.poate_emite_declaratie, r.are_rand, r.marca_nula;
     IF r.are_rand THEN RAISE EXCEPTION 'PROBA: activul % are deja rand % in alerte - nu e "ascuns"; definitia difera de cea asteptata', r.activ_id, r.tip; END IF;
   END LOOP;
   FOR r IN SELECT f.activ_id, d.service_ok FROM proba_fara_ore f LEFT JOIN proba_decl_0 d ON d.activ_id = f.activ_id ORDER BY 1 LOOP
@@ -89,7 +91,7 @@ SELECT set_config('gazpet.livrare_migrare', '20270321a_logistica_alerte_depasiri
 CREATE FUNCTION pg_temp.verifica_dupa(p_pas text) RETURNS void LANGUAGE plpgsql AS $f$
 DECLARE v_n integer; v_noi integer;
 BEGIN
-  IF md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)) IS DISTINCT FROM 'f8a8c6915aa61f87f363d09c46adff87'
+  IF md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)) IS DISTINCT FROM 'b7da06a906f887e997dc6ae82a9b5bf2'
      OR md5(pg_get_viewdef('public.v_declaratie_tehnica_status'::regclass, true)) IS DISTINCT FROM 'ce4ea3a0e0983f4548a408153d1465e2' THEN
     RAISE EXCEPTION 'PROBA %: md5-urile de dupa migrare difera de cele din revenire (alerte %, declaratie %) - PG-ul clonei deparseaza altfel? de reverificat inainte de apply',
       p_pas, md5(pg_get_viewdef('public.v_logistica_alerte_globale'::regclass, true)), md5(pg_get_viewdef('public.v_declaratie_tehnica_status'::regclass, true));
