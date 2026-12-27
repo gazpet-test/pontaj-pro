@@ -20,12 +20,43 @@ describe('mesajTichete', () => {
     expect(m).toEqual({ text: expect.stringContaining('Zi anterioară'), avert: false })
   })
   it('tichet existent (R5) și notă la problema deschisă (R6): spuse ca atare, nu ca „nou”', () => {
-    const m = mesajTichete(rasp({ avarii: [av({ tichet: 'exista', problema: 'nota', responsabil: false })] }))
+    const m = mesajTichete(rasp({ avarii: [av({ tichet: 'exista', problema: 'nota', responsabil: true })] }))
     expect(m.avert).toBe(false)
     expect(m.text).toContain('EX01: avaria era deja la mecanic')
     expect(m.text).toContain('Notă adăugată la problema deja deschisă (EX01)')
     expect(m.text).not.toContain('tichet deschis la Logistică')
-    expect(m.text).not.toContain('FĂRĂ responsabil')     // „responsabil: false” pe un tichet existent nu e problema noastră
+    expect(m.text).not.toContain('FĂRĂ responsabil')
+  })
+  it('tichet existent FĂRĂ responsabil (verificarea 6.3 r6, P2): NU „deja la mecanic” — avertisment cu „sună-l”', () => {
+    const m = mesajTichete(rasp({ avarii: [av({ tichet: 'exista', problema: 'nota', responsabil: false, numar_tichet: 'TKT-2026-0777' })] }))
+    expect(m.avert).toBe(true)
+    expect(m.text).not.toContain('deja la mecanic')
+    expect(m.text).toContain('EX01: există deja un tichet de avarie deschis (TKT-2026-0777), dar FĂRĂ responsabil')
+    expect(m.text).toContain('sună-l')
+  })
+  it('R11: avaria din acest raport închisă de mecanic între timp, raport resalvat → informativ „nu s-a redeschis”, cu îndemnul ✕ din nou; fără avertisment', () => {
+    const m = mesajTichete(rasp({ avarii: [av({ deja: true, tichet_inchis: true, responsabil: true })] }))
+    expect(m.avert).toBe(false)
+    expect(m.text).toContain('EX01 (TKT-2026-0901): avaria raportată din acest raport a fost închisă de mecanic între timp; nu s-a redeschis')
+    expect(m.text).toContain('Apasă ✕ din nou')
+    expect(m.text).toContain('1 utilaj era deja trimis din acest raport')
+    // tichet deschis (nu închis) la reluare → fără acest rând
+    expect(mesajTichete(rasp({ avarii: [av({ deja: true, responsabil: true })] })).text).not.toContain('închisă de mecanic')
+  })
+  it('R11b: varianta sigură la reluare — reparat între ✕ și tichete → avertisment, nu succes; „rămâne In service” nu se mai repetă peste el', () => {
+    const m = mesajTichete(rasp({ avarii: [av({ tichet: 'reparat_intre_timp', problema: null, numar_tichet: 'TKT-2026-0700', stare: 'In service', stare_schimbata: false })] }))
+    expect(m.avert).toBe(true)
+    expect(m.text).toContain('EX01: tichetul de avarie (TKT-2026-0700) a fost închis de mecanic DUPĂ ce ai apăsat ✕')
+    expect(m.text).toContain('apasă ✕ din nou')
+    expect(m.text).not.toContain('rămâne „In service”')
+    expect(m.text).not.toContain('tichet deschis la Logistică')
+  })
+  it('R12: necesarul șters din raport → cererea rămâne DESCHISĂ la Achiziții, avertisment (nu se închide singură)', () => {
+    const m = mesajTichete(rasp({ aprovizionare: { stare: 'golita', numar_tichet: 'TKT-2026-0902', responsabil: true } }))
+    expect(m.avert).toBe(true)
+    expect(m.text).toContain('ai șters necesarul din raport, dar cererea de aprovizionare TKT-2026-0902 rămâne DESCHISĂ la Achiziții')
+    expect(m.text).toContain('sună la Achiziții')
+    expect(mesajTichete(rasp({ aprovizionare: { stare: 'golita', responsabil: false } })).text).toContain('FĂRĂ responsabil')
   })
   it('fără responsabil implicit (R9) și stare rămasă „In service” (R4): avertismente, cu ce are omul de făcut', () => {
     const m = mesajTichete(rasp({ avarii: [av({ responsabil: false, stare: 'In service', stare_schimbata: false })] }))

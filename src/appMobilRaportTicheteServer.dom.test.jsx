@@ -6,7 +6,7 @@
 // PRIMUL import: fereastra jsdom provizorie (react-router-dom încarcă react-dom înaintea montării; fără DOM câmpurile nu primesc textul)
 import './chat/domTimpuriu.testutil.js'
 import React from 'react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { domObligatoriu, monteaza, curataTot } from './restDecontat/restDecontat.testutil.jsx'
 
@@ -29,9 +29,11 @@ vi.mock('./MeteoZiXweather.jsx', () => ({ default: () => null }))
 import AppMobilManageri from './AppMobilManageri.jsx'
 
 const UID = '00000000-0000-4000-8000-000000000700'
-// aceeași definiție a zilei ca ecranul de pe acest branch (azi() = ziua UTC); după PR #1532 (ziua României) constantele trec pe Intl / Europe/Bucharest
-const AZI = new Date().toISOString().slice(0, 10)
-const IERI = new Date(Date.now() - 86400000).toISOString().slice(0, 10)
+const ALT_UID = '00000000-0000-4000-8000-000000000701'
+// ziua României (ecranul lucrează în Europe/Bucharest, nu în UTC — după 00:00 ora României data UTC e încă ziua de ieri; T8 din raportZilnicEcran.dom.test.jsx)
+const ziBuc = (ms = Date.now()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms))
+const AZI = ziBuc()
+const IERI = ziBuc(Date.now() - 86400000)
 const b64u = o => Buffer.from(JSON.stringify(o)).toString('base64url')
 const TOKEN = `${b64u({ alg: 'HS256' })}.${b64u({ sub: UID, role: 'authenticated' })}.semnatura-test`
 // utilajul de pe șantierul 1 (alimentat azi → apare în raportul nou)
@@ -44,16 +46,18 @@ const SCRIERI = /^(tichete|tichete_asignati|logistica_active|logistica_probleme|
  * tichete = coada de răspunsuri ale funcției de tichete ({ data } sau { error }); gol = răspuns „ca serverul” din raportul salvat;
  * salvareEroare = fn_raport_zilnic_salveaza refuză
  */
-function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = null, salvareAmanata = false } = {}) {
+function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = null, salvareAmanata = false, sites = [{ id: 1, name: 'Lucrare test' }], meteo = [], urcari = [] } = {}) {
   const t = {
     profiles: [{ id: UID, name: 'TEST MP', role: 'manager', is_owner: false }],
-    profile_sites: [{ profile_id: UID, site_id: 1, sites: { id: 1, name: 'Lucrare test' } }],
-    sites: [{ id: 1, name: 'Lucrare test', proiect_id: null, adresa: null, active: true }],
+    profile_sites: sites.map(s => ({ profile_id: UID, site_id: s.id, sites: { id: s.id, name: s.name } })),
+    sites: sites.map(s => ({ ...s, proiect_id: null, adresa: null, active: true })),
     v_active_santier_recent: alimentari, logistica_active: [{ id: 7, stare: 'Functional' }],
     rapoarte_zilnice: raport ? [{ site_id: 1, data: AZI, versiune_salvare: 3, ...raport }] : [],
-    meteo_cache: [], v_pontaj_personal_santier: [], logistica_alimentari: [],
+    meteo_cache: meteo, v_pontaj_personal_santier: [], logistica_alimentari: [],
   }
-  const st = { t, cereri: [], salvari: [], apeluri: [], tichete }
+  // uidSesiune = contul sesiunii ACUM (testul îl poate schimba, ca o conectare cu alt cont în alt tab); ascultator = ascultătorul de cont al ecranului;
+  // urcari = răspunsurile la urcarea pozelor, în ordine (null = reușește, { error } = pică), urcate = căile ajunse în Storage
+  const st = { t, cereri: [], salvari: [], apeluri: [], tichete, uidSesiune: UID, ascultator: null, raspUrcari: [...urcari], urcari: [], urcate: new Set() }
   const executa = (tabel, f) => {
     st.cereri.push(`${tabel}:${f.op}`)
     const randuri = (t[tabel] ||= [])
@@ -74,9 +78,9 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
   }
   const client = {
     auth: {
-      getSession: async () => ({ data: { session: { access_token: TOKEN, user: { id: UID, email: 'mp@gazpet.ro' } } }, error: null }),
-      getUser: async () => ({ data: { user: { id: UID, email: 'mp@gazpet.ro' } }, error: null }),
-      onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
+      getSession: async () => ({ data: { session: { access_token: TOKEN, user: { id: st.uidSesiune, email: 'mp@gazpet.ro' } } }, error: null }),
+      getUser: async () => ({ data: { user: { id: st.uidSesiune, email: 'mp@gazpet.ro' } }, error: null }),
+      onAuthStateChange: cb => { st.ascultator = cb; return { data: { subscription: { unsubscribe() { if (st.ascultator === cb) st.ascultator = null } } } } },
     },
     from: tabel => {
       const f = { op: 'select', filt: [], lim: null, unul: false }
@@ -118,21 +122,46 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
       }
       return { data: false, error: null }
     },
-    storage: { from: () => ({ createSignedUrl: async () => ({ data: null, error: null }), upload: async () => { throw new Error('fără poze în acest test') } }) },
+    storage: {
+      from: () => ({
+        createSignedUrl: async p => ({ data: { signedUrl: 'https://storage.test/' + p }, error: null }),
+        upload: async (path, f) => {
+          st.urcari.push({ path, nume: f.name })
+          const r = st.raspUrcari.shift()
+          if (r?.error) return { data: null, error: r.error }
+          st.urcate.add(path); return { data: { path }, error: null }
+        },
+      }),
+    },
   }
   return { client, st }
 }
 
 const PROFIL = { id: UID, is_owner: false, module_access: [], module_access_levels: {} }
-const FORMULAR = /Trimite raportul|Actualizează raportul/
-const deschideRaport = async () => {
+// butonul de jos al formularului (după o salvare reușită: „← Înapoi la meniu (raportul e salvat)”, cu „Reîncearcă tichetele” dacă nu-s confirmate)
+const FORMULAR = /Trimite raportul|Actualizează raportul|Înapoi la meniu \(raportul e salvat\)/
+const deschideRaport = async (site = null) => {
   const m = await monteaza(<MemoryRouter initialEntries={['/m']}><AppMobilManageri authProfile={PROFIL} authGata /></MemoryRouter>)
   await m.apasa(m.buton('lucrare'))
+  if (site != null) { await m.pana(() => !!m.d.querySelector('select')); await alegeSite(m, site) }
   await m.pana(() => FORMULAR.test(m.text()))
   return m
 }
-const trimite = async m => { await m.apasa(m.buton(m.text().includes('Actualizează raportul') ? 'Actualizează raportul' : 'Trimite raportul')); await m.pana(() => !m.text().includes('Se trimite')) }
+const alegeSite = async (m, site) => { await m.scrie(m.d.querySelector('select'), String(site)); await m.pana(() => FORMULAR.test(m.text())) }
+const butonTrimite = m => m.butoane().find(x => /Trimite raportul|Actualizează raportul/.test(x.textContent)) || null
+const trimite = async m => { const b = butonTrimite(m); if (!b) throw new Error('nu găsesc butonul de trimitere'); await m.apasa(b); await m.pana(() => !m.text().includes('Se trimite')) }
 const aprovInput = m => m.d.querySelector('textarea[placeholder^="ex: electrozi"]')
+const lucrariInput = m => m.d.querySelector('textarea[placeholder="Ce s-a lucrat azi…"]')
+const poza = (n, i) => ({ name: n, type: 'image/jpeg', size: 1000 + i, lastModified: 1700000000000 + i })
+const alegePoze = async (m, fisiere) => {
+  const el = m.d.querySelector('input[type="file"][multiple]')
+  Object.defineProperty(el, 'files', { value: fisiere, configurable: true })
+  await m.act(async () => { el.dispatchEvent(new m.j.window.Event('change', { bubbles: true })) })
+  await m.asteapta(12)
+}
+const urlVechi = { c: globalThis.URL.createObjectURL, r: globalThis.URL.revokeObjectURL }
+globalThis.URL.createObjectURL = () => 'blob:test'; globalThis.URL.revokeObjectURL = () => {}
+afterAll(() => { globalThis.URL.createObjectURL = urlVechi.c; globalThis.URL.revokeObjectURL = urlVechi.r })
 const bifeazaDefect = async (m, motiv) => {
   await m.apasa(m.buton('✕'))
   await m.scrie(m.d.querySelector('input[placeholder="Ce problemă are?"]'), motiv)
@@ -276,5 +305,149 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     expect(ref.bd.st.apeluri).toEqual([])
     expect(m.text()).toContain('Eroare: raport: nu ai drept pe șantier')
     expect(m.text()).not.toContain('Reîncearcă tichetele')
+  })
+
+  // ── verificarea 6.3 r6 (Astra, 26.12.2026): punctele A de pe ecran ──
+  it('(1) de pe lucrarea A (utilaj ✕ + „50 kg” în aprovizionare) pe lucrarea B → formularul lui B e gol: nimic din A nu pleacă drept tichet pe B', async () => {
+    ref.bd = bd({ sites: [{ id: 1, name: 'Lucrare A' }, { id: 2, name: 'Lucrare B' }] })
+    const m = await deschideRaport(1)
+    await bifeazaDefect(m, 'furtun hidraulic spart')
+    await m.scrie(aprovInput(m), 'electrozi E7018 - 50 kg')
+    expect(m.text()).toContain('EX01')
+    await alegeSite(m, 2)
+    expect(aprovInput(m).value).toBe('')
+    expect(m.text()).not.toContain('EX01')                            // utilajul (și avaria lui) e al lucrării A
+    expect(m.text()).not.toContain('furtun hidraulic')
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    expect(ref.bd.st.salvari[0]).toMatchObject({ p_site: 2 })
+    expect(ref.bd.st.salvari[0].p_antet).toMatchObject({ aprovizionare: null, utilaje_snapshot: [] })
+    expect(m.text()).toContain('Raport trimis cu succes')
+    expect(m.text()).not.toMatch(/tichet deschis la Logistică|Cererea de aprovizionare/)
+  })
+
+  it('(2) raport salvat cu 2 poze, o poză nouă nu urcă → raportul NU se resalvează (pozele vechi nu dispar din el); la reluare se salvează cu TOATE 3', async () => {
+    const vechi = [`1/${AZI}/a.jpg`, `1/${AZI}/b.jpg`]
+    ref.bd = bd({ raport: { id: RAPORT_ID, lucrari_efectuate: 'TEXT', personal_snapshot: {}, poze: vechi, utilaje_snapshot: [] }, urcari: [{ error: RETEA }, null] })
+    const m = await deschideRaport()
+    expect(m.d.querySelectorAll('img').length).toBe(2)
+    await alegePoze(m, [poza('noua.jpg', 1)])
+    expect(m.text()).toContain('3/12')
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(0)
+    expect(m.text()).toContain('Raportul NU s-a salvat')
+    expect(m.d.querySelectorAll('img').length).toBe(3)                 // nimic pierdut pe ecran: cele 2 vechi + cea nouă (neurcată încă)
+    expect(ref.bd.st.t.rapoarte_zilnice[0].poze).toEqual(vechi)         // și nimic schimbat pe server
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    expect(ref.bd.st.salvari[0].p_antet.poze).toEqual([...vechi, ref.bd.st.urcari[0].path])
+    expect(ref.bd.st.urcari.map(u => u.nume)).toEqual(['noua.jpg', 'noua.jpg'])   // aceeași poză, aceeași cale, din nou
+    expect(ref.bd.st.urcari[1].path).toBe(ref.bd.st.urcari[0].path)
+  })
+
+  it('(3) reeditarea zilei de IERI nu trimite cheia meteo (vremea salvată atunci rămâne); raportul de AZI pleacă cu vremea din meteo_cache', async () => {
+    const meteo = [{ site_id: 1, curent: { temp: 9 }, alerte: [{ titlu: 'ceață' }], actualizat_la: 'acum' }]
+    ref.bd = bd({ raport: { id: RAPORT_ID, data: IERI, personal_snapshot: {}, poze: [], utilaje_snapshot: [], meteo: { temp: 3, sursa_la: 'ieri' } }, meteo })
+    const m = await deschideRaport()
+    await alegeZiua(m, IERI)
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    expect(ref.bd.st.salvari[0].p_data).toBe(IERI)
+    expect('meteo' in ref.bd.st.salvari[0].p_antet).toBe(false)          // nici `meteo: null` (serverul ar șterge vremea de ieri)
+    expect(ref.bd.st.t.rapoarte_zilnice[0].meteo).toEqual({ temp: 3, sursa_la: 'ieri' })
+    curataTot(); ref.bd = bd({ meteo })
+    const m2 = await deschideRaport()
+    await trimite(m2)
+    expect(ref.bd.st.salvari[0].p_antet.meteo).toMatchObject({ temp: 9, alerte: ['ceață'], sursa_la: 'acum' })
+  })
+
+  it('(4) contul sesiunii se schimbă cât raportul e deschis → formularul se închide (nimic nu pleacă în numele celuilalt cont)', async () => {
+    ref.bd = bd()
+    const m = await deschideRaport()
+    await m.scrie(lucrariInput(m), 'text scris de contul vechi')
+    expect(typeof ref.bd.st.ascultator).toBe('function')
+    await m.act(async () => { ref.bd.st.uidSesiune = ALT_UID; ref.bd.st.ascultator('SIGNED_IN', { access_token: TOKEN, user: { id: ALT_UID } }) })
+    await m.pana(() => !FORMULAR.test(m.text()))
+    expect(m.text()).toContain('Contul cu care ești conectat s-a schimbat')
+    expect(ref.bd.st.salvari).toHaveLength(0)
+    expect(ref.bd.st.apeluri).toHaveLength(0)
+  })
+
+  it('(4b) ascultătorul nu a apucat să închidă ecranul: la „Trimite” contul sesiunii ≠ contul ecranului → raportul NU se salvează, mesaj clar', async () => {
+    ref.bd = bd()
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    ref.bd.st.uidSesiune = ALT_UID                                     // alt cont conectat în alt tab, fără eveniment ajuns încă aici
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(0)
+    expect(ref.bd.st.apeluri).toHaveLength(0)
+    expect(m.text()).toContain('Contul cu care ești conectat s-a schimbat între timp: raportul NU s-a salvat')
+    expect(m.text()).not.toContain('succes')
+  })
+
+  it('(5) tichetele au picat, omul modifică raportul → „Reîncearcă tichetele” dispare, rămâne „Actualizează raportul”: salvează modificarea ȘI reia tichetele (niciodată succes + închidere peste modificări nesalvate)', async () => {
+    ref.bd = bd({ tichete: [{ error: RETEA }] })
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    await m.scrie(lucrariInput(m), 'text trimis')
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    expect(m.text()).toContain('NU sunt confirmate')
+    expect(m.buton('Reîncearcă tichetele')).toBeTruthy()
+    await m.scrie(lucrariInput(m), 'text trimis + completare după salvare')
+    expect(m.butoane().some(b => b.textContent.includes('Reîncearcă tichetele'))).toBe(false)   // nu mai există o reluare „pe lângă” modificare
+    expect(m.text()).not.toContain('Înapoi la meniu (raportul e salvat)')
+    expect(butonTrimite(m)?.textContent).toContain('Actualizează raportul')
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(2)
+    expect(ref.bd.st.salvari[1].p_antet.lucrari_efectuate).toBe('text trimis + completare după salvare')
+    expect(ref.bd.st.apeluri).toEqual([{ p_raport_id: RAPORT_ID }, { p_raport_id: RAPORT_ID }])
+    expect(m.text()).toContain('Raport actualizat')
+    expect(m.text()).toContain('1 tichet deschis la Logistică')
+    expect(m.text()).not.toContain('NU sunt confirmate')
+    await asteaptaIntoarcerea(m)
+    expect(m.text()).not.toMatch(FORMULAR)                            // acum da: totul e salvat și confirmat
+  })
+
+  it('(5b) tichetele au picat, omul modifică raportul și apasă ← → ecranul se închide (raportul E salvat), iar la redeschidere ciorna cu modificarea așteaptă, nu e pierdută și nu e „trimisă”', async () => {
+    ref.bd = bd({ tichete: [{ error: RETEA }] })
+    // localStorage-ul telefonului (ciorna), păstrat cât ține testul
+    const mem = new Map(), storage = { get length() { return mem.size }, key: i => [...mem.keys()][i] ?? null, getItem: k => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => { mem.set(k, String(v)) }, removeItem: k => { mem.delete(k) } }
+    const m = await monteaza(<MemoryRouter initialEntries={['/m']}><AppMobilManageri authProfile={PROFIL} authGata /></MemoryRouter>)
+    Object.defineProperty(m.j.window, 'localStorage', { value: storage, configurable: true })
+    await m.apasa(m.buton('lucrare'))
+    await m.pana(() => FORMULAR.test(m.text()))
+    await bifeazaDefect(m, 'motor')
+    await trimite(m)
+    expect(m.buton('Reîncearcă tichetele')).toBeTruthy()
+    await m.scrie(lucrariInput(m), 'completare nesalvată')
+    await m.apasa(m.buton('←'))
+    expect(m.text()).not.toMatch(FORMULAR)
+    expect(ref.bd.st.salvari).toHaveLength(1)                        // ieșirea nu salvează pe tăcute
+    expect(ref.bd.st.apeluri).toHaveLength(1)                        // ... și nu reia tichetele pe tăcute
+    expect([...mem.keys()].some(k => k.startsWith('rz_ciorna|'))).toBe(true)
+    await m.apasa(m.buton('lucrare'))
+    await m.pana(() => FORMULAR.test(m.text()))
+    expect(m.text()).toContain('Am reluat ce scriseseși')             // ce a scris după salvare e pe telefon, omul alege
+    expect(lucrariInput(m).value).toBe('completare nesalvată')
+    expect(ref.bd.st.t.rapoarte_zilnice[0].lucrari_efectuate ?? null).toBe(null)   // pe server e ce s-a salvat la apăsare, nu completarea
+  })
+
+  it('(6) „azi” = ziua României: raportul nou pleacă pe data Europe/Bucharest, nu pe data UTC (T8 din raportZilnicEcran.dom.test.jsx acoperă trecerea de la 22:00 UTC)', async () => {
+    ref.bd = bd()
+    const m = await deschideRaport()
+    expect(m.d.querySelector('input[type="date"]').value).toBe(AZI)
+    await trimite(m)
+    expect(ref.bd.st.salvari[0].p_data).toBe(AZI)
+  })
+
+  it('(7) utilaj din raportul salvat doar cu număr de înmatriculare (fără cod) → la reeditare numărul se vede și se salvează la loc, nu se pierde', async () => {
+    ref.bd = bd({ alimentari: [], raport: { id: RAPORT_ID, personal_snapshot: {}, poze: [],
+      utilaje_snapshot: [{ active_id: 8, cod: '', inmatriculare: 'PH 01 ABC', nume: 'Camion', tip: 'Auto', stare: 'functional', motiv: null, alimentat: true }] } })
+    const m = await deschideRaport()
+    expect(m.text()).toContain('PH 01 ABC')
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot).toEqual([expect.objectContaining({ active_id: 8, inmatriculare: 'PH 01 ABC', nume: 'Camion', stare: 'functional' })])
   })
 })

@@ -36,7 +36,9 @@ describe('paritate cu migrarea 20261208a', () => {
     const sql = [...bloc[1].matchAll(/'([a-z_]+)'/g)].map(m => m[1]).sort()
     const mob = fs.readFileSync(new URL('./AppMobilManageri.jsx', import.meta.url), 'utf8')
     const antet = mob.slice(mob.indexOf('antet: {'), mob.indexOf('linii: proiectId'))
-    const chei = [...antet.matchAll(/^\s+(?:\.\.\.\(distributie \? \{ )?([a-z_]+):/gm)].map(m => m[1]).sort()
+    // cheile scrise direct (`cheie:`) și cele puse condiționat (`...(cond ? { cheie: … } : {})` — distribuția, și meteo: lipsește când nu e
+    // vreme de pus, ca serverul să păstreze instantaneul salvat); liniile de comentariu nu intră
+    const chei = [...antet.matchAll(/^\s+(?:\.\.\.\([^?]+\? \{ )?([a-z_]+):/gm)].map(m => m[1]).sort()
     expect(chei).toEqual(sql)
   })
   it('limitele cantității sunt aceleași ca în RPC (> 0, ≤ 10.000.000, 3 zecimale)', () => {

@@ -16,6 +16,9 @@ import { semnaturaCerere, cheiaCererii, incepeTrimiterea, terminaTrimiterea, rez
 import { NU_STIU, campTronson, propunereTronson, valoriTronson, etichetaTronsonQr, eRefuzTronson, MESAJ_REFUZ_TRONSON,
   tronsonPentruCerere, NOTA_TRONSON_BON_COMUN_NOU } from './lib/qrTronson.js'  // 08.12.2026: tronsonul la alimentare (+ varianta B la bon comun nou)
 
+// T4: sursele fără cheie de cerere (Rompetrol / Alte stații / bon comun) — un rezultat necunoscut nu se retrimite orbește
+export const MESAJ_NECUNOSCUT_FARA_CHEIE = 'Semnalul a căzut în timpul trimiterii: nu știm dacă alimentarea s-a înregistrat. Ce ai completat e păstrat aici. '
+  + 'Când ai semnal, întreabă biroul dacă a ajuns; NU apăsa din nou pe nimerite — a doua trimitere poate înregistra alimentarea de două ori.'
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://dxczwkbciseqniprspcu.supabase.co'
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
 
@@ -369,6 +372,7 @@ export default function QrUtilajPage() {
       catch { setEroareRezervor({ text: 'Telefonul nu poate trimite din rezervor (browser prea vechi). Actualizează browserul sau anunță biroul.', necunoscut: false }); return }
       setEroareRezervor(null)
     }
+    if (!eRezervor) setEroareRezervor(null)   // T4: mesajul trimiterii anterioare (refuz / necunoscut) dispare la o nouă trimitere
     const gen = generatieRef.current
     const idTrimis = utilaj.id
     setSubmitting(true)
@@ -396,9 +400,8 @@ export default function QrUtilajPage() {
           ...tc.campuri,                           // edge fn: tronson_id / tronson_nu_stiu (null = fără / „nu știu”); lipsesc la bon comun nou
           ...(eRezervor ? { qr_cerere_id: cerere } : {}),   // doar la rezervor: cheia cererii
         })
-      } catch (e) {
+      } catch {
         // rețea: necunoscut — starea cheii (pe utilajul trimis) se marchează chiar dacă pagina e acum pe alt QR
-        if (!eRezervor) throw e
         raspuns = { status: undefined, corp: null, eroareRetea: true }
       }
       const fel = eRezervor ? clasificaRaspuns({ status: raspuns.status, corp: raspuns.corp, eroareRetea: raspuns.eroareRetea }) : null
@@ -423,12 +426,18 @@ export default function QrUtilajPage() {
         else setEroareRezervor({ text: raspuns.eroareRetea ? MESAJ_NECUNOSCUT : (raspuns.corp?.error || MESAJ_NECUNOSCUT), necunoscut: true })
         return
       }
+      // Rompetrol / Alte stații / bon comun (T4, audit teren 26.12.2026): orice problemă rămâne ÎN FORMULAR (înainte: ecranul „Eroare” cu
+      // un singur buton, spre /login — șoferul pierdea tot ce completase, inclusiv poza bonului). Refuz sigur (4xx) = textul serverului,
+      // corectezi și trimiți; rețea / 5xx / răspuns fără JSON = NECUNOSCUT: fără cheie de cerere pe aceste surse, o a doua trimitere poate
+      // dubla alimentarea, deci mesajul spune asta (cheia pe server e partea de funcție, descrisă separat).
       const res = raspuns.corp
-      if (!res) throw new Error('raspuns invalid')
-      if (eRefuzTronson(raspuns.status, res)) { await reincarcaTronsoane(gen); return }
-      if (res.error) { setError(res.error); setStep('error'); return }
-      setResult(res); setStep('success')
-    } catch { if (gen === generatieRef.current) { setError('Eroare la trimitere. Verifică internetul și încearcă din nou.'); setStep('error') } }
+      // fără corp JSON (proxy / pagină de eroare, chiar și cu 4xx) nu e un refuz al funcției noastre: NECUNOSCUT (review r1 P2)
+      const felSursa = res == null ? 'necunoscut' : clasificaRaspuns({ status: raspuns.status, corp: res, eroareRetea: raspuns.eroareRetea })
+      if (felSursa === 'ok') { setResult(res); setStep('success'); return }
+      if (felSursa === 'refuz' && eRefuzTronson(raspuns.status, res)) { await reincarcaTronsoane(gen); return }
+      if (felSursa === 'refuz') { setEroareRezervor({ text: res?.error || 'Alimentarea a fost refuzată. Corectează datele sau contactează biroul.', necunoscut: false }); return }
+      setEroareRezervor({ text: MESAJ_NECUNOSCUT_FARA_CHEIE, necunoscut: true })
+    } catch { if (gen === generatieRef.current) setEroareRezervor({ text: MESAJ_NECUNOSCUT_FARA_CHEIE, necunoscut: true }) }
     finally { if (gen === generatieRef.current) setSubmitting(false) }   // r3: trimiterea altui QR nu atinge starea paginii curente
   }
 
@@ -775,7 +784,7 @@ export default function QrUtilajPage() {
               </div>
             )}
             <button
-              onClick={() => { setSursa('rompetrol'); setStep('bon_tip') }}
+              onClick={() => { setSursa('rompetrol'); setEroareRezervor(null); setStep('bon_tip') }}
               style={{
                 padding: 20, background: P.rompetrol, color: '#fff', border: 'none',
                 borderRadius: 12, fontWeight: 800, fontSize: 16, cursor: 'pointer',
@@ -789,7 +798,7 @@ export default function QrUtilajPage() {
               </div>
             </button>
             <button
-              onClick={() => { setSursa('benzinarie'); setStep('bon_tip') }}
+              onClick={() => { setSursa('benzinarie'); setEroareRezervor(null); setStep('bon_tip') }}
               style={{
                 padding: 20, background: P.benzinarie, color: '#fff', border: 'none',
                 borderRadius: 12, fontWeight: 800, fontSize: 16, cursor: 'pointer',
@@ -1291,7 +1300,8 @@ export default function QrUtilajPage() {
                   </div>
                 )
               })()}
-              {sursa === 'oscar' && eroareRezervor && !cerereAlta && (
+              {/* T4: și la Rompetrol / Alte stații / bon comun mesajul stă în formular (nu mai există ecranul „Eroare” → /login) */}
+              {eroareRezervor && !cerereAlta && (
                 <div role="alert" style={{
                   marginTop: 16, padding: 12, borderRadius: 10, fontSize: 13, fontWeight: 700,
                   border: `1px solid ${eroareRezervor.necunoscut ? P.warning : P.danger}`,
@@ -1309,7 +1319,9 @@ export default function QrUtilajPage() {
               </>
             )
           })()}
-          <button onClick={() => setStep(sursa === 'oscar' ? 'sursa' : 'bon_tip')} style={{
+          {/* T4: mesajul unei trimiteri (refuz / necunoscut) e al acestei surse — la „Înapoi” dispare, ca să nu apară la Rompetrol mesajul rezervorului
+              („nu se dublează” e adevărat doar cu cheia de cerere a rezervorului; verificarea 6.3). Cheia cererii rămâne în registrul ei. */}
+          <button onClick={() => { setEroareRezervor(null); setStep(sursa === 'oscar' ? 'sursa' : 'bon_tip') }} style={{
             width: '100%', marginTop: 8, padding: 10, background: 'transparent',
             color: P.muted, border: 'none', fontSize: 13, cursor: 'pointer',
           }}>← Înapoi</button>
