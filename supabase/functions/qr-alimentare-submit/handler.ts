@@ -6,6 +6,12 @@
 //                altă poză cu aceeași cheie = CERERE_ALTA). r2: cererea deja salvată se reconciliază și peste limita pe oră, fără urcare;
 //                pagina veche (fără cheie) primește o cheie de la server, ca alimentarea să meargă ca înainte cât se publică pagina nouă.
 //                Rompetrol / Alte stații / bonul comun / PIN-ul / jurnalul de trimiteri: neschimbate.
+// 27.12.2026 v13 (review r63 P1): cheia cererii (qr_cerere_id) pe ORICE sursă. Rompetrol / Alte stații / bon comun: cheia paginii se caută în
+//                logistica_alimentari înaintea scrierii — găsită cu aceleași utilaj / cantitate / sursă / șofer = 200 „deja” (nimic scris); cu alte
+//                date = 409 CERERE_ALTA; căutarea picată = 503 necunoscut (aceeași cheie, mai târziu). Cheia se scrie la INSERT (UNIQUE în BD =
+//                plasa finală; 23505 pe cheie → recitire → același răspuns). Fără cheie (pagina veche): calea de dinainte, neschimbată.
+//                Limită cunoscută: la „bon comun nou” bonul se scrie înaintea alimentării (RPC separat) — o retrimitere după un INSERT picat poate
+//                face al doilea bon (ca înainte; mesajul TRONSON_INVALID o spune deja).
 // 08.12.2026 v12 (decizia owner-ului): TRONSONUL la alimentare, pentru toate sursele — body.tronson_id (întreg pozitiv) SAU body.tronson_nu_stiu
 //                (boolean), opțional; ambele = 400. „Rezervor șantier”: trimis RPC-ului (p_tronson_id / p_tronson_nu_stiu, intră în cheia cererii);
 //                Rompetrol / Alte stații: verificat pe fn_tronsoane_santier ÎNAINTE de bon / poze, apoi scris la INSERT (garda BD = plasa finală).
@@ -265,30 +271,30 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "tronson la bon comun nou (varianta B)" });
     return json({ error: MESAJ_TRONSON_BON_COMUN_NOU, cod: "TRONSON_BON_COMUN_NOU" }, 400);
   }
-  // „Rezervor șantier” (v11): șantierul e obligatoriu; cheia cererii, dacă vine, trebuie să fie un UUID.
-  // Tranziția (r2, Jakarinos r1): pagina VECHE (încă în cache pe telefoane cât se publică pagina nouă) nu trimite cheia → serverul pune una
-  // nouă, o dată pe trimitere: alimentarea merge ca înainte (fără retrimitere sigură, exact ca până acum), deci deploy-ul nu întrerupe sursa.
-  let cerereOscar: string | null = null;
-  let cerereDinPagina = false;
-  if (qr_sursa === "oscar") {
-    const cheieValida = typeof qr_cerere_id === "string" && RE_UUID.test(qr_cerere_id);
-    if ((qr_cerere_id != null && !cheieValida) || siteIdVal == null) {
-      await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "oscar: cerere / santier invalid" });
-      return json({ error: "Pagina e veche — reîncarcă pagina și trimite din nou." }, 400);
-    }
-    cerereDinPagina = cheieValida;
-    cerereOscar = cheieValida ? String(qr_cerere_id).toLowerCase() : crypto.randomUUID();
+  // Cheia cererii (qr_cerere_id, UUID), pe ORICE sursă (27.12.2026, review r63 P1; v11 o avea doar la rezervor): pagina o pune o dată pe
+  // intenție și o refolosește la retrimitere după un răspuns pierdut; serverul recunoaște cererea deja salvată (logistica_alimentari.qr_cerere_id
+  // UNIQUE) și răspunde „deja” / CERERE_ALTA în loc să scrie a doua alimentare. „Rezervor șantier”: și șantierul e obligatoriu.
+  // Tranziția (r2, Jakarinos r1): pagina VECHE (încă în cache pe telefoane cât se publică pagina nouă) nu trimite cheia → la rezervor serverul
+  // pune una nouă, o dată pe trimitere; la celelalte surse se scrie fără cheie: alimentarea merge ca înainte, deci deploy-ul nu întrerupe nimic.
+  const cheieValida = typeof qr_cerere_id === "string" && RE_UUID.test(qr_cerere_id);
+  if ((qr_cerere_id != null && !cheieValida) || (qr_sursa === "oscar" && siteIdVal == null)) {
+    await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `${qr_sursa}: cerere / santier invalid` });
+    return json({ error: "Pagina e veche — reîncarcă pagina și trimite din nou." }, 400);
   }
+  const cerereDinPagina = cheieValida;
+  // cheia sub care se scrie: a paginii; la rezervor fără cheie = una nouă (RPC-ul o cere); la celelalte surse fără cheie = fără coloană
+  const cerere: string | null = cheieValida ? String(qr_cerere_id).toLowerCase() : (qr_sursa === "oscar" ? crypto.randomUUID() : null);
+  const cerereOscar: string | null = qr_sursa === "oscar" ? cerere : null;
 
   const { data: utilaj, error: utilajErr } = await supabase
     .from("logistica_active")
     .select("id, marca, model, nr_inmatriculare, cod_intern, deep_sleep, vandut, non_motor")
     .eq("id", active_id).maybeSingle();
-  // r4 (Jakarinos r3): la rezervor cu cheia paginii, o EROARE de citire (nu „utilaj inexistent”) e rezultat necunoscut, nu refuz:
+  // r4 (Jakarinos r3): cu cheia paginii (orice sursă, 27.12.2026), o EROARE de citire (nu „utilaj inexistent”) e rezultat necunoscut, nu refuz:
   // cererea poate fi deja salvată; aceeași cheie la retrimitere
-  const reconciliere = qr_sursa === "oscar" && cerereDinPagina;
+  const reconciliere = cerereDinPagina;
   const necunoscutInainte = async (ce: string) => {
-    await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `oscar: ${ce} a picat` });
+    await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `${qr_sursa}: ${ce} a picat` });
     return json({ error: mesajRefuzOscar({}).mesaj, necunoscut: true }, 503);
   };
   if (utilajErr && reconciliere) return await necunoscutInainte("citirea utilajului");
@@ -357,16 +363,45 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
   // r2 (Jakarinos r1 P1): retrimiterea unei cereri DEJA salvate (răspunsul s-a pierdut) se reconciliază chiar dacă limita pe oră e atinsă
   // (sau utilajul a fost scos din uz între timp): nu e o alimentare nouă. Doar după PIN; doar pentru cheia trimisă de pagină.
   // r3 (Jakarinos r2 P1): citirea picată NU înseamnă „nesalvată”: rezultat necunoscut (5xx), aceeași cheie la retrimitere, nimic scris.
+  // 27.12.2026: pe orice sursă (la rezervor RPC-ul compară el datele; la celelalte compară funcția, mai jos: aceleași = „deja”, altele = CERERE_ALTA)
+  // deno-lint-ignore no-explicit-any
+  const cautaCererea = async (): Promise<{ ex: any; eroare: boolean }> => {
+    const { data: ex, error: exErr } = await supabase.from("logistica_alimentari")
+      .select("id, active_id, cantitate_litri, qr_sursa, qr_sofer_id, qr_status").eq("qr_cerere_id", cerere).maybeSingle();
+    return { ex: ex ?? null, eroare: !!exErr };
+  };
   let cerereSalvata = false;
-  if (qr_sursa === "oscar" && cerereDinPagina) {
-    const { data: ex, error: exErr } = await supabase.from("logistica_alimentari").select("id").eq("qr_cerere_id", cerereOscar).maybeSingle();
-    if (exErr) {
-      await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "oscar: cautarea cererii a picat" });
+  // deno-lint-ignore no-explicit-any
+  let existenta: any = null;
+  if (cerereDinPagina) {
+    const c = await cautaCererea();
+    if (c.eroare) {
+      await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `${qr_sursa}: cautarea cererii a picat` });
       return json({ error: mesajRefuzOscar({}).mesaj, necunoscut: true }, 503);
     }
-    cerereSalvata = !!ex;
+    cerereSalvata = !!c.ex;
+    existenta = c.ex;
   }
   if (utilajInactiv && !cerereSalvata) return await refuzInactiv();
+  // Rompetrol / Alte stații / bon comun cu cheia paginii DEJA salvată (răspunsul s-a pierdut, pagina a retrimis — poate de pe altă sursă):
+  // nimic scris. Aceleași utilaj / cantitate / sursă / șofer = aceeași alimentare („deja”, 200); altceva = CERERE_ALTA (409): omul decide în pagină.
+  // deno-lint-ignore no-explicit-any
+  const raspundeExistenta = async (ex: any) => {
+    const aceeasi = Number(ex.active_id) === active_id && Number(ex.cantitate_litri) === cantitate && ex.qr_sursa === qr_sursa && Number(ex.qr_sofer_id) === Number(sofer.employee_id);
+    if (!aceeasi) {
+      await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `${qr_sursa}: CERERE_ALTA` });
+      return json({ error: mesajRefuzOscar({ cod: "CERERE_ALTA" }).mesaj, cod: "CERERE_ALTA" }, 409);
+    }
+    await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, cantitate, qr_sursa, rezultat: "success", alimentare_id: ex.id, ip, ua,
+      geo_lat: geo_lat ?? null, geo_lng: geo_lng ?? null, error_msg: "deja inregistrata (aceeasi cerere)" });
+    return json({
+      success: true, alimentare_id: ex.id, sofer_nume: sofer.nume,
+      utilaj: `${utilaj.marca} ${utilaj.model} (${utilaj.nr_inmatriculare || utilaj.cod_intern})`,
+      cantitate_litri: cantitate, sursa: qr_sursa, status: ex.qr_status ?? null, deja: true, bon_comun_cod: null, bon_mode: mode,
+      message: `✅ Alimentarea era deja înregistrată (nu s-a dublat): ${cantitate}L.`,
+    }, 200);
+  };
+  if (qr_sursa !== "oscar" && existenta) return await raspundeExistenta(existenta);
 
   const rl: { ok: boolean; count: number; eroare?: boolean } = cerereSalvata ? { ok: true, count: 0 } : await checkRateLimit(supabase, active_id, sofer.employee_id);
   if (rl.eroare) {
@@ -542,6 +577,7 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     observatii: `[QR] Șofer: ${sofer.nume}${bonComunId ? ` | bon comun` : ""}`,
   };
   if (cuTronson) { insertData.tronson_id = tronson.id; insertData.tronson_nu_stiu = tronson.nuStiu; }
+  if (cerere) insertData.qr_cerere_id = cerere;   // 27.12.2026: cheia paginii (UNIQUE în BD = plasa finală contra dublării)
 
   if (qr_sursa === "rompetrol") {
     insertData.statie_combustibil = bonComunId ? `Rompetrol (bon comun)` : "Rompetrol (pending QR match)";
@@ -564,6 +600,14 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
         cod: "TRONSON_INVALID", bon_comun_cod: codBonNou }, 409);
     }
     return json({ error: MESAJ_TRONSON_INVALID, cod: "TRONSON_INVALID" }, 409);
+  }
+  // 27.12.2026: aceeași cheie scrisă între căutare și INSERT (două trimiteri în zbor ale aceleiași pagini) = 23505 pe qr_cerere_id → se recitește
+  // rândul salvat și se răspunde ca la cererea găsită; recitirea picată = necunoscut (aceeași cheie, mai târziu), nu „eroare salvare”
+  if (alimErr && cerere && alimErr.code === "23505" && /qr_cerere_id/.test(String(alimErr.message ?? ""))) {
+    const c = await cautaCererea();
+    if (!c.eroare && c.ex) return await raspundeExistenta(c.ex);
+    await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `${qr_sursa}: cheie dublata, recitirea a picat` });
+    return json({ error: mesajRefuzOscar({}).mesaj, necunoscut: true }, 503);
   }
   if (alimErr || !alim) {
     await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: alimErr?.message || "insert failed" });

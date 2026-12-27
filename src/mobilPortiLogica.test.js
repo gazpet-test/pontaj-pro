@@ -11,7 +11,7 @@ const USER = { id: UID, email: 'mp@gazpet.ro' }
 const SITE = [{ id: 1, name: 'Lucrare test' }]
 const prof = (extra = {}) => ({ id: UID, is_owner: false, module_access: [], module_access_levels: {}, ...extra })
 const cuModul = (modul, nivel = 'editor', extra = {}) => prof({ module_access: [modul], module_access_levels: { [modul]: nivel }, ...extra })
-const ctx = (extra = {}) => ({ authProfile: prof(), authGata: true, uidIncarcat: UID, uidSesiune: UID, user: USER, sites: SITE, sitesStare: 'ok', ...extra })
+const ctx = (extra = {}) => ({ authProfile: prof(), authGata: true, uidIncarcat: UID, uidSesiune: UID, user: USER, sites: SITE, sitesStare: 'ok', profilStare: 'ok', ...extra })
 const vizibile = v => Object.keys(v).filter(k => v[k] === true).sort()
 
 describe('vizibilitateButoane: matricea de conturi', () => {
@@ -64,6 +64,15 @@ describe('vizibilitateButoane: matricea de conturi', () => {
         expect(v({ sites: null })).not.toContain('raport')
         expect(v({ sites: { length: 3 } })).not.toContain('raport')
       })
+      it('profilul local necitit (eroare / încă se încarcă / lipsă): fără raport — și pentru owner (review r7 P1: identitatea cererilor și ciorna vin din el)', () => {
+        expect(v({ profilStare: 'eroare' })).not.toContain('raport')
+        expect(v({ profilStare: null })).not.toContain('raport')
+        expect(v({ profilStare: undefined })).not.toContain('raport')
+        expect(v({ profilStare: true })).not.toContain('raport')
+        expect(v({ profilStare: 'eroare', authProfile: prof({ is_owner: true }) })).not.toContain('raport')
+        // celelalte butoane nu depind de profilul local
+        expect(v({ profilStare: 'eroare', authProfile: cuModul('pontajpro') })).toEqual(['pontaj', 'tichet'])
+      })
     })
   }
   it('implicit se folosește OWNER_VEDE_TOT', () => {
@@ -113,17 +122,19 @@ describe('static: AppMobilManageri, lista de butoane', () => {
       expect(l, eticheta).toBeTruthy()
       expect(l.endsWith(`vizibil: ${cond} },`) || l.endsWith(`vizibil: ${cond} }`), l).toBe(true)
     }
-    expect(cod).toMatch(/const viz = vizibilitateButoane\(\{ authProfile, authGata, uidIncarcat: userErp\?\.id \|\| null, uidSesiune, user: userErp, sites, sitesStare \}\)/)
+    expect(cod).toMatch(/const viz = vizibilitateButoane\(\{ authProfile, authGata, uidIncarcat: userErp\?\.id \|\| null, uidSesiune, user: userErp, sites, sitesStare, profilStare \}\)/)
   })
-  it('lansatorul are doar 3 feluri de <button: lista filtrată, „Probe presiune” sub probeWrite și „Înapoi la aplicația completă”', () => {
+  it('lansatorul are doar 4 feluri de <button: „Reîncearcă” (profil / lucrări necitite), lista filtrată, „Probe presiune” sub probeWrite și „Înapoi la aplicația completă”', () => {
     const lans = cod.slice(cod.indexOf('  // ── Launcher ──'), cod.indexOf('// ── Ecran Raport zilnic ──'))
     const b = [...lans.matchAll(/<button\b/g)].map(m => lans.slice(Math.max(0, m.index - 50), m.index + 60))
-    expect(b.length).toBe(3)
-    expect(b[0]).toMatch(/butoane\.map\(b => \(\n\s*<button key=\{b\.label\} onClick=\{b\.onClick\}/)
-    expect(b[1]).toMatch(/\{probeWrite && !contSchimbat && <button onClick=\{\(\) => setView\('probe'\)\}/)
+    expect(b.length).toBe(4)
+    expect(b[0]).toMatch(/<button onClick=\{reincearcaDate\}/)
+    expect(lans).toMatch(/\{!contSchimbat && \(profilStare === 'eroare' \|\| sitesStare === 'eroare'\) && \(/)
+    expect(b[1]).toMatch(/butoane\.map\(b => \(\n\s*<button key=\{b\.label\} onClick=\{b\.onClick\}/)
+    expect(b[2]).toMatch(/\{probeWrite && !contSchimbat && <button onClick=\{\(\) => setView\('probe'\)\}/)
     // contul schimbat (Jakarinos r1 P1) = nicio intrare din listă
     expect(cod).toMatch(/const contSchimbat = incarcareOprita \|\| \(!!userErp && uidSesiune !== userErp\.id\)\n/)
-    expect(b[2]).toMatch(/<button onClick=\{\(\) => nav\('\/'\)\}/)
+    expect(b[3]).toMatch(/<button onClick=\{\(\) => nav\('\/'\)\}/)
   })
   it('/m nu mai citește user_module_access și nu importă din App.jsx (profilul vine ca prop)', () => {
     expect(cod).not.toMatch(/from\('user_module_access'\)/)

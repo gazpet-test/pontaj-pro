@@ -21,10 +21,13 @@ export function uuidNou(c = globalThis.crypto) {
  * memoria paginii (useRef), nu se trimite și nu se scrie nicăieri.
  * 08.12.2026 (tronsonul): serverul compară la aceeași cheie și tronsonul ales / „nu știu” → intră și ele (la coada listei, ca pozițiile
  * de dinainte să rămână aceleași).
+ * 27.12.2026 (review r63 P1): cheia există pe ORICE sursă (Rompetrol / Alte stații / bon comun), nu doar la rezervor → sursa și datele bonului
+ * (modul, bonul legat, codul, totalul, poza bonului) intră și ele la coadă: aceeași cheie = aceleași date, pe orice sursă.
  */
-export function semnaturaCerere({ activeId, siteId, litri, ore, km, foto, pin, tronsonId, tronsonNuStiu }) {
+export function semnaturaCerere({ activeId, siteId, litri, ore, km, foto, pin, tronsonId, tronsonNuStiu, sursa, bonMode, bonComunId, bonCod, totalBon, fotoBon }) {
   return JSON.stringify([activeId ?? null, siteId ?? null, litri ?? null, ore ?? null, km ?? null, foto ?? null, pin ?? null,
-    tronsonId ?? null, tronsonNuStiu === true])
+    tronsonId ?? null, tronsonNuStiu === true,
+    sursa ?? null, bonMode ?? null, bonComunId ?? null, bonCod ?? null, totalBon ?? null, fotoBon ?? null])
 }
 
 /**

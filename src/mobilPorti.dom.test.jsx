@@ -38,13 +38,16 @@ const token = (uid, rol = 'authenticated') => `${b64u({ alg: 'HS256' })}.${b64u(
 // profilAmanat = citirea profilului local așteaptă eliberarea; rpcCont = { uid: { fn: răspuns } } = răspunsul serverului după contul
 // sesiunii din MOMENTUL apelului (ca un server real: tokenul trimis e al sesiunii curente)
 // sesiuneAmanata = getSession ține sesiunea din MOMENTUL cererii și răspunde la eliberare; rol = rolul din tokenul sesiunii inițiale
-function client({ email = 'mp@gazpet.ro', owner = false, lucrari = [RAND_SITE], eroareLucrari = false, lucrariAmanate = null, userAmanat = null,
+// eroareProfil = citirea profilului local pică (rețea) de atâtea ori câte sunt în listă (true = mereu); eroareLucrari poate fi și un număr de picări
+function client({ email = 'mp@gazpet.ro', owner = false, lucrari = [RAND_SITE], eroareLucrari = false, eroareProfil = false, lucrariAmanate = null, userAmanat = null,
   profilAmanat = null, sesiuneAmanata = null, rol = 'authenticated', rpc = {}, rpcCont = null } = {}) {
   let sesiune = { access_token: token(UID, rol), user: { id: UID, email } }
   const tabele = [], ascultatori = new Set(), apeluri = []
+  const stare = { lucrariPicate: 0, profilPicat: 0 }
+  const pica = (cfg, contor) => cfg === true || (typeof cfg === 'number' && stare[contor] < cfg && ++stare[contor] > 0)
   const lant = tabel => {
     const rezList = () => {
-      if (eroareLucrari && (tabel === 'profile_sites' || tabel === 'sites')) return { data: null, error: { message: 'Failed to fetch' } }
+      if ((tabel === 'profile_sites' || tabel === 'sites') && pica(eroareLucrari, 'lucrariPicate')) return { data: null, error: { message: 'Failed to fetch' } }
       if (tabel === 'profile_sites') return { data: lucrari, error: null }
       if (tabel === 'sites') return { data: lucrari.map(r => r.sites), error: null }
       return { data: [], error: null }
@@ -53,6 +56,7 @@ function client({ email = 'mp@gazpet.ro', owner = false, lucrari = [RAND_SITE], 
       select: () => o, eq: () => o, order: () => o, limit: () => o, gt: () => o,
       maybeSingle: async () => {
         if (tabel === 'profiles' && profilAmanat) await profilAmanat.p
+        if (tabel === 'profiles' && pica(eroareProfil, 'profilPicat')) return { data: null, error: { message: 'Failed to fetch' } }
         return { data: tabel === 'profiles' ? { id: UID, name: 'TEST MP', role: 'manager', is_owner: owner } : null, error: null }
       },
       then: (a, b) => (tabel === 'profile_sites' && lucrariAmanate ? lucrariAmanate.p : Promise.resolve()).then(rezList).then(a, b),
@@ -60,7 +64,7 @@ function client({ email = 'mp@gazpet.ro', owner = false, lucrari = [RAND_SITE], 
     return o
   }
   return {
-    tabele, apeluri,
+    tabele, apeluri, stare,
     schimbaCont(uid, mail = email) { sesiune = uid ? { access_token: token(uid), user: { id: uid, email: mail } } : null; for (const f of [...ascultatori]) f(uid ? 'SIGNED_IN' : 'SIGNED_OUT', sesiune) },
     auth: {
       getSession: async () => { const s = sesiune; if (sesiuneAmanata) await sesiuneAmanata.p; return { data: { session: s }, error: null } },
@@ -161,6 +165,30 @@ domObligatoriu('/m: porțile de afișare ale butoanelor', () => {
     expect(vizibile(m)).toEqual([PONTAJ, TICHET])
     expect(m.text()).toContain('lista lucrărilor nu s-a putut încărca')
     expect(m.text()).not.toContain('0 lucrări')
+  })
+  // review r7 P1: profilul local necitit = fără „Raport lucrare” (nu formular fără salvare și fără ciornă) + „Reîncearcă”, care reface citirea
+  it('r7 P1: profilul local nu s-a putut citi -> fără „Raport lucrare”, mesaj + „Reîncearcă”; după reîncercarea reușită butonul apare (și pentru owner)', async () => {
+    ref.client = client({ eroareProfil: 1, owner: true })
+    const m = await monteazaM(prof({ is_owner: true }))
+    expect(vizibile(m)).toEqual([PONTAJ, TICHET, TRANSPORT, USCARE])          // raportul lipsește; restul nu depinde de profilul local
+    expect(m.text()).toContain('Datele contului tău nu s-au putut citi')
+    expect(m.text()).not.toContain('formular')
+    const inainte = ref.client.tabele.filter(t => t === 'profiles').length
+    await m.apasa(m.buton('Reîncearcă'))
+    await m.asteapta()
+    expect(ref.client.tabele.filter(t => t === 'profiles').length).toBe(inainte + 1)   // profilul e cerut din nou
+    expect(vizibile(m)).toEqual([RAPORT, PONTAJ, TICHET, TRANSPORT, USCARE])
+    expect(m.text()).not.toContain('Datele contului tău nu s-au putut citi')
+    expect(m.butoane().some(b => b.textContent === 'Reîncearcă')).toBe(false)
+  })
+  it('r7 P1: „Reîncearcă” pe lista lucrărilor picată -> lista se recitește și „Raport lucrare” apare', async () => {
+    ref.client = client({ eroareLucrari: 1 })
+    const m = await monteazaM(cuModul('pontajpro'))
+    expect(vizibile(m)).toEqual([PONTAJ, TICHET])
+    await m.apasa(m.buton('Reîncearcă'))
+    await m.asteapta()
+    expect(vizibile(m)).toEqual([RAPORT, PONTAJ, TICHET])
+    expect(m.text()).toContain('1 lucrare')
   })
   it('cât se încarcă lista lucrărilor: niciun buton (fără să apară și să dispară)', async () => {
     const am = amana()

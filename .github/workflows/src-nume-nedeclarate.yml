@@ -1,0 +1,39 @@
+name: src — nume nedeclarate (no-undef)
+
+# Un nume folosit fără declarație (ex. o variabilă ștearsă la o refacere) trece de build (esbuild nu analizează domeniile) și aruncă
+# ReferenceError abia la rulare; prins de un try/catch, defectul rămâne tăcut. Verificarea rulează DOAR regula no-undef din ESLint pe tot
+# src/. ESLint nu e dependență a proiectului: se instalează în afara lui, cu versiuni fixe (ca jsdom pentru testele de ecran).
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'scripts/verifica-no-undef.mjs'
+      - 'scripts/test-verifica-no-undef.mjs'
+      - '.github/workflows/src-nume-nedeclarate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  no-undef:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: ESLint + globals (în afara proiectului, versiuni fixe)
+        run: npm install --prefix "$RUNNER_TEMP/eslint" --no-audit --no-fund --ignore-scripts eslint@10.17.0 globals@17.15.1
+      - name: probele verificării (prinde / nu prinde, unealtă lipsă, fișiere neverificabile)
+        run: node --test scripts/test-verifica-no-undef.mjs
+        env:
+          REDARI_ESLINT_DIR: ${{ runner.temp }}/eslint
+      - name: nume nedeclarate în src/
+        run: node scripts/verifica-no-undef.mjs
+        env:
+          REDARI_ESLINT_DIR: ${{ runner.temp }}/eslint

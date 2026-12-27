@@ -31,6 +31,19 @@ describe('cheiaCererii', () => {
       expect(r.cheie).not.toBe(st.cheie)
     }
   })
+  // review r63 (27.12.2026): cheia pe orice sursă → sursa și datele bonului fac parte din semnătură; pozițiile vechi (0–8) neschimbate
+  it('sursa, modul bonului, bonul legat, codul, totalul și poza bonului → cheie nouă; pozițiile vechi neschimbate', () => {
+    const baza = { activeId: 101, siteId: 4, litri: 100, ore: 1234, km: null, foto: null, pin: '1234', sursa: 'rompetrol', bonMode: 'individual' }
+    const st = cheiaCererii(null, semnaturaCerere(baza), gen).stare
+    for (const alt of [{ sursa: 'oscar' }, { sursa: 'benzinarie' }, { bonMode: 'leaga_bon', bonComunId: 77 }, { bonMode: 'creeaza_bon', totalBon: 500 },
+      { bonCod: '4321' }, { fotoBon: 'data:image/jpeg;base64,BB' }]) {
+      expect(cheiaCererii(st, semnaturaCerere({ ...baza, ...alt }), gen).cheie).not.toBe(st.cheie)
+    }
+    expect(cheiaCererii(st, semnaturaCerere({ ...baza }), gen).cheie).toBe(st.cheie)
+    const p = JSON.parse(semnaturaCerere({ ...baza, tronsonId: 11 }))
+    expect(p.slice(0, 9)).toEqual([101, 4, 100, 1234, null, null, '1234', 11, false])
+    expect(p.slice(9)).toEqual(['rompetrol', 'individual', null, null, null, null])
+  })
 })
 
 describe('cheia după un rezultat necunoscut (r3)', () => {

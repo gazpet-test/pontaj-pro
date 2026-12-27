@@ -23,13 +23,15 @@ export function profilVerificat({ authProfile, authGata, uidIncarcat, uidSesiune
 }
 
 // -> { raport, pontaj, tichet, transport, uscare } (boolean); orice intrare lipsă / necunoscută = false
-// user = utilizatorul citit de /m (supabase.auth.getUser), sitesStare = 'ok' | 'eroare' | altceva (încă se încarcă)
-export function vizibilitateButoane({ authProfile, authGata, uidIncarcat, uidSesiune, user, sites, sitesStare }, ownerVedeTot = OWNER_VEDE_TOT) {
+// user = utilizatorul citit de /m (supabase.auth.getUser), sitesStare = 'ok' | 'eroare' | altceva (încă se încarcă),
+// profilStare = 'ok' (rândul din profiles citit) | 'eroare' | altceva (încă se încarcă). Raportul zilnic are nevoie de profilul local
+// (identitatea cererilor și ciorna sunt legate de id-ul lui): fără el intrarea în formular e ascunsă, nu „formular fără salvare” (review r7 P1)
+export function vizibilitateButoane({ authProfile, authGata, uidIncarcat, uidSesiune, user, sites, sitesStare, profilStare }, ownerVedeTot = OWNER_VEDE_TOT) {
   const profil = profilVerificat({ authProfile, authGata, uidIncarcat, uidSesiune })
   const acelasiCont = !!uidIncarcat && uidSesiune === uidIncarcat && user?.id === uidIncarcat
   const lucrari = sitesStare === 'ok' && Array.isArray(sites) && sites.length > 0
   return {
-    raport: acelasiCont && ((ownerVedeTot === true && profil?.is_owner === true) || lucrari),
+    raport: acelasiCont && profilStare === 'ok' && ((ownerVedeTot === true && profil?.is_owner === true) || lucrari),
     pontaj: areModul(profil, 'pontajpro', ownerVedeTot === true),
     tichet: acelasiCont && esteContIntern(user),
     transport: areModul(profil, 'logistica', ownerVedeTot === true),
