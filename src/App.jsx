@@ -3186,7 +3186,9 @@ function ReportsPage() {
     // și trebuie plătiți; cu active=true dispăreau din plată — Băiesu Darius, Tudurachi, Ioan Sorin, sept 2026)
     let eq=supabase.from('employees').select(EMPLOYEES_PUBLIC_COLUMNS).or(`active.eq.true,termination_date.gte.${monthStart}`)
     if(!isAdmin){const siteIds=profile?.site_ids||[];if(siteIds.length>0)eq=eq.in('site_id',siteIds)}
-    const {data:emps}=await eq
+    // Jakarinos r8 P1 (L18): lista angajaților picată NU e „niciun angajat” → nimic salvat, cu mesaj
+    const {data:emps,error:eEmp}=await eq
+    if(eEmp){ showToast(mesajCitireIncompleta('Lista angajaților', eEmp),'error'); return }
     // TOATE înregistrările lunii/lunilor (nu doar df→dt, nu doar diurna): din ele ies CO-ul (plafon) și bifele dinaintea tranșei
     // Audit 26.12.2026 D6: citire COMPLETĂ sau nimic — bucla veche lua o pagină picată drept „sfârșit de date” și salva plata cu oameni / zile lipsă
     // review r63 P1: citire STABILĂ (de două ori, identice) — o bifă mutată între două pagini nu mai intră în plată
@@ -4987,7 +4989,9 @@ function ReportsPage() {
     let eq=supabase.from('employees').select(EMPLOYEES_PUBLIC_COLUMNS).order('name')
       .or(`active.eq.true,termination_date.gte.${lunaStart}`)
     if(!isAdmin){const siteIds=profile?.site_ids||[];if(siteIds.length>0)eq=eq.in('site_id',siteIds)}
-    const {data:emps}=await eq
+    // Jakarinos r8 P1 (L18): lista angajaților picată NU e „niciun angajat” → export oprit, cu mesaj
+    const {data:emps,error:eEmp}=await eq
+    if(eEmp){ showToast(mesajCitireIncompleta('Lista angajaților', eEmp),'error'); return }
 
     // Lunile atinse de tranșă (o tranșă peste 1 ale lunii se alocă pe segmente lunare, în diurneAlocare.js)
     const monthStart=inceputLuna(df), monthEnd=sfarsitLuna(dt)
@@ -5375,7 +5379,9 @@ function ReportsPage() {
     try{
     let eq=supabase.from('employees').select(EMPLOYEES_PUBLIC_COLUMNS).eq('active',true).order('name')
     if(!isAdmin){const siteIds=profile?.site_ids||[];if(siteIds.length>0)eq=eq.in('site_id',siteIds)}
-    const {data:emps}=await eq
+    // Jakarinos r8 P1 (L18): lista angajaților picată NU e „niciun angajat” → export oprit, cu mesaj
+    const {data:emps,error:eEmp}=await eq
+    if(eEmp){ showToast(mesajCitireIncompleta('Lista angajaților', eEmp),'error'); return }
     // Audit 26.12.2026 D6: citire COMPLETĂ sau nimic
     // review r63 P1: citire STABILĂ (de două ori, identice) înaintea exportului
     let recs

@@ -84,6 +84,8 @@ describe('citesteSetari / tarifDinSetare (review r63 P1: fără tarif sau IBAN i
     // pontajul: niciun cititor simplu pe pontaj_records în fluxurile cu bani (plată / export diurne / BT / supliment)
     expect((app.match(/citesteToateStabil\(\(\) => supabase\.from\('pontaj_records'\)/g) || []).length).toBe(4)
     expect(app).not.toMatch(/citesteToate\(\(\) => supabase\.from\('pontaj_records'\)\.select\('id,employee_id,date,diurna,norma'\)/)
+    // Jakarinos r8 P1 (L18): lista angajaților picată oprește plata / exportul diurnelor / exportul suplimentului (exportul BT arunca deja prin withEmployeePersonal)
+    expect((app.match(/const \{data:emps,error:eEmp\}=await eq\r?\n\s*if\(eEmp\)\{ showToast\(mesajCitireIncompleta\('Lista angajaților', eEmp\),'error'\); return \}/g) || []).length).toBe(3)
   })
 })
 
