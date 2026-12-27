@@ -47,6 +47,14 @@ describe('Cerere internă → comandă furnizor: moneda se alege explicit', () =
     expect(ins).toMatch(/livrare_tip: livrareTip \|\| 'sediu',\n\s+moneda,/)
     expect(ins).not.toMatch(/moneda: 'RON'/)
   })
+  // r2 (P2): aleg EUR în panou, dar PDF-ul cererii de ofertă cerea prețuri „(RON)”
+  it('PDF-ul cererii de ofertă poartă moneda aleasă (sau niciuna), nu RON din oficiu', () => {
+    expect(src).toMatch(/moneda: monedaAleasa \? repMoneda : '',/)
+    expect(src).not.toMatch(/moneda: 'RON'/)
+    const ach = citeste('Achizitii.jsx')
+    expect(ach).toMatch(/c\.moneda \? `Preț unitar ofertat \(\$\{c\.moneda\}\)` : 'Preț unitar ofertat'/)
+    expect(ach).not.toMatch(/c\.moneda \|\| 'RON'/)
+  })
 })
 
 describe('Catalog piese: la o citire picată indicatorii nu arată zero', () => {
@@ -58,6 +66,9 @@ describe('Catalog piese: la o citire picată indicatorii nu arată zero', () => 
     expect(src).toMatch(/istoricIndisponibil=\{!!eroareIncarcare\}/)
     expect(src).toMatch(/function CodCard\(\{[^}]*istoricIndisponibil = false \}\)/)
     expect(src).toMatch(/istoricIndisponibil \? 'Istoricul montărilor nu s-a putut citi/)
+    // r2 (P2): și cifrele din card („0 mașini · 0 utilizări”) arată „—” când istoricul nu s-a putut citi
+    expect(src).toMatch(/\{istoricIndisponibil \? '—' : nrMasini\}/)
+    expect(src).toMatch(/\{istoricIndisponibil \? '—' : nrUtilizari\}/)
   })
 })
 

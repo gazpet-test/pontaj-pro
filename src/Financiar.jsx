@@ -1315,6 +1315,8 @@ function ContabilitateWMTab() {
   const totV = sumar.reduce((s, x) => s + x.venit, 0), totC = sumar.reduce((s, x) => s + x.chelt, 0)
   const nemapate = sumar.filter(s => !s.mapat)
   const compl = nrCitite == null ? null : completitudineExpert(nrCitite, imp?.nr_linii)
+  // eroare / „peste” (nepotrivire cu importul) = fără sume; „parțial” (ex. liniile salariale ascunse celor fără drept de salarii) = sumele
+  // se afișează marcate „(parțial)”, cu mesajul roșu de mai jos — comportament intenționat, nu „total complet”
   const sumeVizibile = !eroare && compl != null && compl.stare !== 'peste'
   const etPartial = compl && compl.stare !== 'complet' ? ' (parțial)' : ''
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { planModificareRepere, scrieModificariRepere, instantaneuReper, motivNestergere, stergeReper } from './achizitiiModificaRepere.js'
+import { planModificareRepere, scrieModificariRepere, instantaneuReper, motivNestergere, stergeReper, faraReper } from './achizitiiModificaRepere.js'
 
 // B1: o comandă emisă (aprobată) nu mai poate fi umflată din „✏️ Modifică repere”; scăderea / 0 rămân permise.
 const baza = [
@@ -193,8 +193,50 @@ describe('planModificareRepere — după emitere cantitatea doar scade', () => {
     expect((await stergeReper(c, { id: 13, denumire: 'P', cantitate: 5, cantitate_primita: 1 })).eroare).toMatch(/primite/)
   })
 
-  it('ecranul folosește planul, scrierea cu CAS, instantaneul complet și ștergerea cu CAS', () => {
-    const src = readFileSync(new URL('./Achizitii.jsx', import.meta.url), 'utf8')
+  // review 26.12 r2 (P1, regresie): modific 3 repere 10 → 8 / 7 / 6, apoi îl șterg pe al doilea. Reperul șters rămânea în repereLocal și
+  // bazaRepere → planul îl mai vedea, scrierea lui dădea conflict (rândul nu mai există), formularul se închidea: în bază 8 și 10 (6 pierdut).
+  it('reperul șters iese din valorile locale și din instantaneu: restul modificărilor (8 și 6) se salvează, fără conflict', async () => {
+    const baza3 = [rs({ id: 11, denumire: 'A', cantitate: 10, observatii: null }), rs({ id: 12, denumire: 'B', cantitate: 10, observatii: null }), rs({ id: 13, denumire: 'C', cantitate: 10, observatii: null })]
+    const local = { 11: { cantitate: '8', observatii: '' }, 12: { cantitate: '7', observatii: '' }, 13: { cantitate: '6', observatii: '' } }
+    const server = () => [rs({ id: 11, cantitate: 10, observatii: null }), rs({ id: 13, cantitate: 10, observatii: null })]   // 12 a fost șters
+    // comportamentul de azi (starea neatinsă): planul conține și 12 → scrierea se oprește după 11 cu conflict, 13 rămâne 10
+    const p0 = planModificareRepere(baza3, local)
+    expect(p0.actualizari.map(a => a.id)).toEqual([11, 12, 13])
+    const s0 = server()
+    expect(await scrieModificariRepere(clientLinii(s0), p0.actualizari)).toEqual({ scrise: 1, conflict: true, error: null })
+    expect(s0.map(x => x.cantitate)).toEqual([8, 10])
+    // după scoatere: planul are doar 11 și 13, amândouă se scriu
+    const s = faraReper(local, baza3, 12)
+    expect(Object.keys(s.repereLocal)).toEqual(['11', '13'])
+    expect(s.bazaRepere.map(b => b.id)).toEqual([11, 13])
+    expect(local[12]).toEqual({ cantitate: '7', observatii: '' })   // intrarea veche nu e mutată (obiecte noi)
+    expect(s.repereLocal[11]).toBe(local[11])
+    const p = planModificareRepere(s.bazaRepere, s.repereLocal)
+    expect(p.eroare).toBe('')
+    expect(p.actualizari.map(a => a.id)).toEqual([11, 13])
+    const s1 = server()
+    expect(await scrieModificariRepere(clientLinii(s1), p.actualizari)).toEqual({ scrise: 2, conflict: false, error: null })
+    expect(s1.map(x => x.cantitate)).toEqual([8, 6])
+    // cheia poate veni ca text (din id-ul rândului) sau număr
+    expect(Object.keys(faraReper(local, baza3, '12').repereLocal)).toEqual(['11', '13'])
+    expect(faraReper(local, baza3, '12').bazaRepere.map(b => b.id)).toEqual([11, 13])
+    expect(faraReper(undefined, undefined, 1)).toEqual({ repereLocal: {}, bazaRepere: [] })
+  })
+
+  // review 26.12 r2 (P2): ștergerea compara cantitatea și recepția, dar nu observațiile schimbate între timp de un coleg
+  it('ștergerea compară și observațiile văzute: specificația schimbată între timp = conflict, rândul rămâne', async () => {
+    const bazaServer = [rs({ id: 11, cantitate: 10, observatii: 'negru' }), rs({ id: 12, cantitate: 3, observatii: null })]
+    const c = clientLinii(bazaServer)
+    expect(await stergeReper(c, { id: 11, denumire: 'T', cantitate: 10, observatii: 'alb', cantitate_primita: null, cantitate_intrata_stoc: 0 })).toEqual({ conflict: true })
+    expect(bazaServer).toHaveLength(2)
+    expect(await stergeReper(c, { id: 11, denumire: 'T', cantitate: 10, observatii: 'negru', cantitate_primita: null, cantitate_intrata_stoc: 0 })).toEqual({ sters: true })
+    // observații NULL la afișare → IS NULL (nu .eq(null))
+    expect(await stergeReper(c, { id: 12, denumire: 'U', cantitate: 3, observatii: null, cantitate_primita: null, cantitate_intrata_stoc: 0 })).toEqual({ sters: true })
+    expect(c.stergeri).toEqual([11, 12])
+  })
+
+  it('ecranul folosește planul, scrierea cu CAS, instantaneul complet și ștergerea cu CAS; reperul șters iese din starea panoului', () => {
+    const src = readFileSync(new URL('./Achizitii.jsx', import.meta.url), 'utf8').replace(/\r/g, '')
     const i = src.indexOf('salveazaModificariRepere: async')
     const corp = src.slice(i, src.indexOf('deschideReceptie:', i))
     expect(corp).toMatch(/planModificareRepere\(baza, patchMap\)/)
@@ -202,5 +244,14 @@ describe('planModificareRepere — după emitere cantitatea doar scade', () => {
     expect(corp).toMatch(/const r = await stergeReper\(supabase, l\)/)
     expect(corp).not.toMatch(/\.from\('comenzi_furnizor_linii'\)/)
     expect(src).toMatch(/setBazaRepere\(\(c\.linii \|\| \[\]\)\.map\(instantaneuReper\)\)/)
+    // r2: ștergerea întoarce true DOAR după rândul șters efectiv (refuz / conflict / eroare = false), iar panoul scoate reperul din ambele stări
+    const st = corp.slice(corp.indexOf('stergeLinie: async'))
+    expect(st).toMatch(/IREVERSIBIL\.`\)\) return false/)
+    expect(st).toMatch(/if \(r\.eroare\) \{ showToast\(r\.eroare, 'error'\); return false \}/)
+    expect(st).toMatch(/if \(r\.conflict\) \{[^\n]*await loadAll\(\); return false \}/)
+    expect(st).toMatch(/await loadAll\(\)\n\s*return true\n\s*\} catch \(e\) \{ showToast\('Eroare: ' \+ mesajEroareCF\(e\), 'error'\); return false \}/)
+    expect(src).toMatch(/const stergeReperLocal = async \(l\) => \{\n\s*if \(!\(await actions\.stergeLinie\(c, l\)\)\) return\n\s*setRepereLocal\(p => faraReper\(p, \[\], l\.id\)\.repereLocal\)\n\s*setBazaRepere\(b => faraReper\(\{\}, b, l\.id\)\.bazaRepere\)\n\s*\}/)
+    expect(src).toMatch(/onClick=\{\(\) => stergeReperLocal\(l\)\}/)
+    expect(src).not.toMatch(/onClick=\{\(\) => actions\.stergeLinie\(c, l\)\}/)
   })
 })

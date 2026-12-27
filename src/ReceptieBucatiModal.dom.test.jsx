@@ -1,0 +1,111 @@
+// Recepția de bucăți: ecranul REAL în jsdom, cu un client Supabase FALS (date inventate, fără rețea). Fără jsdom suita PICĂ explicit
+// (REDARI_JSDOM_DIR=<folder cu jsdom>). Review 26.12 r2 (P1, regresie): după salvare, închiderea amânată (900 ms / 4 s la eroarea
+// packing list-ului) rămânea programată și după demontare → închidea URMĂTOAREA recepție deschisă între timp, cu datele introduse pierdute.
+import { afterEach, it, expect, vi } from 'vitest'
+vi.mock('./lib/supabase.js', () => ({ supabase: {} }))
+import { domObligatoriu, monteaza, curataTot } from './restDecontat/restDecontat.testutil.jsx'
+import { supabase } from './lib/supabase.js'
+import ReceptieBucatiModal from './ReceptieBucatiModal.jsx'
+
+// ── clientul fals: profilul, proiectele, tipurile de material; INSERT-ul recepției și UPDATE-ul packing list-ului configurabile ──
+let B
+function pregateste({ updatePl = () => ({ data: [{ id: 7 }], error: null }) } = {}) {
+  B = {
+    tabele: {
+      profiles: [{ id: 'u1', role: 'mp', is_owner: false, can_process_achizitii: true }],
+      executie_proiecte: [{ id: 3, nume: 'Proiect test', cod_intern: 'TST', site_id: 9 }],
+      magazie_tipuri_material: [{ id: 1, nume: 'Țeavă test', categorie: 'teava', um_implicit: 'buc', are_serie: true, are_lungime: true, activ: true }],
+    },
+    scrieri: [],
+  }
+  const from = tabel => {
+    const q = { op: 'select', f: [], payload: null, unic: false }
+    const b = {
+      select() { return b }, eq(c, v) { q.f.push([c, v]); return b }, is() { return b }, order() { return b }, limit() { return b },
+      maybeSingle() { q.unic = true; return b }, single() { q.unic = true; return b },
+      insert(p) { q.op = 'insert'; q.payload = p; return b }, update(p) { q.op = 'update'; q.payload = p; return b },
+      then(ok, ko) { return Promise.resolve().then(() => executa(tabel, q)).then(ok, ko) },
+    }
+    return b
+  }
+  const executa = (tabel, q) => {
+    if (q.op === 'select') {
+      const r = (B.tabele[tabel] || []).filter(x => q.f.every(([c, v]) => String(x[c]) === String(v)))
+      return { data: q.unic ? (r[0] ?? null) : r, error: null }
+    }
+    B.scrieri.push({ tabel, op: q.op, payload: q.payload, f: q.f })
+    if (tabel === 'magazie_bucati' && q.op === 'insert') return { data: null, error: null }
+    if (tabel === 'comenzi_furnizor' && q.op === 'update') return updatePl(q)
+    throw new Error(`scriere neașteptată: ${tabel} ${q.op}`)
+  }
+  Object.assign(supabase, {
+    from, auth: { getUser: async () => ({ data: { user: { id: 'u1' } } }) },
+    // OCR-ul packing list-ului: urcarea în Storage și funcția edge, simulate (dau mtcPath + o bucată „teava” cu cantitatea 1)
+    storage: { from: () => ({ upload: async () => ({ error: null }) }) },
+    functions: { invoke: async () => ({ data: { header: { furnizor: 'Furnizor test' }, linii: [{ tip_material: 'teava', cantitate: 1 }], confidence: 90 }, error: null }) },
+  })
+}
+
+const dormi = ms => new Promise(r => setTimeout(r, ms))
+
+/** deschide modalul pe comanda 7, adaugă o bucată manual, alege tipul și apasă „Recepționează”; → { m, onClose } */
+async function receptioneaza(m, { mtc = false } = {}) {
+  await m.pana(() => m.text().includes('Adaugă bucată manual'))
+  await m.apasa(m.buton('Adaugă bucată manual'))
+  const selTip = [...m.d.querySelectorAll('select')].find(s => [...s.options].some(o => o.textContent === 'Țeavă test'))
+  await m.scrie(selTip, '1')
+  await m.apasa(m.buton('Recepționează 1 rânduri'))
+  expect(B.scrieri.filter(s => s.tabel === 'magazie_bucati')).toHaveLength(1)
+  return m
+}
+
+domObligatoriu('ReceptieBucatiModal: închiderea amânată de după salvare', () => {
+  afterEach(() => { curataTot(); vi.restoreAllMocks() })
+
+  it('demontat imediat după salvare (omul a închis singur): temporizatorul NU mai apelează onClose al părintelui după 900 ms', async () => {
+    pregateste()
+    const onClose = vi.fn(), onSuccess = vi.fn()
+    const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={onClose} onSuccess={onSuccess} />)
+    await receptioneaza(m)
+    expect(m.text()).toContain('1 bucăți recepționate')
+    expect(onSuccess).toHaveBeenCalledWith(1)
+    expect(onClose).not.toHaveBeenCalled()
+    // omul închide (părintele demontează modalul) înainte să treacă cele 900 ms; în producție deschide altă recepție în acest timp
+    await m.demonteaza()
+    await dormi(1300)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('lăsat deschis: temporizatorul închide modalul (comportamentul normal rămâne)', async () => {
+    pregateste()
+    const onClose = vi.fn()
+    const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={onClose} onSuccess={() => {}} />)
+    await receptioneaza(m)
+    await m.pana(() => onClose.mock.calls.length === 1, 2500)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  // r2 (P2): UPDATE-ul packing list-ului fără rând întors raporta succes; o excepție la atașare raporta recepția ca eșuată deși INSERT-ul reușise
+  for (const [nume, updatePl] of [['0 rânduri la UPDATE', () => ({ data: [], error: null })], ['excepție la UPDATE', () => { throw new Error('rețea picată') }]]) {
+    it(`packing list urcat, ${nume}: recepția e salvată, mesajul spune că legarea a picat (nu „Salvare eșuată”), închiderea amânată e anulată la demontare`, async () => {
+      pregateste({ updatePl })
+      const onClose = vi.fn(), onSuccess = vi.fn()
+      const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={onClose} onSuccess={onSuccess} />)
+      await m.pana(() => m.text().includes('OCR packing list'))
+      // documentul urcat prin OCR (Storage + funcția edge, simulate) dă mtcPath → după INSERT se încearcă legarea de comandă
+      await m.alegeFisier(m.d.querySelector('input[type=file]'), new m.j.window.File([new Uint8Array(16)], 'pl.pdf', { type: 'application/pdf' }))
+      await m.pana(() => m.text().includes('OCR: 1 bucăți extrase'))
+      await m.apasa(m.buton('Recepționează 1 rânduri'))
+      expect(B.scrieri.filter(s => s.tabel === 'magazie_bucati')).toHaveLength(1)
+      expect(B.scrieri.filter(s => s.tabel === 'comenzi_furnizor' && s.op === 'update')).toHaveLength(1)
+      expect(m.text()).toContain('1 bucăți recepționate')
+      expect(m.text()).toContain('packing list-ul NU s-a putut lega de comandă')
+      expect(m.text()).not.toContain('Salvare eșuată')
+      expect(onSuccess).toHaveBeenCalledWith(1)
+      expect(m.buton('✓ Salvat')).toBeTruthy()
+      await m.demonteaza()
+      await dormi(300)
+      expect(onClose).not.toHaveBeenCalled()
+    })
+  }
+})

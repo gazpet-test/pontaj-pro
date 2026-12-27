@@ -169,10 +169,10 @@ function CodCard({ entry, expanded, onToggle, canEdit, onDelete, istoricIndispon
         </div>
         <div style={{textAlign:'right', minWidth:130}}>
           <div style={{fontSize:11, color:G.muted, marginBottom:2}}>
-            🚛 <strong style={{color:G.blue}}>{nrMasini}</strong> mașin{nrMasini === 1 ? 'ă' : 'i'}
+            🚛 <strong style={{color:G.blue}}>{istoricIndisponibil ? '—' : nrMasini}</strong> mașin{nrMasini === 1 ? 'ă' : 'i'}
           </div>
           <div style={{fontSize:11, color:G.muted}}>
-            🔄 <strong style={{color:G.text}}>{nrUtilizari}</strong> utilizări
+            🔄 <strong style={{color:G.text}}>{istoricIndisponibil ? '—' : nrUtilizari}</strong> utilizări
           </div>
           <div style={{fontSize:11, color:G.dim, marginTop:4}}>{expanded ? '▲ ascunde' : '▼ vezi detalii'}</div>
         </div>

@@ -63,12 +63,15 @@ describe('Financiar → analiza WinMentor: toate documentele lunii', () => {
     expect(completitudineExpert(5, null).stare).toBe('necunoscut')
   })
 
-  it('ecranul folosește citirea paginată și nu mai afișează sume la eroare / nepotrivire', () => {
+  // r2 (P2): titlul spunea „nepotrivire” la grămadă; regula exactă e: eroare sau „peste” = fără sume; „parțial” = sume marcate „(parțial)”
+  it('ecranul folosește citirea paginată; la eroare / „peste” nu afișează sume, la „parțial” le marchează „(parțial)”', () => {
     const src = readFileSync(new URL('./Financiar.jsx', import.meta.url), 'utf8')
     const i = src.indexOf('function ContabilitateWMTab')
     const tab = src.slice(i, src.indexOf('\nfunction ', i + 30))
     expect(tab).toMatch(/liniiExpertToate\(supabase, lunaSel\)/)
     expect(tab).toMatch(/completitudineExpert\(nrCitite, imp\?\.nr_linii\)/)
+    expect(tab).toMatch(/const sumeVizibile = !eroare && compl != null && compl\.stare !== 'peste'/)
+    expect(tab).toMatch(/const etPartial = compl && compl\.stare !== 'complet' \? ' \(parțial\)' : ''/)
     expect(tab).toMatch(/sumeVizibile && sumar\.map/)
     expect(tab).not.toMatch(/const \{ data \} = await supabase\.from\('contab_expert_linii'\)/)
   })

@@ -18,7 +18,7 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
-import { liniiPentruRpc, antetPentruRpc, mesajEroareBon, liniiCuCostCitit } from './lib/bonLinii.js'
+import { liniiPentruRpc, antetPentruRpc, mesajEroareBon, liniiCuNumereCitite } from './lib/bonLinii.js'
 import { citesteSumaRo, sumaSauNull } from './sumeRo.js'
 import jsPDF from 'jspdf'
 import html2canvas from 'html2canvas'
@@ -192,10 +192,10 @@ export default function ConsumuriBonuriTab({ proiectId = null, mode = 'executie'
     if (!m.linii.length) { flash('err', 'Adaugă cel puțin o linie.'); return }
     for (const l of m.linii) {
       if (!l.denumire?.trim() && !l.tip_material_id) { flash('err', 'Fiecare linie are nevoie de denumire sau tip material.'); return }
-      const c = toNum(l.cantitate); if (c == null || c <= 0) { flash('err', 'Cantitatea trebuie > 0 pe fiecare linie.'); return }
     }
-    // costul unitar scris românește (1.234,56) se citește cu cititorul comun și aici, nu doar la preluare (altfel ajungea 1,234 lei)
-    const cc = liniiCuCostCitit(m.linii, m.provenienta)
+    // cantitatea și costul unitar scrise românește (1.234,56) se citesc cu cititorul comun și aici, nu doar la preluare (altfel 1.234,56 ajungea
+    // 1,234 — la cost ȘI la cantitate, review r2); tot aici cantitatea ≤ 0 oprește salvarea
+    const cc = liniiCuNumereCitite(m.linii, m.provenienta)
     if (cc.eroare) { flash('err', cc.eroare); return }
     setBusy(true)
     try {

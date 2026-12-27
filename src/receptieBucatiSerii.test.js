@@ -30,9 +30,15 @@ describe('ReceptieBucatiModal: comportamentul de azi + două gărzi locale, făr
     expect(src).toMatch(/const \{ error \} = await supabase\.from\('magazie_bucati'\)\.insert\(rows\)\n\s*if \(error\) throw error\n\s*setSalvat\(true\)/)
     expect(src).toMatch(/disabled=\{saving \|\| salvat \|\| linii\.length === 0\}/)
   })
-  it('eroarea la legarea packing list-ului de comandă se vede (recepția rămâne salvată)', () => {
-    expect(src).toMatch(/const \{ error: ePl \} = await supabase\.from\('comenzi_furnizor'\)/)
+  it('eroarea la legarea packing list-ului de comandă se vede (recepția rămâne salvată); 0 rânduri sau o excepție = tot „nu s-a legat”, nu „salvare eșuată”', () => {
+    expect(src).toMatch(/const \{ data: dPl, error: ePl \} = await supabase\.from\('comenzi_furnizor'\)\n\s*\.update\(\{ packing_list_path: mtcPath, updated_at: new Date\(\)\.toISOString\(\) \}\)\n\s*\.eq\('id', comandaFurnizorId\)\.select\('id'\)\n\s*if \(ePl\) throw ePl\n\s*if \(!Array\.isArray\(dPl\) \|\| dPl\.length !== 1\) throw new Error\(/)
+    expect(src).toMatch(/\} catch \(ePl\) \{ console\.error\('packing_list_path update:', ePl\); notaPl = /)
     expect(src).toMatch(/packing list-ul NU s-a putut lega de comandă/)
     expect(src).not.toMatch(/\/\* nu blochează recepția \*\//)
+  })
+  it('închiderea amânată de după salvare stă într-un ref și se anulează la demontare / închidere (r2, P1)', () => {
+    expect(src).toMatch(/const inchidereAmanata = useRef\(null\)\n\s*useEffect\(\(\) => \(\) => \{ clearTimeout\(inchidereAmanata\.current\); inchidereAmanata\.current = null \}, \[open\]\)/)
+    expect(src).toMatch(/inchidereAmanata\.current = setTimeout\(\(\) => onClose\?\.\(\), notaPl \? 4000 : 900\)/)
+    expect(src).not.toMatch(/\n\s*setTimeout\(\(\) => onClose/)
   })
 })

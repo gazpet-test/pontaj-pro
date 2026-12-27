@@ -7,17 +7,23 @@ import { citesteSumaRo } from '../sumeRo.js'
 const nn = s => (s == null ? null : (String(s).trim() || null))
 
 /**
- * Costul unitar scris de om pe bonurile gazpet (1.234,56 · 12,5 · 1250): citit cu cititorul comun ÎNAINTE de a pleca spre server, la
- * creare și la editare (audit 26.12: „1.234,56” ajungea 1,234 lei prin parseFloat). O linie ambiguă / invalidă oprește salvarea.
- * → { eroare: '' | mesaj, linii } (costul ca număr sau null; pe bonurile beneficiar costul nu există)
+ * Numerele scrise de om pe liniile bonului (1.234,56 · 12,5 · 1250): CANTITATEA (toate bonurile) și COSTUL UNITAR (doar gazpet), citite cu
+ * cititorul comun ÎNAINTE de a pleca spre server, la creare și la editare (audit 26.12: „1.234,56” ajungea 1,234 prin parseFloat — la cost,
+ * iar review-ul r2 a găsit același lucru la cantitate: 1.234,56 × 10 lei pleca drept 12,34 lei în loc de 12.345,60). O linie ambiguă /
+ * invalidă / cu cantitatea ≤ 0 oprește salvarea, cu rândul și denumirea.
+ * → { eroare: '' | mesaj, linii } (cantitatea ca număr > 0; costul ca număr sau null; pe bonurile beneficiar costul nu există)
  */
-export function liniiCuCostCitit(linii, provenienta) {
-  if (provenienta !== 'gazpet') return { eroare: '', linii: (linii || []).map(l => ({ ...l, cost_unitar: null })) }
+export function liniiCuNumereCitite(linii, provenienta) {
   const out = []
   for (const [i, l] of (linii || []).entries()) {
+    const eticheta = nn(l.denumire) || nn(l.serie) || 'fără denumire'
+    const q = citesteSumaRo(l.cantitate)
+    if (q.eroare) return { eroare: `Cantitate, rândul ${i + 1} (${eticheta}): ${q.eroare}`, linii: [] }
+    if (!(q.valoare > 0)) return { eroare: `Cantitate, rândul ${i + 1} (${eticheta}): trebuie să fie mai mare ca 0.`, linii: [] }
+    if (provenienta !== 'gazpet') { out.push({ ...l, cantitate: q.valoare, cost_unitar: null }); continue }
     const c = citesteSumaRo(l.cost_unitar)
-    if (c.eroare) return { eroare: `Cost unitar, rândul ${i + 1} (${nn(l.denumire) || nn(l.serie) || 'fără denumire'}): ${c.eroare}`, linii: [] }
-    out.push({ ...l, cost_unitar: c.valoare })
+    if (c.eroare) return { eroare: `Cost unitar, rândul ${i + 1} (${eticheta}): ${c.eroare}`, linii: [] }
+    out.push({ ...l, cantitate: q.valoare, cost_unitar: c.valoare })
   }
   return { eroare: '', linii: out }
 }

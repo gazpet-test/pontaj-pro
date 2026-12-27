@@ -405,7 +405,8 @@ function CerereDetailModal({ cerere, proiect, profilesMap, furnizori, furnizoriM
   const genereazaRfqPtFurnizor = async (f, sel) => {
     try {
       const pseudoComanda = {
-        numar_comanda: cerere.numar_comanda || `CR-${cerere.id}`, moneda: 'RON',
+        // moneda aleasă în panou (sau fără monedă în antetul PDF-ului dacă nu e aleasă) — nu „RON” din oficiu (review r2, P2)
+        numar_comanda: cerere.numar_comanda || `CR-${cerere.id}`, moneda: monedaAleasa ? repMoneda : '',
         persoana_contact: f.contact || '', telefon_contact: '',
         linii: sel.map((l, i) => ({ denumire: l.denumire, observatii: l.observatii, um: l.um, cantitate: l.cantitate, display_order: i })),
       }

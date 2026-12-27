@@ -92,8 +92,19 @@ export async function scrieModificariRepere(supabase, actualizari) {
 }
 
 /**
+ * După ștergerea unui reper din panoul „Modifică repere”: iese ȘI din valorile locale ȘI din instantaneu (review r2, P1: rămânea în
+ * amândouă → planul îl mai vedea, scrierea lui dădea un conflict artificial, iar formularul se închidea cu restul modificărilor nescrise).
+ * → { repereLocal, bazaRepere } (obiecte noi; intrările celorlalte repere rămân neatinse)
+ */
+export function faraReper(repereLocal, bazaRepere, id) {
+  const local = { ...(repereLocal || {}) }
+  delete local[id]
+  return { repereLocal: local, bazaRepere: (bazaRepere || []).filter(b => String(b.id) !== String(id)) }
+}
+
+/**
  * Ștergerea unui reper (furnizorul a anulat livrarea): refuzată dacă s-a primit / a intrat ceva în stoc pe el (marfa nu dispare cu rândul);
- * altfel DELETE cu CAS pe cantitatea ȘI recepția văzute (o recepție făcută între timp = conflict, rândul rămâne).
+ * altfel DELETE cu CAS pe cantitatea, observațiile ȘI recepția văzute (o recepție / o specificație schimbată între timp = conflict, rândul rămâne).
  * → { eroare } | { sters: true } | { conflict: true } | { error }
  */
 export function motivNestergere(l) {
@@ -104,8 +115,9 @@ export function motivNestergere(l) {
 export async function stergeReper(supabase, l) {
   const refuz = motivNestergere(l)
   if (refuz) return { eroare: refuz }
-  const q = cuCasReceptie(supabase.from('comenzi_furnizor_linii').delete().eq('id', l.id).eq('cantitate', l.cantitate), l)
-  const { data, error } = await q.select('id')
+  let q = supabase.from('comenzi_furnizor_linii').delete().eq('id', l.id).eq('cantitate', l.cantitate)
+  q = l.observatii == null ? q.is('observatii', null) : q.eq('observatii', l.observatii)   // r2 (P2): specificația schimbată de un coleg = conflict, nu ștergere
+  const { data, error } = await cuCasReceptie(q, l).select('id')
   if (error) return { error }
   if (!Array.isArray(data) || data.length !== 1) return { conflict: true }
   return { sters: true }

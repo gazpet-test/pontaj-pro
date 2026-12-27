@@ -89,6 +89,10 @@ export default function ReceptieBucatiModal({
   // Atât: protecția între taburi / browsere sau după un răspuns pierdut cere o regulă în bază (unicitate / cheie de intenție), separat.
   const inZbor = useRef(false)
   const [salvat, setSalvat] = useState(false)
+  // închiderea amânată de după salvare se anulează la demontare / închidere (review r2, P1: temporizatorul vechi — 4 s după o eroare la
+  // packing list — închidea următoarea recepție deschisă între timp, cu datele introduse pierdute)
+  const inchidereAmanata = useRef(null)
+  useEffect(() => () => { clearTimeout(inchidereAmanata.current); inchidereAmanata.current = null }, [open])
 
   const tipuriMap = useMemo(() => Object.fromEntries(tipuri.map(t => [t.id, t])), [tipuri])
   const proiecteMap = useMemo(() => Object.fromEntries(proiecte.map(p => [p.id, p])), [proiecte])
@@ -266,15 +270,19 @@ export default function ReceptieBucatiModal({
       // îl atașăm și pe comandă (câmp comenzi_furnizor.packing_list_path). Eroarea nu anulează recepția, dar se VEDE (review 26.12).
       let notaPl = ''
       if (comandaFurnizorId && mtcPath) {
-        const { error: ePl } = await supabase.from('comenzi_furnizor')
-          .update({ packing_list_path: mtcPath, updated_at: new Date().toISOString() })
-          .eq('id', comandaFurnizorId)
-        if (ePl) { console.error('packing_list_path update:', ePl); notaPl = ` ATENȚIE: packing list-ul NU s-a putut lega de comandă (${ePl.message || 'eroare'}) — leagă-l din comandă.` }
+        // cu rândul întors (0 rânduri = comanda nu mai există → tot „nu s-a legat”); o excepție aici nu mai raportează recepția ca eșuată (r2, P2)
+        try {
+          const { data: dPl, error: ePl } = await supabase.from('comenzi_furnizor')
+            .update({ packing_list_path: mtcPath, updated_at: new Date().toISOString() })
+            .eq('id', comandaFurnizorId).select('id')
+          if (ePl) throw ePl
+          if (!Array.isArray(dPl) || dPl.length !== 1) throw new Error('comanda nu a fost găsită')
+        } catch (ePl) { console.error('packing_list_path update:', ePl); notaPl = ` ATENȚIE: packing list-ul NU s-a putut lega de comandă (${ePl?.message || 'eroare'}) — leagă-l din comandă.` }
       }
 
       flash(notaPl ? 'err' : 'ok', `${rows.length} bucăți recepționate (stare „sosit"). Urmează PV recepție cantitativă/calitativă (MP).${notaPl}`)
       onSuccess?.(rows.length)
-      setTimeout(() => onClose?.(), notaPl ? 4000 : 900)
+      inchidereAmanata.current = setTimeout(() => onClose?.(), notaPl ? 4000 : 900)
     } catch (e) {
       console.error(e)
       flash('err', 'Salvare eșuată: ' + (e?.message || 'eroare necunoscută'))
