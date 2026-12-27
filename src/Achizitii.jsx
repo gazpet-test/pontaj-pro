@@ -649,6 +649,7 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
     try {
       let comandaId = comanda?.id
       let liniiVechi = []
+      let antetScris = null   // updated_at întors de UPDATE-ul antetului (editare), comparat după scrierea reperelor
       const header = {
         proiect_id: form.proiect_id || null,
         furnizor_id: form.furnizor_id || null,
@@ -682,6 +683,7 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
         const { data: upd, error: eUpd } = await qUpd.select('id, updated_at').maybeSingle()
         if (eUpd) throw eUpd
         if (!upd) throw new Error('Comanda a fost modificată între timp (de altcineva sau din alt tab). Închide formularul, reîncarcă și salvează din nou.')
+        antetScris = upd.updated_at
         // 04.10.2026 (audit Achiziții #5): citim reperele vechi înainte de ștergere, ca să le putem pune la loc
         const { data: vechi, error: eCit } = await supabase.from('comenzi_furnizor_linii').select('*').eq('comanda_furnizor_id', comandaId)
         if (eCit) throw eCit
@@ -713,7 +715,7 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
         // Momentul se compară ca TIMP (serverul întoarce „+00:00”, noi am trimis „Z”), pe valoarea întoarsă de UPDATE, nu pe textul trimis.
         const { data: dupa, error: eDupa } = await supabase.from('comenzi_furnizor').select('updated_at').eq('id', comandaId).maybeSingle()
         if (eDupa || !dupa) throw new Error('Reperele au fost scrise, dar comanda nu a putut fi recitită. Reîncarcă și verifică antetul și reperele.')
-        if (Date.parse(dupa.updated_at) !== Date.parse(upd.updated_at)) throw new Error('Comanda a fost salvată și de altcineva în același timp. Reîncarcă și verifică antetul (moneda, cursul) și reperele.')
+        if (Date.parse(dupa.updated_at) !== Date.parse(antetScris)) throw new Error('Comanda a fost salvată și de altcineva în același timp. Reîncarcă și verifică antetul (moneda, cursul) și reperele.')
       }
       showToast(editMode ? 'Comandă actualizată.' : 'Comandă salvată ca draft.')
       onSaved(comandaId, apoiTrimite)

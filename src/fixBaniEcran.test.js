@@ -101,8 +101,11 @@ describe('Comanda furnizor: pragul de aprobare și editarea unei comenzi deschis
     const dupaRepere = form.slice(form.indexOf(".insert(rows)"), form.indexOf("showToast(editMode ? 'Comandă actualizată.'"))
     expect(dupaRepere).toMatch(/\.select\('updated_at'\)\.eq\('id', comandaId\)\.maybeSingle\(\)/)
     // review r3: comparatia ca TIMP, pe valoarea intoarsa de server (PostgREST da „+00:00”, clientul a trimis „Z”): fara conflict fals
-    expect(dupaRepere).toMatch(/if \(Date\.parse\(dupa\.updated_at\) !== Date\.parse\(upd\.updated_at\)\) throw new Error\('Comanda a fost salvată și de altcineva în același timp/)
+    expect(dupaRepere).toMatch(/if \(Date\.parse\(dupa\.updated_at\) !== Date\.parse\(antetScris\)\) throw new Error\('Comanda a fost salvată și de altcineva în același timp/)
     expect(dupaRepere).not.toMatch(/dupa\.updated_at !== header\.updated_at/)
+    // r4: `upd` trăiește doar în ramura de editare; afară se folosește variabila comună (altfel ReferenceError după ce s-a scris tot)
+    expect(dupaRepere).not.toMatch(/upd/)
+    expect(form).toMatch(/let antetScris = null/); expect(form).toMatch(/antetScris = upd\.updated_at/)
     expect(Date.parse('2026-12-28T10:00:00.123Z')).toBe(Date.parse('2026-12-28T10:00:00.123+00:00'))
   })
 })
