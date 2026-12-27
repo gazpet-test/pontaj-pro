@@ -59,3 +59,13 @@ export function combinaUtilaje({ prevSnapshot, dataPrev, alimentari, azi }) {
 export function ziRomania(moment = new Date()) {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(moment)
 }
+
+/**
+ * Ziua din România cu `zile` zile CALENDARISTICE în urmă. Scăderea în milisecunde (zile × 86.400.000) traversează greșit schimbarea
+ * orei: la 30.03 00:30 dădea 22.03 în loc de 23.03, la 25.10 23:30 dădea 19.10 în loc de 18.10 (review #1532 r2). Aici se scade pe
+ * calendar (Date.UTC normalizează lunile / anii).
+ */
+export function ziRomaniaInapoi(zile, moment = new Date()) {
+  const [a, l, z] = ziRomania(moment).split('-').map(Number)
+  return new Date(Date.UTC(a, l - 1, z - zile)).toISOString().slice(0, 10)
+}

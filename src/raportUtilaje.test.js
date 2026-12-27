@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { combinaUtilaje, ziRomania } from './raportUtilaje.js'
+import { combinaUtilaje, ziRomania, ziRomaniaInapoi } from './raportUtilaje.js'
 
 // TKT-2026-0081 (Eugen Nica, 24.07.2026): „apar masini in plus care nu mai sunt in acest santier".
 // Regula dovedită de ticket: scoaterea de pe șantier ține până apare o alimentare NOUĂ.
@@ -89,5 +89,22 @@ describe('ziRomania — ziua din România, nu ziua UTC (review #1532 r1, L17)', 
   })
   it('forma este AAAA-LL-ZZ, cu zero în față', () => {
     expect(ziRomania(new Date('2026-03-05T10:00:00Z'))).toBe('2026-03-05')
+  })
+})
+
+describe('ziRomaniaInapoi — zile calendaristice în urmă, peste schimbarea orei (review #1532 r2, L17)', () => {
+  // 29.03.2026 e trecerea la ora de vară (03:00 → 04:00); 25.10.2026 revenirea la ora de iarnă (04:00 → 03:00)
+  it('30.03.2026 00:30 ora României, 7 zile în urmă = 23.03 (nu 22.03, cum dădea scăderea în milisecunde)', () => {
+    expect(ziRomaniaInapoi(7, new Date('2026-03-29T21:30:00Z'))).toBe('2026-03-23')
+  })
+  it('25.10.2026 23:30 ora României, 7 zile în urmă = 18.10 (nu 19.10)', () => {
+    expect(ziRomaniaInapoi(7, new Date('2026-10-25T21:30:00Z'))).toBe('2026-10-18')
+  })
+  it('trece peste începutul lunii și al anului', () => {
+    expect(ziRomaniaInapoi(7, new Date('2026-03-03T10:00:00Z'))).toBe('2026-02-24')
+    expect(ziRomaniaInapoi(7, new Date('2027-01-02T10:00:00Z'))).toBe('2026-12-26')
+  })
+  it('0 zile = azi (România), nu ziua UTC', () => {
+    expect(ziRomaniaInapoi(0, new Date('2026-12-26T22:30:00Z'))).toBe('2026-12-27')
   })
 })

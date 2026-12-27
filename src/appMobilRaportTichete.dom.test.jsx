@@ -275,14 +275,29 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare (comportament
     expect(m.text()).toMatch(FORMULAR)
   })
 
-  it('eroare la citirea tichetelor deschise (dedup) → nu se deschide nimic (fără dubluri), problema de parc și starea merg, mesajul spune ce lipsește', async () => {
+  it('eroare la citirea tichetelor deschise (dedup) → niciun tichet și nicio problemă de parc (fără dubluri); starea utilajului merge; mesajul spune ce lipsește', async () => {
     ref.bd = bd({ erori: { 'tichete:select': [ERR_403] } })
     const m = await deschideRaport()
     await bifeazaDefect(m, 'motor')
     await trimite(m)
     expect(ref.bd.st.cereri).not.toContain('tichete:insert')
+    expect(ref.bd.st.cereri).not.toContain('logistica_probleme:insert')
     expect(ref.bd.st.t.logistica_active[0].stare).toBe('Nefunctional')
-    expect(m.text()).toContain('NU au plecat: tichetele pentru utilajele defecte (new row violates')
+    expect(m.text()).toContain('NU au plecat: tichetele și problemele de parc pentru utilajele defecte (new row violates')
+  })
+
+  it('tichetul a plecat, dar citirea din Probleme Parc eșuează → mesajul spune că lipsește PROBLEMA (nu tichetul) și confirmă tichetul deschis', async () => {
+    ref.bd = bd({ erori: { 'logistica_probleme:select': [ERR_403] } })
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    await trimite(m)
+    expect(tichete('avarie_utilaj')).toHaveLength(1)
+    expect(ref.bd.st.cereri).not.toContain('logistica_probleme:insert')
+    expect(m.text()).toContain('NU au plecat: problemele în Probleme Parc pentru EX01 (new row violates')
+    expect(m.text()).not.toContain('NU au plecat: tichetele')
+    expect(m.text()).toContain('1 tichet deschis la Logistică')
+    await asteaptaIntoarcerea(m)
+    expect(m.text()).toMatch(FORMULAR)
   })
 
   it('deduplicarea de dinainte: tichet de avarie deja deschis pe utilaj + problemă deschisă cu nota de azi → niciun tichet, nicio problemă, nicio notă nouă', async () => {

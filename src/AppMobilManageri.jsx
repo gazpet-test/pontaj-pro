@@ -15,7 +15,7 @@ import { supabase } from './lib/supabase.js'
 import ProbeTerenMobil from './ProbeTerenMobil.jsx'
 import { MeteoBadge } from './Meteo.jsx'
 import MeteoZiXweather from './MeteoZiXweather.jsx'
-import { combinaUtilaje, ziRomania } from './raportUtilaje.js'
+import { combinaUtilaje, ziRomania, ziRomaniaInapoi } from './raportUtilaje.js'
 import { DIAMETRE_PE, TIPURI_SUDURA, randNou, valideaza, pentruSalvare, dinBd, antetImplicit } from './raportDistributie.js'
 import { exportRaportDistributiePDF } from './raportDistributiePdf.js'
 // Raportul legat de devize (20261208a): obiecte pe raport, ținte din v_executie_tinte, linii salvate atomic prin RPC
@@ -54,7 +54,7 @@ const fmtDate = (d) => d ? new Date(d).toLocaleDateString('ro-RO', { day: '2-dig
 const azi = () => ziRomania()
 // TKT-0135: cat de departe in urma se poate face un raport (zile)
 const ZILE_INAPOI = 7
-const minData = () => ziRomania(new Date(Date.now() - ZILE_INAPOI * 86400000))
+const minData = () => ziRomaniaInapoi(ZILE_INAPOI)   // zile calendaristice, nu 168 de ore (schimbarea orei)
 
 const inputStyle = { background: G.bg, border: `1px solid ${G.border2}`, color: G.text, borderRadius: 10, padding: '12px 14px', fontFamily: 'inherit', fontSize: 16, outline: 'none', width: '100%', boxSizing: 'border-box' }
 const labelStyle = { fontSize: 13, color: G.muted, marginBottom: 6, display: 'block', fontWeight: 600 }
@@ -672,10 +672,11 @@ function RaportZilnic({ profile, sites, onBack }) {
           const { data: prDeschise, error: pErr } = await supabase.from('logistica_probleme')
             .select('id, activ_id').in('activ_id', ids)
             .in('status', ['deschisa', 'in_lucru', 'asteapta_piese', 'asteapta_service'])
-          if (pErr) throw pErr
+          // eroarea de aici privește DOAR Probleme Parc (tichetele de mai sus au plecat): se spune ca atare, nu ca eșec al tichetelor
+          if (pErr) esecuri.push(`problemele în Probleme Parc pentru ${defecte.map(u => u.cod || u.inmatriculare || u.nume).join(', ')} (${pErr.message})`)
           const prMap = Object.fromEntries((prDeschise || []).map(p => [p.activ_id, p.id]))
           let prNoi = 0
-          for (const u of defecte) {
+          for (const u of pErr ? [] : defecte) {
             const motiv = (u.motiv || '').trim()
             const eticheta = u.cod || u.inmatriculare || u.nume
             if (prMap[u.active_id]) {
@@ -707,7 +708,7 @@ function RaportZilnic({ profile, sites, onBack }) {
           }
           if (prNoi) tichetInfo += ` 🔧 ${prNoi} ${prNoi > 1 ? 'probleme noi' : 'problemă nouă'} în Probleme Parc.`
         }
-      } catch (e) { esecuri.push(`tichetele pentru utilajele defecte (${e?.message || e})`) }
+      } catch (e) { esecuri.push(`tichetele și problemele de parc pentru utilajele defecte (${e?.message || e})`) }
       // ── Aprovizionare materiale → tichet la Kostas, Comercial (todo #982) ──
       // Un singur tichet per raport/zi: la re-editare se actualizează descrierea.
       try {
