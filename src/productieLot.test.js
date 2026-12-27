@@ -60,7 +60,7 @@ describe('clasificaFinalizare (RPC fn_productie_lot_finalizeaza)', () => {
   it('refuzurile 4xx ale RPC-ului (PTxxx → status HTTP) = eșec sigur, cu textul pe cod', () => {
     const c = clasificaFinalizare({ data: null, error: { code: 'PT409', message: 'LOT_FINALIZAT', details: 'Lotul e deja finalizat' }, status: 409 })
     assert.equal(c.fel, 'refuz'); assert.match(c.text, /deja finalizat/)
-    for (const cod of ['LOT_STARE', 'LOT_INEXISTENT', 'CANTITATE_SCHIMBATA', 'COST_SCHIMBAT', 'COD_SERIE_LIPSA', 'CHEIE_FOLOSITA', 'NEAUTENTIFICAT', 'CANTITATE_INVALIDA', 'PRODUS_INEXISTENT', 'LOT_SCHIMBAT', 'PARAMETRI']) {
+    for (const cod of ['LOT_STARE', 'LOT_INEXISTENT', 'CANTITATE_SCHIMBATA', 'COST_SCHIMBAT', 'COD_SERIE_LIPSA', 'CHEIE_FOLOSITA', 'CHEIE_ALT_CONTINUT', 'LOT_INCHIS', 'NEAUTENTIFICAT', 'CANTITATE_INVALIDA', 'PRODUS_INEXISTENT', 'LOT_SCHIMBAT', 'PARAMETRI']) {
       const r = clasificaFinalizare({ data: null, error: { code: 'PT409', message: cod }, status: 409 })
       assert.equal(r.fel, 'refuz', cod); assert.ok(!/Finalizarea a fost refuzată \(/.test(r.text), 'text dedicat pentru ' + cod)
     }

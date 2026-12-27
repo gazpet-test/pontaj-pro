@@ -12,6 +12,7 @@ import { supabase } from './lib/supabase.js'
 import { planFactura, costMediuDupaIntrare, actualizeazaStocCas, cautaMaterialeComplet } from './productieFacturaPlan.js'
 import { dataAziBucuresti } from './magazieEipLogica.js'
 import { verificaFinalizare, esecSigur, clasificaFinalizare, vedereLipsa, registruIntentie, cheieNoua, MIGRARE_FINALIZARE } from './productieLot.js'
+import { paginareKeyset } from './hrDeciziiUtil.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', border:'#21262D', border2:'#30363D',
@@ -92,8 +93,12 @@ export default function ProductieTab() {
     const [{ data: fp }, { data: docs }, inc] = await Promise.all([
       supabase.from('productie_facturi').select('*').eq('confirmata', false).order('id', { ascending:false }),
       supabase.from('productie_documente').select('*').order('id', { ascending:false }),
-      // 20270322a: loturile finalizate cu bucăți / serii / mișcare incomplete (constatarea N1); fără migrare view-ul lipsește → notă, nu eroare
-      supabase.from('v_productie_loturi_incomplete').select('*').order('lot_id'),
+      // 20270322a: loturile finalizate cu bucăți / serii / mișcare incomplete (constatarea N1); fără migrare view-ul lipsește → notă, nu eroare.
+      // Toate rândurile, pe chei (L23): plafonul PostgREST n-ar trunchia tăcut lista.
+      paginareKeyset((ultim, pas) => {
+        const q = supabase.from('v_productie_loturi_incomplete').select('*').order('lot_id').limit(pas)
+        return ultim == null ? q : q.gt('lot_id', ultim)
+      }, 1000, 'lot_id').then(data => ({ data }), error => ({ error })),
     ])
     setStoc(st || []); setLoturi(lt || []); setMiscari(ms || []); setSites(si || []); setMateriale(mat || []); setFacturiPending(fp || []); setDocumente(docs || [])
     setIncomplete(inc.error ? { eroare: inc.error } : (inc.data || []))
@@ -168,7 +173,7 @@ export default function ProductieTab() {
               <b>{l.cod_lot || `Lot #${l.lot_id}`}</b> · {fmt(l.cantitate)} buc · finalizat {fmtD(l.data_finalizare)} · <span style={{ color:G.red }}>{(l.lipsuri || []).join('; ')}</span>
             </div>
           ))}
-          <div style={{ fontSize:12, color:G.muted, marginTop:6 }}>Bucățile, seriile sau mișcarea lipsă NU se refac din ecran (ar dubla ce există deja) — se lămuresc cu responsabilul. Finalizările noi se scriu într-un singur pas, deci nu mai ajung aici.</div>
+          <div style={{ fontSize:12, color:G.muted, marginTop:6 }}>Bucățile, seriile sau mișcarea lipsă NU se refac din ecran (ar dubla ce există deja) — se lămuresc cu responsabilul. Finalizările noi se scriu într-un singur pas, deci nu mai ajung aici. Lista e completă (citită pe pagini, fără plafon).</div>
         </div>
       )}
 
@@ -395,6 +400,8 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
   const [cNou, setCNou] = useState({ tip:'prelucrare', descriere:'', furnizor:'', factura_nr:'', factura_data:'', cantitate:'', um:'buc', valoare_lei:'' })
   const [file, setFile] = useState(null)
   const [busy, setBusy] = useState(false)
+  // 20270322a (L05): o încercare de finalizare fără răspuns dovedit, notată în browser; rămâne vizibilă și după reîncărcare (butonul „Lămurește”)
+  const [pendingLocal, setPendingLocal] = useState(() => (ctx.lot ? registruIntentie().citeste(ctx.lot.id) : null))
   const finalizat = lot?.status === 'finalizat'
   const costTotal = comp.reduce((s, c) => s + Number(c.valoare_lei || 0), 0)
   const costBuc = Number(f.cantitate) > 0 ? costTotal / Number(f.cantitate) : null
@@ -495,9 +502,10 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
   // 20270322a (auditul de noapte 26.12.2026, N1): TOT într-o singură tranzacție pe server (RPC fn_productie_lot_finalizeaza): bucățile în
   // magazia mare + seriile (numerotate pe server) + mișcarea de stoc + starea lotului. Ecranul trimite doar cheia intenției, lotul și ce a
   // confirmat omul (cantitatea salvată, costul afișat); serverul le compară cu ce e salvat și refuză orice diferență (nimic scris).
-  // Reîncercare sigură (L05): cheia se notează în browser ÎNAINTE de trimitere și se șterge doar la rezultat dovedit (ok / „deja” / refuz
-  // 4xx); la rețea / 5xx rămâne, iar următoarea apăsare retrimite ACEEAȘI încercare (serverul răspunde „deja”, nu dublează).
-  // Fără migrare (RPC-ul lipsește) → mesaj clar; nu există cale veche.
+  // Reîncercare sigură (L05 / L04): cheia + cantitatea + costul se notează în browser ÎNAINTE de trimitere și se șterg doar la rezultat
+  // dovedit (ok / „deja” / refuz 4xx); la rețea / 5xx rămân, iar următoarea apăsare retrimite ACEEAȘI încercare, cu ACELAȘI conținut
+  // (serverul răspunde „deja” dacă a scris-o atunci; alt conținut pe aceeași cheie e refuzat). Lotul apărut între timp finalizat se lămurește
+  // tot așa (butonul „Lămurește încercarea anterioară” rămâne și după reîncărcare). Fără migrare (RPC-ul lipsește) → mesaj clar; fără cale veche.
   const finalizeaza = async () => {
     if (!lot) return
     // #13 (bug hunt 09.12.2026): doar cantitatea SALVATĂ a lotului (recitită), nu cea din formular
@@ -506,27 +514,40 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
     setBusy(false)
     if (eLot) return onError('Nu am putut citi lotul: ' + eLot.message + '. Nimic nu a fost scris.')
     const reg = registruIntentie()
-    const pending = reg.citeste(lot.id)   // o încercare anterioară fără răspuns dovedit → se retrimite identic
-    const lamurire = !!pending && lotBD?.status === 'finalizat'   // lotul apare finalizat, dar încercarea noastră n-a primit răspuns: o lămurim cu aceeași cheie
-    const vf = verificaFinalizare(lotBD, f.cantitate)
-    if (!vf.ok && !lamurire) return onError(vf.eroare)
-    const cant = vf.ok ? vf.cant : Number(lotBD.cantitate)
-    const inventarTotal = costTotal * 1.03
-    const costRotunjit = Math.round(costTotal * 100) / 100
-    if (!lamurire && !window.confirm(`Finalizezi lotul? ${fmt(cant)} buc intră în stoc cu serii unice și în magazia mare.\nValoare inventar: ${fmt(costTotal)} lei + 3% pierderi tehnologice = ${fmt(inventarTotal)} lei.\nMarilena primește mail cu materialele de scăzut din WinMentor.`
-      + (pending ? '\n\nO încercare anterioară n-a primit răspuns: se retrimite aceeași încercare (nu se dublează nimic).' : ''))) return
-    // L05: cheia intenției, scrisă și RECITITĂ în browser înainte de trimitere; dacă nu se poate nota, nu se trimite
+    const pending = reg.citeste(lot.id)   // o încercare anterioară fără răspuns dovedit → se retrimite identic (aceeași cheie, același conținut)
+    setPendingLocal(pending)
+    let cant, cost
+    if (pending) {
+      cant = Number(pending.cantitate); cost = Number(pending.cost)
+      if (!Number.isInteger(cant) || cant <= 0 || !Number.isFinite(cost)) {
+        reg.sterge(lot.id); setPendingLocal(null)
+        return onError('Încercarea notată în browser era coruptă și a fost ștearsă; nimic nu a fost trimis. Apasă din nou „Finalizează” pentru o încercare nouă.')
+      }
+      if (!window.confirm(`O încercare anterioară de finalizare (${fmt(cant)} buc, cost ${fmt(cost)} lei) n-a primit răspuns.\nSe retrimite ACEEAȘI încercare: dacă s-a scris atunci, serverul răspunde „deja” și nimic nu se dublează; dacă nu, lotul se finalizează acum.`)) return
+    } else {
+      const vf = verificaFinalizare(lotBD, f.cantitate)
+      if (!vf.ok) return onError(vf.eroare)
+      cant = vf.cant; cost = Math.round(costTotal * 100) / 100
+      if (!window.confirm(`Finalizezi lotul? ${fmt(cant)} buc intră în stoc cu serii unice și în magazia mare.\nValoare inventar: ${fmt(costTotal)} lei + 3% pierderi tehnologice = ${fmt(costTotal * 1.03)} lei.\nMarilena primește mail cu materialele de scăzut din WinMentor.`)) return
+    }
+    // L05: cheia intenției + conținutul, scrise și RECITITE în browser înainte de trimitere; dacă nu se pot nota, nu se trimite
     const cheie = pending?.cheie || cheieNoua()
-    if (!reg.scrie(lot.id, cheie, cant, costRotunjit)) return onError('Nu pot nota încercarea în browser (stocarea e blocată); nimic nu a fost trimis. Încearcă din alt browser sau fără modul privat.')
+    if (!reg.scrie(lot.id, cheie, cant, cost)) return onError('Nu pot nota încercarea în browser (stocarea e blocată); nimic nu a fost trimis. Încearcă din alt browser sau fără modul privat.')
+    setPendingLocal({ cheie, cantitate: cant, cost })
     setBusy(true)
-    const r = await supabase.rpc('fn_productie_lot_finalizeaza', { p_cheie: cheie, p_lot_id: lot.id, p_cantitate: cant, p_cost_total: costRotunjit })
+    const r = await supabase.rpc('fn_productie_lot_finalizeaza', { p_cheie: cheie, p_lot_id: lot.id, p_cantitate: cant, p_cost_total: cost })
     const c = clasificaFinalizare(r)
     if (c.fel === 'ok' || c.fel === 'deja') {
-      reg.sterge(lot.id)
+      reg.sterge(lot.id); setPendingLocal(null)
       const serii = Array.isArray(r.data?.serii) ? r.data.serii : []
+      // mailul Marilena + Razvan (WinMentor): la „ok” pleacă; la „deja” nu se poate ști de aici dacă a plecat atunci → decide omul
+      // (un mail dublu e mai ieftin decât niciunul). Eroarea de mail nu blochează finalizarea (deja scrisă).
+      setBusy(false)
+      const trimiteMail = c.fel === 'ok'
+        || window.confirm(`Lotul era deja finalizat de încercarea anterioară (${fmt(r.data?.cantitate ?? cant)} buc, seriile ${serii.join(', ')}); nimic nu s-a dublat.\nTrimit acum mailul către Marilena (WinMentor)? Dacă a plecat atunci, îl primește de două ori.`)
       let mailOk = false
-      if (c.fel === 'ok') {
-        // mail Marilena + Razvan (WinMentor) — eroarea de mail nu blochează finalizarea (deja scrisă)
+      if (trimiteMail) {
+        setBusy(true)
         try {
           const { data: { session } } = await supabase.auth.getSession()
           const rm = await fetch('https://dxczwkbciseqniprspcu.supabase.co/functions/v1/productie-lot-final', {
@@ -535,16 +556,17 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
           })
           mailOk = (await rm.json())?.ok === true
         } catch { /* raportăm mai jos */ }
+        setBusy(false)
       }
-      setBusy(false)
+      const mail = !trimiteMail ? ' Mailul nu s-a retrimis.' : mailOk ? ' Mail trimis la Marilena.' : ' ⚠ Mailul către Marilena NU a plecat — anunț-o manual.'
       onSaved(c.fel === 'deja'
-        ? `✓ Lotul era deja finalizat de încercarea anterioară: ${fmt(r.data?.cantitate ?? cant)} buc cu seriile ${serii.join(', ')} — nimic nu s-a dublat. Verifică dacă mailul către Marilena a plecat.`
-        : `✓ Lot finalizat: ${fmt(cant)} buc cu seriile ${serii.join(', ')} — în stoc + magazia mare.` + (mailOk ? ' Mail trimis la Marilena.' : ' ⚠ Mailul către Marilena NU a plecat — anunț-o manual.'))
+        ? `✓ Lotul era deja finalizat de încercarea anterioară: ${fmt(r.data?.cantitate ?? cant)} buc cu seriile ${serii.join(', ')} — nimic nu s-a dublat.` + mail
+        : `✓ Lot finalizat: ${fmt(cant)} buc cu seriile ${serii.join(', ')} — în stoc + magazia mare.` + mail)
       return
     }
     setBusy(false)
     // refuz sigur (4xx) sau migrarea lipsă (404): nimic scris → cheia se șterge; rezultat necunoscut: cheia rămâne pentru retrimitere identică
-    if (c.fel === 'lipsa_migrare' || c.fel === 'refuz') reg.sterge(lot.id)
+    if (c.fel === 'lipsa_migrare' || c.fel === 'refuz') { reg.sterge(lot.id); setPendingLocal(null) }
     onError(c.text)
   }
 
@@ -619,6 +641,8 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
         <div style={{ display:'flex', justifyContent:'space-between', gap:10 }}>
           <div style={{ display:'flex', gap:10 }}>
             {lot && !finalizat && <button onClick={finalizeaza} disabled={busy} style={{ ...S.btnP, background:G.blue, color:'#06182B' }}>✅ Finalizează lotul (intră în stoc)</button>}
+            {/* 20270322a: lotul e finalizat, dar o încercare din acest browser n-a primit răspuns → se lămurește cu aceeași cheie (L05), și după reîncărcare */}
+            {lot && finalizat && pendingLocal && <button onClick={finalizeaza} disabled={busy} title="O încercare de finalizare din acest browser n-a primit răspuns: se retrimite identic, serverul confirmă ce s-a scris (nimic nu se dublează)" style={{ ...S.btnP, background:G.yellow, color:'#2B1F06' }}>🔁 Lămurește încercarea anterioară</button>}
             {lot && !finalizat && (
               <button disabled={busy} style={{ ...S.btnS, color:G.red }} onClick={async () => {
                 if (!window.confirm(`Ștergi lotul ${f.cod_lot || '#' + lot.id}? Componentele lui se șterg și ele; consumurile din stocul de materii prime NU se returnează automat.`)) return

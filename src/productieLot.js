@@ -22,10 +22,12 @@ export function verificaFinalizare(lotBD, cantitateFormular) {
 
 // ─── 20270322a (auditul de noapte 26.12.2026, N1): finalizarea într-o singură tranzacție, prin RPC ──────────────────────────────
 // Ecranul nu mai scrie direct bucățile / seriile / mișcarea: cheamă fn_productie_lot_finalizeaza(p_cheie, p_lot_id, p_cantitate, p_cost_total).
-// Cheia intenției (uuid) se alege ÎNAINTE de prima trimitere și se păstrează în browser (registrul de mai jos) până la un rezultat DOVEDIT:
-// ok / „deja” (aceeași cheie pe lotul finalizat = răspunsul deja scris) / refuz 4xx (nimic scris). Rețea / 5xx = necunoscut → cheia rămâne,
-// iar următoarea apăsare retrimite ACEEAȘI încercare (serverul nu dublează). Fără migrare (RPC-ul lipsește: PGRST202 / 42883) ecranul spune
-// clar că baza trebuie actualizată — nu cade pe calea veche.
+// Cheia intenției (uuid) se alege ÎNAINTE de prima trimitere și se păstrează în browser (registrul de mai jos) ÎMPREUNĂ cu cantitatea și
+// costul trimise, până la un rezultat DOVEDIT: ok / „deja” (aceeași cheie + același conținut pe lotul finalizat = răspunsul deja scris) /
+// refuz 4xx (nimic scris). Rețea / 5xx = necunoscut → cheia rămâne, iar următoarea apăsare retrimite ACEEAȘI încercare, cu ACELAȘI conținut
+// (L04: serverul leagă cheia de cantitate + cost și refuză alt conținut cu CHEIE_ALT_CONTINUT). Lotul deja finalizat cu o încercare în
+// așteptare se „lămurește” din ecran cu aceeași cheie (butonul rămâne și după reîncărcare). Fără migrare (RPC-ul lipsește: PGRST202 / 42883)
+// ecranul spune clar că baza trebuie actualizată — nu cade pe calea veche.
 export const MIGRARE_FINALIZARE = '20270322a'
 export const migrareLipsa = err => !!err && (err.code === 'PGRST202' || err.code === '42883'
   || /could not find the function|fn_productie_lot_finalizeaza.*does not exist|schema cache/i.test(err.message || ''))
@@ -42,6 +44,8 @@ const TEXTE_REFUZ = {
   COST_SCHIMBAT: 'Componentele de cost s-au schimbat între timp (alt ecran). Reîncarcă și confirmă din nou.',
   COD_SERIE_LIPSA: 'Produsul nu are cod de serie și nici denumire / dimensiune din care să iasă unul. Completează codul de serie pe produs.',
   CHEIE_FOLOSITA: 'Încercarea asta a fost deja folosită pentru alt lot. Reîncarcă lista și reia finalizarea.',
+  CHEIE_ALT_CONTINUT: 'Lotul e finalizat de încercarea anterioară, dar cu altă cantitate / alt cost decât ce s-a retrimis acum; nimic nu s-a dublat. Reîncarcă lista și verifică lotul.',
+  LOT_INCHIS: 'Lotul e finalizat: componentele lui de cost nu se mai schimbă (costul a intrat în valoarea de inventar).',
   LOT_SCHIMBAT: 'Lotul s-a schimbat în timpul finalizării; nimic nu a fost scris. Reîncarcă și reia.',
   NEAUTENTIFICAT: 'Sesiunea a expirat. Autentifică-te din nou; nimic nu a fost scris.',
   PARAMETRI: 'Cerere incompletă (cheie / lot / cantitate / cost); nimic nu a fost scris.',

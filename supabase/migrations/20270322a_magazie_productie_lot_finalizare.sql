@@ -12,9 +12,19 @@
 --       SECURITY INVOKER: rulează cu RLS-ul omului, exact ca scrierile directe de azi (politicile productie_* / magbuc_* permisive pe
 --       auth.uid() IS NOT NULL; restrictivele Izometrie rămân în vigoare — bucățile sunt gazpet, tip_cod NULL, în afara registrului).
 --       Identitatea = auth.uid() (NULL = refuz), niciodată din parametri (L02).
---   (2) Reîncercarea sigură (L05): cheia intenției (uuid, aleasă de ecran înainte de prima trimitere și păstrată în browser) se scrie pe
---       lot (coloana nouă productie_loturi.finalizare_cheie, unică). Aceeași cheie pe un lot deja finalizat = răspunsul deja scris
---       ({ok, deja:true, serii}), nimic în plus; altă cheie pe un lot finalizat = refuz PT409 LOT_FINALIZAT. Ecranul nu mai scrie direct.
+--   (2) Reîncercarea sigură (L05 / L04): cheia intenției (uuid, aleasă de ecran înainte de prima trimitere și păstrată în browser împreună
+--       cu cantitatea și costul confirmate) se scrie pe lot (coloana nouă productie_loturi.finalizare_cheie, unică) împreună cu costul
+--       confirmat (finalizare_cost). Aceeași cheie + ACELAȘI conținut (cantitate, cost) pe un lot deja finalizat = răspunsul deja scris
+--       ({ok, deja:true, serii}), nimic în plus; aceeași cheie cu alt conținut = refuz PT409 CHEIE_ALT_CONTINUT (cheia e legată de ce s-a
+--       confirmat, nu doar de lot); altă cheie pe un lot finalizat = refuz PT409 LOT_FINALIZAT. Ecranul nu mai scrie direct.
+--   (5) Costul rămâne cel verificat până la commit (r2, Jakarinos P1): trigger BEFORE INSERT / UPDATE / DELETE pe productie_lot_componente
+--       (fn_productie_lot_componente_garda, SECURITY INVOKER) care ia rândul lotului FOR SHARE și refuză PT409 LOT_INCHIS dacă lotul e
+--       finalizat. Protocolul comun al tuturor căilor (ecran, PostgREST direct, RPC): orice schimbare a componentelor în curs ține FOR SHARE
+--       pe lot → RPC-ul (FOR UPDATE) așteaptă commit-ul ei și citește suma de după; orice schimbare pornită după ce RPC-ul a luat lotul
+--       așteaptă commit-ul RPC-ului și e refuzată (lotul e finalizat). Reparentarea unei componente verifică ambele loturi. Ștergerea unui lot
+--       (cascadă pe componente) rămâne liberă: părintele nu mai există în tranzacție → nimic de păzit.
+--   (6) Seria: numărul de ordine se completează cu zerouri DOAR până la 4 cifre (lpad pe greatest(4, length)); peste 9999 seria se lungește
+--       (…-10000), nu se taie (r2, Jakarinos P1: lpad(…, 4) ar fi dat 1000 pentru 10000).
 --   (3) Seriile unice în bază: index unic pe productie_serii(serie) — azi unicitatea stă doar în numerotarea din ecran. Dacă există deja
 --       dubluri, migrarea REFUZĂ (le numește) și nu schimbă nimic: dublurile se lămuresc întâi cu omul (nu se șterg aici).
 --   (4) Citirea loturilor rămase incomplete: public.v_productie_loturi_incomplete (security_invoker) — loturile „finalizat” cu alt număr
@@ -26,12 +36,16 @@
 --   e SECURITY INVOKER, fără SQL dinamic și fără schimbarea căii de căutare în corp (altfel poarta ar deveni roșie) — verificat în POST.
 --   Ritualul porților (docs/izometrie/PORTI_REGULA.md): PRE verde → schimbarea → ștampilele calculate → POST verde; la fel în revenire.
 -- Preflight: obiectele și coloanele citite / scrise au forma așteptată (nume + tip), tipul de material 16 („Produs finit producție”, cel din
---   ecran) există, RLS activ pe tabelele atinse, obiectele noi lipsesc, fără dubluri de serie; lock-urile în ordinea
---   productie_loturi (ACCESS EXCLUSIVE — ADD COLUMN) → productie_serii (SHARE — indexul), ÎNAINTEA verificărilor pe date (L06; la fel în revenire).
--- Lock-urile din RPC (L06): rândul lotului FOR UPDATE → produsul FOR SHARE → lacătul consultativ pe prefix → scrieri. Niciun alt modul.
--- Revenire: supabase/revenire/20270322a_magazie_productie_lot_finalizare_ROLLBACK.sql (scoate view-ul, funcția, indexurile puse aici și
---   coloana finalizare_cheie — cheile de intenție se pierd, dar fără funcție nu mai au consumator; bucățile / seriile / mișcările scrise prin
---   RPC rămân, sunt date operaționale corecte).
+--   ecran) există, RLS activ pe tabelele atinse, obiectele noi lipsesc (inclusiv: niciun trigger pe productie_lot_componente), fără dubluri de
+--   serie; lock-urile în ordinea productie_loturi (ACCESS EXCLUSIVE — ADD COLUMN) → productie_serii (SHARE — indexul) → productie_lot_componente
+--   (SHARE ROW EXCLUSIVE — triggerul), ÎNAINTEA verificărilor pe date (L06; la fel în revenire).
+-- Lock-urile din RPC (L06): rândul lotului FOR UPDATE → produsul FOR SHARE → lacătul consultativ pe prefix → scrieri. Triggerul componentelor:
+--   rândul componentei (implicit) → lotul FOR SHARE; RPC-ul nu blochează rânduri de componente → fără ciclu. Niciun alt modul.
+-- Revenire: supabase/revenire/20270322a_magazie_productie_lot_finalizare_ROLLBACK.sql (scoate view-ul, funcția, triggerul + funcția lui,
+--   indexurile puse aici și coloanele finalizare_cheie / finalizare_cost — cheile de intenție și costurile confirmate se pierd din tabel, dar
+--   revenirea le scrie pe fiecare într-un NOTICE (dovada rămâne în jurnalul runnerului, pentru reconcilierea încercărilor încă ambigue); bucățile /
+--   seriile / mișcările scrise prin RPC rămân, sunt date operaționale corecte).
+-- Proba cu două sesiuni (ce nu se poate în PGlite): supabase/tests/20270322a_magazie_productie_lot_concurenta.sh, pe clonă.
 -- Ecranul: src/MagazieProductie.jsx (finalizarea prin RPC, registrul intenției în browser, mesaj clar când migrarea lipsește — nicio cale
 --   veche tăcută), src/productieLot.js (textele și clasificarea erorilor).
 -- Tranzacția o deschide runner-ul; fișierul nu are BEGIN / COMMIT.
@@ -63,9 +77,10 @@ DO $garda$ BEGIN
 END $garda$;
 SET LOCAL search_path = public, pg_temp;
 
--- coordonare DDL (L06): lock-urile ÎNAINTEA verificărilor pe date, în ordinea loturi → serii (la fel în revenire)
+-- coordonare DDL (L06): lock-urile ÎNAINTEA verificărilor pe date, în ordinea loturi → serii → componente (la fel în revenire)
 LOCK TABLE public.productie_loturi IN ACCESS EXCLUSIVE MODE;
 LOCK TABLE public.productie_serii IN SHARE MODE;
+LOCK TABLE public.productie_lot_componente IN SHARE ROW EXCLUSIVE MODE;
 
 -- ─── 1. Preflight: formele coloanelor, tipul de material, RLS, obiectele noi lipsesc, fără dubluri de serie, PRE porți ──────────────
 DO $pre$
@@ -121,12 +136,17 @@ BEGIN
     RAISE EXCEPTION '20270322a: RLS-ul nu e activ pe toate tabelele atinse — nimic schimbat';
   END IF;
   -- obiectele noi lipsesc (altfel: aplicata deja / coliziune de nume)
-  IF EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attname = 'finalizare_cheie' AND NOT a.attisdropped)
-     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_productie_lot_finalizeaza')
+  IF EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attname IN ('finalizare_cheie', 'finalizare_cost') AND NOT a.attisdropped)
+     OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_productie_lot_finalizeaza', 'fn_productie_lot_componente_garda'))
      OR to_regclass('public.v_productie_loturi_incomplete') IS NOT NULL
      OR to_regclass('public.productie_loturi_finalizare_cheie_unic') IS NOT NULL
      OR to_regclass('public.productie_serii_serie_unic') IS NOT NULL THEN
     RAISE EXCEPTION '20270322a: obiectele exista deja (aplicata?)';
+  END IF;
+  -- componentele n-au azi niciun trigger (auditul 26.12.2026); unul strain ar schimba protocolul de lock → se revizuieste inainte
+  IF EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.productie_lot_componente'::regclass AND NOT t.tgisinternal) THEN
+    RAISE EXCEPTION '20270322a: productie_lot_componente are deja triggere (%) — se revizuieste inainte',
+      (SELECT string_agg(t.tgname, ', ' ORDER BY t.tgname) FROM pg_trigger t WHERE t.tgrelid = 'public.productie_lot_componente'::regclass AND NOT t.tgisinternal);
   END IF;
   -- seriile: fara dubluri (indexul unic ar pica; dublurile se lamuresc cu omul, nu se sterg aici)
   SELECT count(*), string_agg(d.serie || ' x' || d.n, ', ' ORDER BY d.serie) INTO v_nr, v_dubluri
@@ -155,6 +175,9 @@ END $pre$;
 ALTER TABLE public.productie_loturi ADD COLUMN finalizare_cheie uuid;
 COMMENT ON COLUMN public.productie_loturi.finalizare_cheie IS
   '20270322a: cheia intentiei cu care lotul a fost finalizat prin fn_productie_lot_finalizeaza (reincercarea cu aceeasi cheie = raspunsul deja scris). NULL = finalizat pe calea veche / in lucru.';
+ALTER TABLE public.productie_loturi ADD COLUMN finalizare_cost numeric;
+COMMENT ON COLUMN public.productie_loturi.finalizare_cost IS
+  '20270322a: costul total confirmat de om la finalizarea prin RPC (continutul legat de finalizare_cheie, L04): aceeasi cheie cu alt cost / alta cantitate = refuz CHEIE_ALT_CONTINUT.';
 CREATE UNIQUE INDEX productie_loturi_finalizare_cheie_unic ON public.productie_loturi (finalizare_cheie) WHERE finalizare_cheie IS NOT NULL;
 CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii (serie);
 COMMENT ON INDEX public.productie_serii_serie_unic IS '20270322a: seriile produselor finite sunt unice in baza (nu doar prin numerotarea din ecran)';
@@ -163,7 +186,8 @@ COMMENT ON INDEX public.productie_serii_serie_unic IS '20270322a: seriile produs
 -- SECURITY INVOKER (RLS-ul omului, ca scrierile directe de azi). Corpul nu are SQL dinamic și nu schimbă calea de căutare: intră în
 -- închiderea citirilor magazie_bucati (fn_izo_porti_lipsa) ca funcție INVOKER curată — verificat în POST.
 -- Refuzuri (nimic scris): 42501 NEAUTENTIFICAT · 22023 PARAMETRI · PT404 LOT_INEXISTENT / PRODUS_INEXISTENT · PT409 LOT_FINALIZAT (alta
--- cheie) / LOT_STARE (anulat) / CANTITATE_INVALIDA / CANTITATE_SCHIMBATA / COST_SCHIMBAT / COD_SERIE_LIPSA / CHEIE_FOLOSITA.
+-- cheie) / CHEIE_ALT_CONTINUT (aceeasi cheie, alt continut) / LOT_STARE (anulat) / CANTITATE_INVALIDA / CANTITATE_SCHIMBATA / COST_SCHIMBAT /
+-- COD_SERIE_LIPSA / CHEIE_FOLOSITA / LOT_SCHIMBAT.
 -- PostgREST transforma SQLSTATE PTxxx in statusul HTTP xxx: ecranul vede 4xx = esec sigur (L05), mesajul = codul de mai sus.
 CREATE FUNCTION public.fn_productie_lot_finalizeaza(p_cheie uuid, p_lot_id bigint, p_cantitate integer, p_cost_total numeric)
   RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = public, pg_temp AS $fn$
@@ -181,16 +205,21 @@ BEGIN
     RAISE EXCEPTION 'PARAMETRI' USING ERRCODE = '22023', DETAIL = 'cheie, lot, cantitate si cost sunt obligatorii.';
   END IF;
   -- 1. lotul, blocat (RLS-ul apelantului: un lot nevazut = inexistent)
-  SELECT l.id, l.produs_id, l.cod_lot, l.cantitate, l.status, l.finalizare_cheie INTO v_lot
+  SELECT l.id, l.produs_id, l.cod_lot, l.cantitate, l.status, l.finalizare_cheie, l.finalizare_cost INTO v_lot
     FROM public.productie_loturi l WHERE l.id = p_lot_id FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'LOT_INEXISTENT' USING ERRCODE = 'PT404', DETAIL = format('Lotul %s nu exista sau nu il poti vedea.', p_lot_id);
   END IF;
   IF v_lot.status = 'finalizat' THEN
     IF v_lot.finalizare_cheie IS NOT DISTINCT FROM p_cheie THEN
-      -- aceeasi intentie, deja scrisa: raspunsul de atunci, nimic in plus
+      -- aceeasi intentie: raspunsul deja scris DOAR daca si continutul e acelasi (L04: cheia e legata de ce s-a confirmat)
+      IF p_cantitate::numeric <> v_lot.cantitate OR v_lot.finalizare_cost IS NULL OR abs(v_lot.finalizare_cost - p_cost_total) > 0.005 THEN
+        RAISE EXCEPTION 'CHEIE_ALT_CONTINUT' USING ERRCODE = 'PT409',
+          DETAIL = format('Aceeasi cheie de intentie, dar alt continut: finalizat cu %s buc / %s lei, acum %s buc / %s lei. Nimic scris.',
+                          v_lot.cantitate, v_lot.finalizare_cost, p_cantitate, p_cost_total);
+      END IF;
       SELECT coalesce(array_agg(s.serie ORDER BY s.serie), '{}'::text[]) INTO v_serii FROM public.productie_serii s WHERE s.lot_id = p_lot_id;
-      RETURN jsonb_build_object('ok', true, 'deja', true, 'lot_id', p_lot_id, 'cantitate', v_lot.cantitate, 'serii', to_jsonb(v_serii));
+      RETURN jsonb_build_object('ok', true, 'deja', true, 'lot_id', p_lot_id, 'cantitate', v_lot.cantitate, 'cost_total', v_lot.finalizare_cost, 'serii', to_jsonb(v_serii));
     END IF;
     RAISE EXCEPTION 'LOT_FINALIZAT' USING ERRCODE = 'PT409',
       DETAIL = 'Lotul e deja finalizat (din alt ecran sau dintr-o alta incercare). Reincarca lista; nu se finalizeaza a doua oara.';
@@ -209,7 +238,9 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.productie_loturi x WHERE x.finalizare_cheie = p_cheie AND x.id <> p_lot_id) THEN
     RAISE EXCEPTION 'CHEIE_FOLOSITA' USING ERRCODE = 'PT409', DETAIL = 'Cheia intentiei e deja folosita de alt lot.';
   END IF;
-  -- 2. costul SALVAT (suma componentelor) = cel confirmat pe ecran
+  -- 2. costul SALVAT (suma componentelor) = cel confirmat pe ecran. Suma e stabila pana la commit: orice scriere in componente trece prin
+  --    fn_productie_lot_componente_garda, care tine lotul FOR SHARE (cele in curs au fost asteptate de FOR UPDATE de mai sus; cele de dupa
+  --    asteapta commit-ul nostru si gasesc lotul finalizat → LOT_INCHIS)
   SELECT coalesce(sum(c.valoare_lei), 0) INTO v_cost FROM public.productie_lot_componente c WHERE c.lot_id = p_lot_id;
   IF abs(v_cost - p_cost_total) > 0.005 THEN
     RAISE EXCEPTION 'COST_SCHIMBAT' USING ERRCODE = 'PT409',
@@ -241,7 +272,7 @@ BEGIN
   -- 5. bucatile in magazia mare + seriile (gazpet, in afara registrului Izometrie: tip_cod NULL)
   FOR v_i IN 1..p_cantitate LOOP
     v_nr := v_nr + 1;
-    v_serie := v_prefix || lpad(v_nr::text, 4, '0');
+    v_serie := v_prefix || lpad(v_nr::text, greatest(4, length(v_nr::text)), '0');   -- 0001..9999, apoi 10000 (nu se taie)
     INSERT INTO public.magazie_bucati (tip_material_id, serie, dimensiune, cantitate, um, provenienta, furnizor, producator, stare, locatie_tip,
                                        data_receptie, observatii, atribute, created_by)
     VALUES (16, v_serie, nullif(concat_ws(' ', nullif(v_prod.dimensiune, ''), nullif(v_prod.clasa, '')), ''), 1, 'buc', 'gazpet',
@@ -261,7 +292,7 @@ BEGIN
             || replace(round(v_inv_total, 2)::text, '.', ',') || ' lei (+3%) · serii ' || v_serii[1]
             || CASE WHEN p_cantitate > 1 THEN '…' || v_serii[p_cantitate] ELSE '' END, v_uid);
   -- 7. lotul: finalizat, cu cheia intentiei (CAS pe starea si cantitatea citite sub lock — plasa, nu calea normala)
-  UPDATE public.productie_loturi l SET status = 'finalizat', data_finalizare = v_azi, finalizare_cheie = p_cheie
+  UPDATE public.productie_loturi l SET status = 'finalizat', data_finalizare = v_azi, finalizare_cheie = p_cheie, finalizare_cost = p_cost_total
    WHERE l.id = p_lot_id AND l.status = 'in_lucru' AND l.cantitate = v_lot.cantitate AND l.finalizare_cheie IS NULL;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'LOT_SCHIMBAT' USING ERRCODE = 'PT409', DETAIL = 'Lotul s-a schimbat in timpul finalizarii; nimic scris.';
@@ -273,6 +304,39 @@ REVOKE ALL ON FUNCTION public.fn_productie_lot_finalizeaza(uuid, bigint, integer
 GRANT EXECUTE ON FUNCTION public.fn_productie_lot_finalizeaza(uuid, bigint, integer, numeric) TO authenticated, service_role;
 COMMENT ON FUNCTION public.fn_productie_lot_finalizeaza(uuid, bigint, integer, numeric) IS
   '20270322a: finalizarea lotului de productie intr-o singura tranzactie (bucati in magazia mare + serii + miscare de stoc + starea lotului), cu cheie de intentie pentru reincercare sigura. SECURITY INVOKER.';
+
+-- ─── 3b. Componentele de cost: protocolul comun de lock + lotul finalizat e închis (r2) ──────────────────────────────────────────
+-- BEFORE pe fiecare rând (INSERT / UPDATE / DELETE), SECURITY INVOKER (rulează ca apelantul, sub RLS-ul lui; un trigger DEFINER ar vedea
+-- loturi pe care omul nu le vede). Ia rândul lotului FOR SHARE: conflictă cu FOR UPDATE din RPC → o schimbare în curs e așteptată de RPC,
+-- iar una pornită după RPC așteaptă commit-ul lui și e refuzată (lotul e finalizat). Fără alte lock-uri (L06: componenta → lot; RPC-ul nu
+-- blochează componente → fără ciclu). Nu numește magazie_bucati (în afara perimetrului Izometrie).
+CREATE FUNCTION public.fn_productie_lot_componente_garda() RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp AS $tg$
+DECLARE v_ids bigint[] := '{}'::bigint[]; v_lot_id bigint; v_status text;
+BEGIN
+  -- loturile atinse: cel al randului nou si, la reparentare / stergere, cel vechi
+  IF TG_OP <> 'DELETE' THEN v_ids := array_append(v_ids, NEW.lot_id); END IF;
+  IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND OLD.lot_id IS DISTINCT FROM NEW.lot_id) THEN v_ids := array_append(v_ids, OLD.lot_id); END IF;
+  FOREACH v_lot_id IN ARRAY v_ids LOOP
+    CONTINUE WHEN v_lot_id IS NULL;
+    SELECT l.status INTO v_status FROM public.productie_loturi l WHERE l.id = v_lot_id FOR SHARE;
+    IF NOT FOUND THEN
+      -- la DELETE parintele e deja sters in aceasta tranzactie (cascada FK): nimic de pazit; la INSERT / UPDATE FK-ul ar refuza oricum
+      CONTINUE WHEN TG_OP = 'DELETE';
+      RAISE EXCEPTION 'LOT_INEXISTENT' USING ERRCODE = 'PT404', DETAIL = format('Lotul %s nu exista sau nu il poti vedea.', v_lot_id);
+    END IF;
+    IF v_status = 'finalizat' THEN
+      RAISE EXCEPTION 'LOT_INCHIS' USING ERRCODE = 'PT409',
+        DETAIL = format('Lotul %s e finalizat: componentele lui de cost nu se mai schimba (costul a intrat in valoarea de inventar).', v_lot_id);
+    END IF;
+  END LOOP;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END $tg$;
+REVOKE ALL ON FUNCTION public.fn_productie_lot_componente_garda() FROM PUBLIC, anon, authenticated, service_role;
+COMMENT ON FUNCTION public.fn_productie_lot_componente_garda() IS
+  '20270322a: garda componentelor de cost — lotul FOR SHARE (protocolul comun cu fn_productie_lot_finalizeaza) si refuz LOT_INCHIS pe lot finalizat. SECURITY INVOKER, doar trigger.';
+CREATE TRIGGER trg_productie_lot_componente_garda BEFORE INSERT OR UPDATE OR DELETE ON public.productie_lot_componente
+  FOR EACH ROW EXECUTE FUNCTION public.fn_productie_lot_componente_garda();
 
 -- ─── 4. Loturile rămase incomplete (citire; reconcilierea = pas uman) ────────────────────────────────────────────────────────────
 CREATE VIEW public.v_productie_loturi_incomplete WITH (security_invoker = on) AS
@@ -299,7 +363,7 @@ COMMENT ON VIEW public.v_productie_loturi_incomplete IS
 
 -- ─── 5. Postcondiții + ștampilele porților + POST ────────────────────────────────────────────────────────────────────────────────
 DO $post$
-DECLARE v_p record; v_acl text;
+DECLARE v_p record; v_t record;
 BEGIN
   IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270322a_magazie_productie_lot_finalizare:' || txid_current() THEN
     RAISE EXCEPTION '20270322a post: marcajul runnerului lipseste';
@@ -336,9 +400,28 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid = 'public.productie_serii_serie_unic'::regclass AND i.indisunique AND i.indisvalid)
      OR NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid = 'public.productie_loturi_finalizare_cheie_unic'::regclass AND i.indisunique AND i.indisvalid)
-     OR (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attname = 'finalizare_cheie') IS DISTINCT FROM 'uuid' THEN
-    RAISE EXCEPTION '20270322a post: indexurile / coloana finalizare_cheie';
+     OR pg_get_indexdef('public.productie_serii_serie_unic'::regclass) IS DISTINCT FROM 'CREATE UNIQUE INDEX productie_serii_serie_unic ON public.productie_serii USING btree (serie)'
+     OR pg_get_indexdef('public.productie_loturi_finalizare_cheie_unic'::regclass) IS DISTINCT FROM 'CREATE UNIQUE INDEX productie_loturi_finalizare_cheie_unic ON public.productie_loturi USING btree (finalizare_cheie) WHERE (finalizare_cheie IS NOT NULL)'
+     OR (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attname = 'finalizare_cheie') IS DISTINCT FROM 'uuid'
+     OR (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attname = 'finalizare_cost') IS DISTINCT FROM 'numeric' THEN
+    RAISE EXCEPTION '20270322a post: indexurile / coloanele finalizare_cheie, finalizare_cost';
   END IF;
+  -- triggerul componentelor: exact unul, BEFORE ROW INSERT / UPDATE / DELETE (tgtype 31), fara WHEN / argumente, activ, pe functia INVOKER
+  SELECT t.tgtype, t.tgenabled, t.tgnargs, (t.tgqual IS NULL) AS fara_when, p.prosecdef, p.proconfig, p.prosrc,
+         pg_get_userbyid(p.proowner) AS owner, p.prorettype::regtype::text AS ret INTO v_t
+    FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+   WHERE t.tgrelid = 'public.productie_lot_componente'::regclass AND NOT t.tgisinternal AND t.tgname = 'trg_productie_lot_componente_garda'
+     AND p.oid = 'public.fn_productie_lot_componente_garda()'::regprocedure;
+  IF NOT FOUND OR v_t.tgtype <> 31 OR v_t.tgenabled <> 'O' OR v_t.tgnargs <> 0 OR NOT v_t.fara_when OR v_t.prosecdef
+     OR v_t.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'] OR v_t.owner <> 'postgres' OR v_t.ret <> 'trigger'
+     OR v_t.prosrc !~ 'FOR SHARE' OR v_t.prosrc ~* 'magazie_bucati'
+     OR (SELECT count(*) FROM pg_trigger t WHERE t.tgrelid = 'public.productie_lot_componente'::regclass AND NOT t.tgisinternal) <> 1
+     OR has_function_privilege('authenticated', 'public.fn_productie_lot_componente_garda()', 'EXECUTE') THEN
+    RAISE EXCEPTION '20270322a post: triggerul componentelor (forma / functia / drepturile)';
+  END IF;
+  -- amprenta definitiei view-ului, scrisa in comentariul lui la aplicare (revenirea o compara cu definitia curenta pe acelasi server)
+  EXECUTE format('COMMENT ON VIEW public.v_productie_loturi_incomplete IS %L',
+    obj_description('public.v_productie_loturi_incomplete'::regclass, 'pg_class') || ' | def=' || md5(pg_get_viewdef('public.v_productie_loturi_incomplete'::regclass)));
   -- stampilele Izometrie CALCULATE (docs/izometrie/PORTI_REGULA.md), apoi POST
   EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_definitii() IS %L', 'porti=' || public.fn_izo_porti_definitii());
   EXECUTE format('COMMENT ON FUNCTION public.fn_izo_porti_e3_definitii() IS %L', 'porti_e3=' || public.fn_izo_porti_e3_definitii());
@@ -348,5 +431,5 @@ BEGIN
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
     RAISE EXCEPTION '20270322a post: portile Izometrie nu sunt verzi dupa: %', public.fn_izo_porti_lipsa();
   END IF;
-  RAISE NOTICE '20270322a: RPC fn_productie_lot_finalizeaza + v_productie_loturi_incomplete + finalizare_cheie + serii unice — gata';
+  RAISE NOTICE '20270322a: RPC fn_productie_lot_finalizeaza + garda componentelor + v_productie_loturi_incomplete + finalizare_cheie / finalizare_cost + serii unice — gata';
 END $post$;

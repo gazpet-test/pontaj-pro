@@ -9,14 +9,16 @@
 --      doar id-urile) - de comparat cu lista auditului;
 --   3. migrarea (cu marcajul runner-ului legat de txid): preflight + postconditii; dupa: view-ul arata EXACT loturile din bilant; RPC-ul,
 --      exercitat ca utilizator authenticated pe DATE DE PROBA create aici (produs + lot + componenta, sub SAVEPOINT, anulate dupa): finalizare
---      -> 2 bucati in magazia mare (tipul 16, gazpet, in afara registrului Izometrie) + 2 serii + 1 miscare + lotul finalizat cu cheia;
---      aceeasi cheie = "deja", alta cheie = PT409 LOT_FINALIZAT; portile Izometrie verzi dupa; apoi ROLLBACK TO SAVEPOINT (datele de proba dispar);
+--      -> 2 bucati in magazia mare (tipul 16, gazpet, in afara registrului Izometrie) + 2 serii + 1 miscare + lotul finalizat cu cheia si costul;
+--      aceeasi cheie = "deja", aceeasi cheie cu alt cost = PT409 CHEIE_ALT_CONTINUT, alta cheie = PT409 LOT_FINALIZAT, o componenta a lotului
+--      finalizat nu se mai schimba (PT409 LOT_INCHIS); portile Izometrie verzi dupa; apoi ROLLBACK TO SAVEPOINT (datele de proba dispar);
 --   4. revenirea (cu marcajul ei): catalogul si datele = fotografia "inainte", octet cu octet;
 --   5. re-aplicarea: acelasi catalog ca la 3 (determinism).
 -- Iesirea: randuri "OK ..." si, la final, "PROBA_20270322a_GATA"; orice abatere = EXCEPTION (ON_ERROR_STOP) si ROLLBACK.
 -- LIMITA: fotografiile sunt instructiuni separate la READ COMMITTED; o scriere concurenta in tabelele de Productie / magazie_bucati intre ele ar
 --   da un refuz FALS al probei. De rulat pe o clona FARA alte sesiuni care scriu (scriptul avertizeaza daca vede altele active). Proba NU face
---   concurenta pe doua sesiuni (lock-ul FOR UPDATE pe lot + lacatul consultativ pe prefix + indexul unic sunt verificate static si in PGlite).
+--   concurenta pe doua sesiuni: pentru asta, DUPA aplicarea migrarii pe clona, se ruleaza supabase/tests/20270322a_magazie_productie_lot_concurenta.sh
+--   (doua sesiuni psql: garda componentelor FOR SHARE vs RPC FOR UPDATE, lacatul pe prefixul seriei; nimic comis).
 \set ON_ERROR_STOP 1
 BEGIN;
 SET LOCAL lock_timeout = '3s';
@@ -60,13 +62,15 @@ CREATE FUNCTION pg_temp.poza_catalog() RETURNS text LANGUAGE sql AS $f$
     (SELECT string_agg(p.polname || ':' || p.polrelid::regclass::text || ':' || p.polpermissive || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'), ',' ORDER BY p.polrelid::regclass::text, p.polname)
        FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relnamespace = 'public'::regnamespace AND (c.relname LIKE 'productie\_%' OR c.relname = 'magazie_bucati')),
     (SELECT string_agg(coalesce(col_description(a.attrelid, a.attnum), '-'), ',' ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid = 'public.productie_loturi'::regclass AND a.attnum > 0 AND NOT a.attisdropped),
+    (SELECT string_agg(t.tgname || ':' || t.tgrelid::regclass::text || ':' || t.tgtype::text || ':' || t.tgenabled::text || ':' || t.tgfoid::regprocedure::text, ',' ORDER BY t.tgname)
+       FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE NOT t.tgisinternal AND c.relnamespace = 'public'::regnamespace AND c.relname LIKE 'productie\_%'),
     (SELECT string_agg(coalesce(obj_description(to_regprocedure('public.' || f || '()'), 'pg_proc'), '-'), ',' ORDER BY f)
        FROM unnest(ARRAY['fn_izo_porti_definitii', 'fn_izo_porti_e3_definitii', 'fn_izo_porti_e3b_definitii', 'fn_izo_porti_e4_definitii', 'fn_izo_porti_e4b_definitii']) f)))
 $f$;
--- (loturile fara coloana finalizare_cheie, adaugata de migrare: datele existente trebuie sa ramana identice, coloana noua e NULL peste tot)
+-- (loturile fara coloanele finalizare_cheie / finalizare_cost, adaugate de migrare: datele existente trebuie sa ramana identice, coloanele noi NULL)
 CREATE FUNCTION pg_temp.poza_date() RETURNS text LANGUAGE sql AS $f$
   SELECT md5(concat_ws('#',
-    (SELECT count(*) || ':' || coalesce(md5(string_agg((to_jsonb(l) - 'finalizare_cheie')::text, ';' ORDER BY l.id)), '-') FROM public.productie_loturi l),
+    (SELECT count(*) || ':' || coalesce(md5(string_agg((to_jsonb(l) - 'finalizare_cheie' - 'finalizare_cost')::text, ';' ORDER BY l.id)), '-') FROM public.productie_loturi l),
     (SELECT count(*) || ':' || coalesce(md5(string_agg(to_jsonb(s)::text, ';' ORDER BY s.id)), '-') FROM public.productie_serii s),
     (SELECT count(*) || ':' || coalesce(md5(string_agg(to_jsonb(m)::text, ';' ORDER BY m.id)), '-') FROM public.productie_stoc_miscari m),
     (SELECT count(*) || ':' || coalesce(md5(string_agg(to_jsonb(c)::text, ';' ORDER BY c.id)), '-') FROM public.productie_lot_componente c),
@@ -136,6 +140,18 @@ BEGIN
   EXCEPTION WHEN SQLSTATE 'PT409' THEN
     IF SQLERRM <> 'LOT_FINALIZAT' THEN RAISE EXCEPTION 'PROBA RPC: alta cheie = PT409 dar mesajul e %', SQLERRM; END IF;
   END;
+  BEGIN
+    r2 := public.fn_productie_lot_finalizeaza(v_k1, v_lot, 2, 101);
+    RAISE EXCEPTION 'PROBA RPC: aceeasi cheie cu alt cost a TRECUT: %', r2;
+  EXCEPTION WHEN SQLSTATE 'PT409' THEN
+    IF SQLERRM <> 'CHEIE_ALT_CONTINUT' THEN RAISE EXCEPTION 'PROBA RPC: aceeasi cheie cu alt cost = PT409 dar mesajul e %', SQLERRM; END IF;
+  END;
+  BEGIN
+    UPDATE public.productie_lot_componente SET valoare_lei = 101 WHERE lot_id = v_lot;
+    RAISE EXCEPTION 'PROBA RPC: componenta unui lot finalizat s-a schimbat (garda lipseste)';
+  EXCEPTION WHEN SQLSTATE 'PT409' THEN
+    IF SQLERRM <> 'LOT_INCHIS' THEN RAISE EXCEPTION 'PROBA RPC: garda componentelor = PT409 dar mesajul e %', SQLERRM; END IF;
+  END;
   EXECUTE 'RESET ROLE';
   PERFORM set_config('request.jwt.claim.sub', '', true);
   SELECT count(*) INTO v_n FROM public.magazie_bucati b WHERE b.serie LIKE 'GZP-PRB322-%' AND b.tip_material_id = 16 AND b.provenienta = 'gazpet'
@@ -145,13 +161,14 @@ BEGIN
   IF v_n <> 2 THEN RAISE EXCEPTION 'PROBA RPC: % serii legate de bucata (asteptat 2)', v_n; END IF;
   SELECT count(*) INTO v_n FROM public.productie_stoc_miscari m WHERE m.lot_id = v_lot AND m.tip = 'intrare_productie' AND m.cantitate = 2 AND m.created_by = v_uid;
   IF v_n <> 1 THEN RAISE EXCEPTION 'PROBA RPC: % miscari de stoc (asteptat 1)', v_n; END IF;
-  IF NOT EXISTS (SELECT 1 FROM public.productie_loturi l WHERE l.id = v_lot AND l.status = 'finalizat' AND l.finalizare_cheie = v_k1
+  IF NOT EXISTS (SELECT 1 FROM public.productie_loturi l WHERE l.id = v_lot AND l.status = 'finalizat' AND l.finalizare_cheie = v_k1 AND l.finalizare_cost = 100
                   AND l.data_finalizare = (now() AT TIME ZONE 'Europe/Bucharest')::date) THEN
-    RAISE EXCEPTION 'PROBA RPC: lotul de proba nu e finalizat cu cheia';
+    RAISE EXCEPTION 'PROBA RPC: lotul de proba nu e finalizat cu cheia si costul confirmat';
   END IF;
+  IF (SELECT sum(valoare_lei) FROM public.productie_lot_componente WHERE lot_id = v_lot) <> 100 THEN RAISE EXCEPTION 'PROBA RPC: componenta s-a schimbat dupa finalizare'; END IF;
   IF EXISTS (SELECT 1 FROM public.v_productie_loturi_incomplete v WHERE v.lot_id = v_lot) THEN RAISE EXCEPTION 'PROBA RPC: lotul finalizat prin RPC apare ca incomplet'; END IF;
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN RAISE EXCEPTION 'PROBA RPC: portile Izometrie rosii dupa scrierile RPC: %', public.fn_izo_porti_lipsa(); END IF;
-  RAISE NOTICE 'OK RPC (date de proba, anulate imediat): 2 bucati + 2 serii + 1 miscare + lot finalizat cu cheie; aceeasi cheie = deja; alta cheie = PT409 LOT_FINALIZAT';
+  RAISE NOTICE 'OK RPC (date de proba, anulate imediat): 2 bucati + 2 serii + 1 miscare + lot finalizat cu cheie + cost; aceeasi cheie = deja; alt continut = PT409 CHEIE_ALT_CONTINUT; alta cheie = PT409 LOT_FINALIZAT; componenta pe lot finalizat = PT409 LOT_INCHIS';
 END $rpc$;
 ROLLBACK TO SAVEPOINT proba_rpc;
 DO $curat$ BEGIN

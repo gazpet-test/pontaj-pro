@@ -54,20 +54,23 @@ const BOOT = ['CREATE ROLE cp_boot SUPERUSER', 'SET SESSION AUTHORIZATION cp_boo
 $f$`, 'GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role, postgres']
 
 const U = { owner: '00000000-0000-4000-8000-000000000001', editor: '00000000-0000-4000-8000-000000000002', viewer: '00000000-0000-4000-8000-000000000004' }
-const K = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => ['k' + n, `0000000a-0000-4000-8000-00000000000${n}`]))
+const K = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(n => ['k' + n, `0000000a-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`]))
 const ziuaRO = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d)
 const AZI = ziuaRO(), AN = AZI.slice(0, 4)
 const S = n => `GZP-FM8-${AN}-${String(n).padStart(4, '0')}`
 // datele probei: produsul 1 (cod FM8) cu loturile 1 (3 buc, cost 150,5), 2 (2 buc, cost 20), 4 (anulat), 5 (2,5 buc), 6 (finalizat pe calea veche
 // FĂRĂ serii / mișcare — cazul N1), 7 (finalizat complet, pe calea veche: seria 0007 + bucata 500 + mișcarea), 9 (finalizat parțial: 1 serie din 2,
-// fără bucată); produsul 2 (fără cod de serie → FIT2) cu lotul 3 (1 buc, fără componente); produsul 3 ('---', fără cod posibil) cu lotul 8
+// fără bucată); produsul 2 (fără cod de serie → FIT2) cu lotul 3 (1 buc, fără componente); produsul 3 ('---', fără cod posibil) cu lotul 8;
+// produsul 4 (cod NUM) cu lotul 10 (finalizat complet, seria …-9999) și lotul 11 (2 buc, în lucru → seriile 10000, 10001: pragul lpad)
+const SN = n => `GZP-NUM-${AN}-${String(n).padStart(4, '0')}`
 const DATE = `
 INSERT INTO public.profiles (id, name, is_owner) VALUES ('${U.owner}', 'OWNER_T', true), ('${U.editor}', 'EDITOR_T', false), ('${U.viewer}', 'VIEWER_T', false);
 INSERT INTO public.sites (id, name) VALUES (1, 'SITE_T');
 INSERT INTO public.productie_produse (id, tip, denumire, dimensiune, clasa, cod_serie) VALUES
   (1, 'flansa_multifunctionala', 'Flanșă multifuncțională', '8"', '#300', 'FM8'),
   (2, 'fiting_refulare', 'Fiting de refulare', '2"', NULL, NULL),
-  (3, 'altul', '---', NULL, NULL, NULL);
+  (3, 'altul', '---', NULL, NULL, NULL),
+  (4, 'altul', 'Număr mare', NULL, NULL, 'NUM');
 INSERT INTO public.productie_loturi (id, produs_id, cod_lot, cantitate, status, data_finalizare, created_by) VALUES
   (1, 1, 'L-001', 3, 'in_lucru', NULL, '${U.editor}'),
   (2, 1, 'L-002', 2, 'in_lucru', NULL, '${U.editor}'),
@@ -77,15 +80,20 @@ INSERT INTO public.productie_loturi (id, produs_id, cod_lot, cantitate, status, 
   (6, 1, 'L-006', 2, 'finalizat', DATE '2026-12-01', '${U.editor}'),
   (7, 1, 'L-007', 1, 'finalizat', DATE '2026-12-02', '${U.editor}'),
   (8, 3, 'L-008', 1, 'in_lucru', NULL, '${U.editor}'),
-  (9, 1, 'L-009', 2, 'finalizat', DATE '2026-12-03', '${U.editor}');
+  (9, 1, 'L-009', 2, 'finalizat', DATE '2026-12-03', '${U.editor}'),
+  (10, 4, 'L-010', 1, 'finalizat', DATE '2026-12-04', '${U.editor}'),
+  (11, 4, 'L-011', 2, 'in_lucru', NULL, '${U.editor}');
 SELECT setval(pg_get_serial_sequence('public.productie_loturi', 'id'), 100);
 SELECT setval(pg_get_serial_sequence('public.productie_produse', 'id'), 100);
 INSERT INTO public.productie_lot_componente (lot_id, tip, descriere, valoare_lei) VALUES
   (1, 'materie_prima', 'Oțel', 100), (1, 'prelucrare', 'Strung', 50.5), (1, 'transport', 'fără valoare', NULL), (2, 'materie_prima', 'Oțel', 20), (7, 'materie_prima', 'x', 10);
-INSERT INTO public.magazie_bucati (id, tip_material_id, serie, provenienta, stare, locatie_tip, created_by) VALUES (500, 16, '${S(7)}', 'gazpet', 'sosit', 'sediu', '${U.editor}');
+INSERT INTO public.magazie_bucati (id, tip_material_id, serie, provenienta, stare, locatie_tip, created_by) VALUES
+  (500, 16, '${S(7)}', 'gazpet', 'sosit', 'sediu', '${U.editor}'), (501, 16, '${SN(9999)}', 'gazpet', 'sosit', 'sediu', '${U.editor}');
 SELECT setval('public.magazie_bucati_id_seq', 1000);
-INSERT INTO public.productie_serii (produs_id, lot_id, serie, magazie_bucata_id, valoare_inventar) VALUES (1, 7, '${S(7)}', 500, 10.3), (1, 9, '${S(5)}', NULL, 1);
-INSERT INTO public.productie_stoc_miscari (produs_id, lot_id, tip, cantitate, created_by) VALUES (1, 7, 'intrare_productie', 1, '${U.editor}'), (1, 9, 'intrare_productie', 2, '${U.editor}');`
+INSERT INTO public.productie_serii (produs_id, lot_id, serie, magazie_bucata_id, valoare_inventar) VALUES
+  (1, 7, '${S(7)}', 500, 10.3), (1, 9, '${S(5)}', NULL, 1), (4, 10, '${SN(9999)}', 501, 1);
+INSERT INTO public.productie_stoc_miscari (produs_id, lot_id, tip, cantitate, created_by) VALUES
+  (1, 7, 'intrare_productie', 1, '${U.editor}'), (1, 9, 'intrare_productie', 2, '${U.editor}'), (4, 10, 'intrare_productie', 1, '${U.editor}');`
 
 async function caRunner(db, nume, text, { marcaj = true, final = 'COMMIT' } = {}) {
   const jurnal = []
@@ -116,7 +124,8 @@ async function rpc(db, uid, cheie, lot, cant, cost, rol = 'authenticated') {
 }
 const numar = async db => (await q1(db, `SELECT (SELECT count(*) FROM public.magazie_bucati)::int AS bucati, (SELECT count(*) FROM public.productie_serii)::int AS serii,
   (SELECT count(*) FROM public.productie_stoc_miscari)::int AS miscari, (SELECT count(*) FROM public.productie_loturi WHERE status = 'finalizat')::int AS finalizate`))
-const lot = async (db, id) => q1(db, 'SELECT id, status, cantitate::text AS cantitate, data_finalizare::text AS data_finalizare, finalizare_cheie FROM public.productie_loturi WHERE id = $1', [id])
+const lot = async (db, id) => q1(db, 'SELECT id, status, cantitate::text AS cantitate, data_finalizare::text AS data_finalizare, finalizare_cheie, finalizare_cost::text AS finalizare_cost FROM public.productie_loturi WHERE id = $1', [id])
+const costLot = async (db, id) => Number(await val(db, 'SELECT coalesce(sum(valoare_lei), 0)::text FROM public.productie_lot_componente WHERE lot_id = $1', [id]))
 
 async function bazaNoua() {
   const db = await PGlite.create()
@@ -138,6 +147,7 @@ const STARE = async db => (await q1(db, `SELECT jsonb_build_object(
   'fn', (SELECT string_agg(p.oid::regprocedure::text || ':' || md5(p.prosrc) || ':' || coalesce(p.proacl::text, '-') || ':' || p.prosecdef || ':' || coalesce(p.proconfig::text, '-') || ':' || p.provolatile::text || ':' || coalesce(obj_description(p.oid, 'pg_proc'), '-'), ',' ORDER BY p.oid::regprocedure::text) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace),
   'idx', (SELECT string_agg(pg_get_indexdef(i.indexrelid), ',' ORDER BY i.indexrelid::regclass::text) FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid WHERE c.relnamespace = 'public'::regnamespace),
   'pol', (SELECT string_agg(p.polname || ':' || p.polrelid::regclass::text || ':' || p.polpermissive || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ':' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'), ',' ORDER BY p.polname) FROM pg_policy p),
+  'trg', (SELECT string_agg(t.tgname || ':' || t.tgrelid::regclass::text || ':' || t.tgtype::text || ':' || t.tgenabled::text || ':' || t.tgfoid::regprocedure::text, ',' ORDER BY t.tgname) FROM pg_trigger t WHERE NOT t.tgisinternal),
   'date', (SELECT md5(concat_ws('#', (SELECT string_agg(to_jsonb(l)::text, ';' ORDER BY l.id) FROM public.productie_loturi l), (SELECT string_agg(to_jsonb(s)::text, ';' ORDER BY s.id) FROM public.productie_serii s),
                                     (SELECT string_agg(to_jsonb(m)::text, ';' ORDER BY m.id) FROM public.productie_stoc_miscari m), (SELECT string_agg(to_jsonb(b)::text, ';' ORDER BY b.id) FROM public.magazie_bucati b))))) AS s`)).s
 // poarta Izometrie roșie / verde (un superuser schimbă ștampila; postgres NOSUPERUSER nu poate comenta funcțiile altuia)
@@ -164,7 +174,7 @@ async function verifica(db) {
        && aprox(r1.r.cost_total, 150.5) && aprox(r1.r.inventar_total, 155.015) && aprox(r1.r.inventar_buc, 155.015 / 3) && r1.r.data_finalizare === AZI,
     `finalizarea lotului 1: ok, 3 serii 0008..0010, cost 150,5, inventar 155,015 (+3%), data azi → ${JSON.stringify(r1)}`)
   const b = await pg(db, `SELECT b.serie, b.tip_material_id, b.provenienta, b.stare, b.locatie_tip, b.um, b.cantitate::text AS cantitate, b.dimensiune, b.furnizor, b.producator,
-      b.data_receptie::text AS data_receptie, b.created_by, b.tip_cod, b.atribute, b.observatii FROM public.magazie_bucati b WHERE b.id > 500 ORDER BY b.serie`)
+      b.data_receptie::text AS data_receptie, b.created_by, b.tip_cod, b.atribute, b.observatii FROM public.magazie_bucati b WHERE b.id > 501 ORDER BY b.serie`)
   cere(b.length === 3 && b.every((x, i) => x.serie === S(8 + i) && x.tip_material_id === 16 && x.provenienta === 'gazpet' && x.stare === 'sosit' && x.locatie_tip === 'sediu'
        && x.um === 'buc' && x.cantitate === '1' && x.dimensiune === '8" #300' && x.furnizor === 'Gazpet Instal (producție proprie)' && x.producator === 'Gazpet Instal + Adrom Evolution'
        && x.data_receptie === AZI && x.created_by === U.editor && x.tip_cod === null && Number(x.atribute?.lot_id) === 1 && Number(x.atribute?.produs_id) === 1
@@ -179,12 +189,31 @@ async function verifica(db) {
        && m[0].note === `Finalizare L-001 · cost 150,50 lei · inventar 155,02 lei (+3%) · serii ${S(8)}…${S(10)}`,
     `o singură mișcare de stoc: intrare_productie 3 buc, azi, nota cu cost / inventar / seriile → ${JSON.stringify(m)}`)
   const l1 = await lot(db, 1)
-  cere(l1.status === 'finalizat' && l1.data_finalizare === AZI && l1.finalizare_cheie === K.k1 && l1.cantitate === '3', `lotul 1: finalizat azi, cu cheia k1 → ${JSON.stringify(l1)}`)
+  cere(l1.status === 'finalizat' && l1.data_finalizare === AZI && l1.finalizare_cheie === K.k1 && l1.cantitate === '3' && l1.finalizare_cost === '150.5',
+    `lotul 1: finalizat azi, cu cheia k1 și costul confirmat 150,5 (conținutul legat de cheie) → ${JSON.stringify(l1)}`)
   const n1 = await numar(db)
   cere(n1.bucati === n0.bucati + 3 && n1.serii === n0.serii + 3 && n1.miscari === n0.miscari + 1 && n1.finalizate === n0.finalizate + 1, `numărători: +3 bucăți, +3 serii, +1 mișcare, +1 finalizat → ${JSON.stringify([n0, n1])}`)
-  // 2. reîncercarea cu aceeași cheie = răspunsul deja scris, nimic în plus
+  // 1b. garda componentelor (r2): lotul finalizat e închis pentru orice cale (ecran / PostgREST direct / service_role); lotul în lucru rămâne liber
+  const g1 = await caRol(db, 'authenticated', U.editor, "UPDATE public.productie_lot_componente SET valoare_lei = 999 WHERE lot_id = 1 AND tip = 'materie_prima'")
+  const g2 = await caRol(db, 'authenticated', U.editor, "INSERT INTO public.productie_lot_componente (lot_id, tip, descriere, valoare_lei) VALUES (1, 'altele', 'tarziu', 5)")
+  const g3 = await caRol(db, 'authenticated', U.editor, 'DELETE FROM public.productie_lot_componente WHERE lot_id = 7')
+  const g4 = await caRol(db, 'service_role', null, "UPDATE public.productie_lot_componente SET valoare_lei = 999 WHERE lot_id = 1 AND tip = 'materie_prima'")
+  const g5 = await caRol(db, 'authenticated', U.editor, "UPDATE public.productie_lot_componente SET lot_id = 1 WHERE lot_id = 2")   // reparentare spre lot finalizat
+  cere([g1, g2, g3, g4, g5].every(g => g.err === 'PT409' && g.msg === 'LOT_INCHIS') && await costLot(db, 1) === 150.5 && await costLot(db, 7) === 10 && await costLot(db, 2) === 20,
+    `garda componentelor: UPDATE / INSERT / DELETE / reparentare pe lot finalizat = PT409 LOT_INCHIS (și ca service_role), costurile neschimbate → ${JSON.stringify([g1, g2, g3, g4, g5].map(g => g.err + ':' + g.msg))}`)
+  const g6 = await caRol(db, 'authenticated', U.editor, "UPDATE public.productie_lot_componente SET descriere = 'Oțel S355' WHERE lot_id = 2")
+  const g7 = await caRol(db, 'authenticated', U.editor, "INSERT INTO public.productie_lot_componente (lot_id, tip, descriere, valoare_lei) VALUES (8, 'altele', 'temporar', 1) RETURNING id")
+  const g8 = await caRol(db, 'authenticated', U.editor, "DELETE FROM public.productie_lot_componente WHERE lot_id = 8 AND descriere = 'temporar'")
+  const g9 = await caRol(db, 'authenticated', U.editor, "INSERT INTO public.productie_lot_componente (lot_id, tip, descriere, valoare_lei) VALUES (999, 'altele', 'orfan', 1)")
+  cere(!g6.err && !g7.err && !g8.err && g9.err === 'PT404' && g9.msg === 'LOT_INEXISTENT' && await costLot(db, 2) === 20,
+    `garda: lotul în lucru rămâne liber (UPDATE / INSERT / DELETE ok), lot inexistent = PT404 LOT_INEXISTENT → ${JSON.stringify([g6.err, g7.err, g8.err, g9.err + ':' + g9.msg])}`)
+  // 2. reîncercarea cu aceeași cheie = răspunsul deja scris, nimic în plus; aceeași cheie cu ALT conținut = refuz (L04)
   const r2 = await rpc(db, U.editor, K.k1, 1, 3, 150.5)
-  cere(!r2.err && r2.r?.ok === true && r2.r.deja === true && JSON.stringify(r2.r.serii) === JSON.stringify([S(8), S(9), S(10)]), `aceeași cheie pe lotul finalizat: ok + deja + aceleași serii → ${JSON.stringify(r2)}`)
+  cere(!r2.err && r2.r?.ok === true && r2.r.deja === true && JSON.stringify(r2.r.serii) === JSON.stringify([S(8), S(9), S(10)]) && aprox(r2.r.cost_total, 150.5),
+    `aceeași cheie + același conținut pe lotul finalizat: ok + deja + aceleași serii + costul confirmat → ${JSON.stringify(r2)}`)
+  const r2b = await rpc(db, U.editor, K.k1, 1, 3, 150.6), r2c = await rpc(db, U.editor, K.k1, 1, 2, 150.5)
+  cere(r2b.err === 'PT409' && r2b.msg === 'CHEIE_ALT_CONTINUT' && r2c.err === 'PT409' && r2c.msg === 'CHEIE_ALT_CONTINUT',
+    `aceeași cheie, alt cost / altă cantitate: PT409 CHEIE_ALT_CONTINUT → ${JSON.stringify([r2b, r2c])}`)
   // 3. altă cheie pe lotul finalizat = PT409 LOT_FINALIZAT
   const r3 = await rpc(db, U.editor, K.k2, 1, 3, 150.5)
   cere(r3.err === 'PT409' && r3.msg === 'LOT_FINALIZAT', `altă cheie pe lotul finalizat: PT409 LOT_FINALIZAT → ${JSON.stringify(r3)}`)
@@ -202,6 +231,11 @@ async function verifica(db) {
   cere(r8.err === 'PT409' && r8.msg === 'CANTITATE_INVALIDA', `cantitate salvată 2,5: PT409 CANTITATE_INVALIDA → ${JSON.stringify(r8)}`)
   cere(r9.err === 'PT404' && r9.msg === 'LOT_INEXISTENT', `lot inexistent: PT404 LOT_INEXISTENT → ${JSON.stringify(r9)}`)
   cere(r10.err === 'PT409' && r10.msg === 'COD_SERIE_LIPSA', `produs fără cod de serie posibil ('---', fără dimensiune): PT409 COD_SERIE_LIPSA → ${JSON.stringify(r10)}`)
+  // 6b. ștergerea unui lot în lucru cu componente: cascada trece de gardă (părintele nu mai există în tranzacție)
+  await caRol(db, 'authenticated', U.editor, "INSERT INTO public.productie_lot_componente (lot_id, tip, descriere, valoare_lei) VALUES (8, 'altele', 'de sters', 1)")
+  const d8 = await caRol(db, 'authenticated', U.editor, 'DELETE FROM public.productie_loturi WHERE id = 8')
+  cere(!d8.err && Number(await val(db, 'SELECT count(*) FROM public.productie_lot_componente WHERE lot_id = 8')) === 0 && !(await lot(db, 8)),
+    `ștergerea lotului 8 (în lucru, cu componentă): cascada FK trece de gardă, lotul și componenta dispar → ${JSON.stringify(d8)}`)
   // 7. anon / fără utilizator / parametri lipsă
   const r11 = await rpc(db, null, K.k4, 2, 2, 20, 'anon'), r12 = await rpc(db, null, K.k4, 2, 2, 20), r13 = await rpc(db, U.editor, null, 2, 2, 20)
   cere(r11.err === '42501', `anon nu poate executa RPC-ul (42501) → ${JSON.stringify(r11)}`)
@@ -226,12 +260,17 @@ async function verifica(db) {
   cere(!r16.err && r16.r?.ok === true && JSON.stringify(r16.r.serii) === JSON.stringify([`GZP-FIT2-${AN}-0001`]) && b3?.serie === `GZP-FIT2-${AN}-0001` && b3.dimensiune === '2"'
        && b3.observatii === 'Fiting de refulare — lot #3 · valoare inventar 0,00 lei/buc (cost + 3% pierderi tehnologice)',
     `lotul 3 (fără cod de serie / cod_lot / componente): seria GZP-FIT2-${AN}-0001, dimensiune "2\\"", observații cu „lot #3” → ${JSON.stringify([r16, b3])}`)
+  // 10b. pragul numerotării (r2): după …-9999 vin …-10000 și …-10001 (seria se lungește, nu se taie)
+  const r17 = await rpc(db, U.editor, K.k10, 11, 2, 0)
+  const b11 = await pg(db, `SELECT b.serie FROM public.magazie_bucati b WHERE (b.atribute->>'lot_id') = '11' ORDER BY b.serie`)
+  cere(!r17.err && r17.r?.ok === true && JSON.stringify(r17.r.serii) === JSON.stringify([SN(10000), SN(10001)]) && JSON.stringify(b11.map(x => x.serie)) === JSON.stringify([SN(10000), SN(10001)]),
+    `lotul 11 după seria 9999: seriile ${SN(10000)}, ${SN(10001)} (5 cifre, nu tăiate la 1000) → ${JSON.stringify([r17, b11])}`)
   // 11. view-ul loturilor incomplete (ca utilizator): doar 6 (fără serii, fără mișcare) și 9 (1 serie din 2, fără bucată); 1, 2, 3, 7 nu
   const v = await caRol(db, 'authenticated', U.viewer, 'SELECT lot_id::text AS lot_id, cod_lot, prin_rpc, nr_serii::text AS nr_serii, nr_serii_fara_bucata::text AS fb, nr_miscari::text AS nm, cantitate_miscari::text AS cm, lipsuri FROM public.v_productie_loturi_incomplete ORDER BY lot_id')
   cere(!v.err && JSON.stringify(v.rows) === JSON.stringify([
     { lot_id: '6', cod_lot: 'L-006', prin_rpc: false, nr_serii: '0', fb: '0', nm: '0', cm: '0', lipsuri: ['serii: 0 din 2', 'fara miscare de stoc'] },
     { lot_id: '9', cod_lot: 'L-009', prin_rpc: false, nr_serii: '1', fb: '1', nm: '1', cm: '2', lipsuri: ['serii: 1 din 2', 'serii fara bucata in magazie: 1'] }]),
-    `view-ul loturilor incomplete: 6 (fără serii, fără mișcare) și 9 (1 serie din 2, fără bucată); loturile complete (1, 2, 3, 7) nu apar → ${JSON.stringify(v).slice(0, 500)}`)
+    `view-ul loturilor incomplete: 6 (fără serii, fără mișcare) și 9 (1 serie din 2, fără bucată); loturile complete (1, 2, 3, 7, 10, 11) nu apar → ${JSON.stringify(v).slice(0, 500)}`)
   cere((await caRol(db, 'anon', null, 'SELECT count(*) FROM public.v_productie_loturi_incomplete')).err === '42501', 'anon nu citește view-ul (42501)')
   cere(!(await caRol(db, 'service_role', null, 'SELECT count(*) FROM public.v_productie_loturi_incomplete')).err, 'service_role citește view-ul')
   // 12. indexurile unice: serie dublată / cheie refolosită refuzate și pe calea directă
@@ -275,6 +314,11 @@ if (ruleaza('t0')) {
   ok(p.prosecdef === false && p.provolatile === 'v' && JSON.stringify(p.proconfig) === JSON.stringify(['search_path=public, pg_temp']) && p.o === 'postgres'
      && !/\bexecute\b/i.test(p.prosrc) && !/set_config|search_path/i.test(p.prosrc) && !/fn_izo_/i.test(p.prosrc) && /\bFOR UPDATE\b/.test(p.prosrc) && /pg_advisory_xact_lock/.test(p.prosrc),
     'RPC-ul: INVOKER, volatile, search_path fixat, proprietar postgres; corpul fără SQL dinamic / set_config / fn_izo_ (închiderea citirilor), cu FOR UPDATE și lacăt consultativ')
+  const tg = await q1(db, `SELECT t.tgtype, t.tgenabled, p.prosecdef, p.prosrc, md5(replace(p.prosrc, chr(13), '')) AS m, has_function_privilege('authenticated', p.oid, 'EXECUTE') AS auth_exec
+    FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid WHERE t.tgrelid = 'public.productie_lot_componente'::regclass AND NOT t.tgisinternal`)
+  ok(tg && tg.tgtype === 31 && tg.tgenabled === 'O' && tg.prosecdef === false && /FOR SHARE/.test(tg.prosrc) && !/magazie_bucati/.test(tg.prosrc) && tg.auth_exec === false
+     && tg.m === (REV.match(/IF v_g\.m IS DISTINCT FROM '([0-9a-f]{32})' OR/) || [])[1],
+    `garda componentelor: trigger BEFORE ROW INSERT / UPDATE / DELETE (tgtype 31), activ, funcție INVOKER cu FOR SHARE pe lot, fără magazie_bucati, fără EXECUTE pentru authenticated; md5 = constanta din revenire → ${JSON.stringify([tg?.tgtype, tg?.tgenabled, tg?.m])}`)
   await db.close()
 }
 
@@ -306,9 +350,22 @@ if (ruleaza('t4')) {
   await pg(db, `ALTER FUNCTION ${RPC} SECURITY DEFINER`)
   ok(/nu e exact cea pusa/.test(await eroare(revino(db)) || ''), 'revenire cu RPC-ul făcut DEFINER: refuz')
   await pg(db, `ALTER FUNCTION ${RPC} SECURITY INVOKER`)
+  // garda componentelor schimbată (DEFINER) / triggerul dezactivat / comentariul view-ului (amprenta definiției) schimbat → refuz; puse la loc
+  await pg(db, 'ALTER FUNCTION public.fn_productie_lot_componente_garda() SECURITY DEFINER')
+  ok(/fn_productie_lot_componente_garda nu e exact/.test(await eroare(revino(db)) || ''), 'revenire cu garda componentelor făcută DEFINER: refuz')
+  await pg(db, 'ALTER FUNCTION public.fn_productie_lot_componente_garda() SECURITY INVOKER')
+  await pg(db, 'ALTER TABLE public.productie_lot_componente DISABLE TRIGGER trg_productie_lot_componente_garda')
+  ok(/trg_productie_lot_componente_garda nu e exact/.test(await eroare(revino(db)) || ''), 'revenire cu triggerul dezactivat: refuz')
+  await pg(db, 'ALTER TABLE public.productie_lot_componente ENABLE TRIGGER trg_productie_lot_componente_garda')
+  const comentariuView = await val(db, "SELECT obj_description('public.v_productie_loturi_incomplete'::regclass, 'pg_class')")
+  ok(/ \| def=[0-9a-f]{32}$/.test(comentariuView || ''), `comentariul view-ului poartă md5-ul definiției scris la aplicare → ${String(comentariuView).slice(-45)}`)
+  await pg(db, "COMMENT ON VIEW public.v_productie_loturi_incomplete IS 'altceva'")
+  ok(/v_productie_loturi_incomplete nu e exact view-ul migrarii/.test(await eroare(revino(db)) || ''), 'revenire cu amprenta definiției view-ului schimbată: refuz')
+  await pg(db, `COMMENT ON VIEW public.v_productie_loturi_incomplete IS '${String(comentariuView).replace(/'/g, "''")}'`)
+  ok(JSON.stringify(await STARE(db)) === JSON.stringify(s1), 'comentariul view-ului pus la loc (starea de după migrare)')
   // un obiect dependent de view → refuz; scos → merge
   await pg(db, 'CREATE VIEW public.v_proba_dep AS SELECT lot_id FROM public.v_productie_loturi_incomplete')
-  ok(/alt obiect depinde de RPC \/ view/.test(await eroare(revino(db)) || ''), 'revenire cu un view dependent: refuz')
+  ok(/alt obiect depinde de RPC \/ garda \/ view/.test(await eroare(revino(db)) || ''), 'revenire cu un view dependent: refuz')
   await pg(db, 'DROP VIEW public.v_proba_dep')
   ok(JSON.stringify(await STARE(db)) === JSON.stringify(s1), 'după refuzurile revenirii: starea de după migrare, identică')
   const j = await revino(db)
@@ -320,11 +377,14 @@ if (ruleaza('t4')) {
   const ab = await verifica(db)
   for (const a of ab) ok(false, a)
   ok(ab.length === 0, `comportamentul după reaplicare: ${ab.length} abateri`)
-  // revenirea după ce RPC-ul a scris: cheile se pierd (NOTICE 3), datele rămân
+  // revenirea după ce RPC-ul a scris: cheile se pierd din tabel, dar DOVADA (lot, cheie, cost) e scrisă în NOTICE-uri; datele rămân
   const n = await numar(db)
   const j2 = await revino(db)
-  ok(j2.some(m => /^20270322a revenire: 3 loturi finalizate prin RPC isi pierd cheia/.test(m)) && JSON.stringify(await numar(db)) === JSON.stringify(n),
-    `revenirea după 3 finalizări prin RPC: NOTICE „3 loturi … pierd cheia”, bucățile / seriile / mișcările rămân → ${j2.join(' | ').slice(0, 200)}`)
+  const dovezi = j2.filter(m => /^20270322a revenire: dovada lot \d+ \(/.test(m))
+  ok(j2.some(m => /^20270322a revenire: 4 loturi finalizate prin RPC isi pierd cheia/.test(m)) && JSON.stringify(await numar(db)) === JSON.stringify(n)
+     && dovezi.length === 4 && dovezi[0] === `20270322a revenire: dovada lot 1 (L-001): cheie ${K.k1}, cost confirmat 150.5, finalizat ${AZI}`
+     && dovezi[2] === `20270322a revenire: dovada lot 3 (-): cheie ${K.k6}, cost confirmat 0, finalizat ${AZI}` && /dovada lot 11 \(L-011\): cheie 0000000a-0000-4000-8000-000000000010, cost confirmat 0/.test(dovezi[3]),
+    `revenirea după 4 finalizări prin RPC: NOTICE „4 loturi … pierd cheia” + 4 NOTICE-uri „dovada lot … cheie … cost …”, bucățile / seriile / mișcările rămân → ${dovezi.join(' | ').slice(0, 400)}`)
   await db.close()
 }
 
@@ -344,7 +404,7 @@ if (ruleaza('t5')) {
   END IF;
 `
   const MUT = [
-    ['RPC-ul DEFINER (ar ocoli RLS-ul omului și ar face poarta Izometrie roșie)', [['SECURITY INVOKER SET search_path', 'SECURITY DEFINER SET search_path']]],
+    ['RPC-ul DEFINER (ar ocoli RLS-ul omului și ar face poarta Izometrie roșie)', [['VOLATILE SECURITY INVOKER SET search_path', 'VOLATILE SECURITY DEFINER SET search_path']]],
     ['SQL dinamic în corp (închiderea citirilor)', [['  IF v_uid IS NULL THEN\n', "  IF v_uid IS NULL THEN\n    EXECUTE 'SELECT 1';\n"]]],
     ['orice cheie pe lotul finalizat = „deja” (dublura ar fi ascunsă)', [['IF v_lot.finalizare_cheie IS NOT DISTINCT FROM p_cheie THEN', 'IF true THEN']]],
     ['cheia folosită de alt lot nu mai e refuzată cu nume', [['AND x.id <> p_lot_id) THEN', 'AND false) THEN']]],
@@ -352,7 +412,15 @@ if (ruleaza('t5')) {
     ['cantitatea confirmată comparată greșit', [['IF p_cantitate::numeric <> v_lot.cantitate THEN', 'IF p_cantitate::numeric < v_lot.cantitate THEN']]],
     ['numerotarea ignoră seriile existente', [['SELECT coalesce(max(substr(s.serie, length(v_prefix) + 1)::integer), 0) INTO v_nr', 'SELECT 0 INTO v_nr']]],
     ['lotul nu devine finalizat', [["UPDATE public.productie_loturi l SET status = 'finalizat', data_finalizare = v_azi, finalizare_cheie = p_cheie", "UPDATE public.productie_loturi l SET status = 'in_lucru', data_finalizare = v_azi, finalizare_cheie = p_cheie"]]],
-    ['cheia nu se scrie pe lot (reîncercarea ar fi refuzată)', [['finalizare_cheie = p_cheie\n   WHERE l.id = p_lot_id', 'finalizare_cheie = NULL\n   WHERE l.id = p_lot_id']]],
+    ['cheia nu se scrie pe lot (reîncercarea ar fi refuzată)', [['finalizare_cheie = p_cheie, finalizare_cost = p_cost_total\n   WHERE l.id = p_lot_id', 'finalizare_cheie = NULL, finalizare_cost = p_cost_total\n   WHERE l.id = p_lot_id']]],
+    ['costul confirmat nu se scrie pe lot („deja” ar refuza mereu)', [['finalizare_cheie = p_cheie, finalizare_cost = p_cost_total\n   WHERE l.id = p_lot_id', 'finalizare_cheie = p_cheie, finalizare_cost = NULL\n   WHERE l.id = p_lot_id']]],
+    ['„deja” fără verificarea conținutului (cheia nelegată de ce s-a confirmat, L04)', [['IF p_cantitate::numeric <> v_lot.cantitate OR v_lot.finalizare_cost IS NULL OR abs(v_lot.finalizare_cost - p_cost_total) > 0.005 THEN', 'IF false THEN']]],
+    ['seria se taie peste 9999 (lpad fix la 4)', [["lpad(v_nr::text, greatest(4, length(v_nr::text)), '0')", "lpad(v_nr::text, 4, '0')"]]],
+    ['garda componentelor nu refuză lotul finalizat', [["IF v_status = 'finalizat' THEN\n      RAISE EXCEPTION 'LOT_INCHIS'", "IF false THEN\n      RAISE EXCEPTION 'LOT_INCHIS'"]]],
+    ['garda fără FOR SHARE pe lot (protocolul de lock rupt)', [['WHERE l.id = v_lot_id FOR SHARE;', 'WHERE l.id = v_lot_id;']]],
+    ['garda DEFINER (ar vedea loturi pe care omul nu le vede)', [['RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER', 'RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER']]],
+    ['triggerul componentelor necreat', [['CREATE TRIGGER trg_productie_lot_componente_garda BEFORE INSERT OR UPDATE OR DELETE ON public.productie_lot_componente\n  FOR EACH ROW EXECUTE FUNCTION public.fn_productie_lot_componente_garda();\n', '']]],
+    ['triggerul doar pe UPDATE (INSERT / DELETE ar trece)', [['BEFORE INSERT OR UPDATE OR DELETE ON public.productie_lot_componente', 'BEFORE UPDATE ON public.productie_lot_componente']]],
     ['mișcarea de stoc cu cantitate greșită', [["'intrare_productie', p_cantitate, v_azi,", "'intrare_productie', 1, v_azi,"]]],
     ['seria fără legătura la bucată', [['VALUES (v_lot.produs_id, p_lot_id, v_serie, v_bucata, v_inv_buc);', 'VALUES (v_lot.produs_id, p_lot_id, v_serie, NULL, v_inv_buc);']]],
     ['view-ul nu mai spune „fara miscare de stoc”', [["CASE WHEN m.nr_miscari = 0 THEN 'fara miscare de stoc'", "CASE WHEN false THEN 'fara miscare de stoc'"]]],
@@ -397,8 +465,11 @@ if (ruleaza('t5')) {
   }
   for (const [nume, lista] of [
     ['coloana finalizare_cheie nu se scoate', [['ALTER TABLE public.productie_loturi DROP COLUMN finalizare_cheie;\n', '']]],
+    ['coloana finalizare_cost nu se scoate', [['ALTER TABLE public.productie_loturi DROP COLUMN finalizare_cost;\n', '']]],
     ['indexul seriilor nu se scoate', [['DROP INDEX public.productie_serii_serie_unic;\n', '']]],
     ['view-ul nu se scoate', [['DROP VIEW public.v_productie_loturi_incomplete;\n', '']]],
+    ['triggerul componentelor nu se scoate', [['DROP TRIGGER trg_productie_lot_componente_garda ON public.productie_lot_componente;\n', '']]],
+    ['funcția gărzii nu se scoate', [['DROP FUNCTION public.fn_productie_lot_componente_garda();\n', '']]],
   ]) {
     let text
     try { text = aplica(REV, lista) } catch (e) { ok(false, `mutantul revenirii „${nume}”: ${e.message}`); continue }
@@ -428,11 +499,11 @@ if (ruleaza('t6')) {
   const s0 = await STARE(db)
   const r = await ruleazaClona(db, inlinat(CLONA))
   ok(!r.err && r.note.some(m => m.startsWith('PROBA_20270322a_GATA')), `scriptul de clonă trece pe baza locală: ${r.err || r.note.filter(m => /^OK /.test(m)).join(' / ').slice(0, 500)}`)
-  ok(r.note.some(m => /^OK inainte: 9 loturi \(3 finalizate\); 2 serii; 0 dubluri de serie; 2 loturi finalizate incomplete \(id: 6,9\)$/.test(m)), `bilanțul „înainte” al scriptului: ${r.note.find(m => m.startsWith('OK inainte')) || '-'}`)
-  ok(r.note.some(m => /^OK RPC \(date de proba, anulate imediat\)/.test(m)), 'scriptul exercită RPC-ul pe date de probă (finalizare, deja, PT409)')
+  ok(r.note.some(m => /^OK inainte: 11 loturi \(4 finalizate\); 3 serii; 0 dubluri de serie; 2 loturi finalizate incomplete \(id: 6,9\)$/.test(m)), `bilanțul „înainte” al scriptului: ${r.note.find(m => m.startsWith('OK inainte')) || '-'}`)
+  ok(r.note.some(m => /^OK RPC \(date de proba, anulate imediat\)/.test(m)), 'scriptul exercită RPC-ul pe date de probă (finalizare, deja, alt conținut, PT409, garda componentelor)')
   ok(JSON.stringify(await STARE(db)) === JSON.stringify(s0), 'după scriptul de clonă (ROLLBACK): starea identică')
   // migrare mutantă sub scriptul de clonă: cheia nu se scrie → reîncercarea nu mai dă „deja” → proba pică
-  const rm = await ruleazaClona(db, inlinat(CLONA, MIG.split('finalizare_cheie = p_cheie\n   WHERE l.id = p_lot_id').join('finalizare_cheie = NULL\n   WHERE l.id = p_lot_id')))
+  const rm = await ruleazaClona(db, inlinat(CLONA, MIG.split('finalizare_cheie = p_cheie, finalizare_cost = p_cost_total\n   WHERE l.id = p_lot_id').join('finalizare_cheie = NULL, finalizare_cost = p_cost_total\n   WHERE l.id = p_lot_id')))
   ok(!!rm.err && !rm.note.some(m => m.startsWith('PROBA_20270322a_GATA')), `scriptul de clonă prinde migrarea mutantă (cheia nescrisă): ${(rm.err || 'A TRECUT').slice(0, 160)}`)
   // revenire mutantă (coloana rămâne) sub script: fotografia de după revenire ≠ cea de dinainte → proba pică
   const rm2 = await ruleazaClona(db, inlinat(CLONA, MIG, REV.split('ALTER TABLE public.productie_loturi DROP COLUMN finalizare_cheie;\n').join('')))
