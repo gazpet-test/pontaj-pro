@@ -213,16 +213,22 @@ domObligatoriu('ReceptieBucatiModal: închiderea amânată de după salvare', ()
       await m.pana(() => m.text().includes('OCR: 1 bucăți extrase'))
       await m.apasa(m.buton('Recepționează 1 rânduri'))
     }
-    it('nomenclatorul necitit: eroarea de citire se vede, iar salvarea e refuzată cu rândul și motivul — niciun INSERT (nu unghi NULL)', async () => {
+    it('nomenclatorul necitit: salvarea e refuzată cu rândul și motivul — niciun INSERT (pe 241a509d pleca un INSERT cu unghi_curba NULL)', async () => {
       pregateste({ eroareTipuri: 'timeout', ocrLinii: CURBA })
       const onSuccess = vi.fn()
       const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={() => {}} onSuccess={onSuccess} />)
       await m.pana(() => m.text().includes('OCR packing list'))
-      expect(m.text()).toContain('Nu s-au putut citi nomenclatorul de materiale: timeout')
       await receptioneazaOcr(m)
-      expect(B.scrieri.filter(s => s.tabel === 'magazie_bucati')).toHaveLength(0)
+      const ins = B.scrieri.filter(s => s.tabel === 'magazie_bucati')
+      expect(ins.map(s => s.payload.map(r => r.unghi_curba))).toEqual([])   // la picare arată exact ce ar fi plecat (ex. [[null]])
       expect(onSuccess).not.toHaveBeenCalled()
       expect(m.text()).toContain('Rândul 1: tipul de material (id 3) nu e în nomenclatorul încărcat')
+    })
+    it('nomenclatorul necitit: eroarea de citire se vede la deschidere (nu listă goală tăcută)', async () => {
+      pregateste({ eroareTipuri: 'timeout', ocrLinii: CURBA })
+      const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={() => {}} onSuccess={() => {}} />)
+      await m.pana(() => m.text().includes('OCR packing list'))
+      expect(m.text()).toContain('Nu s-au putut citi nomenclatorul de materiale: timeout')
     })
     it('nomenclatorul citit: curba pleacă cu unghiul 45 (comportamentul de pe main rămâne)', async () => {
       pregateste({ ocrLinii: CURBA })
