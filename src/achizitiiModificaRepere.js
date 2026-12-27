@@ -102,6 +102,55 @@ export function faraReper(repereLocal, bazaRepere, id) {
   return { repereLocal: local, bazaRepere: (bazaRepere || []).filter(b => String(b.id) !== String(id)) }
 }
 
+const acelasiInstantaneu = (a, b) =>
+  Number(a.cantitate) === Number(b.cantitate) && (a.observatii ?? null) === (b.observatii ?? null) &&
+  (a.cantitate_primita ?? null) === (b.cantitate_primita ?? null) && (a.cantitate_intrata_stoc ?? null) === (b.cantitate_intrata_stoc ?? null)
+const valoriLocale = l => ({ cantitate: l.cantitate ?? '', observatii: l.observatii || '' })
+// valorile din panou spun același lucru ca rândul din bază (ex. propria scriere, reușită înaintea unui conflict pe alt reper)
+const localEgalCu = (loc, n) => loc != null && Number(loc.cantitate) === Number(n.cantitate) && ((loc.observatii ?? '').trim() || null) === (n.observatii ?? null)
+
+/**
+ * La reîncărcarea comenzii cât panoul „Modifică repere” e deschis (review r3, P1: colegul șterge B în timp ce eu modific A/B/C — B dispărea de
+ * pe ecran, dar rămânea în stările panoului → conflict la salvare, panoul se închidea și C rămânea nescris):
+ *  - reperele care nu mai sunt în bază ies din repereLocal ȘI din bazaRepere (`disparute`);
+ *  - reperele schimbate în bază între timp (cantitate / observații / recepție) primesc instantaneul nou și, dacă valorile din panou nu spun deja
+ *    același lucru (propria scriere reușită), valorile locale ale colegului (`schimbate`) — omul reia modificarea pe ele, nu le rescrie orbește;
+ *  - reperele neschimbate păstrează modificările nesalvate din panou;
+ *  - reperele noi apărute în bază intră cu valorile lor.
+ * Când nimic nu diferă, întoarce ACELEAȘI obiecte (apelantul nu re-randează degeaba).
+ * → { repereLocal, bazaRepere, disparute: [denumiri], schimbate: [denumiri] }
+ */
+export function reconciliazaRepere(repereLocal, bazaRepere, liniiNoi) {
+  const loc = repereLocal || {}, bazaVeche = bazaRepere || []
+  const noi = (liniiNoi || []).map(instantaneuReper)
+  const vechiDupaId = new Map(bazaVeche.map(b => [String(b.id), b]))
+  const local = {}, baza = [], disparute = [], schimbate = []
+  let diferit = false
+  for (const b of bazaVeche) if (!noi.some(n => String(n.id) === String(b.id))) { disparute.push(b.denumire); diferit = true }
+  for (const n of noi) {
+    const b = vechiDupaId.get(String(n.id))
+    const l = loc[n.id] ?? loc[String(n.id)]
+    if (!b) { baza.push(n); local[n.id] = valoriLocale(n); diferit = true; continue }
+    if (acelasiInstantaneu(b, n)) { baza.push(b); if (l != null) local[n.id] = l; continue }
+    diferit = true
+    baza.push(n)
+    if (localEgalCu(l, n)) { local[n.id] = l; continue }
+    schimbate.push(n.denumire)
+    local[n.id] = valoriLocale(n)
+  }
+  // o cheie locală fără reper în instantaneu (nu ar trebui să existe) iese și ea
+  if (!diferit && Object.keys(loc).every(k => vechiDupaId.has(String(k)))) return { repereLocal: loc, bazaRepere: bazaVeche, disparute: [], schimbate: [] }
+  return { repereLocal: local, bazaRepere: baza, disparute, schimbate }
+}
+
+/** Nota din panou după reconciliere ('' = nimic de spus). */
+export function mesajReconciliere({ disparute = [], schimbate = [] } = {}) {
+  const parti = []
+  if (disparute.length) parti.push(`${disparute.map(d => `„${d}”`).join(', ')} nu mai ${disparute.length === 1 ? 'e' : 'sunt'} în comandă (șters între timp): ${disparute.length === 1 ? 'a ieșit' : 'au ieșit'} din panou.`)
+  if (schimbate.length) parti.push(`${schimbate.map(d => `„${d}”`).join(', ')} ${schimbate.length === 1 ? 's-a schimbat' : 's-au schimbat'} între timp în bază: panoul arată acum valorile din bază; reia modificarea pe ${schimbate.length === 1 ? 'el' : 'ele'}.`)
+  return parti.length ? `⚠️ ${parti.join(' ')} Restul modificărilor nesalvate au rămas în panou.` : ''
+}
+
 /**
  * Ștergerea unui reper (furnizorul a anulat livrarea): refuzată dacă s-a primit / a intrat ceva în stoc pe el (marfa nu dispare cu rândul);
  * altfel DELETE cu CAS pe cantitatea, observațiile ȘI recepția văzute (o recepție / o specificație schimbată între timp = conflict, rândul rămâne).

@@ -3,29 +3,66 @@
 // cererii — chip-urile „repartizat” și garda „nu se comandă de două ori” din CereriInterneProiect se bazează pe ea). Formularul de editare
 // rescrie liniile (ștergere + inserare) și nu o copia: simpla editare a prețului rupea legătura, reperul reapărea nerepartizat și putea fi
 // comandat din nou. Aici legătura trece prin formular și se scrie înapoi; rândurile noi (gol / import Excel) o au null.
+// Review r3 (P1, regresie): legătura se PĂSTREAZĂ doar cât timp comanda rămâne pe același proiect, de același fel (materiale / servicii)
+// și linia e același material (denumire + UM ca în comanda deschisă). Altfel comanda mutată pe proiectul B ar fi „satisfăcut” în continuare
+// cererea proiectului A (status „comandată” / „finalizată” fără materialul cerut, prin fn_cerere_rollup_status). În acele cazuri linia se
+// desprinde (comanda_linie_id null) și omul e anunțat; în cerere reperul reapare nerepartizat.
 
 const sortat = linii => (linii || []).slice().sort((a, b) => (a.display_order || 0) - (b.display_order || 0))
+const cheieMaterial = (den, um) => `${String(den || '').trim().toLowerCase().replace(/\s+/g, ' ')}|${String(um || '').trim().toLowerCase()}`
 
-/** Liniile comenzii deschise → liniile formularului (cheia locală o dă apelantul, ca restul rândurilor). */
+/** Liniile comenzii deschise → liniile formularului (cheia locală o dă apelantul, ca restul rândurilor). `_cerere` = materialul legat de cerere la deschidere. */
 export function liniiFormularDinComanda(linii, cheie) {
   return sortat(linii).map(l => ({
     _k: cheie(), comanda_linie_id: l.comanda_linie_id ?? null,
+    _cerere: l.comanda_linie_id != null ? { denumire: l.denumire || '', um: l.um || '' } : null,
     denumire: l.denumire || '', um: l.um || '', cantitate: l.cantitate ?? '', pret_unitar: l.pret_unitar ?? '',
     termen_livrare: l.termen_livrare || '', observatii: l.observatii || '',
   }))
 }
 
-/** Liniile valide ale formularului → rândurile de scris în comenzi_furnizor_linii (legătura cu cererea se păstrează). */
-export function randuriLiniiDeSalvat(deSalvat, comandaId) {
-  return (deSalvat || []).map((l, i) => ({
-    comanda_furnizor_id: comandaId,
-    comanda_linie_id: l.comanda_linie_id ?? null,
-    denumire: l.denumire.trim(),
-    um: l.um.trim() || null,
-    cantitate: Number(l.cantitate),
-    pret_unitar: l.pret_unitar !== '' && l.pret_unitar != null ? Number(l.pret_unitar) : null,
-    termen_livrare: l.termen_livrare || null,
-    observatii: (l.observatii || '').trim() || null,
-    display_order: i,
-  }))
+/** Ce decide păstrarea legăturii: proiectul și felul comenzii, la deschidere (comanda din bază) și acum (formularul). */
+export const contextLegatura = (comanda, form) => ({
+  proiectVechi: comanda?.proiect_id ?? null, proiectNou: form?.proiect_id || null,
+  serviciiVechi: !!comanda?.este_servicii, serviciiNoi: !!form?.este_servicii,
+})
+
+/** '' = legătura rămâne; altfel motivul desprinderii (linie fără legătură → ''). */
+export function motivDesprindere(l, ctx) {
+  if (l.comanda_linie_id == null) return ''
+  if (String(ctx?.proiectVechi ?? '') !== String(ctx?.proiectNou ?? '')) return 'proiectul comenzii s-a schimbat'
+  if (!!ctx?.serviciiVechi !== !!ctx?.serviciiNoi) return ctx.serviciiNoi ? 'comanda a devenit de servicii' : 'comanda nu mai e de servicii'
+  if (!l._cerere || cheieMaterial(l.denumire, l.um) !== cheieMaterial(l._cerere.denumire, l._cerere.um)) return 'materialul s-a schimbat'
+  return ''
+}
+
+/**
+ * Liniile valide ale formularului → { rows: rândurile de scris în comenzi_furnizor_linii, desprinse: [{ denumire, motiv }] }.
+ * Legătura cu cererea se păstrează doar când motivDesprindere e gol; altfel rândul pleacă cu comanda_linie_id null și apare în `desprinse`.
+ */
+export function randuriLiniiDeSalvat(deSalvat, comandaId, ctx) {
+  const desprinse = []
+  const rows = (deSalvat || []).map((l, i) => {
+    const motiv = motivDesprindere(l, ctx)
+    if (motiv) desprinse.push({ denumire: l.denumire.trim(), motiv })
+    return {
+      comanda_furnizor_id: comandaId,
+      comanda_linie_id: motiv ? null : (l.comanda_linie_id ?? null),
+      denumire: l.denumire.trim(),
+      um: l.um.trim() || null,
+      cantitate: Number(l.cantitate),
+      pret_unitar: l.pret_unitar !== '' && l.pret_unitar != null ? Number(l.pret_unitar) : null,
+      termen_livrare: l.termen_livrare || null,
+      observatii: (l.observatii || '').trim() || null,
+      display_order: i,
+    }
+  })
+  return { rows, desprinse }
+}
+
+/** Textul pentru om (confirmare înainte de salvare / nota de după): '' dacă nu se desprinde nimic. */
+export function mesajDesprindere(desprinse) {
+  if (!desprinse?.length) return ''
+  const motive = [...new Set(desprinse.map(d => d.motiv))].join('; ')
+  return `Legătura cu cererea internă se desprinde pentru ${desprinse.length === 1 ? 'reperul' : `${desprinse.length} repere`} ${desprinse.map(d => `„${d.denumire}”`).join(', ')} (${motive}). În cerere ${desprinse.length === 1 ? 'reapare nerepartizat' : 'reapar nerepartizate'} și se pot comanda din nou.`
 }

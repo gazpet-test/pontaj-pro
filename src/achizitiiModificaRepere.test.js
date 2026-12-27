@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { planModificareRepere, scrieModificariRepere, instantaneuReper, motivNestergere, stergeReper, faraReper } from './achizitiiModificaRepere.js'
+import { planModificareRepere, scrieModificariRepere, instantaneuReper, motivNestergere, stergeReper, faraReper, reconciliazaRepere, mesajReconciliere } from './achizitiiModificaRepere.js'
 
 // B1: o comandă emisă (aprobată) nu mai poate fi umflată din „✏️ Modifică repere”; scăderea / 0 rămân permise.
 const baza = [
@@ -235,6 +235,88 @@ describe('planModificareRepere — după emitere cantitatea doar scade', () => {
     expect(c.stergeri).toEqual([11, 12])
   })
 
+  // review r3 (P1, regresie): modific A/B/C 10 → 8/7/6; colegul șterge B, eu șterg D. Reîncărcarea ascundea B de pe ecran, dar B rămânea în
+  // stările panoului → conflict la salvare, panoul se închidea: în bază 8 și 10 (6 pierdut). Main dădea 8 și 6.
+  describe('reconcilierea panoului la reîncărcarea comenzii', () => {
+    const rs4 = () => [rs({ id: 11, denumire: 'A', cantitate: 10, observatii: null }), rs({ id: 12, denumire: 'B', cantitate: 10, observatii: null }), rs({ id: 13, denumire: 'C', cantitate: 10, observatii: null }), rs({ id: 14, denumire: 'D', cantitate: 10, observatii: null })]
+    const local4 = () => ({ 11: { cantitate: '8', observatii: '' }, 12: { cantitate: '7', observatii: '' }, 13: { cantitate: '6', observatii: '' }, 14: { cantitate: '10', observatii: '' } })
+
+    it('B șters de coleg + D șters de mine: după reîncărcare B și D ies din ambele stări, 8 și 6 rămân în panou și se scriu amândouă', async () => {
+      const baza4 = rs4().map(instantaneuReper)
+      // eu șterg D (ștergerea reușită scoate D din stări, apoi loadAll aduce comanda fără B și fără D)
+      const dupaD = faraReper(local4(), baza4, 14)
+      const liniiNoi = rs4().filter(l => l.id !== 12 && l.id !== 14)
+      const r = reconciliazaRepere(dupaD.repereLocal, dupaD.bazaRepere, liniiNoi)
+      expect(r.disparute).toEqual(['B'])
+      expect(r.schimbate).toEqual([])
+      expect(Object.keys(r.repereLocal)).toEqual(['11', '13'])
+      expect(r.repereLocal[11]).toEqual({ cantitate: '8', observatii: '' })   // modificările nesalvate au rămas
+      expect(r.repereLocal[13]).toEqual({ cantitate: '6', observatii: '' })
+      expect(r.bazaRepere.map(b => b.id)).toEqual([11, 13])
+      const plan = planModificareRepere(r.bazaRepere, r.repereLocal)
+      expect(plan.eroare).toBe('')
+      const server = liniiNoi.map(l => ({ ...l }))
+      expect(await scrieModificariRepere(clientLinii(server), plan.actualizari)).toEqual({ scrise: 2, conflict: false, error: null })
+      expect(server.map(x => x.cantitate)).toEqual([8, 6])
+      expect(mesajReconciliere(r)).toMatch(/„B” nu mai e în comandă \(șters între timp\): a ieșit din panou\. Restul modificărilor nesalvate au rămas în panou\./)
+    })
+
+    it('conflictul la salvare (B șters între timp, A scris deja cu 8): după reîncărcare panoul are A = 8 (propria scriere, fără notă), C = 6 nesalvat; a doua salvare scrie doar C', async () => {
+      const baza3 = rs4().slice(0, 3).map(instantaneuReper)
+      const local = { 11: { cantitate: '8', observatii: '' }, 12: { cantitate: '7', observatii: '' }, 13: { cantitate: '6', observatii: '' } }
+      const server = [rs({ id: 11, denumire: 'A', cantitate: 10, observatii: null }), rs({ id: 13, denumire: 'C', cantitate: 10, observatii: null })]   // B șters de coleg
+      const p0 = planModificareRepere(baza3, local)
+      expect(await scrieModificariRepere(clientLinii(server), p0.actualizari)).toEqual({ scrise: 1, conflict: true, error: null })   // A scris, B conflict, C neatins
+      expect(server.map(x => x.cantitate)).toEqual([8, 10])
+      // ecranul NU închide panoul: reîncarcă, iar panoul se reconciliază cu comanda recitită
+      const r = reconciliazaRepere(local, baza3, server)
+      expect(r.disparute).toEqual(['B'])
+      expect(r.schimbate).toEqual([])                                   // A = 8 în bază și 8 în panou: propria scriere, nu o schimbare a colegului
+      expect(r.bazaRepere).toEqual([instantaneuReper(server[0]), baza3[2]])   // instantaneul lui A e cel nou (CAS pe 8), al lui C e cel vechi
+      expect(r.repereLocal).toEqual({ 11: local[11], 13: local[13] })
+      const p1 = planModificareRepere(r.bazaRepere, r.repereLocal)
+      expect(p1.actualizari.map(a => a.id)).toEqual([13])
+      expect(await scrieModificariRepere(clientLinii(server), p1.actualizari)).toEqual({ scrise: 1, conflict: false, error: null })
+      expect(server.map(x => x.cantitate)).toEqual([8, 6])
+    })
+
+    it('reper schimbat de coleg (B 10 → 9 cât eu tastam 7): panoul ia valorile din bază pe B, cu notă; A și C păstrează ce am scris', () => {
+      const baza3 = rs4().slice(0, 3).map(instantaneuReper)
+      const local = { 11: { cantitate: '8', observatii: '' }, 12: { cantitate: '7', observatii: '' }, 13: { cantitate: '6', observatii: '' } }
+      const liniiNoi = [rs({ id: 11, denumire: 'A', cantitate: 10, observatii: null }), rs({ id: 12, denumire: 'B', cantitate: 9, observatii: 'doar 9' }), rs({ id: 13, denumire: 'C', cantitate: 10, observatii: null })]
+      const r = reconciliazaRepere(local, baza3, liniiNoi)
+      expect(r.disparute).toEqual([])
+      expect(r.schimbate).toEqual(['B'])
+      expect(r.repereLocal).toEqual({ 11: local[11], 12: { cantitate: 9, observatii: 'doar 9' }, 13: local[13] })
+      expect(r.bazaRepere[1]).toEqual(instantaneuReper(liniiNoi[1]))
+      expect(mesajReconciliere(r)).toMatch(/„B” s-a schimbat între timp în bază: panoul arată acum valorile din bază; reia modificarea pe el\./)
+      // planul de după: 7-ul meu pe B nu mai e scris orbește; B nu intră în plan, A și C da, cu CAS pe instantaneele lor
+      const p = planModificareRepere(r.bazaRepere, r.repereLocal)
+      expect(p.actualizari.map(a => a.id)).toEqual([11, 13])
+      // și recepția făcută între timp pe B (primita 4) contează ca schimbare: CAS-ul următor o vede
+      const r2 = reconciliazaRepere(local, baza3, [liniiNoi[0], rs({ id: 12, denumire: 'B', cantitate: 10, observatii: null, cantitate_primita: 4 }), liniiNoi[2]])
+      expect(r2.schimbate).toEqual(['B'])
+      expect(r2.bazaRepere[1].cantitate_primita).toBe(4)
+    })
+
+    it('reper nou apărut în bază intră cu valorile lui; nimic schimbat = aceleași obiecte (fără re-randare); stări goale', () => {
+      const baza3 = rs4().slice(0, 3).map(instantaneuReper)
+      const local = local4()
+      delete local[14]
+      const r = reconciliazaRepere(local, baza3, [...rs4().slice(0, 3), rs({ id: 15, denumire: 'E', cantitate: 3, observatii: 'nou' })])
+      expect(r.bazaRepere.map(b => b.id)).toEqual([11, 12, 13, 15])
+      expect(r.repereLocal[15]).toEqual({ cantitate: 3, observatii: 'nou' })
+      expect(r.repereLocal[12]).toBe(local[12])
+      expect(r.disparute).toEqual([]); expect(r.schimbate).toEqual([])
+      expect(mesajReconciliere(r)).toBe('')
+      const acelasi = reconciliazaRepere(local, baza3, rs4().slice(0, 3))
+      expect(acelasi.repereLocal).toBe(local)
+      expect(acelasi.bazaRepere).toBe(baza3)
+      expect(reconciliazaRepere(undefined, undefined, [])).toEqual({ repereLocal: {}, bazaRepere: [], disparute: [], schimbate: [] })
+      expect(mesajReconciliere({ disparute: ['A', 'B'], schimbate: ['C', 'D'] })).toMatch(/„A”, „B” nu mai sunt în comandă .* au ieșit din panou\. „C”, „D” s-au schimbat între timp în bază: .* reia modificarea pe ele\./)
+    })
+  })
+
   it('ecranul folosește planul, scrierea cu CAS, instantaneul complet și ștergerea cu CAS; reperul șters iese din starea panoului', () => {
     const src = readFileSync(new URL('./Achizitii.jsx', import.meta.url), 'utf8').replace(/\r/g, '')
     const i = src.indexOf('salveazaModificariRepere: async')
@@ -244,6 +326,13 @@ describe('planModificareRepere — după emitere cantitatea doar scade', () => {
     expect(corp).toMatch(/const r = await stergeReper\(supabase, l\)/)
     expect(corp).not.toMatch(/\.from\('comenzi_furnizor_linii'\)/)
     expect(src).toMatch(/setBazaRepere\(\(c\.linii \|\| \[\]\)\.map\(instantaneuReper\)\)/)
+    // r3 (P1): conflictul / eroarea după scrieri parțiale reîncarcă, dar NU închid panoul (return false); panoul se reconciliază la [c.linii]
+    const sv = corp.slice(0, corp.indexOf('stergeLinie: async'))
+    expect(sv).toMatch(/if \(r\.conflict\) \{\n[^\n]*showToast\([^\n]*panoul rămâne deschis[^\n]*\n\s*await loadAll\(\)\n\s*return false\n\s*\}/)
+    expect(sv).toMatch(/if \(r\.error\) \{\n[^\n]*showToast\([^\n]*\n\s*if \(r\.scrise\) await loadAll\(\)\n\s*return false\n\s*\}/)
+    expect(sv).not.toMatch(/return true\n\s*\}\n\s*if \(r\.error\)/)
+    expect(src).toMatch(/useEffect\(\(\) => \{\n\s*if \(!editRepere\) return\n\s*const r = reconciliazaRepere\(repereLocal, bazaRepere, c\.linii\)\n\s*if \(r\.repereLocal === repereLocal && r\.bazaRepere === bazaRepere\) return\n\s*setRepereLocal\(r\.repereLocal\)\n\s*setBazaRepere\(r\.bazaRepere\)\n\s*const nota = mesajReconciliere\(r\)\n\s*if \(nota\) setNotaRepere\(nota\)\n\s*\}, \[c\.linii\]\)/)
+    expect(src).toMatch(/\{notaRepere && <div[^\n]*>\{notaRepere\}<\/div>\}/)
     // r2: ștergerea întoarce true DOAR după rândul șters efectiv (refuz / conflict / eroare = false), iar panoul scoate reperul din ambele stări
     const st = corp.slice(corp.indexOf('stergeLinie: async'))
     expect(st).toMatch(/IREVERSIBIL\.`\)\) return false/)

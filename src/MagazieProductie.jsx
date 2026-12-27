@@ -13,7 +13,7 @@ import { planFactura, costMediuDupaIntrare, actualizeazaStocCas, cautaMaterialeC
 import { dataAziBucuresti } from './magazieEipLogica.js'
 import { verificaFinalizare, esecSigur } from './productieLot.js'
 import { citesteSumaRo, sumaSauNull } from './sumeRo.js'
-import { valoareMiscare, laSchimbareTip } from './magazieProductieMiscare.js'
+import { valoareMiscare, laSchimbareTip, cantitateProductie } from './magazieProductieMiscare.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', border:'#21262D', border2:'#30363D',
@@ -408,6 +408,9 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
     // valoarea scrisă românește (12.500,00) se citește cu cititorul comun; ambiguu / invalid = nu se urcă și nu se salvează nimic
     const val = citesteSumaRo(cNou.valoare_lei)
     if (val.eroare) return onError('Valoare: ' + val.eroare)
+    // cantitatea componentei e opțională, dar scrisă românește („1,5”, „1 250”) se citește cu cititorul comun; neînțeleasă = refuz, nu NULL tăcut
+    const cant = cantitateProductie(cNou.cantitate)
+    if (cant.eroare) return onError(cant.eroare)
     setBusy(true)
     let pdf_path = null
     if (file) {
@@ -420,7 +423,7 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
       lot_id: lot.id, tip: cNou.tip, descriere: cNou.descriere.trim(),
       furnizor: cNou.furnizor.trim() || null, factura_nr: cNou.factura_nr.trim() || null,
       factura_data: cNou.factura_data || null,
-      cantitate: Number(cNou.cantitate) || null, um: cNou.um || null,
+      cantitate: cant.valoare, um: cNou.um || null,
       valoare_lei: val.valoare || null, pdf_path,
     }).select('*').single()
     setBusy(false)
@@ -434,8 +437,10 @@ function LotModal({ ctx, materiale = [], onClose, onSaved, onError }) {
   const adaugaDinStoc = async () => {
     if (!lot) return onError('Salvează întâi lotul')
     const mat = materiale.find(x => x.id === Number(matSel))
-    const cant = Number(String(matCant).replace(',', '.'))
-    if (!mat || !cant || cant <= 0) return onError('Alege materialul și cantitatea')
+    if (!mat) return onError('Alege materialul')
+    const cc = cantitateProductie(matCant, { obligatorie: true })
+    if (cc.eroare) return onError(cc.eroare)
+    const cant = cc.valoare
     if (cant > Number(mat.cantitate)) return onError(`Stoc insuficient: ${fmt(mat.cantitate)} ${mat.um} disponibil`)
     setBusy(true)
     const { data: { user } } = await supabase.auth.getUser()

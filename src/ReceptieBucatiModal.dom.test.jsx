@@ -1,7 +1,7 @@
 // Recepția de bucăți: ecranul REAL în jsdom, cu un client Supabase FALS (date inventate, fără rețea). Fără jsdom suita PICĂ explicit
 // (REDARI_JSDOM_DIR=<folder cu jsdom>). Review 26.12 r2 (P1, regresie): după salvare, închiderea amânată (900 ms / 4 s la eroarea
 // packing list-ului) rămânea programată și după demontare → închidea URMĂTOAREA recepție deschisă între timp, cu datele introduse pierdute.
-import { afterEach, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 vi.mock('./lib/supabase.js', () => ({ supabase: {} }))
 import { domObligatoriu, monteaza, curataTot, amana } from './restDecontat/restDecontat.testutil.jsx'
 import { supabase } from './lib/supabase.js'
@@ -117,6 +117,65 @@ domObligatoriu('ReceptieBucatiModal: închiderea amânată de după salvare', ()
       expect(onClose).not.toHaveBeenCalled()
     })
   }
+
+  // review r3 (P1, preexistent): cantitatea manuală „1 250” pleca drept 1, „1.234,56” drept 1,234 (parseFloat după înlocuirea virgulei)
+  describe('cantitatea scrisă românește trece prin cititorul comun', () => {
+    /** adaugă o bucată manual, alege tipul și scrie cantitatea; → câmpul de cantitate al rândului */
+    async function randCuCantitate(m, text) {
+      await m.pana(() => m.text().includes('Adaugă bucată manual'))
+      await m.apasa(m.buton('Adaugă bucată manual'))
+      const selTip = [...m.d.querySelectorAll('select')].find(s => [...s.options].some(o => o.textContent === 'Țeavă test'))
+      await m.scrie(selTip, '1')
+      const rand = selTip.parentElement
+      const inputs = [...rand.querySelectorAll('input')]
+      const cant = inputs[inputs.length - 1]   // ultimul câmp al rândului: cantitatea
+      expect(cant.value).toBe('1')
+      await m.scrie(cant, text)
+      return cant
+    }
+    for (const [text, asteptat] of [['1 250', 1250], ['1.234,56', 1234.56], ['1,5', 1.5]]) {
+      it(`„${text}” → INSERT cu cantitatea ${asteptat} (nu tăiată), totalul din subsol la fel`, async () => {
+        pregateste()
+        const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={() => {}} onSuccess={() => {}} />)
+        await randCuCantitate(m, text)
+        expect(m.text()).toContain(`${asteptat} bucăți total`)
+        await m.apasa(m.buton('Recepționează 1 rânduri'))
+        const ins = B.scrieri.filter(s => s.tabel === 'magazie_bucati')
+        expect(ins).toHaveLength(1)
+        expect(ins[0].payload).toHaveLength(1)
+        expect(ins[0].payload[0].cantitate).toBe(asteptat)
+        expect(m.text()).toContain('1 bucăți recepționate')
+      })
+    }
+    for (const [text, mesaj] of [['1.250', '„1.250” poate însemna 1250 sau 1,25'], ['abc', '„abc” nu e o cantitate validă'], ['1 25', '„1 25” nu e o cantitate validă']]) {
+      it(`„${text}” → refuz cu rândul și mesajul, niciun INSERT`, async () => {
+        pregateste()
+        const onSuccess = vi.fn()
+        const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={() => {}} onSuccess={onSuccess} />)
+        await randCuCantitate(m, text)
+        await m.apasa(m.buton('Recepționează 1 rânduri'))
+        expect(B.scrieri.filter(s => s.tabel === 'magazie_bucati')).toHaveLength(0)
+        expect(onSuccess).not.toHaveBeenCalled()
+        expect(m.text()).toContain(`Rândul 1, cantitatea: ${mesaj}`)
+      })
+    }
+    it('lungimea „12.500” (ambiguă) e refuzată la fel, cu numele câmpului', async () => {
+      pregateste()
+      const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={() => {}} onSuccess={() => {}} />)
+      const cant = await randCuCantitate(m, '2')
+      const inputs = [...cant.parentElement.querySelectorAll('input')]
+      const lung = inputs.find(i => i.placeholder === 'm')
+      await m.scrie(lung, '12.500')
+      await m.apasa(m.buton('Recepționează 1 rânduri'))
+      expect(B.scrieri.filter(s => s.tabel === 'magazie_bucati')).toHaveLength(0)
+      expect(m.text()).toContain('Rândul 1, lungimea: „12.500” poate însemna 12500 sau 12,5')
+      await m.scrie(lung, '12,5')
+      await m.apasa(m.buton('Recepționează 1 rânduri'))
+      const ins = B.scrieri.filter(s => s.tabel === 'magazie_bucati')
+      expect(ins).toHaveLength(1)
+      expect(ins[0].payload[0]).toMatchObject({ cantitate: 2, lungime_m: 12.5, lungime_originala_m: 12.5 })
+    })
+  })
 
   // r7 (P1): răspunsul legării packing list-ului sosește DUPĂ ce omul a închis A și a deschis B → temporizatorul se crea după demontare și închidea B
   it('închis cât legarea packing list-ului aștepta răspunsul: la sosirea lui nu se mai programează nicio închidere (B rămâne deschis), părintele e anunțat', async () => {

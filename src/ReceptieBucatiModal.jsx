@@ -19,6 +19,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
 import { seriiDuplicate } from './receptieBucatiSerii.js'
+import { citesteCantitateRo } from './sumeRo.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', border:'#21262D', border2:'#30363D',
@@ -52,7 +53,10 @@ const SURSA_OPT = [['packing_list','Packing list'],['aviz','Aviz însoțire'],['
 
 const todayISO = () => new Date().toISOString().slice(0, 10)
 const uniq8 = () => Math.random().toString(36).slice(2, 10)
-const toNum = (v) => { if (v === '' || v == null) return null; const n = parseFloat(String(v).replace(',', '.')); return isFinite(n) ? n : null }
+// numerele scrise de om pe rând trec prin cititorul comun (review r3 #1527: „1 250” pleca drept 1, „1.234,56” drept 1,234);
+// o formă neînțeleasă sau ambiguă („12.500”) = refuz la validare, cu rândul și câmpul, nu o valoare tăiată
+const CAMPURI_NUMERICE = [['cantitate', 'cantitatea'], ['lungime_m', 'lungimea'], ['greutate_kg', 'greutatea'], ['unghi_curba', 'unghiul']]
+const nr = v => citesteCantitateRo(v).valoare
 
 // linie editabilă goală
 const linieGoala = (tip_material_id = null) => ({
@@ -212,9 +216,13 @@ export default function ReceptieBucatiModal({
   const validare = () => {
     if (!pid) return 'Alege proiectul.'
     if (linii.length === 0) return 'Nu există nicio bucată de recepționat.'
-    for (const l of linii) {
+    for (const [i, l] of linii.entries()) {
       if (!l.tip_material_id) return 'Fiecare rând trebuie să aibă un tip de material ales.'
-      const c = toNum(l.cantitate)
+      for (const [camp, eticheta] of CAMPURI_NUMERICE) {
+        const r = citesteCantitateRo(l[camp])
+        if (r.eroare) return `Rândul ${i + 1}, ${eticheta}: ${r.eroare}`
+      }
+      const c = nr(l.cantitate)
       if (c == null || c <= 0) return 'Cantitatea trebuie să fie > 0 pe fiecare rând.'
     }
     const dup = seriiDuplicate(linii)
@@ -235,7 +243,7 @@ export default function ReceptieBucatiModal({
 
       const rows = linii.map(l => {
         const tip = tipuriMap[l.tip_material_id]
-        const lung = tip?.are_lungime ? toNum(l.lungime_m) : null
+        const lung = tip?.are_lungime ? nr(l.lungime_m) : null
         return {
           proiect_id: Number(pid),
           comanda_furnizor_id: comandaFurnizorId || null,
@@ -247,9 +255,9 @@ export default function ReceptieBucatiModal({
           standard: head.standard?.trim() || null,
           lungime_m: lung,
           lungime_originala_m: lung,
-          greutate_kg: toNum(l.greutate_kg),
-          unghi_curba: toNum(l.unghi_curba),
-          cantitate: toNum(l.cantitate) ?? 1,
+          greutate_kg: nr(l.greutate_kg),
+          unghi_curba: nr(l.unghi_curba),
+          cantitate: nr(l.cantitate),   // validată > 0 mai sus (nu mai cade tăcut pe 1)
           um: tip?.um_implicit || 'buc',
           provenienta: head.provenienta,
           izolatie: head.izolatie || 'neizolata',
@@ -302,7 +310,7 @@ export default function ReceptieBucatiModal({
 
   if (!open) return null
 
-  const totalBuc = linii.reduce((s, l) => s + (toNum(l.cantitate) || 0), 0)
+  const totalBuc = linii.reduce((s, l) => s + (nr(l.cantitate) || 0), 0)
   const provColor = PROV_META[head.provenienta]?.color || G.muted
 
   return (

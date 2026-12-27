@@ -1,6 +1,36 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { valoareMiscare, laSchimbareTip } from './magazieProductieMiscare.js'
+import { valoareMiscare, laSchimbareTip, cantitateProductie } from './magazieProductieMiscare.js'
+
+// review r3 #1527 (P1): cantitatea „1,5” a componentei lotului pleca drept NULL, fără avertisment; „1 250” la consumul din stoc dădea NaN → „Alege materialul”
+describe('Producție → cantitatea componentei / consumului, prin cititorul comun', () => {
+  it('scriere românească citită corect; neînțeleasă / ambiguă = refuz cu mesaj, nu NULL tăcut', () => {
+    expect(cantitateProductie('1,5')).toEqual({ eroare: '', valoare: 1.5 })
+    expect(cantitateProductie('1 250')).toEqual({ eroare: '', valoare: 1250 })
+    expect(cantitateProductie('1.234,56')).toEqual({ eroare: '', valoare: 1234.56 })
+    expect(cantitateProductie('abc')).toEqual({ eroare: 'Cantitate: „abc” nu e o cantitate validă. Exemple: 1250 · 1 250 · 1234,56 · 1,5.', valoare: null })
+    expect(cantitateProductie('1.250').eroare).toMatch(/^Cantitate: „1\.250” poate însemna 1250 sau 1,25/)
+    expect(cantitateProductie('1.250').valoare).toBeNull()
+  })
+  it('componenta (opțională): gol / 0 = fără cantitate, fără eroare; consumul (obligatoriu): gol / 0 = eroare', () => {
+    expect(cantitateProductie('')).toEqual({ eroare: '', valoare: null })
+    expect(cantitateProductie('0')).toEqual({ eroare: '', valoare: null })
+    expect(cantitateProductie('', { obligatorie: true })).toEqual({ eroare: 'Completează cantitatea (mai mare ca 0).', valoare: null })
+    expect(cantitateProductie('0', { obligatorie: true }).eroare).toMatch(/mai mare ca 0/)
+    expect(cantitateProductie('2,5', { obligatorie: true })).toEqual({ eroare: '', valoare: 2.5 })
+  })
+  it('ecranul lotului folosește cititorul la componentă și la consumul din stoc (nu Number() / replace)', () => {
+    const src = readFileSync(new URL('./MagazieProductie.jsx', import.meta.url), 'utf8').split('\r').join('')
+    const i = src.indexOf('function LotModal'), lot = src.slice(i, src.indexOf('\nfunction ', i + 10))
+    expect(lot).toMatch(/const cant = cantitateProductie\(cNou\.cantitate\)\n\s*if \(cant\.eroare\) return onError\(cant\.eroare\)/)
+    expect(lot).toMatch(/cantitate: cant\.valoare, um: cNou\.um \|\| null,/)
+    expect(lot).toMatch(/const cc = cantitateProductie\(matCant, \{ obligatorie: true \}\)\n\s*if \(cc\.eroare\) return onError\(cc\.eroare\)\n\s*const cant = cc\.valoare/)
+    expect(lot).not.toMatch(/Number\(cNou\.cantitate\)/)
+    expect(lot).not.toMatch(/Number\(String\(matCant\)/)
+    // cititorul rulează înaintea oricărei scrieri (upload / insert)
+    expect(lot.indexOf('cantitateProductie(cNou.cantitate)')).toBeLessThan(lot.indexOf("supabase.storage.from('productie').upload"))
+  })
+})
 
 describe('Producție → mișcare de stoc: valoarea doar la vânzare', () => {
   it('vânzare: suma românească citită cu cititorul comun; ambiguu / invalid = eroare', () => {
