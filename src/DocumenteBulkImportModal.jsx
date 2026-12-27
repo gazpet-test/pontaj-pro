@@ -9,6 +9,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import { detectDocumentType, potrivesteAngajat, detectDate } from '../api/_hr_clasificare.js'
+import { citesteToate } from './lib/citireCompleta.js'   // audit 26.12.2026 D8: lista anti-dublură completă (nu primele 1000)
+import { marcheazaDubluri, bazaRandului, MSG_MARIME } from './lib/hrImportDubluri.js'
 
 // Theme consistent cu TabDocumentePersonale.jsx
 const G = {
@@ -61,56 +63,41 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
   const [rows, setRows] = useState([])  // { id, file, employeeId, tipId, dataEmitere, dataExpirare, faraExpirare, action, confidenceEmp, confidenceTip, isDuplicate }
   const [importing, setImporting] = useState(false)
   const [progress, setProgress] = useState({ done: 0, total: 0, errors: [] })
-  const [existingDocs, setExistingDocs] = useState(new Set())  // key: `${employee_id}::${fisier_nume}`
+  const [existingDocs, setExistingDocs] = useState(new Set())  // key: `${employee_id}::${fisier_nume}`; null = lista nu s-a putut citi → importul e oprit
   const [loadingExisting, setLoadingExisting] = useState(true)
-  
-  // Fetch documente existente la mount pentru anti-dublură check
+  const [eroareExisting, setEroareExisting] = useState(null)
+
+  // Fetch documente existente la mount pentru anti-dublură check. Audit 26.12.2026 D8: citire COMPLETĂ pe pagini — plafonul PostgREST (1000)
+  // lăsa lista anti-dublură fără documentele vechi, deci reimportul le dubla; o citire picată nu mai înseamnă „nu există dubluri”, ci import oprit.
   useEffect(() => {
     ;(async () => {
       setLoadingExisting(true)
-      const { data, error } = await supabase
-        .from('hr_documente_personale')
-        .select('employee_id, fisier_nume')
-      if (!error && data) {
-        const set = new Set()
-        for (const d of data) {
-          set.add(`${d.employee_id}::${d.fisier_nume}`)
-        }
-        setExistingDocs(set)
-      }
+      try {
+        const data = await citesteToate(() => supabase.from('hr_documente_personale').select('id, employee_id, fisier_nume'))
+        setExistingDocs(new Set(data.map(d => `${d.employee_id}::${d.fisier_nume}`)))
+        setEroareExisting(null)
+      } catch (e) { setExistingDocs(null); setEroareExisting(e?.message || String(e)) }
       setLoadingExisting(false)
     })()
   }, [])
-  
-  // Helper: verifică dacă un rând e duplicat
-  const checkDuplicate = (employeeId, fileName) => {
-    if (!employeeId || !fileName) return false
-    return existingDocs.has(`${employeeId}::${fileName}`)
-  }
-  
-  // Auto-process la upload
+  // lista completă a ajuns → rândurile alese între timp se remarchează (dublurile devin „skip”)
+  useEffect(() => { if (existingDocs) setRows(prev => marcheazaDubluri(prev, existingDocs)) }, [existingDocs])
+
+  const importBlocat = loadingExisting || existingDocs == null
+
+  // Auto-process la upload. Dublurile (față de BD și în lot) le pune DOAR marcheazaDubluri, din `baza` (ce ar fi rândul fără dublură):
+  // un rând cu încredere mică rămâne „⚠ Verifică” și după ce geamănul lui din lot e șters (review Astra 6.3 P1).
   const processFiles = (files) => {
     const newRows = Array.from(files).map((file, idx) => {
       const { tip, confidence: tipConf } = detectDocumentType(file.name, tipuri)
       const { employee: emp, confidence: empConf } = potrivesteAngajat(file.name, employees)
       const dataEmitere = detectDate(file.name)
-      const isDuplicate = emp ? checkDuplicate(emp.id, file.name) : false
-      
-      // Determinare action
-      let action = 'ready'
-      let errorMsg = null
-      if (isDuplicate) {
-        action = 'skip'
-        errorMsg = '🔁 Duplicat — există deja în BD'
-      } else if (!tip || !emp) {
-        action = 'review'
-      } else if (tipConf < 70 || empConf < 50) {
-        action = 'review'
-      }
-      
-      // Verificare mărime
-      if (file.size > 10485760) { action = 'skip'; errorMsg = '⏭ Peste 10 MB' }
-      
+
+      // Determinare action (fără dublură)
+      const baza = file.size > 10485760 ? { action: 'skip', errorMsg: MSG_MARIME }
+        : (!tip || !emp || tipConf < 70 || empConf < 50) ? { action: 'review', errorMsg: null }
+        : { action: 'ready', errorMsg: null }
+
       return {
         id: `${Date.now()}-${idx}-${Math.random()}`,
         file,
@@ -120,15 +107,17 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
         dataExpirare: '',
         faraExpirare: tip ? !tip.are_expirare : false,
         observatii: '',
-        action,
+        action: baza.action,
         confidenceEmp: empConf,
         confidenceTip: tipConf,
         statusFinal: null,
-        errorMsg,
-        isDuplicate,
+        errorMsg: baza.errorMsg,
+        isDuplicate: false,
+        baza,
       }
     })
-    setRows(prev => [...prev, ...newRows])
+    // dublurile din același lot (același fișier ales de două ori) se văd din prima; față de BD se remarchează când lista completă ajunge
+    setRows(prev => marcheazaDubluri([...prev, ...newRows], existingDocs))
   }
   
   const handleDrop = (e) => {
@@ -143,27 +132,13 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
   }
   
   const updateRow = (id, patch) => {
-    setRows(prev => prev.map(r => {
+    setRows(prev => marcheazaDubluri(prev.map(r => {
       if (r.id !== id) return r
       const updated = { ...r, ...patch }
-      // Re-check duplicate dacă s-a schimbat employeeId
-      if (patch.employeeId !== undefined) {
-        updated.isDuplicate = checkDuplicate(updated.employeeId, updated.file.name)
-        if (updated.isDuplicate) {
-          updated.errorMsg = '🔁 Duplicat — există deja în BD'
-        } else if (updated.errorMsg === '🔁 Duplicat — există deja în BD') {
-          updated.errorMsg = null
-        }
-      }
-      // Recalculează action după update
-      if (updated.action !== 'skip' || patch.employeeId !== undefined || patch.tipId !== undefined) {
-        if (updated.isDuplicate) {
-          updated.action = 'skip'
-        } else if (updated.employeeId && updated.tipId) {
-          updated.action = 'ready'
-        } else {
-          updated.action = 'review'
-        }
+      // Omul a ales angajatul / tipul → baza se recalculează (ready dacă ambele sunt alese, altfel review); „peste 10 MB” rămâne skip.
+      // Dublura (față de BD / în lot) o pune marcheazaDubluri pe toată lista, din baza nouă.
+      if ((patch.employeeId !== undefined || patch.tipId !== undefined) && bazaRandului(updated).errorMsg !== MSG_MARIME) {
+        updated.baza = { action: updated.employeeId && updated.tipId ? 'ready' : 'review', errorMsg: null }
       }
       // Auto-set faraExpirare bazat pe tip dacă nu e setat manual
       if (patch.tipId) {
@@ -173,10 +148,11 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
         }
       }
       return updated
-    }))
+    }), existingDocs))   // review r3 P2: după schimbarea angajatului, dublurile din lot se recalculează pe toată lista
   }
-  
-  const removeRow = (id) => setRows(prev => prev.filter(r => r.id !== id))
+
+  // review r3 P2: după ștergerea unui rând, geamănul lui rămas singur redevine „ready” (altfel rămânea „skip” și importul era blocat)
+  const removeRow = (id) => setRows(prev => marcheazaDubluri(prev.filter(r => r.id !== id), existingDocs))
   
   const tipuriGrupate = useMemo(() => {
     return tipuri.filter(t => t.activ).reduce((acc, t) => {
@@ -187,7 +163,7 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
   
   const stats = useMemo(() => ({
     total: rows.length,
-    ready: rows.filter(r => r.action === 'ready').length,
+    ready: rows.filter(r => r.action === 'ready' && r.statusFinal !== 'success').length,   // exact ce ar intra la import (butonul „Import N”)
     review: rows.filter(r => r.action === 'review').length,
     skip: rows.filter(r => r.action === 'skip').length,
     duplicates: rows.filter(r => r.isDuplicate).length,
@@ -196,6 +172,12 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
   }), [rows])
   
   const doImport = async () => {
+    if (importBlocat) return   // D8: fără lista anti-dublură completă nu se importă nimic (butonul e și el dezactivat)
+    // ultima reverificare a dublurilor pe lista completă, chiar înaintea importului (nu pe ce a decis rândul la alegerea fișierului).
+    // Review Astra 6.3 P1: se importă EXACT ce arată ecranul („Import N fișiere”) — dacă reverificarea schimbă ceva, lista se actualizează
+    // și omul apasă din nou, nu se inserează rânduri pe care nu le-a văzut „✓ Ready”.
+    const verificate = marcheazaDubluri(rows, existingDocs)
+    if (verificate !== rows) { setRows(verificate); showToast('Lista s-a reverificat față de documentele din BD — verifică rândurile marcate și apasă din nou Import', 'warn'); return }
     const toImport = rows.filter(r => r.action === 'ready' && r.statusFinal !== 'success')
     if (toImport.length === 0) { showToast('Niciun fișier gata de import', 'warn'); return }
     
@@ -327,6 +309,8 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
               PDF, JPG, PNG, WEBP · max 10 MB per fișier · {rows.length} fișiere selectate
               {loadingExisting ? (
                 <span style={{marginLeft:8, color:G.yellow}}>⏳ încarc lista anti-dublură...</span>
+              ) : existingDocs == null ? (
+                <span style={{marginLeft:8, color:G.red}}>⛔ lista anti-dublură nu s-a putut citi complet ({eroareExisting}) — importul e oprit; închide și reîncearcă</span>
               ) : (
                 <span style={{marginLeft:8, color:G.green}}>🛡 anti-dublură activă ({existingDocs.size} docs în BD)</span>
               )}
@@ -498,8 +482,9 @@ export default function DocumenteBulkImportModal({ employees, tipuri, onClose, o
             <button onClick={onClose} disabled={importing} style={{...S.btnS, opacity: importing ? 0.4 : 1}}>
               {stats.success > 0 ? 'Închide' : 'Anulează'}
             </button>
-            <button onClick={doImport} disabled={importing || stats.ready === 0}
-              style={{...S.btnP, opacity: (importing || stats.ready === 0) ? 0.4 : 1}}>
+            <button onClick={doImport} disabled={importing || stats.ready === 0 || importBlocat}
+              title={importBlocat ? 'Lista anti-dublură nu e citită complet — importul e oprit' : undefined}
+              style={{...S.btnP, opacity: (importing || stats.ready === 0 || importBlocat) ? 0.4 : 1}}>
               {importing ? `⏳ Import... (${progress.done}/${progress.total})` : `📥 Import ${stats.ready} fișiere`}
             </button>
           </div>
