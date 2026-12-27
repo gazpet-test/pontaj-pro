@@ -313,6 +313,18 @@ domObligatoriu('Marketing › ecran (postări libere, clip, publicare o singură
     await m.pana(() => m.text().includes('starea nu s-a salvat'))
     expect(m.text()).not.toContain('codul lui e salvat'); expect(m.text()).not.toContain('Publicarea a eșuat')
     curataTot()
+    // r3 Jakarinos P2 (r2): codul salvat, starea CITITĂ („se prelucrează”), dar consemnarea nescrisă → avertismentul serverului ca atare, fără „nu s-a putut citi”
+    m = await deschide({ postari: [clip], invoke: { publica: () => ({ data: { ok: true, stare: 'in_procesare', clip: true, fb_video_id: 'v1', cod_salvat: true, avertisment: 'Rezultatul verificării nu a putut fi salvat (eroare la scriere); starea rămâne cea de dinainte, reîncearcă.' }, error: null }) } })
+    await m.apasa(m.buton('Publică pe Facebook'))
+    await m.pana(() => m.text().includes('codul lui e salvat'))
+    expect(m.text()).toContain('nu a putut fi salvat'); expect(m.text()).not.toContain('nu s-a putut citi'); expect(m.text()).not.toContain('Publicarea a eșuat')
+    curataTot()
+    // r3 Jakarinos P2 (r2): poze — postarea a apărut, dar starea / linkul nu s-au salvat → avertismentul serverului, NU „Link salvat”
+    m = await deschide({ postari: [{ ...pS, status: 'aprobata', poze: ['r/1.jpg', 'r/2.jpg'] }], invoke: { publica: () => ({ data: { ok: true, stare: 'publicata', fb_post_id: 'pg_123', permalink: 'https://www.facebook.com/p/123', poze: 2, avertisment: 'Postarea a apărut, dar starea nu s-a salvat; se verifică automat.' }, error: null }) } })
+    await m.apasa(m.buton('Publică pe Facebook'))
+    await m.pana(() => m.text().includes('starea nu s-a salvat'))
+    expect(m.text()).not.toContain('Link salvat'); expect(m.text()).not.toContain('Publicat!')
+    curataTot()
     const I = 'bbbbbbbb-0000-4000-8000-000000000001'
     m = await deschide({ postari: [pL({ status: 'de_verificat', clip: '20/a.mp4', eroare: 'neclar', publicare_incercare: I })], invoke: {
       verifica: () => ({ data: { ok: true, stare: 'de_verificat', incercare: I, incompleta: false, mesaj: 'Am găsit pe pagină 2 postări cu același text.',

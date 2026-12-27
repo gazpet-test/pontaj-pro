@@ -925,6 +925,16 @@ Deno.test('P2-01: clipul acceptat (codul salvat) cu prima citire a stării făr�
   pregateste(baza({ extern: facebook({ 'GET /v22.0/v1': eroareFb }) }))
   r = await corp(await publica(20))
   assert.equal(r.j.stare, 'eroare', JSON.stringify(r.j)); assert.match(r.j.error, /codec/); assert.equal(post(20).status, 'eroare')
+  // (r3 Jakarinos P2) poze: postarea a apărut, dar scrierea finală (publicata + link) e refuzată → ok, permalink prezent, avertismentul
+  // „starea nu s-a salvat”; rândul rămâne in_publicare (nu se poate republica: 409). Ecranul NU trebuie să spună „Link salvat”.
+  const s1 = baza(); const erori1: Record<string, string> = {}; s1.eroriScriere = erori1
+  s1.extern = facebook({ 'POST /v22.0/pg/feed': () => { erori1.marketing_postari = 'statement timeout (proba)'; return ok({ id: 'pg_123' }) } })
+  j = pregateste(s1)
+  r = await corp(await publica(10))
+  assert.equal(r.j.ok, true, JSON.stringify(r.j)); assert.equal(r.j.stare, 'publicata'); assert.equal(r.j.permalink, 'https://www.facebook.com/p/123')
+  assert.match(r.j.avertisment, /starea nu s-a salvat/); assert.equal(r.j.error, undefined)
+  assert.equal(post(10).status, 'in_publicare'); assert.equal(post(10).fb_permalink, null); assert.equal(apeluri(j, 'POST /v22.0/pg/feed'), 1)
+  assert.equal((await corp(await publica(10))).status, 409); assert.equal(apeluri(j, 'POST /v22.0/pg/feed'), 1)
 })
 
 Deno.test('mutanți 20270318a r3: codul ales pierdut când starea nu se citește / scrierea fără codul anterior / avertismentul raportat ca eșec / candidați căutați la cod cunoscut necitibil', async () => {
