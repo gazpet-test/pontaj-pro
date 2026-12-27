@@ -18,7 +18,8 @@
 --        CF_CURS_LIPSA    emiterea (status emisa / in_tranzit / ajunsa / receptionata / in_stoc) in alta moneda cere cursul; o comanda VECHE,
 --                         deja emisa in valuta fara curs, poate merge mai departe (receptie, statusuri) DOAR cu aceeasi moneda - schimbarea
 --                         monedei in alta valuta fara curs e refuzata -, dar nu intra in stoc (pct. 3).
---      Dupa regula, trigger-ul pune marcajul curs_inghetat_la = now() daca randul NOU are dovada si marcajul lipseste.
+--      Dupa regula, trigger-ul pune marcajul curs_inghetat_la = now() daca marcajul lipseste si randul NOU sau cel VECHI are dovada (o comanda
+--      veche receptionata ramane inghetata si cand prima ei scriere dupa migrare ii intoarce statusul sau ii goleste campul de receptie).
 --      Serverul (service_role / postgres) e scutit DOAR de verificarea dreptului (CF_DREPT); regulile de date se aplica tuturor (L07).
 --   3. public.fn_cf_intra_stoc(...): CREATE OR REPLACE cu corpul de AZI (cel scris de 20270320a, verificat pe md5) + 4 inlocuiri numarate
 --      (scripts/achizitii/20270325a_corpuri.mjs): RON / LEI = pretul liniei; alta moneda FARA curs = refuz CF_CURS_LIPSA inaintea oricarei
@@ -35,7 +36,7 @@
 -- Dependente (L15, amprente pe md5(replace(prosrc, chr(13), ''))): fn_cf_intra_stoc = corpul 20270320a (77172ed3...); fn_cf_drept_achizitii_intern
 --   si fn_cf_dovada_receptie_intern = 20270110a; fn_stocuri_aplica_miscare = productie; din 20270320a aplicata: fn_acces_achizitii_scriere /
 --   fn_acces_achizitii_modul / fn_acces_identitate_proprie (corp exact, din textul migrarii aplicate), trigger-ul trg_acces_identitate (definitie
---   exacta, activ), cele 4 politici ale comenzii (text exact), fn_transfer_executa_intern (forma: semnatura, DEFINER, proprietar, drepturi doar
+--   exacta, activ), cele 4 politici ale comenzii (text exact) cu RLS ACTIV pe tabel, fn_transfer_executa_intern (forma: semnatura, DEFINER, proprietar, drepturi doar
 --   postgres, search_path; corpul lui e cel dinaintea 20270320a si nu e in niciun export citit de mine - amprenta exacta o poate adauga
 --   coordonatoarea din productie). Revenirea 20270320a refuza cat timp 20270325a e aplicata (corpul fn_cf_intra_stoc difera): se revine intai
 --   20270325a.
@@ -108,15 +109,17 @@ BEGIN
                                FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a) q) = 'postgres|EXECUTE') THEN
     RAISE EXCEPTION '20270325a: necesita 20270320a aplicata (fn_acces_achizitii_* / fn_acces_identitate_proprie cu corpul exact, fn_transfer_executa_intern in forma ei) - nimic schimbat: %', coalesce(v, 'NULL');
   END IF;
-  -- 20270320a aplicata, exact: trigger-ul de identitate (definitie, activ) si politicile comenzii (textul tuturor celor 4)
+  -- 20270320a aplicata, exact: trigger-ul de identitate (definitie, activ), politicile comenzii (textul tuturor celor 4) si RLS activ pe tabel
+  -- (politicile exacte nu inseamna nimic cu RLS dezactivat)
   IF (SELECT regexp_replace(pg_get_triggerdef(t.oid), 'public\.', '', 'g') || CASE WHEN t.tgenabled = 'O' THEN '' ELSE ':' || t.tgenabled::text END
         FROM pg_trigger t WHERE t.tgrelid = v_cf AND t.tgname = 'trg_acces_identitate' AND NOT t.tgisinternal) IS DISTINCT FROM c_trg_identitate
+     OR (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = v_cf) IS DISTINCT FROM true
      OR (SELECT string_agg(po.polname || ':' || po.polcmd::text || ':' || po.polpermissive::text || ':'
                            || coalesce((SELECT string_agg(r.rolname, '+' ORDER BY r.rolname COLLATE "C") FROM pg_roles r WHERE r.oid = ANY (po.polroles)), 'PUBLIC') || ':'
                            || coalesce(regexp_replace(pg_get_expr(po.polqual, po.polrelid), 'public\.', '', 'g'), '-') || ':'
                            || coalesce(regexp_replace(pg_get_expr(po.polwithcheck, po.polrelid), 'public\.', '', 'g'), '-'), ' ' ORDER BY po.polname COLLATE "C")
            FROM pg_policy po WHERE po.polrelid = v_cf) IS DISTINCT FROM c_politici THEN
-    RAISE EXCEPTION '20270325a: necesita 20270320a aplicata (trigger-ul trg_acces_identitate si politicile comenzii, exact) - nimic schimbat';
+    RAISE EXCEPTION '20270325a: necesita 20270320a aplicata (trigger-ul trg_acces_identitate si politicile comenzii, exact, cu RLS activ) - nimic schimbat';
   END IF;
   -- fn_cf_intra_stoc: corpul si atributele de azi, exact (o functie schimbata intre timp nu se rescrie orb)
   IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_stoc
@@ -268,7 +271,9 @@ BEGIN
     END IF;
     RAISE EXCEPTION '%', v_err USING ERRCODE = 'P0001';
   END IF;
-  IF NEW.curs_inghetat_la IS NULL AND public.fn_cf_curs_dovada_intern(NEW) THEN
+  -- marcajul: la prima scriere care VEDE dovada - pe randul nou SAU pe cel vechi (o comanda veche receptionata inaintea migrarii isi pastreaza
+  -- inghetarea si cand prima scriere ii intoarce statusul / ii goleste campul de receptie)
+  IF NEW.curs_inghetat_la IS NULL AND (public.fn_cf_curs_dovada_intern(NEW) OR (TG_OP = 'UPDATE' AND public.fn_cf_curs_dovada_intern(OLD))) THEN
     NEW.curs_inghetat_la := now();
   END IF;
   RETURN NEW;
@@ -380,7 +385,7 @@ DECLARE
   c_stoc_nou CONSTANT text := '6f873b96f17e15219ea2171a9ed81621';
   c_dovada_nou CONSTANT text := '2668a484927efa08f716180701317422';
   c_regula CONSTANT text := '274305e113887010f8a622df6b1bb5a2';
-  c_trigger CONSTANT text := '845fee0c278bfa14e14e4fa9e5e70fbb';
+  c_trigger CONSTANT text := '90665117ef929c062df26142c7596f9a';
   -- C_POST sfarsit
   c_acl_stoc CONSTANT text[] := ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false'];
   c_atr_stoc CONSTANT text := 'p_cheie uuid, p_linie_id bigint, p_cantitate numeric, p_transfer_proiect boolean DEFAULT false|jsonb|f|u|f|100|0';

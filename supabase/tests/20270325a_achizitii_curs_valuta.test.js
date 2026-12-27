@@ -25,7 +25,7 @@ const MD5_AZI = '77172ed34bf52dbd229784ffdc5dafd3'      // fn_cf_intra_stoc inst
 const MD5_NOU = '6f873b96f17e15219ea2171a9ed81621'
 const MD5_DOVADA = '2668a484927efa08f716180701317422'
 const MD5_REGULA = '274305e113887010f8a622df6b1bb5a2'
-const MD5_TRIGGER = '845fee0c278bfa14e14e4fa9e5e70fbb'
+const MD5_TRIGGER = '90665117ef929c062df26142c7596f9a'
 // 20270320a aplicata (corpurile din textul migrarii aplicate): preflight-ul le cere exact
 const MD5_ACCES_SCRIERE = 'e7568bb0b4b937b5697e34b91641f69f'
 const MD5_ACCES_MODUL = '78fb4c6f6b3b41851ff31f26d37787f8'
@@ -148,7 +148,8 @@ describe('20270325a: pretul in valuta intra in lei la cursul comenzii; fara curs
     expect(t).toContain("v_client boolean := current_user NOT IN ('service_role', 'postgres');")
     expect(t).toContain('v_uid uuid := auth.uid();')
     expect(t).toMatch(/IF v_client AND v_uid IS NULL THEN\s*\n\s*RAISE EXCEPTION 'CF_DREPT: operatie nepermisa' USING ERRCODE = '42501';/)
-    expect(t).toContain('IF NEW.curs_inghetat_la IS NULL AND public.fn_cf_curs_dovada_intern(NEW) THEN\n    NEW.curs_inghetat_la := now();\n  END IF;')
+    // jak r2 P1: marcajul si din dovada randului VECHI (comanda receptionata inaintea migrarii, prima scriere ii intoarce statusul)
+    expect(t).toContain("IF NEW.curs_inghetat_la IS NULL AND (public.fn_cf_curs_dovada_intern(NEW) OR (TG_OP = 'UPDATE' AND public.fn_cf_curs_dovada_intern(OLD))) THEN\n    NEW.curs_inghetat_la := now();\n  END IF;")
     expect(t.indexOf('v_err := public.fn_cf_curs_regula_intern(TG_OP, OLD, NEW, v_uid, v_client);')).toBeLessThan(t.indexOf('NEW.curs_inghetat_la := now();'))
     // trigger-ul pe TOATE coloanele (dovada vine si din campurile de receptie); drepturile: dovada + regula pentru clienti, functia trigger doar postgres
     expect(MIG).toContain('CREATE TRIGGER trg_cf_curs_valuta BEFORE INSERT OR UPDATE ON public.comenzi_furnizor\n  FOR EACH ROW EXECUTE FUNCTION public.fn_cf_curs_valuta();')
@@ -171,7 +172,9 @@ describe('20270325a: pretul in valuta intra in lei la cursul comenzii; fara curs
     const pre = MIG.slice(MIG.indexOf('DO $pre$'), MIG.indexOf('END $pre$;'))
     expect(pre).toContain("md5(replace(p.prosrc, chr(13), '')) = c_stoc_azi")
     expect(pre).toMatch(/necesita 20270320a aplicata \(fn_acces_achizitii_\*/)
-    expect(pre).toMatch(/necesita 20270320a aplicata \(trigger-ul trg_acces_identitate si politicile comenzii, exact\)/)
+    expect(pre).toMatch(/necesita 20270320a aplicata \(trigger-ul trg_acces_identitate si politicile comenzii, exact, cu RLS activ\)/)
+    // jak r2 P2: politicile exacte nu inseamna nimic cu RLS dezactivat
+    expect(pre).toContain('OR (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = v_cf) IS DISTINCT FROM true')
     expect(MIG.slice(MIG.indexOf('DO $post$'))).toContain("current_setting('gazpet.f325_stoc_oid', true)")
     expect(REV.slice(REV.indexOf('DO $post$'))).toContain("md5(replace(p.prosrc, chr(13), '')) = c_stoc_azi")
   })
@@ -207,6 +210,8 @@ describe('20270325a: forma pentru runner', () => {
     expect(CLONA).toContain("numar_comanda NOT LIKE 'PROBA325_%'")
     expect(CLONA).toMatch(/PROBA C1: intrarea in stoc fara curs a trecut/)
     expect(CLONA).toMatch(/PROBA C1b: schimbarea monedei % -> % fara curs a trecut/)
+    expect(CLONA).toMatch(/PROBA C1c: comanda veche % cu statusul intors si campurile de receptie golite, marcajul inghetarii lipseste/)
+    expect(CLONA).toContain("RAISE EXCEPTION USING ERRCODE = 'P0325', MESSAGE = 'C1c: anulez scrierea de proba';")
     expect(CLONA).toMatch(/PROBA C2: comanda % are dovada de receptie, dar marcajul inghetarii lipseste/)
     // A: inghetarea permanenta (A5, cu NEACOPERIT declarat daca statusul nu se poate intoarce pe clona) si marcajul care nu se sterge de mana (A6)
     expect(CLONA).toMatch(/PROBA A5: schimbarea cursului dupa intoarcerea statusului la emisa a trecut/)

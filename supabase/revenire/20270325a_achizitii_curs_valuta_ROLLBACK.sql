@@ -32,7 +32,7 @@ DECLARE
   c_stoc_nou CONSTANT text := '6f873b96f17e15219ea2171a9ed81621';
   c_dovada_nou CONSTANT text := '2668a484927efa08f716180701317422';
   c_regula CONSTANT text := '274305e113887010f8a622df6b1bb5a2';
-  c_trigger CONSTANT text := '845fee0c278bfa14e14e4fa9e5e70fbb';
+  c_trigger CONSTANT text := '90665117ef929c062df26142c7596f9a';
   -- C_REV sfarsit
   c_acl_stoc CONSTANT text[] := ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false'];
   c_atr_stoc CONSTANT text := 'p_cheie uuid, p_linie_id bigint, p_cantitate numeric, p_transfer_proiect boolean DEFAULT false|jsonb|f|u|f|100|0';

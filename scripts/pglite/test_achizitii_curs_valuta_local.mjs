@@ -195,6 +195,8 @@ if (ruleaza('t0')) {
     ['fn_transfer_executa_intern executabila de clienti', `GRANT EXECUTE ON FUNCTION ${SIG_TRANSFER_INTERN} TO authenticated`, /necesita 20270320a aplicata \(fn_acces_achizitii_/],
     ['fn_transfer_executa_intern INVOKER', `ALTER FUNCTION ${SIG_TRANSFER_INTERN} SECURITY INVOKER`, /necesita 20270320a aplicata \(fn_acces_achizitii_/],
     ['coloana marcajului exista deja', 'ALTER TABLE public.comenzi_furnizor ADD COLUMN curs_inghetat_la timestamptz', /un obiect al migrarii exista deja/],
+    // jak r2 P2: politicile exacte nu inseamna nimic cu RLS dezactivat
+    ['RLS dezactivat pe comanda (politicile neschimbate)', 'ALTER TABLE public.comenzi_furnizor DISABLE ROW LEVEL SECURITY', /necesita 20270320a aplicata \(trigger-ul trg_acces_identitate si politicile comenzii, exact, cu RLS activ\)/],
   ]
   for (const [nume, sql, re] of REFUZURI) {
     const d = await bazaAzi(); await d.exec(sql)
@@ -387,6 +389,20 @@ if (ruleaza('t2')) {
   // viewer-ul nu intra in stoc (dreptul din corp, ca azi) - pe o comanda receptionata cu curs (E_DRAFT e intoarsa la emisa mai sus)
   const vv = await intraStoc(db, VIEW, r1.linie, 1)
   ok(refuz(vv, 'CF_DREPT', '42501'), `viewer: intrarea in stoc = CF_DREPT (${vv.err})`)
+  // jak r2 P1: comanda veche receptionata INAINTEA migrarii (fara marcaj, dovada doar din status): prima scriere care ii intoarce statusul
+  // trebuie sa puna marcajul din dovada randului VECHI; altfel cursul s-ar putea completa si apoi schimba la nesfarsit
+  const m3 = await idComanda(db, 'MOSTENIRE_EUR_3')
+  ok(!(await marcaj(m3)), 'comanda veche receptionata: fara marcaj pana la prima scriere de dupa migrare')
+  const w1 = await upd(db, ACH, m3, "status = 'emisa'")
+  ok(!w1.err && w1.rows.length === 1 && await marcaj(m3), `comanda veche receptionata, statusul intors la emisa: marcajul se pune din dovada randului vechi (${w1.err || 'ok'})`)
+  const w2 = await upd(db, ACH, m3, 'curs_ron = 5')
+  ok(!w2.err && (await comanda(db, 'MOSTENIRE_EUR_3')).curs_ron === '5', `cursul LIPSA se completeaza si pe comanda veche inghetata (${w2.err || 'ok'})`)
+  const w3 = await upd(db, ACH, m3, 'curs_ron = 6'), w4 = await upd(db, ACH, m3, "moneda = 'USD'")
+  ok(refuz(w3, 'CF_CURS_INGHETAT') && refuz(w4, 'CF_CURS_INGHETAT') && (await comanda(db, 'MOSTENIRE_EUR_3')).curs_ron === '5', `apoi cursul / moneda nu se mai schimba, desi statusul e emisa (${w3.err} | ${w4.err})`)
+  // comanda veche cu cursul completat (marcajul pus la completare): statusul intors + campurile golite nu scot marcajul
+  const m0 = await idComanda(db, 'MOSTENIRE_EUR_0')
+  const w5 = await upd(db, ACH, m0, "status = 'emisa', receptie_mp_la = NULL, receptie_achizitii_la = NULL")
+  ok(!w5.err && await marcaj(m0), `comanda veche cu cursul completat: statusul intors + campurile golite nu scot marcajul (${w5.err || 'ok'})`)
 }
 
 if (ruleaza('t3')) {
@@ -462,7 +478,9 @@ const MUTANTI = [
   ['dovada doar din campurile comenzii (fara linii / jurnal)', s => s.replace('  RETURN EXISTS (SELECT 1 FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = p_cf.id AND public.fn_cf_dovada_receptie_intern(l, p_cf));', '  RETURN false;')],
   // jak r1 P1: inghetarea fara marcaj permanent = statusul intors la emisa dezgheata cursul
   ['inghetarea nu e permanenta (marcajul ignorat)', s => s.replace('    v_dovada := p_old.curs_inghetat_la IS NOT NULL OR public.fn_cf_curs_dovada_intern(p_old) OR public.fn_cf_curs_dovada_intern(p_new);', '    v_dovada := public.fn_cf_curs_dovada_intern(p_old);')],
-  ['marcajul nu se scrie', s => s.replace('  IF NEW.curs_inghetat_la IS NULL AND public.fn_cf_curs_dovada_intern(NEW) THEN\n    NEW.curs_inghetat_la := now();\n  END IF;\n', '')],
+  ['marcajul nu se scrie', s => s.replace("  IF NEW.curs_inghetat_la IS NULL AND (public.fn_cf_curs_dovada_intern(NEW) OR (TG_OP = 'UPDATE' AND public.fn_cf_curs_dovada_intern(OLD))) THEN\n    NEW.curs_inghetat_la := now();\n  END IF;\n", '')],
+  // jak r2 P1: marcajul doar din randul nou = comanda veche receptionata isi pierde dovada la prima scriere care ii intoarce statusul
+  ['marcajul doar din randul nou', s => s.replace(" OR (TG_OP = 'UPDATE' AND public.fn_cf_curs_dovada_intern(OLD))) THEN\n    NEW.curs_inghetat_la := now();", ") THEN\n    NEW.curs_inghetat_la := now();")],
   ['marcajul se poate sterge de mana', s => s.replace('  IF (CASE WHEN v_update THEN p_new.curs_inghetat_la IS DISTINCT FROM p_old.curs_inghetat_la ELSE p_new.curs_inghetat_la IS NOT NULL END) THEN', '  IF false THEN')],
   ['dovada doar pe randul vechi (receptie + alt curs in aceeasi scriere)', s => s.replace(' OR public.fn_cf_curs_dovada_intern(p_new);', ';')],
   ['dreptul cursului neverificat', s => s.replace('  IF p_client AND v_curs_schimbat AND NOT coalesce(public.fn_cf_drept_achizitii_intern(p_uid), false) THEN', '  IF false THEN')],
@@ -482,6 +500,11 @@ async function scenariiPrind(t) {
   await upd(d, ACH, r1.id, "status = 'receptionata'")
   const r2 = await intraStoc(d, ACH, r1.linie, 3); if (r2.err || r2.pret !== '16.6235') return `rotunjire: ${r2.err || r2.pret}`
   const l2 = await intraStoc(d, ACH, await idLinie(d, 'MOSTENIRE_EUR_3'), 1); if (!refuz(l2, 'CF_CURS_LIPSA')) return `veche fara curs: ${l2.err || 'a intrat cu ' + l2.pret}`
+  // jak r2 P1: comanda veche receptionata, statusul intors la emisa la prima scriere -> cursul completat apoi nu se mai schimba
+  const m3 = await idComanda(d, 'MOSTENIRE_EUR_3')
+  const g1 = await upd(d, ACH, m3, "status = 'emisa'"); if (g1.err) return `veche receptionata, status intors: ${g1.err}`
+  const g2 = await upd(d, ACH, m3, 'curs_ron = 5'); if (g2.err) return `veche receptionata, curs completat: ${g2.err}`
+  const g3 = await upd(d, ACH, m3, 'curs_ron = 6'); if (!refuz(g3, 'CF_CURS_INGHETAT')) return `veche receptionata, statusul intors: cursul se schimba (${g3.err || 'a trecut'})`
   const a1 = await comandaNoua(d, ACH, { nr: 'E_FARA_CURS', moneda: 'EUR', status: 'emisa' }); if (!refuz(a1, 'CF_CURS_LIPSA')) return `emitere fara curs: ${a1.err || 'a trecut'}`
   const a2 = await comandaNoua(d, ACH, { nr: 'E_OK', moneda: 'EUR', status: 'emisa', curs: 5 }); if (a2.err) return `emitere cu curs: ${a2.err}`
   const a5 = await upd(d, ACH, a2.id, 'curs_ron = NULL'); if (!refuz(a5, 'CF_CURS_LIPSA')) return `stergerea cursului: ${a5.err || 'a trecut'}`
@@ -549,7 +572,8 @@ if (ruleaza('t5')) {
     ['pretul 0 convertit cu marcaj', /^PROBA B ZERO: motivul are marcaj de conversie/],
     ['inghetarea nu e permanenta (marcajul ignorat)', /^PROBA A5: schimbarea cursului dupa intoarcerea statusului la emisa a trecut/],
     ['marcajul nu se scrie', /^PROBA A4: marcajul inghetarii \(curs_inghetat_la\) lipseste dupa receptie/],
-    ['marcajul se poate sterge de mana', /^PROBA A6: stergerea marcajului inghetarii a trecut/]]
+    ['marcajul se poate sterge de mana', /^PROBA A6: stergerea marcajului inghetarii a trecut/],
+    ['marcajul doar din randul nou', /^PROBA C1c: comanda veche .* statusul intors si campurile de receptie golite, marcajul inghetarii lipseste/]]
   for (const [nume, re] of PRINDE) {
     const tm = reamprenteaza(MUTANTI.find(m => m[0] === nume)[1](MIG))
     const x = await bazaAzi(); const ax = await aplica(x, tm)

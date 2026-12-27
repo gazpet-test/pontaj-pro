@@ -203,6 +203,22 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     IF SQLERRM NOT LIKE (CASE WHEN v_c.dovada THEN 'CF_CURS_INGHETAT:%' ELSE 'CF_CURS_LIPSA:%' END) THEN RAISE; END IF;
   END;
+  -- C1c: comanda veche cu dovada (receptionata INAINTEA migrarii, fara marcaj): prima scriere care ii intoarce statusul si ii goleste
+  -- campurile de receptie trebuie sa puna marcajul din dovada randului VECHI; scrierea se anuleaza apoi (sub-bloc), comanda ramane cum era
+  IF v_c.dovada THEN
+    BEGIN
+      UPDATE public.comenzi_furnizor SET status = 'emisa', receptie_mp_la = NULL, receptie_achizitii_la = NULL WHERE id = v_c.id;
+      SELECT curs_inghetat_la INTO v_marcaj FROM public.comenzi_furnizor WHERE id = v_c.id;
+      IF v_marcaj IS NULL THEN RAISE EXCEPTION 'PROBA C1c: comanda veche % cu statusul intors si campurile de receptie golite, marcajul inghetarii lipseste', v_c.numar_comanda; END IF;
+      RAISE EXCEPTION USING ERRCODE = 'P0325', MESSAGE = 'C1c: anulez scrierea de proba';
+    EXCEPTION
+      WHEN SQLSTATE 'P0325' THEN NULL;   -- sub-blocul s-a anulat: statusul si campurile sunt la loc
+      WHEN OTHERS THEN
+        IF SQLERRM LIKE 'PROBA C1c%' THEN RAISE; END IF;
+        PERFORM set_config('proba.neacoperit', (current_setting('proba.neacoperit')::int + 1)::text, true);
+        RAISE NOTICE 'NEACOPERIT C1c: statusul comenzii vechi nu s-a putut intoarce pe clona (%)', left(SQLERRM, 80);
+    END;
+  END IF;
   -- C2: completarea cursului lipsa e permisa (si cu dovada de receptie; atunci marcajul inghetarii se pune)
   UPDATE public.comenzi_furnizor SET curs_ron = v_curs WHERE id = v_c.id;
   SELECT curs_inghetat_la INTO v_marcaj FROM public.comenzi_furnizor WHERE id = v_c.id;

@@ -96,5 +96,10 @@ describe('Comanda furnizor: pragul de aprobare și editarea unei comenzi deschis
     expect(form.indexOf("if (!upd) throw new Error(")).toBeLessThan(form.indexOf(".from('comenzi_furnizor_linii').delete()"))
     expect(form).not.toMatch(/\.eq\('status', comanda\.status\)/)
     expect(form).not.toMatch(/comanda_linie_id/)
+    // review r2: antetul și reperele nu sunt o tranzacție (server-side în SALVARE_COMANDA_SERVER.md); după repere se recitește updated_at și
+    // o salvare străină intercalată se spune explicit (nu se raportează „Comandă actualizată.”)
+    const dupaRepere = form.slice(form.indexOf(".insert(rows)"), form.indexOf("showToast(editMode ? 'Comandă actualizată.'"))
+    expect(dupaRepere).toMatch(/\.select\('updated_at'\)\.eq\('id', comandaId\)\.maybeSingle\(\)/)
+    expect(dupaRepere).toMatch(/if \(dupa\.updated_at !== header\.updated_at\) throw new Error\('Comanda a fost salvată și de altcineva în același timp/)
   })
 })
