@@ -357,6 +357,9 @@ function RaportZilnic({ profile, sites, onBack }) {
     setPoze([]); setPozeExistente([]); setExistingId(null); setPersonal(null); setPersonalSursa(null); setCiornaReluata(null); setCiornaVeche(null)
     scrieUltima()   // ce aștepta să fie scris pentru lucrarea / ziua de dinainte se scrie acum (nu se pierde la schimbare)
     urcateRef.current = new Map(); bazaRef.current = null
+    // încărcarea propriu-zisă: întoarce true DOAR când totul e citit și pus în ecran; o citire picată sau o excepție închid starea „Se încarcă”
+    // și lasă salvarea blocată (L18), iar cine a cerut încărcarea (ramura „salvare deja înregistrată”) află dacă a reușit (review r5 P2)
+    const incarca = async () => {
     // ── Activitățile proiectului legat de lucrare (Faza 5 pas 3) ──
     const { data: siteRow } = await supabase.from('sites').select('proiect_id, name, adresa').eq('id', sid).maybeSingle()
     if (!viu()) return
@@ -541,6 +544,13 @@ function RaportZilnic({ profile, sites, onBack }) {
     aplicaCiorna(sid, zi, { lucrari: '', masini: '', probleme: '', subcontractori: '', aprovizionare: '', planMaine: '', blocuri: blocuriBaza }, cit.versiune)
     setIncarcat(`${sid}|${zi}`)
     setLoadingData(false)
+    return true
+    }
+    try { return (await incarca()) === true }
+    catch (e) {
+      if (viu()) { setLiniiErr(e?.message || 'eroare la încărcare'); setVersiune(null) }
+      return false
+    } finally { if (viu()) setLoadingData(false) }
   }, [uid])
 
   useEffect(() => { if (siteId) loadSiteData(siteId, dataRaport) }, [siteId, dataRaport, loadSiteData])
@@ -727,8 +737,10 @@ function RaportZilnic({ profile, sites, onBack }) {
         // doar dacă ecranul e deschis și tot pe această lucrare / zi (review r4 P2); mesajul vine DUPĂ reîncărcare (ea începe cu ștergerea mesajului)
         if (!montatRef.current || genSalvare !== genRef.current) return
         const reinc = loadSiteData(intentie.site, intentie.data), genReinc = genRef.current
-        await reinc
-        if (montatRef.current && genReinc === genRef.current) setMsg({ ok: false, text: 'Eroare: Salvarea fusese deja înregistrată, dar între timp altcineva a modificat raportul. L-am reîncărcat: verifică și completează.' })
+        const reincarcat = await reinc
+        if (montatRef.current && genReinc === genRef.current) setMsg({ ok: false, text: reincarcat
+          ? 'Eroare: Salvarea fusese deja înregistrată, dar între timp altcineva a modificat raportul. L-am reîncărcat: verifică și completează.'
+          : 'Eroare: Salvarea fusese deja înregistrată, dar între timp altcineva a modificat raportul, iar recitirea lui NU a mers. Alege din nou data ca să vezi ce e salvat, apoi completează.' })
         return
       }
       if (genSalvare === genRef.current) {

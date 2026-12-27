@@ -61,7 +61,7 @@ function bd({ rapoarte = {}, pontaj = [], eroriPontaj = [], semnatePicate = [], 
     sites: sites.map(s => ({ ...s, proiect_id: null, adresa: null, active: true })),
     v_pontaj_personal_santier: pontaj, v_active_santier_recent: [], logistica_active: [], tichete: [], tichete_asignati: [], logistica_probleme: [], logistica_probleme_jurnal: [],
   }
-  const st = { t, cereri: [], salvari: [], urcari: [], urcate: new Set(), eroriPontaj: [...eroriPontaj], raspUrcari: [...urcari], poarta: null, poartaUrcare: null, citiri: 0, chei: {},
+  const st = { t, cereri: [], salvari: [], urcari: [], urcate: new Set(), eroriPontaj: [...eroriPontaj], raspUrcari: [...urcari], poarta: null, poartaUrcare: null, citiri: 0, chei: {}, eroriCitire: [],
     rapoarte: Object.fromEntries(Object.entries(rapoarte).map(([k, v]) => [k, { ...v }])), versiuni: Object.fromEntries(Object.keys(rapoarte).map(k => [k, 3])) }
   const executa = (tabel, f) => {
     st.cereri.push(`${tabel}:${f.op}`)
@@ -98,6 +98,11 @@ function bd({ rapoarte = {}, pontaj = [], eroriPontaj = [], semnatePicate = [], 
     rpc: async (fn, args) => {
       if (fn === 'fn_raport_zilnic_citeste') {
         st.citiri++
+        if (st.eroriCitire.length) {                                      // citirea pică (în ordine): 'eroare' = răspuns cu eroare, 'exceptie' = aruncă
+          const e = st.eroriCitire.shift()
+          if (e === 'exceptie') throw new Error('rețea căzută (test)')
+          return { data: null, error: { message: 'timeout (test)' } }
+        }
         const r = args.p_data === AZI ? st.rapoarte[args.p_site] || null : null
         return { data: { versiune: r ? st.versiuni[args.p_site] || 0 : 0, linii: [], raport: r, distributie: [] }, error: null }
       }
@@ -610,6 +615,39 @@ domObligatoriu('/m raport zilnic: reparațiile din auditul de teren (26.12.2026)
     await pauza(m, 100)
     expect(ref.bd.st.citiri).toBe(citiri)                                     // nicio reîncărcare în ecranul închis
     expect(ref.bd.st.rapoarte[1].lucrari_efectuate).toBe('TEXT COLEG')
+  })
+
+  it('confirmarea pierdută, coleg între timp, iar RECITIREA raportului pică (răspuns cu eroare) → mesajul NU pretinde „L-am reîncărcat”, cere alegerea din nou a datei; salvarea rămâne blocată (review r5 P2)', async () => {
+    const storage = storageFals()
+    ref.bd = bd({ rapoarte: { 1: RAPORT_A } })
+    const m = await monteazaM(storage)
+    await deschide(m, 1)
+    await pierdutaApoiColeg(m)
+    ref.bd.st.eroriCitire.push('eroare')
+    await trimite(m)
+    expect(ref.bd.st.rapoarte[1].lucrari_efectuate).toBe('TEXT COLEG')
+    expect(m.text()).not.toContain('Se încarcă datele')
+    expect(m.text()).toMatch(/recitirea lui NU a mers\. Alege din nou data/)
+    expect(m.text()).not.toMatch(/L-am reîncărcat/)
+    await trimite(m)                                                          // fără versiune citită, nu se poate salva (L18)
+    expect(ref.bd.st.salvari).toHaveLength(2)
+    expect(m.text()).toMatch(/nu s-a putut citi — alege din nou data|încă se încarcă — așteaptă o clipă/)   // blocat: nimic nu pleacă orbește
+  })
+
+  it('confirmarea pierdută, coleg între timp, iar RECITIREA aruncă o excepție → ecranul NU rămâne pe „Se încarcă”, mesajul apare (review r5 P2)', async () => {
+    const storage = storageFals()
+    ref.bd = bd({ rapoarte: { 1: RAPORT_A } })
+    const m = await monteazaM(storage)
+    await deschide(m, 1)
+    await pierdutaApoiColeg(m)
+    ref.bd.st.eroriCitire.push('exceptie')
+    await trimite(m)
+    await pauza(m, 50)
+    expect(m.text()).not.toContain('Se încarcă datele')
+    expect(m.text()).toMatch(/recitirea lui NU a mers/)
+    await trimite(m)                                                          // nici după excepție nu se salvează orbește
+    expect(ref.bd.st.salvari).toHaveLength(2)
+    expect(m.text()).toMatch(/nu s-a putut citi — alege din nou data|încă se încarcă — așteaptă o clipă/)   // blocat: nimic nu pleacă orbește
   })
 
   it('N2: previzualizarea unei poze salvate pică la ÎNCĂRCAREA imaginii (URL semnat bun, imagine indisponibilă) → poza rămâne în raport, cu locul ei marcat', async () => {
