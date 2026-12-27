@@ -464,7 +464,7 @@ function RaportZilnic({ profile, sites, onBack }) {
         aprovizionare: existing.aprovizionare || '', planMaine: existing.plan_maine || '', blocuri: blocuriBaza }, cit.versiune)
       setIncarcat(`${sid}|${zi}`)
       setLoadingData(false)
-      return
+      return true   // raport existent încărcat complet (review r6: fără `true` aici, recitirea reușită trecea drept eșec)
     }
     // ── Raport nou: pre-populare din pontaj + alimentări ──
     setExistingId(null); setPozeExistente([])

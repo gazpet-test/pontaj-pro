@@ -596,7 +596,8 @@ domObligatoriu('/m raport zilnic: reparațiile din auditul de teren (26.12.2026)
     expect(ref.bd.st.salvari[1].p_cheie).toBe(ref.bd.st.salvari[0].p_cheie)
     expect(ref.bd.st.rapoarte[1].lucrari_efectuate).toBe('TEXT COLEG')        // nimic scris peste coleg
     await m.pana(() => lucrari(m)?.value === 'TEXT COLEG')                    // reîncărcat ce e salvat
-    expect(m.text()).toMatch(/Salvarea fusese deja înregistrată, dar între timp altcineva a modificat raportul/)
+    expect(m.text()).toMatch(/Salvarea fusese deja înregistrată, dar între timp altcineva a modificat raportul\. L-am reîncărcat/)
+    expect(m.text()).not.toMatch(/recitirea lui NU a mers/)                   // recitirea reușită a unui raport existent NU e raportată ca eșec (review r6)
     expect(m.text()).toMatch(/raportul a fost salvat între timp/)             // ciorna TEXT NOU (versiunea 3) așteaptă alegerea omului
   })
 
