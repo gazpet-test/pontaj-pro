@@ -60,9 +60,16 @@ const azi = () => aziBucuresti()
 const ZILE_INAPOI = 7
 // limita de ZILE_INAPOI zile se scade CALENDARISTIC din ziua României (o scădere de durată ar da altă zi la schimbarea orei)
 const minData = () => { const [a, l, z] = azi().split('-').map(Number); return new Date(Date.UTC(a, l - 1, z - ZILE_INAPOI)).toISOString().slice(0, 10) }
-// momentul unui raport salvat (ultima lui salvare; fără ea, începutul zilei lui): reperul avariei pentru un utilaj rămas „nefuncțional” din
-// raportul anterior / din snapshot-ul fără moment (review r7 P1: declarat_la mereu completat, niciodată „acum” pentru o avarie veche)
-const momentRaport = r => (typeof r?.updated_at === 'string' && r.updated_at) ? r.updated_at : (r?.data ? new Date(r.data).toISOString() : null)
+// începutul zilei (ora României) a unui raport 'AAAA-LL-ZZ', ca instant ISO: reperul unei avarii rămase FĂRĂ moment de declarare (snapshot
+// de la un client vechi, utilaj pre-completat „nefuncțional” din Logistica) — cel mai TIMPURIU moment la care putea fi declarată în acel
+// raport, deci niciodată după o reparație făcută între timp (R11b pe server o vede; review r7 P1 / Jakarinos r1: nu „acum” și nu
+// `updated_at`, care poate fi o editare de text de după reparație). La 00:00 UTC ora României e 02 / 03 → scădem exact acele ore.
+const inceputZi = zi => {
+  const [a, l, z] = String(zi).slice(0, 10).split('-').map(Number)
+  const t0 = Date.UTC(a, l - 1, z)
+  const h = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Bucharest', hour: '2-digit', hourCycle: 'h23' }).format(new Date(t0)))
+  return new Date(t0 - h * 3600000).toISOString()
+}
 
 const inputStyle = { background: G.bg, border: `1px solid ${G.border2}`, color: G.text, borderRadius: 10, padding: '12px 14px', fontFamily: 'inherit', fontSize: 16, outline: 'none', width: '100%', boxSizing: 'border-box' }
 const labelStyle = { fontSize: 13, color: G.muted, marginBottom: 6, display: 'block', fontWeight: 600 }
@@ -306,6 +313,7 @@ function RaportZilnic({ profile, sites, onBack }) {
   const formularRef = useRef('')                             // semnătura formularului la ultima redare: „s-a schimbat ceva după apăsare?”
   const inapoiRef = useRef(null)                             // întoarcerea automată în meniu după o salvare reușită
   const pozeInLucruRef = useRef(0)                           // poze alese, încă în comprimare (nu sunt încă în formular → întoarcerea automată așteaptă)
+  const urcateRef = useRef(new Map())                        // poza nouă (File) → calea sub care a fost urcată de o salvare anterioară din acest ecran
   // demontat (← sau alt ecran): generația crește, deci niciun răspuns întârziat (salvare / tichete) nu mai atinge UI-ul și nu mai închide
   // ecranul deschis între timp (L24); salvarea și apelul de tichete merg însă până la capăt
   const montatRef = useRef(true)
@@ -352,6 +360,8 @@ function RaportZilnic({ profile, sites, onBack }) {
   // apasă „Actualizează raportul”, care salvează întâi și reia tichetele (butonul reapare singur când formularul diferă de ce s-a salvat).
   const reincearcaTichete = async () => {
     if (!dupaSalvare || dupaSalvare.gata || saving) return
+    // poze alese, încă în comprimare: vor intra în formular (nesalvate) — întâi ele, apoi „Actualizează raportul” (salvează și reia tichetele)
+    if (pozeInLucruRef.current > 0) { setMsg({ ok: false, text: 'Pozele alese se pregătesc încă — așteaptă o clipă, apoi apasă „Actualizează raportul” (salvează pozele și reia tichetele).' }); return }
     if (formularRef.current !== dupaSalvare.semn) {
       setDupaSalvare(null)
       setMsg({ ok: false, text: 'Ai modificat raportul după salvare. Apasă „Actualizează raportul”: salvează modificările și reia tichetele (nimic nu se dublează).' })
@@ -375,7 +385,7 @@ function RaportZilnic({ profile, sites, onBack }) {
     // T10: nimic din formularul altei lucrări / altei zile nu rămâne (textele, pozele noi și utilajele se goleau doar când exista raport salvat):
     // altfel cei „50 kg” din aprovizionare și avaria bifată ✕ pe lucrarea A ar pleca drept tichete pe lucrarea B
     setLucrari(''); setMasini(''); setProbleme(''); setSubcontractori(''); setAprovizionare(''); setPlanMaine('')
-    setPoze([]); setPozeExistente([]); setExistingId(null); setUtilaje([])
+    setPoze([]); setPozeExistente([]); setExistingId(null); setUtilaje([]); urcateRef.current = new Map()
     // ── Activitățile proiectului legat de lucrare (Faza 5 pas 3) ──
     const { data: siteRow } = await supabase.from('sites').select('proiect_id, name, adresa').eq('id', sid).maybeSingle()
     if (!viu()) return
@@ -459,10 +469,11 @@ function RaportZilnic({ profile, sites, onBack }) {
       setPlanMaine(existing.plan_maine || '')
       const ps = existing.personal_snapshot || {}
       setPersonal({ sudori: ps.sudori || 0, lacatusi: ps.lacatusi || 0, operatori: ps.operatori || 0, soferi: ps.soferi || 0, necalificati: ps.necalificati || 0, tesa: ps.tesa || 0, altii: ps.altii || 0 })
-      // declarat_la = momentul declarării avariei (apăsarea ✕), judecat de server (R11 / R11b); lipsă în snapshot (client vechi) = momentul
-      // ultimei salvări a raportului (atunci a plecat avaria), nu „acum” (review r7 P1: un moment nou ar face dintr-o resalvare după reparație o a doua avarie)
+      // declarat_la = momentul declarării avariei (apăsarea ✕), judecat de server (R11 / R11b); lipsă în snapshot (client vechi) = începutul
+      // zilei raportului, fixat ACUM în listă (nu la salvare), nu „acum” (review r7 P1: un moment nou ar face dintr-o resalvare după reparație o a doua avarie)
+      const momentExisting = inceputZi(existing.data || zi)
       setUtilaje((existing.utilaje_snapshot || []).map(u => ({ active_id: u.active_id ?? null, cod: u.cod || '', nume: u.nume || '', tip: u.tip || null, ore: u.ore ?? null, km: u.km ?? null, ultima_alimentare: null, stare: u.stare || 'functional', motiv: u.motiv || '', alimentat: !!u.alimentat, manual: !u.cod && !u.active_id,
-        declarat_la: u.declarat_la || (u.stare === 'nefunctional' ? momentRaport(existing) : null) })))
+        declarat_la: u.stare === 'nefunctional' ? (u.declarat_la || momentExisting) : null })))
       const urls = []
       for (const p of (existing.poze || [])) {
         const { data: s } = await supabase.storage.from(BUCKET).createSignedUrl(p, 3600)
@@ -494,7 +505,7 @@ function RaportZilnic({ profile, sites, onBack }) {
     // ultimele 14 zile (pt. utilaje/mașini nou-venite). Managerul bifează
     // funcțional + alimentat azi și scoate ce a plecat.
     const azo = zi
-    const { data: prev } = await supabase.from('rapoarte_zilnice').select('data, utilaje_snapshot, updated_at')
+    const { data: prev } = await supabase.from('rapoarte_zilnice').select('data, utilaje_snapshot')
       .eq('site_id', sid).lt('data', azo).order('data', { ascending: false }).limit(1).maybeSingle()
     if (!viu()) return
     const { data: ut } = await supabase.from('v_active_santier_recent').select('*').eq('site_id', sid)
@@ -543,10 +554,11 @@ function RaportZilnic({ profile, sites, onBack }) {
         }
       }
     }
-    // declarat_la (review r7 P1, „mereu completat”): purtat din raportul anterior (raportUtilaje.js); lipsă = momentul raportului anterior
-    // (atunci a fost declarată / văzută avaria), nu „acum” — un moment nou ar deschide tichet peste o reparație făcută între timp; fără raport
-    // anterior momentul se pune la salvare (serverul judecă atunci dacă tichetul a fost închis între timp, R11b)
-    const momentPrev = prev ? momentRaport(prev) : null
+    // declarat_la (review r7 P1, „mereu completat”; Jakarinos r1 P1): purtat din raportul anterior (raportUtilaje.js); lipsă = începutul zilei
+    // raportului anterior (de atunci putea fi văzută avaria), iar fără raport anterior (doar din Logistica) începutul zilei raportului de acum —
+    // FIXAT aici, în listă: o reparație făcută după încărcare rămâne DUPĂ reper (R11b o vede), iar resalvarea nu-l regenerează. Nu „acum”:
+    // un moment nou ar deschide tichet peste o reparație făcută între timp
+    const momentPrev = inceputZi(prev?.data || zi)
     for (const u of lista) u.declarat_la = u.stare === 'nefunctional' ? (u.declarat_la || momentPrev) : null
     setUtilaje(lista)
     setIncarcat(`${sid}|${zi}`)
@@ -581,9 +593,12 @@ function RaportZilnic({ profile, sites, onBack }) {
 
   const onPoze = async (e) => {
     const files = Array.from(e.target.files || [])
+    const gen = genRef.current        // lucrarea / ziua pentru care s-au ales pozele (L24)
     pozeInLucruRef.current += 1   // cât se comprimă, întoarcerea automată în meniu așteaptă (pozele nu sunt încă în formular)
     let comprimate
     try { comprimate = await Promise.all(files.map(comprimaPoza)) } finally { pozeInLucruRef.current -= 1 }
+    // între timp s-a schimbat lucrarea / ziua (sau ecranul s-a închis): pozele alese pe A nu intră în formularul lui B
+    if (!montatRef.current || gen !== genRef.current) return
     setPoze(p => [...p, ...comprimate].slice(0, Math.max(0, 12 - pozeExistente.length)))
   }
   const stergePoza = (i) => setPoze(p => p.filter((_, idx) => idx !== i))
@@ -620,21 +635,27 @@ function RaportZilnic({ profile, sites, onBack }) {
       const semn = JSON.stringify({ siteId, dataRaport, versiune, formular: semnTrimis })
       let intentie = intentieRef.current?.semn === semn ? intentieRef.current : null
       if (!intentie) {
-        // păstrează pozele deja urcate (la editare) + urcă cele noi
+        // păstrează pozele deja urcate (la editare) + urcă cele noi. O poză nouă urcată deja de o salvare anterioară din ACEST ecran (ecranul
+        // rămâne deschis după salvare când tichetele cer atenție / au picat) nu se urcă iar: își păstrează calea — altfel „Actualizează raportul”
+        // ar pune aceeași poză de două ori în raport
         const pozePaths = pozeExistente.map(p => p.path)
         for (const f of poze) {
-          const ext = (f.name.split('.').pop() || 'jpg').toLowerCase()
-          const path = `${siteId}/${dataRaport}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`
-          const { error } = await supabase.storage.from(BUCKET).upload(path, f, { contentType: f.type || 'image/jpeg', upsert: false })
-          if (!error) pozePaths.push(path)
+          let path = urcateRef.current.get(f)
+          if (!path) {
+            const ext = (f.name.split('.').pop() || 'jpg').toLowerCase()
+            path = `${siteId}/${dataRaport}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`
+            const { error } = await supabase.storage.from(BUCKET).upload(path, f, { contentType: f.type || 'image/jpeg', upsert: false })
+            if (error) continue
+            urcateRef.current.set(f, path)
+          }
+          pozePaths.push(path)
         }
         const totalPers = PERSONAL_CAT.reduce((s, c) => s + (personal?.[c.key] || 0), 0)
         // momentul declarării unei avarii (apăsarea ✕: ✓ → ✕ sau ✕ din nou) rămâne în snapshot: după el judecă serverul, la orice re-editare /
-        // reluare, dacă un tichet închis înseamnă „reparat între timp” (R11 / R11b). Venit din raportul salvat / anterior → se păstrează;
-        // MEREU completat (review r7 P1): pre-completat „nefuncțional” fără niciun moment cunoscut (doar din Logistica, fără raport anterior)
-        // → momentul salvării — serverul vede astfel un tichet închis între timp și nu redeschide avaria la reluare
-        const acumIso = new Date().toISOString()
-        const declaratLa = u => (u.stare !== 'nefunctional' ? null : (u.declarat_la || acumIso))
+        // reluare, dacă un tichet închis înseamnă „reparat între timp” (R11 / R11b). E pus în listă la ✕ / la încărcare (raport salvat, raport
+        // anterior, Logistica) și se trimite ca atare — MEREU completat (review r7 P1), niciodată „acum” (Jakarinos r1 P1: un moment luat la
+        // salvare ar cădea după o reparație făcută între încărcare și salvare); plasa de siguranță = începutul zilei raportului
+        const declaratLa = u => (u.stare !== 'nefunctional' ? null : (u.declarat_la || inceputZi(dataRaport)))
         // vremea la momentul raportului (din meteo_cache, Xweather) — dovadă pentru zilele nelucrate pe motive meteo
         let meteoSnap = null
         // TKT-0135: meteo_cache tine DOAR vremea curenta — pe un raport backdatat ar fi o dovada falsa, deci il sarim.

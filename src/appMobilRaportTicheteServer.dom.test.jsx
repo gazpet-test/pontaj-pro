@@ -38,6 +38,13 @@ const ziBuc = (ms = Date.now()) => new Intl.DateTimeFormat('en-CA', { timeZone: 
 const AZI = ziBuc()
 const IERI = ziBuc(Date.now() - 86400000)
 const amana = () => { let res; const p = new Promise(r => { res = r }); return { p, res } }
+// începutul zilei României (00:00 Europe/Bucharest) ca instant ISO, calculat INDEPENDENT de ecran: decalajul fusului la amiaza zilei, din Intl
+const inceputBuc = zi => {
+  const off = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Bucharest', timeZoneName: 'shortOffset' }).formatToParts(new Date(zi + 'T12:00:00Z')).find(p => p.type === 'timeZoneName').value
+  const h = Number(off.replace('GMT', ''))
+  expect([2, 3]).toContain(h)
+  return new Date(`${zi}T00:00:00+0${h}:00`).toISOString()
+}
 // utilajul de pe șantierul 1 (alimentat azi → apare în raportul nou)
 const ALIM = { site_id: 1, active_id: 7, cod_intern: 'EX01', nr_inmatriculare: '', marca: 'Excavator', model: 'Test', tip_categorie: 'Utilaj', ultima_alimentare: AZI }
 const RAPORT_ID = 55
@@ -99,6 +106,7 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
       return q
     },
     rpc: async (fn, args) => {
+      st.cereri.push('rpc:' + fn)
       const rand = () => t.rapoarte_zilnice.find(r => String(r.site_id) === String(args.p_site) && r.data === args.p_data) || null
       if (fn === 'fn_raport_zilnic_citeste') { const r = rand(); return { data: { versiune: r ? r.versiune_salvare : 0, linii: [], raport: r ? { ...r } : null, distributie: [] }, error: null } }
       if (fn === 'fn_raport_zilnic_salveaza') {
@@ -127,7 +135,7 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], salvareEroare = 
     storage: {
       from: () => ({
         createSignedUrl: async p => ({ data: { signedUrl: 'https://storage.test/' + p }, error: null }),
-        upload: async (path, f) => { st.urcari.push({ path, nume: f.name }); return { data: { path }, error: null } },
+        upload: async (path, f) => { st.cereri.push('storage:upload'); st.urcari.push({ path, nume: f.name }); return { data: { path }, error: null } },
       }),
     },
   }
@@ -181,9 +189,17 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     await bifeazaDefect(m, '  furtun hidraulic spart  ')
     await m.scrie(lucrariInput(m), '  Săpătură tronson 3  ')
     await m.scrie(aprovInput(m), 'electrozi E7018 - 50 kg')
+    await alegePoze(m, [poza('a.jpg', 1), poza('b.jpg', 2)])
+    const dinainte = ref.bd.st.cereri.length
     await trimite(m)
     expect(ref.bd.st.salvari).toHaveLength(1)
     const s = ref.bd.st.salvari[0]
+    // ordinea apelurilor, ca pe main: pozele urcate → vremea citită → salvarea → (nou) tichetele; nimic altceva între ele
+    expect(ref.bd.st.cereri.slice(dinainte).filter(c => /^(storage:|meteo_cache:|rpc:)/.test(c)))
+      .toEqual(['storage:upload', 'storage:upload', 'meteo_cache:select', 'rpc:fn_raport_zilnic_salveaza', 'rpc:fn_raport_zilnic_tichete'])
+    // pozele: căile sub care au fost urcate (lucrare/zi/<timp>_<6 semne>.<ext>), în ordinea alegerii
+    expect(ref.bd.st.urcari.map(u => u.nume)).toEqual(['a.jpg', 'b.jpg'])
+    for (const u of ref.bd.st.urcari) expect(u.path).toMatch(new RegExp(`^1/${AZI}/\\d{13}_[a-z0-9]{6}\\.jpg$`))
     // argumentele RPC-ului, ca pe main
     expect(Object.keys(s).sort()).toEqual(['p_antet', 'p_cheie', 'p_data', 'p_distributie', 'p_linii', 'p_site', 'p_versiune'])
     expect(s.p_site).toBe(1); expect(s.p_data).toBe(AZI); expect(s.p_versiune).toBe(0)
@@ -200,7 +216,7 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
       masini: null, probleme: null, subcontractori: null,
       aprovizionare: 'electrozi E7018 - 50 kg',
       plan_maine: null,
-      poze: [],
+      poze: ref.bd.st.urcari.map(u => u.path),
       meteo: { temp: 9, alerte: ['ceață'], sursa_la: 'acum' },
     })
     // cheile unui utilaj din snapshot: cele de pe main + declarat_la la sfârșit
@@ -419,9 +435,9 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     expect(ref.bd.st.salvari[3].p_antet.utilaje_snapshot[0]).toMatchObject({ stare: 'functional', declarat_la: null })
   })
 
-  it('declarat_la la pre-completare: utilaj „nefuncțional” din raportul anterior (Logistica îl ține Nefuncțional) → momentul raportului anterior (nu null, nu „acum”); momentul din snapshot-ul anterior se păstrează', async () => {
-    const MOMENT_PREV = `${IERI}T15:00:00.000Z`
-    const prev = (snap, extra = {}) => ({ id: 54, data: IERI, updated_at: MOMENT_PREV, personal_snapshot: {}, poze: [], utilaje_snapshot: [snap], ...extra })
+  it('declarat_la la pre-completare: utilaj „nefuncțional” din raportul anterior (Logistica îl ține Nefuncțional) → începutul zilei României a raportului anterior (nu null, nu „acum”, nu updated_at — poate fi o editare de după reparație); momentul din snapshot-ul anterior se păstrează', async () => {
+    const SALVAT_PREV = `${IERI}T15:00:00.000Z`
+    const prev = (snap, extra = {}) => ({ id: 54, data: IERI, updated_at: SALVAT_PREV, personal_snapshot: {}, poze: [], utilaje_snapshot: [snap], ...extra })
     const EX01 = { active_id: 7, cod: 'EX01', nume: 'Excavator', tip: 'Utilaj', stare: 'nefunctional', motiv: 'furtun spart' }
     ref.bd = bd({ raport: prev(EX01), stareLogistica: 'Nefunctional' })
     const m = await deschideRaport()
@@ -430,7 +446,11 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     await trimite(m)
     expect(ref.bd.st.salvari).toHaveLength(1)
     expect(ref.bd.st.salvari[0].p_data).toBe(AZI)
-    expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot).toEqual([expect.objectContaining({ active_id: 7, stare: 'nefunctional', declarat_la: MOMENT_PREV })])
+    const d1 = ref.bd.st.salvari[0].p_antet.utilaje_snapshot[0].declarat_la
+    expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot).toEqual([expect.objectContaining({ active_id: 7, stare: 'nefunctional', declarat_la: inceputBuc(IERI) })])
+    expect(d1).not.toBe(SALVAT_PREV)
+    expect(Date.parse(d1)).toBeLessThan(Date.parse(SALVAT_PREV))       // reperul e ÎNAINTEA oricărei salvări a raportului anterior
+    expect(Date.parse(d1)).toBeLessThan(Date.parse(IERI + 'T00:00:00Z'))   // și înaintea miezului nopții UTC (ora României e înainte)
     // snapshot-ul anterior avea deja momentul declarării (apăsarea ✕ de ieri): e aceeași avarie, momentul se poartă mai departe
     curataTot()
     const DECLARAT_IERI = `${IERI}T09:30:00.000Z`
@@ -438,12 +458,12 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     const m2 = await deschideRaport()
     await trimite(m2)
     expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot).toEqual([expect.objectContaining({ active_id: 7, stare: 'nefunctional', declarat_la: DECLARAT_IERI })])
-    // raport anterior fără moment de salvare (rând vechi) → începutul zilei lui, tot nu null
+    // raport anterior fără moment de salvare (rând vechi) → același reper: începutul zilei lui
     curataTot()
     ref.bd = bd({ raport: prev(EX01, { updated_at: undefined }), stareLogistica: 'Nefunctional' })
     const m3 = await deschideRaport()
     await trimite(m3)
-    expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot[0].declarat_la).toBe(new Date(IERI).toISOString())
+    expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot[0].declarat_la).toBe(inceputBuc(IERI))
     // Logistica l-a pus înapoi pe Funcțional → funcțional, fără moment (nu e avarie)
     curataTot()
     ref.bd = bd({ raport: prev(EX01), stareLogistica: 'Functional' })
@@ -452,12 +472,80 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot).toEqual([expect.objectContaining({ active_id: 7, stare: 'functional', declarat_la: null })])
   })
 
-  it('raportul de AZI resalvat: utilajul rămas „nefuncțional” fără moment în snapshot (client vechi) pleacă cu momentul ultimei salvări a raportului, nu null și nu „acum”', async () => {
+  it('raportul de AZI resalvat: utilajul rămas „nefuncțional” fără moment în snapshot (client vechi) pleacă cu începutul zilei raportului (ora României), nu null, nu „acum”, nu updated_at (ultima salvare poate fi o editare de text de DUPĂ reparație)', async () => {
     const SALVAT_LA = `${AZI}T06:10:00.000Z`
     ref.bd = bd({ raport: { id: RAPORT_ID, updated_at: SALVAT_LA, personal_snapshot: {}, poze: [], utilaje_snapshot: [{ active_id: 7, cod: 'EX01', nume: 'Excavator', tip: 'Utilaj', stare: 'nefunctional', motiv: 'motor' }] } })
     const m = await deschideRaport()
     await trimite(m)
-    expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot).toEqual([expect.objectContaining({ active_id: 7, stare: 'nefunctional', declarat_la: SALVAT_LA })])
+    expect(ref.bd.st.salvari[0].p_antet.utilaje_snapshot).toEqual([expect.objectContaining({ active_id: 7, stare: 'nefunctional', declarat_la: inceputBuc(AZI) })])
+    // resalvat din același ecran: același reper (nu se regenerează)
+    await m.scrie(lucrariInput(m), 'completare')
+    await trimite(m)
+    expect(ref.bd.st.salvari[1].p_antet.utilaje_snapshot[0].declarat_la).toBe(inceputBuc(AZI))
+  })
+
+  // ── Jakarinos r1 P1: utilaj Nefuncțional DOAR din Logistica (niciun raport anterior) — reperul e fixat la încărcare, nu luat la salvare ──
+  it('utilaj Nefuncțional în Logistica, fără raport anterior → declarat_la = începutul zilei raportului (fixat la încărcare), NU momentul salvării; identic la resalvare; reparat (✓) după încărcare → null; ✕ din nou → momentul apăsării', async () => {
+    ref.bd = bd({ stareLogistica: 'Nefunctional' })
+    const m = await deschideRaport()
+    expect(m.d.querySelector('input[placeholder="Ce problemă are?"]')?.value).toBe('Nefuncțional în Logistica')
+    const t0 = Date.now()
+    await trimite(m)
+    const d1 = ref.bd.st.salvari[0].p_antet.utilaje_snapshot[0].declarat_la
+    expect(d1).toBe(inceputBuc(AZI))
+    expect(Date.parse(d1)).toBeLessThan(t0)                          // nu e „acum”: o reparație făcută după încărcare rămâne DUPĂ reper (R11b)
+    await m.scrie(lucrariInput(m), 'completare')
+    await trimite(m)
+    expect(ref.bd.st.salvari[1].p_antet.utilaje_snapshot[0].declarat_la).toBe(d1)   // resalvarea nu regenerează reperul
+    // omul îl trece pe ✓ (reparat între timp) → nicio avarie, fără moment
+    await m.apasa(m.buton('✓'))
+    await trimite(m)
+    expect(ref.bd.st.salvari[2].p_antet.utilaje_snapshot[0]).toMatchObject({ stare: 'functional', declarat_la: null })
+    // ✕ din nou = avarie nouă, declarată acum
+    const t1 = Date.now()
+    await m.apasa(m.buton('✕'))
+    await trimite(m)
+    const d4 = ref.bd.st.salvari[3].p_antet.utilaje_snapshot[0].declarat_la
+    expect(Date.parse(d4)).toBeGreaterThanOrEqual(t1)
+  })
+
+  // ── Jakarinos r1 P1 (L24): pozele alese pe lucrarea A, comprimate cât omul trece pe B, nu intră în formularul lui B ──
+  it('poze alese pe lucrarea A, lucrarea schimbată pe B cât se comprimă → la terminarea comprimării pozele NU intră în formularul lui B și nu pleacă pe B', async () => {
+    ref.bd = bd({ sites: [{ id: 1, name: 'Lucrare A' }, { id: 2, name: 'Lucrare B' }] })
+    const m = await deschideRaport(1)
+    const poarta = amana()
+    const bitmapVechi = globalThis.createImageBitmap
+    globalThis.createImageBitmap = () => poarta.p.then(() => ({ width: 100, height: 100 }))
+    try {
+      await alegePoze(m, [poza('a.jpg', 1), poza('b.jpg', 2)])
+      await alegeSite(m, 2)                                          // B, cât pozele lui A încă se comprimă
+      poarta.res(); await m.asteapta(12)
+    } finally { globalThis.createImageBitmap = bitmapVechi }
+    expect(m.d.querySelectorAll('img').length).toBe(0)
+    await trimite(m)
+    expect(ref.bd.st.salvari[0]).toMatchObject({ p_site: 2 })
+    expect(ref.bd.st.salvari[0].p_antet.poze).toEqual([])
+    expect(ref.bd.st.urcari).toEqual([])
+  })
+
+  it('tichetele au picat, omul alege poze; apasă „Reîncearcă tichetele” cât se comprimă → refuz explicit (întâi pozele, apoi „Actualizează raportul”), fără apel', async () => {
+    ref.bd = bd({ tichete: [{ error: RETEA }] })
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    await trimite(m)
+    expect(ref.bd.st.apeluri).toHaveLength(1)
+    const poarta = amana()
+    const bitmapVechi = globalThis.createImageBitmap
+    globalThis.createImageBitmap = () => poarta.p.then(() => ({ width: 100, height: 100 }))
+    try {
+      await alegePoze(m, [poza('a.jpg', 1)])
+      await m.apasa(m.buton('Reîncearcă tichetele'))
+      expect(m.text()).toContain('Pozele alese se pregătesc încă')
+      expect(ref.bd.st.apeluri).toHaveLength(1)
+      poarta.res(); await m.asteapta(12)
+    } finally { globalThis.createImageBitmap = bitmapVechi }
+    expect(butonTrimite(m)?.textContent).toContain('Actualizează raportul')
+    expect(m.butoane().some(b => b.textContent.includes('Reîncearcă tichetele'))).toBe(false)
   })
 
   it('„azi” = ziua României: raportul nou pornește și pleacă pe data Europe/Bucharest, nu pe data UTC', async () => {
@@ -475,6 +563,25 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     expect(src).not.toMatch(/const azi = \(\) => new Date\(\)\.toISOString\(\)/)
     expect(src).not.toMatch(/const minData = \(\) => new Date\(Date\.now\(\)/)
     expect(src).toMatch(/const minData = \(\) => \{ const \[a, l, z\] = azi\(\)\.split\('-'\)\.map\(Number\); return new Date\(Date\.UTC\(a, l - 1, z - ZILE_INAPOI\)\)/)
+  })
+
+  it('ecranul rămâne deschis după salvare (tichetele au picat), omul modifică textul și apasă „Actualizează raportul” → pozele urcate la prima salvare NU se urcă iar și nu apar de două ori în raport', async () => {
+    ref.bd = bd({ tichete: [{ error: RETEA }] })
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    await alegePoze(m, [poza('a.jpg', 1), poza('b.jpg', 2)])
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    expect(ref.bd.st.urcari.map(u => u.nume)).toEqual(['a.jpg', 'b.jpg'])
+    const cai = ref.bd.st.salvari[0].p_antet.poze
+    expect(cai).toHaveLength(2)
+    expect(m.text()).toContain('NU sunt confirmate')                 // ecranul rămâne deschis
+    await m.scrie(lucrariInput(m), 'completare după salvare')
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(2)
+    expect(ref.bd.st.urcari.map(u => u.nume)).toEqual(['a.jpg', 'b.jpg'])   // nicio urcare în plus
+    expect(ref.bd.st.salvari[1].p_antet.poze).toEqual(cai)                 // aceleași două căi, o singură dată
+    expect(m.text()).toContain('Raport actualizat')
   })
 
   it('după confirmare, omul modifică ceva în cele 1,2 s dinaintea întoarcerii automate → ecranul NU se închide (rămâne „Actualizează raportul”, modificarea nu e pierdută)', async () => {

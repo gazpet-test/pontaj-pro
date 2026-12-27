@@ -57,6 +57,11 @@ repetă momentul din snapshot (sau `null`).
 QR-ul utilajelor, porțile de profil, clientul legat de cont, urcarea pozelor și vremea rămân exact ca pe `main` și vin în livrarea B (#1533).
 În ecran intră DOAR: apelul funcției după salvarea reușită (mesajele și „Reîncearcă tichetele”), `declarat_la` fixat la prima declarare a
 avariei și păstrat la resalvare, schimbarea lucrării golește formularul (și utilajele bifate ✕, și aprovizionarea), „azi” = Europe/Bucharest.
+`declarat_la` pe telefon: apăsarea ✕ = momentul apăsării; ✓ = `null`; o avarie rămasă FĂRĂ moment (snapshot de la un client vechi, utilaj
+pre-completat „nefuncțional” din raportul anterior sau din Logistica) primește, la ÎNCĂRCAREA ecranului, începutul zilei (ora României) a
+raportului din care vine (al celui anterior, respectiv al celui curent) — cel mai timpuriu moment posibil al declarării, deci niciodată după o
+reparație făcută între timp (R11b o vede); nu `updated_at` (poate fi o editare de text de după reparație) și niciodată momentul salvării
+(ar cădea după o reparație făcută între încărcare și salvare). Serverul spune „reparat între timp” și cere ✕ din nou dacă utilajul e tot defect.
 Ce se trimite la `fn_raport_zilnic_salveaza` e identic cu `main`, câmp cu câmp (testul PAYLOAD din `appMobilRaportTicheteServer.dom.test.jsx`);
 singura cheie nouă e `utilaje_snapshot[].declarat_la`.
 
