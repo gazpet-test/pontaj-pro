@@ -53,7 +53,7 @@ describe('citesteToate (keyset pe id)', () => {
 function clientCheie(randuri, { plafon = 1000, intreCereri = null } = {}) {
   const apeluri = []
   const val = s => s.startsWith('"') ? JSON.parse(s) : Number(s)
-  const termen = t => { const m = /^(\w+)\.(eq|gt)\.(.+)$/.exec(t); if (!m) throw new Error('termen necunoscut: ' + t); return r => m[2] === 'eq' ? r[m[1]] === val(m[3]) : r[m[1]] > val(m[3]) }
+  const termen = t => { const m = /^(\w+)\.(eq|gt|gte)\.(.+)$/.exec(t); if (!m) throw new Error('termen necunoscut: ' + t); return r => m[2] === 'eq' ? r[m[1]] === val(m[3]) : m[2] === 'gte' ? r[m[1]] >= val(m[3]) : r[m[1]] > val(m[3]) }
   const grupuri = s => { const out = []; let ad = 0, cur = ''; for (const ch of s) { if (ch === '(') ad++; if (ch === ')') ad--; if (ch === ',' && !ad) { out.push(cur); cur = '' } else cur += ch } out.push(cur); return out }
   const or = s => { const alt = grupuri(s).map(g => { const m = /^and\((.*)\)$/.exec(g); const t = (m ? grupuri(m[1]) : [g]).map(termen); return r => t.every(f => f(r)) }); return r => alt.some(f => f(r)) }
   const fabrica = () => {
@@ -86,8 +86,11 @@ describe('citesteToateCheie (keyset pe cheie compusă, pentru vederi fără id) 
     expect(filtruDupaCheie(CHEI, ['alimentare', 17])).toBe('sursa_record.gt."alimentare",and(sursa_record.eq."alimentare",record_id.gt.17)')
     expect(filtruDupaCheie(['a', 'b', 'c'], [1, 2, 3])).toBe('a.gt.1,and(a.eq.1,b.gt.2),and(a.eq.1,b.eq.2,c.gt.3)')
     expect(filtruDupaCheie(['s'], ['cu "ghilimele", virgulă (și) paranteze'])).toBe('s.gt."cu \\"ghilimele\\", virgulă (și) paranteze"')
+    // inclusiv (review r4 P1): doar ULTIMA comparație devine >=, ca rândul-cursor să revină
+    expect(filtruDupaCheie(CHEI, ['alimentare', 17], true)).toBe('sursa_record.gt."alimentare",and(sursa_record.eq."alimentare",record_id.gte.17)')
+    expect(filtruDupaCheie(['a', 'b', 'c'], [1, 2, 3], true)).toBe('a.gt.1,and(a.eq.1,b.gt.2),and(a.eq.1,b.eq.2,c.gte.3)')
   })
-  it('1.684 rânduri cu plafon de 1000: vin TOATE, o singură dată, în 3 cereri (ultima goală)', async () => {
+  it('1.684 rânduri cu plafon de 1000: vin TOATE, o singură dată, în 3 cereri (ultima doar cu rândul-cursor)', async () => {
     const randuri = vedereAudit()
     const { fabrica, apeluri } = clientCheie(randuri)
     const r = await citesteToateCheie(fabrica, CHEI)
@@ -96,7 +99,23 @@ describe('citesteToateCheie (keyset pe cheie compusă, pentru vederi fără id) 
     expect(new Set(r.map(cheia))).toEqual(new Set(randuri.map(cheia)))
     expect(apeluri.length).toBe(3)
     expect(apeluri[0].or).toBeNull()
-    expect(apeluri[1].or).toBe('sursa_record.gt."alimentare",and(sursa_record.eq."alimentare",record_id.gt.1000)')
+    expect(apeluri[1].or).toBe('sursa_record.gt."alimentare",and(sursa_record.eq."alimentare",record_id.gte.1000)')   // cursorul revine și e sărit o dată
+  })
+  it('review Jakarinos r4 P1: DUBLURA chiar pe limita paginii (rândul 1000 și geamănul lui) = eroare — filtrul strict „> ultim” o excludea tăcut și exportul ieșea cu un rând lipsă', async () => {
+    const randuri = vedereAudit()
+    randuri.push({ sursa_record: 'alimentare', record_id: 1000, data_op: '2026-12-27' })   // a doua apariție a cheii care închide pagina 1
+    await expect(citesteToateCheie(clientCheie(randuri).fabrica, CHEI)).rejects.toThrow(/rând dublu pe cheia \(alimentare, 1000\)/)
+    // același dublu oriunde în pagină: tot eroare (nu depinde de poziție)
+    const r2 = vedereAudit(); r2.push({ sursa_record: 'alimentare', record_id: 999, data_op: '2026-12-27' })
+    await expect(citesteToateCheie(clientCheie(r2).fabrica, CHEI)).rejects.toThrow(/rând dublu/)
+  })
+  it('rândul-cursor ȘTERS între două pagini: nimic sărit, nimic dublat, fără eroare (pagina începe cu următoarea cheie)', async () => {
+    const randuri = vedereAudit()
+    const { fabrica } = clientCheie(randuri, { intreCereri: (n, rows) => { if (n === 2) rows.splice(rows.findIndex(x => x.sursa_record === 'alimentare' && x.record_id === 1000), 1) } })
+    const r = await citesteToateCheie(fabrica, CHEI)
+    expect(r.length).toBe(1684)                                   // rândul 1000 a fost citit pe pagina 1, înainte de ștergere
+    expect(new Set(r.map(cheia)).size).toBe(1684)
+    await expect(citesteToateCheie(clientCheie([]).fabrica, CHEI, 1)).rejects.toThrow(/cel puțin 2/)   // pas 1 = doar cursorul pe fiecare pagină
   })
   it('o alimentare INSERATĂ între două pagini (înaintea celor deja citite) nu dublează și nu sare niciun rând (paginarea pe poziție dădea 1.201 din 1.200 distincte)', async () => {
     const randuri = vedereAudit()

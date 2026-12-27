@@ -26,39 +26,51 @@ export const citesteToate = (fabrica, pas = 1000) => paginareKeyset((ultim, n) =
 
 /**
  * Toate rândurile unei surse FĂRĂ coloană `id` (vederi, ex. v_audit_split_detail), pe o CHEIE compusă unică (`chei` = coloanele, în ordinea
- * cheii): keyset — după fiecare pagină se cer doar rândurile cu cheia STRICT mai mare decât ultima primită (.or pe tuplă, filtruDupaCheie),
- * ordonate pe chei, până la pagina goală. Paginarea pe POZIȚIE (.range) deplasa rândurile când cineva insera / ștergea între două cereri
+ * cheii): keyset — după fiecare pagină se cer rândurile cu cheia mai mare SAU EGALĂ cu ultima primită (.or pe tuplă, filtruDupaCheie inclusiv;
+ * rândul-cursor revine și se sare o dată), ordonate pe chei, până la pagina fără rânduri noi. Paginarea pe POZIȚIE (.range) deplasa rândurile când cineva insera / ștergea între două cereri
  * (export ANAF cu 1.201 rânduri din 1.200 distincte — review #1530 Astra 6.3 P1); cheia unui rând nu se mișcă. Unicitatea se VERIFICĂ: o cheie
  * văzută de două ori sau o cheie cu NULL = eroare (sursa nu e ce credeam), niciodată listă cu dubluri sau cu rânduri sărite tăcut.
  * fabrica() = select + filtre, FĂRĂ order / limit / or pe chei. Ordinea dorită în ecran se dă în client. Preferă citesteToate oriunde există `id`.
  */
 export async function citesteToateCheie(fabrica, chei, pas = 1000, max = 200000) {
   if (!Array.isArray(chei) || !chei.length) throw new Error('citesteToateCheie: fără chei')
+  if (!(pas >= 2)) throw new Error('citesteToateCheie: pasul trebuie să fie cel puțin 2 (pagina conține și ultimul rând al paginii dinainte)')
   const tot = [], vazute = new Set()
-  for (let ultim = null; ;) {
+  // review Jakarinos #1530 r4 P1: paginile se cer cu „tupla >= ultim” (inclusiv), ca ultimul rând al paginii dinainte să revină primul pe
+  // pagina următoare — se sare EXACT O dată; un al doilea rând cu aceeași cheie (dublură chiar pe limita paginii, pe care „> ultim” o excludea
+  // tăcut) rămâne în pagină și pică pe verificarea de unicitate. Dacă rândul `ultim` a dispărut între timp (ștergere), pagina începe cu
+  // următoarea cheie și nu se sare nimic.
+  for (let ultim = null, ultimS = null; ;) {
     let q = fabrica()
-    if (ultim) q = q.or(filtruDupaCheie(chei, ultim))
+    if (ultim) q = q.or(filtruDupaCheie(chei, ultim, true))
     for (const c of chei) q = q.order(c, { ascending: true })
     const { data, error } = await q.limit(pas)
     if (error) throw error
     if (!Array.isArray(data)) throw new Error('citire: răspuns neașteptat')
-    if (!data.length) return tot
+    let noi = 0, repetat = false
     for (const r of data) {
       const k = chei.map(c => r[c])
       if (k.some(v => v == null)) throw new Error(`citire: cheie lipsă (${chei.join(', ')})`)
       const s = JSON.stringify(k)
+      if (s === ultimS && !repetat) { repetat = true; continue }   // rândul-cursor, așteptat o singură dată
       if (vazute.has(s)) throw new Error(`citire: rând dublu pe cheia (${k.join(', ')})`)
-      vazute.add(s); tot.push(r)
+      vazute.add(s); tot.push(r); noi++
     }
+    if (!noi) return tot   // pagină goală sau doar rândul-cursor = sfârșit
     if (tot.length > max) throw new Error(`citire trunchiată: peste ${max} rânduri`)
-    ultim = chei.map(c => data[data.length - 1][c])
+    ultim = chei.map(c => data[data.length - 1][c]); ultimS = JSON.stringify(ultim)
   }
 }
-/** Filtrul PostgREST „tupla > ultim”: k1 > a, sau (k1 = a și k2 > b), sau (k1 = a și k2 = b și k3 > c) …; textele între ghilimele duble (escapate). */
-export function filtruDupaCheie(chei, ultim) {
+/**
+ * Filtrul PostgREST „tupla > ultim”: k1 > a, sau (k1 = a și k2 > b), sau (k1 = a și k2 = b și k3 > c) …; textele între ghilimele duble (escapate).
+ * `inclusiv` = „tupla >= ultim” (ultima comparație gte): rândul-cursor revine și el (citesteToateCheie îl sare o singură dată).
+ */
+export function filtruDupaCheie(chei, ultim, inclusiv = false) {
   const v = x => typeof x === 'number' ? String(x) : `"${String(x).replace(/["\\]/g, '\\$&')}"`
+  const n = chei.length
   return chei.map((c, i) => {
-    const parti = [...chei.slice(0, i).map((e, j) => `${e}.eq.${v(ultim[j])}`), `${c}.gt.${v(ultim[i])}`]
+    const op = inclusiv && i === n - 1 ? 'gte' : 'gt'
+    const parti = [...chei.slice(0, i).map((e, j) => `${e}.eq.${v(ultim[j])}`), `${c}.${op}.${v(ultim[i])}`]
     return parti.length === 1 ? parti[0] : `and(${parti.join(',')})`
   }).join(',')
 }

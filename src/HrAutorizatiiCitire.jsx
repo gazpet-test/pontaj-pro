@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './lib/supabase.js'
 import { ID } from '../supabase/functions/_shared/modele.mjs'   // ID-urile de model Claude (22.12.2026)
-import { citesteToate, mesajListaIncompleta } from './lib/citireCompleta.js'   // audit 26.12.2026 D5
+import { citesteToate, mesajListaIncompleta, generatieNoua } from './lib/citireCompleta.js'   // audit 26.12.2026 D5
 
 const G = {
   bg:'#0D1117', surface:'#161B22', card:'#161B22', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681',
@@ -66,8 +66,15 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
   // părea „necitit” și s-ar reciti pe bani.
   const toastRef = useRef(showToast)
   useEffect(() => { toastRef.current = showToast })
+  // Review Jakarinos #1530 r4 P1: cât reîncărcarea e în curs, listele VECHI nu mai stau în stare (un document abia citit ar părea încă „necitit”
+  // și s-ar putea reciti pe bani cu al doilea clic): se golesc la pornire, `incarcRef` blochează citirea sincron (nu doar prin randare), iar
+  // generația (L24) face ca doar ultima reîncărcare să scrie rezultatul (și „se încarcă”).
+  const incarcRef = useRef(false)
+  const genReload = useRef(0)
   const reload = useCallback(async () => {
-    setLoad(true)
+    const actuala = generatieNoua(genReload)
+    incarcRef.current = true
+    setLoad(true); setDocs([]); setProp([]); setLegate(new Set())
     try {
       // audit 26.12.2026 D5: citire COMPLETĂ pe pagini — .limit(6000) nu trecea de plafonul PostgREST (1000): veneau cele mai VECHI 1000 de
       // documente, deci documentele noi nu ajungeau niciodată la „necitite”. La fel propunerile și legăturile (o legătură necitită = document
@@ -80,14 +87,17 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
           .select('*, doc:hr_documente_personale(id, observatii, fisier_path, tip:hr_documente_personale_tipuri(denumire)), emp:employees(name), aut:hr_autorizatii!hr_autorizatii_propuneri_autorizatie_potrivita_id_fkey(id, numar_autorizatie, tip:hr_autorizatii_tipuri(denumire))')),
         citesteToate(() => supabase.from('hr_autorizatii').select('id, document_personal_id').is('deleted_at', null).not('document_personal_id', 'is', null)),
       ])
+      if (!actuala()) return   // o reîncărcare mai nouă e în curs: rezultatul acesta nu se mai aplică
       setDocs(docs)
       setProp(prop.sort((a, b) => b.id - a.id))   // cele mai noi primele, ca înainte
       setLegate(new Set(legaturi.map(r => r.document_personal_id)))
       setEroare(null)
     } catch (err) {
+      if (!actuala()) return
       const msg = mesajListaIncompleta('Documentele și propunerile', err)
       setDocs([]); setProp([]); setLegate(new Set()); setEroare(msg); toastRef.current?.(msg, 'error')
     }
+    incarcRef.current = false
     setLoad(false)
   }, [])
   useEffect(() => { reload() }, [reload])
@@ -113,6 +123,7 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
     potrivesteText(d.emp?.name) || potrivesteText(d.observatii) || potrivesteText(d.tip?.denumire)), [necitite, q])
 
   const citeste = async (lista) => {
+    if (incarcRef.current || load) { showToast?.('Lista se reîncarcă — așteaptă să se termine înainte de a citi documente.', 'warn'); return }
     if (eroare) { showToast?.('Lista nu e citită complet — apasă Reîncarcă înainte de a citi documente (altfel s-ar putea plăti citiri pe documente deja legate).', 'warn'); return }
     if (!lista.length) { showToast?.('Nimic de citit', 'warn'); return }
     // 0,07 $/document e media MĂSURATĂ pe Opus, pe primele 25 de citiri reale ale recomandărilor
@@ -197,7 +208,7 @@ export default function HrAutorizatiiCitire({ profile, canEdit, showToast }) {
               <span style={{ fontSize:12, color:G.yellow, fontWeight:700 }}>🤖 citesc… {toate.facute}/{toate.din}</span>
               <button onClick={() => { opresc.current = true }} style={{ ...S.btnS, color:G.orange, borderColor:G.orange+'55' }}>Oprește</button>
             </>
-          : <button onClick={() => citeste(necititeAfisate)} disabled={!necititeAfisate.length || !!eroare}
+          : <button onClick={() => citeste(necititeAfisate)} disabled={!necititeAfisate.length || !!eroare || load}
               style={{ ...S.btnS, color:G.purple, borderColor:G.purple+'55', fontWeight:600, opacity: necititeAfisate.length ? 1 : .45 }}
               title="AI deschide fiecare document și spune dacă e o autorizație, care anume și cu ce valabilitate. Costă — îți spune câte și cât înainte.">
               🤖 Citește documentele ({necititeAfisate.length})

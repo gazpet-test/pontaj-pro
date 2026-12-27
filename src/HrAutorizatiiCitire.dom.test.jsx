@@ -8,7 +8,7 @@
 import React, { useState } from 'react'
 import { afterEach, it, expect, vi } from 'vitest'
 
-const st = vi.hoisted(() => ({ tabele: {}, cereri: [], erori: {}, invocari: 0 }))
+const st = vi.hoisted(() => ({ tabele: {}, cereri: [], erori: {}, invocari: 0, asteapta: {} }))
 vi.mock('./lib/supabase.js', async () => {
   const { creeazaClientFals } = await import('./lib/supabaseFalsPlafon.js')
   const baza = creeazaClientFals(st)
@@ -17,6 +17,9 @@ vi.mock('./lib/supabase.js', async () => {
       const q = baza.from(t)
       q.is = (c, v) => { q.filtre.push(r => v === null ? r[c] == null : r[c] === v); return q }
       q.in = (c, vals) => { q.filtre.push(r => vals.includes(r[c])); return q }
+      // st.asteapta[tabel] = promisiune: răspunsul tabelului e ținut în așteptare până se rezolvă (simulează o reîncărcare lentă)
+      const raspunde = q.then
+      q.then = (ok, ko) => { const p = st.asteapta[t]; return p ? p.then(() => raspunde(ok, ko)) : raspunde(ok, ko) }
       return q
     },
     functions: { invoke: async () => { st.invocari++; return { data: { este_autorizatie: true }, error: null } } },
@@ -26,7 +29,8 @@ vi.mock('./lib/supabase.js', async () => {
 import HrAutorizatiiCitire from './HrAutorizatiiCitire.jsx'
 import { domObligatoriu, monteaza, curataTot } from './restDecontat/restDecontat.testutil.jsx'
 
-afterEach(() => { curataTot(); st.tabele = {}; st.cereri = []; st.erori = {}; st.invocari = 0 })
+afterEach(() => { curataTot(); st.tabele = {}; st.cereri = []; st.erori = {}; st.invocari = 0; st.asteapta = {} })
+const amana = () => { let res; const p = new Promise(r => { res = r }); return { p, res } }
 const doc = (id, extra = {}) => ({ id, employee_id: 7, observatii: 'Autorizatie ISCIR sudor', fisier_path: `dosar/${id}.pdf`, activ: true, deleted_at: null, tip: { cod: 'alte', denumire: 'Alt document' }, emp: { name: 'POP ION' }, ...extra })
 const citiri = tabel => st.cereri.filter(c => c.tabel === tabel && c.op === 'select').length
 
@@ -62,6 +66,33 @@ domObligatoriu('HR > Citire autorizații (jsdom + react-dom)', () => {
     expect(u.d.querySelector('[data-eroare-lista]')).toBeNull()
     expect(u.d.querySelectorAll('tbody tr').length).toBe(1)
     expect(u.buton('Citește documentele').disabled).toBe(false)
+  })
+
+  it('review Jakarinos r4 P1: cât reîncărcarea de după citire e ÎN CURS, lista veche nu se vede, butonul e inactiv și al doilea clic nu mai plătește nimic', async () => {
+    st.tabele = { hr_documente_personale: [doc(1)], hr_autorizatii_propuneri: [], hr_autorizatii: [] }
+    const u = await monteaza(<HrAutorizatiiCitire profile={{ id: 'p1' }} canEdit showToast={() => {}} />)
+    await u.pana(() => u.text().includes('Necitite (1)'))
+    await u.apasa(u.buton('Necitite'))
+    expect(u.d.querySelectorAll('tbody tr').length).toBe(1)
+    u.j.window.confirm = () => true
+    const lent = amana()
+    st.asteapta = { hr_documente_personale: lent.p }   // reîncărcarea de după citire rămâne în așteptare
+    await u.apasa(u.buton('Citește documentele'))
+    await u.pana(() => st.invocari === 1)
+    await u.asteapta(4)
+    // codul vechi: `setToate(null)` + `await reload()` lăsau docs / legate vechi în stare → „Necitite (1)”, buton activ, al doilea clic = încă un apel AI
+    expect(u.text()).toContain('Se încarcă')
+    expect(u.text()).toContain('Necitite (0)')
+    expect(u.d.querySelector('tbody')).toBeNull()
+    expect(u.buton('Citește documentele').disabled).toBe(true)
+    await u.apasa(u.buton('Citește documentele'))
+    expect(st.invocari).toBe(1)
+    // reîncărcarea se termină: lista revine (documentul tot necitit în datele false), butonul se reactivează
+    lent.res()
+    await u.pana(() => u.d.querySelectorAll('tbody tr').length === 1)
+    expect(u.text()).toContain('Necitite (1)')
+    expect(u.buton('Citește documentele').disabled).toBe(false)
+    expect(citiri('hr_documente_personale')).toBe(4)               // montare + o reîncărcare, fiecare în 2 pagini (a doua goală = sfârșit); nimic în plus
   })
 
   it('showToast recreat la fiecare randare a părintelui (ca în HR.jsx) + eroare persistentă: o SINGURĂ citire, nu o buclă', async () => {
