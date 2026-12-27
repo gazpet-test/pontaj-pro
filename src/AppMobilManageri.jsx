@@ -15,7 +15,7 @@ import { supabase } from './lib/supabase.js'
 import ProbeTerenMobil from './ProbeTerenMobil.jsx'
 import { MeteoBadge } from './Meteo.jsx'
 import MeteoZiXweather from './MeteoZiXweather.jsx'
-import { combinaUtilaje } from './raportUtilaje.js'
+import { combinaUtilaje, ziRomania } from './raportUtilaje.js'
 import { DIAMETRE_PE, TIPURI_SUDURA, randNou, valideaza, pentruSalvare, dinBd, antetImplicit } from './raportDistributie.js'
 import { exportRaportDistributiePDF } from './raportDistributiePdf.js'
 // Raportul legat de devize (20261208a): obiecte pe raport, ținte din v_executie_tinte, linii salvate atomic prin RPC
@@ -50,10 +50,11 @@ const G = {
 }
 const BUCKET = 'rapoarte-zilnice'
 const fmtDate = (d) => d ? new Date(d).toLocaleDateString('ro-RO', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—'
-const azi = () => new Date().toISOString().slice(0, 10)
+// ziua din România (nu UTC): după miezul nopții raportul e pe ziua nouă, iar garda „tichete doar azi” nu lasă ieri să treacă (L17)
+const azi = () => ziRomania()
 // TKT-0135: cat de departe in urma se poate face un raport (zile)
 const ZILE_INAPOI = 7
-const minData = () => new Date(Date.now() - ZILE_INAPOI * 86400000).toISOString().slice(0, 10)
+const minData = () => ziRomania(new Date(Date.now() - ZILE_INAPOI * 86400000))
 
 const inputStyle = { background: G.bg, border: `1px solid ${G.border2}`, color: G.text, borderRadius: 10, padding: '12px 14px', fontFamily: 'inherit', fontSize: 16, outline: 'none', width: '100%', boxSizing: 'border-box' }
 const labelStyle = { fontSize: 13, color: G.muted, marginBottom: 6, display: 'block', fontWeight: 600 }
@@ -601,12 +602,20 @@ function RaportZilnic({ profile, sites, onBack }) {
       const aprov = aprovizionare.trim()
       const defecte = utilaje.filter(u => u.active_id && u.stare === 'nefunctional')
       // autorul tichetelor = contul logat (lipsea din #1046: numele rămăsese nedeclarat, eroarea era înghițită de try/catch și nimic nu pleca)
-      let user = null
+      // Contul se citește o dată, cu eroarea verificată: fără cont validat NU se scrie și nu se actualizează nimic (L08, L18).
+      let user = null, userErr = null
       if (dataRaport === azi() && (defecte.length || aprov)) {
-        try { user = (await supabase.auth.getUser()).data?.user || null } catch { /* fără cont: scrierile de mai jos sunt refuzate și raportate */ }
+        try {
+          const { data: ud, error: uErr } = await supabase.auth.getUser()
+          if (uErr) userErr = uErr.message || String(uErr)
+          else if (!ud?.user?.id) userErr = 'sesiune fără cont'
+          else user = ud.user
+        } catch (e) { userErr = e?.message || String(e) }
       }
       if (dataRaport !== azi()) {
         if (defecte.length || aprov) tichetInfo = ' ℹ️ Zi anterioară: tichetele automate (utilaje, aprovizionare) se trimit doar din raportul de azi.'
+      } else if (userErr) {
+        esecuri.push(`contul autorului nu s-a putut citi (${userErr}), deci nici tichetele pentru utilaje, nici cererea de aprovizionare`)
       } else {
       try {
         if (defecte.length) {
@@ -622,9 +631,12 @@ function RaportZilnic({ profile, sites, onBack }) {
           if (dErr) throw dErr
           const areTichet = new Set((deschise || []).map(t => t.entitate_id))
           const deDeschis = defecte.filter(u => !areTichet.has(u.active_id))
-          if (deDeschis.length) {
-            const { data: mit } = await supabase.from('profiles').select('id').ilike('name', '%mitrache%').limit(1).maybeSingle()
-            const { data: ultim } = await supabase.from('tichete').select('numar_tichet').order('id', { ascending: false }).limit(1).maybeSingle()
+          // citirile responsabilului și ale ultimului număr: o eroare = nu se deschide niciun tichet (nu „contor zero” / „fără responsabil”)
+          const { data: mit, error: mErr } = deDeschis.length ? await supabase.from('profiles').select('id').ilike('name', '%mitrache%').limit(1).maybeSingle() : {}
+          const { data: ultim, error: nrErr } = deDeschis.length && !mErr ? await supabase.from('tichete').select('numar_tichet').order('id', { ascending: false }).limit(1).maybeSingle() : {}
+          if (mErr || nrErr) esecuri.push(`tichetele către mecanic pentru ${deDeschis.map(u => u.cod || u.inmatriculare || u.nume).join(', ')} (${mErr ? 'contul mecanicului: ' + mErr.message : 'numărul de tichet: ' + nrErr.message})`)
+          else if (deDeschis.length) {
+            if (!mit?.id) esecuri.push('atribuirea către mecanic (contul „Mitrache” nu s-a găsit): tichetele de utilaj sunt deschise FĂRĂ responsabil')
             let nrCrt = parseInt(String(ultim?.numar_tichet || '').replace(/\D/g, '')) % 10000 || 0
             let create = 0
             for (const u of deDeschis) {
@@ -651,7 +663,7 @@ function RaportZilnic({ profile, sites, onBack }) {
                 if (mit?.id) await supabase.from('tichete_asignati').insert({ tichet_id: t.id, profile_id: mit.id }).then(({ error: aErr }) => { if (aErr) esecuri.push(`atribuirea către mecanic a tichetului pentru ${eticheta} (${aErr.message})`) })
               }
             }
-            if (create) tichetInfo = ` 🎫 ${create} tichet${create > 1 ? 'e' : ''} deschis${create > 1 ? 'e' : ''} la Logistică pt. utilaje defecte.`
+            if (create) tichetInfo = ` 🎫 ${create} tichet${create > 1 ? 'e' : ''} deschis${create > 1 ? 'e' : ''} la Logistică pt. utilaje defecte${mit?.id ? '' : ', fără responsabil'}.`
           }
 
           // ── Probleme Parc (19.08): aceleași utilaje intră și în fluxul mecanicilor ──
@@ -711,8 +723,12 @@ function RaportZilnic({ profile, sites, onBack }) {
             if (uErr) esecuri.push(`actualizarea cererii de aprovizionare la Kostas (${uErr.message})`)
             else tichetInfo += ' 🛒 Cererea de aprovizionare a fost actualizată la Kostas.'
           } else if (!tExist) {
-            const { data: kos } = await supabase.from('profiles').select('id').ilike('name', '%kostas%').limit(1).maybeSingle()
-            const { data: ultim } = await supabase.from('tichete').select('numar_tichet').order('id', { ascending: false }).limit(1).maybeSingle()
+            // citirile responsabilului și ale ultimului număr: o eroare = cererea nu pleacă (și se spune), nu „contor zero” / „fără responsabil”
+            const { data: kos, error: kErr } = await supabase.from('profiles').select('id').ilike('name', '%kostas%').limit(1).maybeSingle()
+            if (kErr) throw new Error('contul responsabilului de achiziții: ' + kErr.message)
+            const { data: ultim, error: nrErr } = await supabase.from('tichete').select('numar_tichet').order('id', { ascending: false }).limit(1).maybeSingle()
+            if (nrErr) throw new Error('numărul de tichet: ' + nrErr.message)
+            if (!kos?.id) esecuri.push('atribuirea către Kostas (contul nu s-a găsit): cererea de aprovizionare e deschisă FĂRĂ responsabil')
             const nrCrt = (parseInt(String(ultim?.numar_tichet || '').replace(/\D/g, '')) % 10000 || 0) + 1
             const { data: t, error: tErr } = await supabase.from('tichete').insert({
               numar_tichet: `TKT-${new Date().getFullYear()}-${String(nrCrt).padStart(4, '0')}`,
@@ -730,7 +746,7 @@ function RaportZilnic({ profile, sites, onBack }) {
             if (tErr) esecuri.push(`cererea de aprovizionare către Kostas (${tErr.message})`)
             else {
               if (kos?.id) await supabase.from('tichete_asignati').insert({ tichet_id: t.id, profile_id: kos.id }).then(({ error: aErr }) => { if (aErr) esecuri.push(`atribuirea cererii de aprovizionare către Kostas (${aErr.message})`) })
-              tichetInfo += ' 🛒 Cererea de aprovizionare a plecat la Kostas (Achiziții).'
+              tichetInfo += kos?.id ? ' 🛒 Cererea de aprovizionare a plecat la Kostas (Achiziții).' : ' 🛒 Cererea de aprovizionare e deschisă la Achiziții, fără responsabil.'
             }
           }
         }

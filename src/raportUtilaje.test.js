@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { combinaUtilaje } from './raportUtilaje.js'
+import { combinaUtilaje, ziRomania } from './raportUtilaje.js'
 
 // TKT-2026-0081 (Eugen Nica, 24.07.2026): „apar masini in plus care nu mai sunt in acest santier".
 // Regula dovedită de ticket: scoaterea de pe șantier ține până apare o alimentare NOUĂ.
@@ -73,5 +73,21 @@ describe('combinaUtilaje — scoaterea de pe șantier trebuie să țină', () =>
     })
     expect(r.dinAlimentariRecente.has(9)).toBe(true)
     expect(r.map.size).toBe(0)
+  })
+})
+
+describe('ziRomania — ziua din România, nu ziua UTC (review #1532 r1, L17)', () => {
+  // așteptările sunt calculate de mână: iarna România = UTC+2, vara UTC+3
+  it('27.12.2026 00:30 ora României (26.12 22:30 UTC) este 2026-12-27, nu 26', () => {
+    expect(ziRomania(new Date('2026-12-26T22:30:00Z'))).toBe('2026-12-27')
+  })
+  it('26.12.2026 23:59 ora României (21:59 UTC) este încă 2026-12-26', () => {
+    expect(ziRomania(new Date('2026-12-26T21:59:59Z'))).toBe('2026-12-26')
+  })
+  it('vara: 15.07.2026 21:30 UTC (00:30 ora României) este 2026-07-16', () => {
+    expect(ziRomania(new Date('2026-07-15T21:30:00Z'))).toBe('2026-07-16')
+  })
+  it('forma este AAAA-LL-ZZ, cu zero în față', () => {
+    expect(ziRomania(new Date('2026-03-05T10:00:00Z'))).toBe('2026-03-05')
   })
 })

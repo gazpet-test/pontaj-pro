@@ -30,8 +30,10 @@ vi.mock('./MeteoZiXweather.jsx', () => ({ default: () => null }))
 import AppMobilManageri from './AppMobilManageri.jsx'
 
 const UID = '00000000-0000-4000-8000-000000000700', MIT = '00000000-0000-4000-8000-000000000701', KOS = '00000000-0000-4000-8000-000000000702'
-const AZI = new Date().toISOString().slice(0, 10)
-const IERI = new Date(Date.now() - 86400000).toISOString().slice(0, 10)
+// ziua calendaristică din România (independent de helperul ecranului): între 00:00 și 02:00 ora României ziua UTC e încă „ieri”
+const ziRo = d => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d)
+const AZI = ziRo(new Date())
+const IERI = ziRo(new Date(Date.now() - 86400000))
 const b64u = o => Buffer.from(JSON.stringify(o)).toString('base64url')
 const TOKEN = `${b64u({ alg: 'HS256' })}.${b64u({ sub: UID, role: 'authenticated' })}.semnatura-test`
 // utilajul de pe șantierul 1 (alimentat azi → apare în raportul nou), funcțional în Logistica
@@ -45,10 +47,11 @@ const ERR_403 = { error: { message: 'new row violates row-level security policy'
  * jurnal = rândurile existente; erori = { 'tabel:op': [ {error,status} | null, ... ] } (coadă: fiecare cerere de acel fel ia următoarea);
  * santiere = câte lucrări are contul (1 = aleasă automat; 2 = se alege din listă)
  */
-function bd({ raport = null, alimentari = [ALIM], tichete = [], probleme = [], jurnal = [], erori = {}, active = [{ id: 7, stare: 'Functional' }], santiere = 1 } = {}) {
+function bd({ raport = null, alimentari = [ALIM], tichete = [], probleme = [], jurnal = [], erori = {}, active = [{ id: 7, stare: 'Functional' }], santiere = 1,
+  faraKostas = false } = {}) {
   const lucrari = [{ id: 1, name: 'Lucrare test' }, { id: 2, name: 'Lucrare doi' }].slice(0, santiere)
   const t = {
-    profiles: [{ id: UID, name: 'TEST MP', role: 'manager', is_owner: false }, { id: MIT, name: 'MITRACHE TEST' }, { id: KOS, name: 'KOSTAS TEST' }],
+    profiles: [{ id: UID, name: 'TEST MP', role: 'manager', is_owner: false }, { id: MIT, name: 'MITRACHE TEST' }, ...(faraKostas ? [] : [{ id: KOS, name: 'KOSTAS TEST' }])],
     profile_sites: lucrari.map(s => ({ profile_id: UID, site_id: s.id, sites: { ...s } })),
     sites: lucrari.map(s => ({ ...s, proiect_id: null, adresa: null, active: true })),
     v_active_santier_recent: alimentari, logistica_active: active.map(x => ({ ...x })),
@@ -62,7 +65,8 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], probleme = [], j
   const executa = (tabel, f) => {
     const cheie = `${tabel}:${f.op}`
     st.cereri.push(cheie)
-    const e = (st.erori[cheie] || []).shift()
+    // erorile se pot ținti și pe forma cererii: „profiles:select:ilike” (căutarea responsabilului), „tichete:select:order” (ultimul număr)
+    const e = (st.erori[`${cheie}:${f.il ? 'ilike' : f.ord ? 'order' : ''}`] || st.erori[cheie] || []).shift()
     if (e) return { data: null, error: e.error, status: e.status }
     const randuri = (t[tabel] ||= [])
     if (f.op === 'insert') {
@@ -80,7 +84,8 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], probleme = [], j
   const client = {
     auth: {
       getSession: async () => ({ data: { session: { access_token: TOKEN, user: { id: UID, email: 'mp@gazpet.ro' } } }, error: null }),
-      getUser: async () => ({ data: { user: { id: UID, email: 'mp@gazpet.ro' } }, error: null }),
+      // st.getUserEroare se pune din test ABIA înainte de trimitere (la pornire ecranul citește și el contul; acolo trebuie să meargă)
+      getUser: async () => (st.getUserEroare ? { data: { user: null }, error: st.getUserEroare } : { data: { user: { id: UID, email: 'mp@gazpet.ro' } }, error: null }),
       onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
     },
     from: tabel => {
@@ -94,7 +99,7 @@ function bd({ raport = null, alimentari = [ALIM], tichete = [], probleme = [], j
         in: (c, a) => { f.filt.push(x => a.map(String).includes(String(x[c]))); return q },
         lt: (c, v) => { f.filt.push(x => x[c] < v); return q },
         is: (c, v) => { f.filt.push(x => (v === null ? x[c] == null : x[c] === v)); return q },
-        ilike: (c, p) => { f.filt.push(x => likeRe(p, 'i').test(x[c] || '')); return q },
+        ilike: (c, p) => { f.il = true; f.filt.push(x => likeRe(p, 'i').test(x[c] || '')); return q },
         like: (c, p) => { f.filt.push(x => likeRe(p, '').test(x[c] || '')); return q },
         order: (c, o) => { f.ord = [c, o?.ascending !== false]; return q },
         limit: n => { f.lim = n; return q },
@@ -202,6 +207,56 @@ domObligatoriu('/m raport zilnic: tichetele automate după salvare (comportament
     expect(m.text()).not.toContain('Raport trimis cu succes')
     await asteaptaIntoarcerea(m)
     expect(m.text()).toContain('NU au plecat')                        // rămâne pe ecran, ca omul să citească
+  })
+
+  it('contul autorului nu se poate citi (getUser cu eroare) → nimic nu se scrie și nici cererea existentă nu se actualizează; mesajul o spune, ecranul rămâne', async () => {
+    ref.bd = bd({ raport: { id: RAPORT_ID, aprovizionare: 'electrozi 20 kg', personal_snapshot: {}, poze: [],
+      utilaje_snapshot: [{ active_id: 7, cod: 'EX01', nume: 'Excavator', tip: 'Utilaj', stare: 'nefunctional', motiv: 'motor' }] },
+      tichete: [{ id: 910, entitate_tip: 'raport_aprovizionare', entitate_id: RAPORT_ID, subcategorie: 'aprovizionare_santier', status: 'atribuit', descriere: 'veche' }] })
+    const m = await deschideRaport()
+    await scrieAprov(m, 'electrozi 50 kg')
+    ref.bd.st.getUserEroare = { message: 'Auth session missing!' }
+    await trimite(m)
+    expect(ref.bd.st.salvari).toHaveLength(1)
+    expect(ref.bd.st.cereri.filter(c => /^(tichete|logistica_active|logistica_probleme|logistica_probleme_jurnal|tichete_asignati):(insert|update)$/.test(c))).toEqual([])
+    expect(tichete('aprovizionare_santier')[0].descriere).toBe('veche')
+    expect(ref.bd.st.t.logistica_active[0].stare).toBe('Functional')
+    expect(m.text()).toContain('NU au plecat: contul autorului nu s-a putut citi (Auth session missing!)')
+    await asteaptaIntoarcerea(m)
+    expect(m.text()).toMatch(FORMULAR)
+  })
+
+  it('citirea contului responsabilului de achiziții eșuează → cererea NU pleacă (nu „fără responsabil”), mesajul spune de ce', async () => {
+    ref.bd = bd({ alimentari: [], erori: { 'profiles:select:ilike': [ERR_403] } })
+    const m = await deschideRaport()
+    await scrieAprov(m, 'geotextil 200 mp')
+    await trimite(m)
+    expect(ref.bd.st.cereri).not.toContain('tichete:insert')
+    expect(m.text()).toContain('NU au plecat: cererea de aprovizionare (contul responsabilului de achiziții: new row violates')
+    expect(m.text()).not.toContain('a plecat la Kostas')
+  })
+
+  it('citirea ultimului număr de tichet eșuează → niciun tichet de utilaj (nu „contor zero”), mesajul spune de ce', async () => {
+    ref.bd = bd({ erori: { 'tichete:select:order': [ERR_403] } })
+    const m = await deschideRaport()
+    await bifeazaDefect(m, 'motor')
+    await trimite(m)
+    expect(ref.bd.st.cereri).not.toContain('tichete:insert')
+    expect(m.text()).toContain('NU au plecat: tichetele către mecanic pentru EX01 (numărul de tichet: new row violates')
+  })
+
+  it('contul Kostas nu există → cererea se deschide fără responsabil, iar mesajul NU promite „a plecat la Kostas”; ecranul rămâne', async () => {
+    ref.bd = bd({ alimentari: [], faraKostas: true })
+    const m = await deschideRaport()
+    await scrieAprov(m, 'geotextil 200 mp')
+    await trimite(m)
+    expect(tichete('aprovizionare_santier')).toEqual([expect.objectContaining({ status: 'deschis', persoana_responsabila: null, atribuit_de: null, deschis_de: UID })])
+    expect(ref.bd.st.t.tichete_asignati).toEqual([])
+    expect(m.text()).toContain('FĂRĂ responsabil')
+    expect(m.text()).toContain('deschisă la Achiziții, fără responsabil')
+    expect(m.text()).not.toContain('a plecat la Kostas')
+    await asteaptaIntoarcerea(m)
+    expect(m.text()).toMatch(FORMULAR)
   })
 
   it('eroare la citirea tichetelor deschise (dedup) → nu se deschide nimic (fără dubluri), problema de parc și starea merg, mesajul spune ce lipsește', async () => {

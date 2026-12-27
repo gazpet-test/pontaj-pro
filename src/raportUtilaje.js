@@ -50,3 +50,12 @@ export function combinaUtilaje({ prevSnapshot, dataPrev, alimentari, azi }) {
   })
   return { map, dinAlimentariRecente }
 }
+
+/**
+ * Ziua calendaristică din România (Europe/Bucharest) ca „AAAA-LL-ZZ”. Pură: primește momentul (implicit acum).
+ * De ce (review #1532 r1, L17): `new Date().toISOString().slice(0, 10)` dă ziua UTC — între 00:00 și 02:00 ora României (03:00 vara)
+ * era încă „ieri”, deci raportul de azi se salva pe ziua trecută, iar garda „tichete doar azi” lăsa ieri să treacă.
+ */
+export function ziRomania(moment = new Date()) {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(moment)
+}
