@@ -3,19 +3,23 @@
 // cererii — chip-urile „repartizat” și garda „nu se comandă de două ori” din CereriInterneProiect se bazează pe ea). Formularul de editare
 // rescrie liniile (ștergere + inserare) și nu o copia: simpla editare a prețului rupea legătura, reperul reapărea nerepartizat și putea fi
 // comandat din nou. Aici legătura trece prin formular și se scrie înapoi; rândurile noi (gol / import Excel) o au null.
-// Review r3 (P1, regresie): legătura se PĂSTREAZĂ doar cât timp comanda rămâne pe același proiect, de același fel (materiale / servicii)
-// și linia e același material (denumire + UM ca în comanda deschisă). Altfel comanda mutată pe proiectul B ar fi „satisfăcut” în continuare
-// cererea proiectului A (status „comandată” / „finalizată” fără materialul cerut, prin fn_cerere_rollup_status). În acele cazuri linia se
-// desprinde (comanda_linie_id null) și omul e anunțat; în cerere reperul reapare nerepartizat.
+// Review r3 (P1, regresie): legătura se PĂSTREAZĂ doar cât timp comanda rămâne pe același proiect și linia e același material (denumirea,
+// LOWER(TRIM), exact identitatea după care potrivirea automată din bază — fn_cfl_automatch, BEFORE INSERT pe liniile cu comanda_linie_id NULL:
+// proiect + denumire + cantitate — leagă un rând de cerere; UM-ul nu face parte din ea). Altfel comanda mutată pe proiectul B ar fi „satisfăcut”
+// în continuare cererea proiectului A (status „comandată” / „finalizată” fără materialul cerut, prin fn_cerere_rollup_status). În acele cazuri
+// linia se desprinde (comanda_linie_id null) și omul e anunțat; în cerere reperul reapare nerepartizat, iar potrivirea automată nu-l mai poate
+// lega de rândul vechi (alt proiect sau altă denumire). Review r4 (jak r9, P1): schimbarea felului comenzii (materiale ↔ servicii) NU se poate
+// desprinde din ecran — potrivirea automată ar reface imediat legătura (același proiect, aceeași denumire, aceeași cantitate) → salvarea e refuzată
+// cât timp comanda are linii legate de cerere; pentru servicii se face o comandă nouă.
 
 const sortat = linii => (linii || []).slice().sort((a, b) => (a.display_order || 0) - (b.display_order || 0))
-const cheieMaterial = (den, um) => `${String(den || '').trim().toLowerCase().replace(/\s+/g, ' ')}|${String(um || '').trim().toLowerCase()}`
+const cheieMaterial = den => String(den || '').trim().toLowerCase()
 
 /** Liniile comenzii deschise → liniile formularului (cheia locală o dă apelantul, ca restul rândurilor). `_cerere` = materialul legat de cerere la deschidere. */
 export function liniiFormularDinComanda(linii, cheie) {
   return sortat(linii).map(l => ({
     _k: cheie(), comanda_linie_id: l.comanda_linie_id ?? null,
-    _cerere: l.comanda_linie_id != null ? { denumire: l.denumire || '', um: l.um || '' } : null,
+    _cerere: l.comanda_linie_id != null ? { denumire: l.denumire || '' } : null,
     denumire: l.denumire || '', um: l.um || '', cantitate: l.cantitate ?? '', pret_unitar: l.pret_unitar ?? '',
     termen_livrare: l.termen_livrare || '', observatii: l.observatii || '',
   }))
@@ -31,9 +35,19 @@ export const contextLegatura = (comanda, form) => ({
 export function motivDesprindere(l, ctx) {
   if (l.comanda_linie_id == null) return ''
   if (String(ctx?.proiectVechi ?? '') !== String(ctx?.proiectNou ?? '')) return 'proiectul comenzii s-a schimbat'
-  if (!!ctx?.serviciiVechi !== !!ctx?.serviciiNoi) return ctx.serviciiNoi ? 'comanda a devenit de servicii' : 'comanda nu mai e de servicii'
-  if (!l._cerere || cheieMaterial(l.denumire, l.um) !== cheieMaterial(l._cerere.denumire, l._cerere.um)) return 'materialul s-a schimbat'
+  if (!l._cerere || cheieMaterial(l.denumire) !== cheieMaterial(l._cerere.denumire)) return 'materialul s-a schimbat'
   return ''
+}
+
+/**
+ * '' = se poate salva; altfel motivul refuzului: felul comenzii (materiale / servicii) schimbat cât timp are linii legate de cerere —
+ * desprinderea din ecran ar fi refăcută de potrivirea automată din bază (vezi antetul), deci nu există cale corectă decât o comandă nouă.
+ */
+export function refuzSalvareLegatura(linii, ctx) {
+  if (!!ctx?.serviciiVechi === !!ctx?.serviciiNoi) return ''
+  const legate = (linii || []).filter(l => l.comanda_linie_id != null).map(l => `„${String(l.denumire || '').trim()}”`)
+  if (!legate.length) return ''
+  return `Comanda are repere din cererea internă (${legate.join(', ')}) și nu poate ${ctx.serviciiNoi ? 'deveni de servicii' : 'trece de la servicii la materiale'}: legătura cu cererea ar rămâne greșită. Pentru ${ctx.serviciiNoi ? 'servicii' : 'materiale'} fă o comandă nouă. Nimic salvat.`
 }
 
 /**
@@ -64,5 +78,5 @@ export function randuriLiniiDeSalvat(deSalvat, comandaId, ctx) {
 export function mesajDesprindere(desprinse) {
   if (!desprinse?.length) return ''
   const motive = [...new Set(desprinse.map(d => d.motiv))].join('; ')
-  return `Legătura cu cererea internă se desprinde pentru ${desprinse.length === 1 ? 'reperul' : `${desprinse.length} repere`} ${desprinse.map(d => `„${d.denumire}”`).join(', ')} (${motive}). În cerere ${desprinse.length === 1 ? 'reapare nerepartizat' : 'reapar nerepartizate'} și se pot comanda din nou.`
+  return `Legătura cu cererea internă se desprinde pentru ${desprinse.length === 1 ? 'reperul' : `${desprinse.length} repere`} ${desprinse.map(d => `„${d.denumire}”`).join(', ')} (${motive}). În cererea veche ${desprinse.length === 1 ? 'reapare nerepartizat' : 'reapar nerepartizate'} și se pot comanda din nou; dacă proiectul nou are o cerere cu același reper și aceeași cantitate, comanda se leagă de ea.`
 }

@@ -14,7 +14,10 @@ function pregateste({ updatePl = () => ({ data: [{ id: 7 }], error: null }) } = 
     tabele: {
       profiles: [{ id: 'u1', role: 'mp', is_owner: false, can_process_achizitii: true }],
       executie_proiecte: [{ id: 3, nume: 'Proiect test', cod_intern: 'TST', site_id: 9 }],
-      magazie_tipuri_material: [{ id: 1, nume: 'Țeavă test', categorie: 'teava', um_implicit: 'buc', are_serie: true, are_lungime: true, activ: true }],
+      magazie_tipuri_material: [
+        { id: 1, nume: 'Țeavă test', categorie: 'teava', um_implicit: 'buc', are_serie: true, are_lungime: true, activ: true },
+        { id: 2, nume: 'Flanșă test', categorie: 'flansa', um_implicit: 'buc', are_serie: false, are_lungime: false, activ: true },
+      ],
     },
     scrieri: [],
   }
@@ -174,6 +177,26 @@ domObligatoriu('ReceptieBucatiModal: închiderea amânată de după salvare', ()
       const ins = B.scrieri.filter(s => s.tabel === 'magazie_bucati')
       expect(ins).toHaveLength(1)
       expect(ins[0].payload[0]).toMatchObject({ cantitate: 2, lungime_m: 12.5, lungime_originala_m: 12.5 })
+    })
+    // jak r9 (P2): lungimea „12.500” scrisă pe țeavă, apoi tipul schimbat într-unul fără lungime → câmpul e dezactivat, valoarea rămâne în rând;
+    // validarea o respingea deși salvarea ar fi pus lungime_m null
+    it('tipul schimbat într-unul fără lungime: lungimea rămasă în câmpul dezactivat nu mai blochează, se salvează cu lungime null', async () => {
+      pregateste()
+      const m = await monteaza(<ReceptieBucatiModal open proiectId={3} comandaFurnizorId={7} onClose={() => {}} onSuccess={() => {}} />)
+      const cant = await randCuCantitate(m, '2')
+      const rand = cant.parentElement
+      const lung = [...rand.querySelectorAll('input')].find(i => i.placeholder === 'm')
+      await m.scrie(lung, '12.500')
+      const selTip = rand.querySelector('select')
+      await m.scrie(selTip, '2')                       // Flanșă test: fără lungime
+      expect(lung.disabled).toBe(true)
+      expect(lung.value).toBe('12.500')                // valoarea a rămas în rând (nu e curățată)
+      await m.apasa(m.buton('Recepționează 1 rânduri'))
+      const ins = B.scrieri.filter(s => s.tabel === 'magazie_bucati')
+      expect(ins).toHaveLength(1)
+      expect(ins[0].payload[0]).toMatchObject({ tip_material_id: 2, cantitate: 2, lungime_m: null, lungime_originala_m: null, unghi_curba: null })
+      expect(m.text()).toContain('1 bucăți recepționate')
+      expect(m.text()).not.toContain('lungimea')
     })
   })
 

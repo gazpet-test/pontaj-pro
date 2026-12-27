@@ -54,8 +54,12 @@ const SURSA_OPT = [['packing_list','Packing list'],['aviz','Aviz însoțire'],['
 const todayISO = () => new Date().toISOString().slice(0, 10)
 const uniq8 = () => Math.random().toString(36).slice(2, 10)
 // numerele scrise de om pe rând trec prin cititorul comun (review r3 #1527: „1 250” pleca drept 1, „1.234,56” drept 1,234);
-// o formă neînțeleasă sau ambiguă („12.500”) = refuz la validare, cu rândul și câmpul, nu o valoare tăiată
-const CAMPURI_NUMERICE = [['cantitate', 'cantitatea'], ['lungime_m', 'lungimea'], ['greutate_kg', 'greutatea'], ['unghi_curba', 'unghiul']]
+// o formă neînțeleasă sau ambiguă („12.500”) = refuz la validare, cu rândul și câmpul, nu o valoare tăiată.
+// Câmpurile care depind de tip (lungimea, unghiul) se validează și se salvează DOAR când tipul le are (jak r9, P2: o lungime rămasă într-un
+// câmp dezactivat după schimbarea tipului bloca recepția, deși nu s-ar fi salvat) — aceeași condiție la validare, la salvare și pe ecran.
+const areLungime = tip => !!tip?.are_lungime
+const areUnghi = tip => tip?.categorie === 'fiting' && (tip?.nume || '').toLowerCase().includes('curb')
+const CAMPURI_NUMERICE = [['cantitate', 'cantitatea', () => true], ['lungime_m', 'lungimea', areLungime], ['greutate_kg', 'greutatea', () => true], ['unghi_curba', 'unghiul', areUnghi]]
 const nr = v => citesteCantitateRo(v).valoare
 
 // linie editabilă goală
@@ -218,7 +222,9 @@ export default function ReceptieBucatiModal({
     if (linii.length === 0) return 'Nu există nicio bucată de recepționat.'
     for (const [i, l] of linii.entries()) {
       if (!l.tip_material_id) return 'Fiecare rând trebuie să aibă un tip de material ales.'
-      for (const [camp, eticheta] of CAMPURI_NUMERICE) {
+      const tip = tipuriMap[l.tip_material_id]
+      for (const [camp, eticheta, activ] of CAMPURI_NUMERICE) {
+        if (!activ(tip)) continue
         const r = citesteCantitateRo(l[camp])
         if (r.eroare) return `Rândul ${i + 1}, ${eticheta}: ${r.eroare}`
       }
@@ -243,7 +249,7 @@ export default function ReceptieBucatiModal({
 
       const rows = linii.map(l => {
         const tip = tipuriMap[l.tip_material_id]
-        const lung = tip?.are_lungime ? nr(l.lungime_m) : null
+        const lung = areLungime(tip) ? nr(l.lungime_m) : null
         return {
           proiect_id: Number(pid),
           comanda_furnizor_id: comandaFurnizorId || null,
@@ -256,7 +262,7 @@ export default function ReceptieBucatiModal({
           lungime_m: lung,
           lungime_originala_m: lung,
           greutate_kg: nr(l.greutate_kg),
-          unghi_curba: nr(l.unghi_curba),
+          unghi_curba: areUnghi(tip) ? nr(l.unghi_curba) : null,
           cantitate: nr(l.cantitate),   // validată > 0 mai sus (nu mai cade tăcut pe 1)
           um: tip?.um_implicit || 'buc',
           provenienta: head.provenienta,
@@ -442,8 +448,8 @@ export default function ReceptieBucatiModal({
                 <div style={{ maxHeight:320, overflowY:'auto' }}>
                   {linii.map(l => {
                     const tip = tipuriMap[l.tip_material_id]
-                    const showLung = tip?.are_lungime
-                    const showUnghi = tip?.categorie === 'fiting' && (tip?.nume || '').toLowerCase().includes('curb')
+                    const showLung = areLungime(tip)
+                    const showUnghi = areUnghi(tip)
                     return (
                       <div key={l._k} style={{ display:'grid', gridTemplateColumns:'1.6fr 1.2fr 1fr 1fr 0.8fr 0.7fr 0.7fr 0.6fr 32px',
                         gap:6, padding:'6px 10px', borderTop:`1px solid ${G.border}`, alignItems:'center' }}>
