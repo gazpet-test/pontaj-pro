@@ -581,6 +581,24 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     expect(m2.text()).not.toContain('Cererea de aprovizionare a plecat')
     expect(areButon(m2, 'Reîncearcă tichetele')).toBe(false)
     expect(ref.bd.st.apeluri).toHaveLength(2)
+    // omul a modificat ceva CÂT apelul era în aer (Jakarinos r4 P1): editările lui NU se șterg prin reîncărcare — rămân pe ecran, nesalvate
+    curataTot(); ref.bd = bd({ tichete: [{ amanat: true }] })
+    const m3 = await deschideRaport()
+    await m3.scrie(aprovInput(m3), 'electrozi - 5 kg')
+    await m3.apasa(m3.buton('Trimite raportul'))
+    await m3.pana(() => ref.bd.st.apeluri.length === 1)
+    await m3.scrie(lucrariInput(m3), 'scris cât se trimitea')
+    Object.assign(ref.bd.t.rapoarte_zilnice[0], { aprovizionare: 'electrozi - 50 kg', versiune_salvare: 2 })
+    await m3.act(async () => { ref.bd.st.elibereaza({ data: { ok: true, raport_id: RAPORT_ID, zi: 'azi', avarii: [], manuale: [], aprovizionare: { stare: 'noua', numar_tichet: 'TKT-2026-0950', responsabil: true } }, error: null }) })
+    await m3.pana(() => m3.text().includes('altcineva a salvat acest raport'))
+    expect(m3.text()).toContain('NU a plecat și a rămas pe ecran')
+    expect(lucrariInput(m3).value).toBe('scris cât se trimitea')       // păstrat, nu șters de o reîncărcare
+    expect(aprovInput(m3).value).toBe('electrozi - 5 kg')               // formularul local, nu cel al celuilalt telefon
+    expect(areButon(m3, 'Reîncearcă tichetele')).toBe(false)
+    expect(butonTrimite(m3)?.textContent).toContain('Actualizează raportul')
+    await asteaptaIntoarcerea(m3)
+    expect(m3.text()).toMatch(FORMULAR); expect(lucrariInput(m3).value).toBe('scris cât se trimitea')
+    expect(ref.bd.st.salvari).toHaveLength(1)
   })
 
   it('recitirea raportului după tichete pică (rețea) → neconfirmat: „NU sunt confirmate”, „Reîncearcă tichetele”, fără închidere', async () => {

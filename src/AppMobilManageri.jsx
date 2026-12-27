@@ -359,10 +359,16 @@ function RaportZilnic({ profile, sites, onBack }) {
     if (!montatRef.current || gen !== genRef.current) return
     if (!rand || rand.id !== raportId || !Number.isInteger(rand.versiune_salvare)) return neconfirmat('raportul salvat nu s-a putut reciti')
     if (rand.versiune_salvare !== versiuneSalvata) {
-      // ca la „duplicat + altă versiune” din salvare: se reîncarcă starea de pe server (generație nouă), nimic nu se confirmă și nu se închide
+      // nimic nu se confirmă și nu se închide. Formularul e EXACT ce s-a trimis și s-a confirmat aici (nimic de pierdut) → se reîncarcă starea de
+      // pe server (generație nouă), ca la „duplicat + altă versiune”; dacă omul a modificat ceva după apăsare (sau are poze în comprimare), NU
+      // se reîncarcă peste editările lui (Jakarinos r4 P1): rămân pe ecran, nesalvate, iar „Actualizează raportul” va lovi CAS-ul (reîncarcă el
+      // când vrea). Salvarea străină poate fi și de DUPĂ citirea funcției (între T1 și T2), de aceea mesajul nu afirmă cert pe ce a lucrat (r4 P2)
       setDupaSalvare(null)
-      loadSiteData(siteId, dataRaport)
-      setMsg({ ok: false, text: `${prefix} Dar între timp altcineva a salvat acest raport (alt telefon): tichetele automate s-au făcut pe ce a salvat el, nu pe ce vedeai aici. L-am reîncărcat — verifică ce e salvat, completează dacă e cazul și apasă „Actualizează raportul”.` })
+      const pastreaza = schimbat || pozeInLucruRef.current > 0
+      if (!pastreaza) loadSiteData(siteId, dataRaport)
+      setMsg({ ok: false, text: `${prefix} Dar între timp altcineva a salvat acest raport (alt telefon): tichetele automate e posibil să se fi făcut pe ce a salvat el, nu pe ce vedeai aici — nu le pot confirma. ${pastreaza
+        ? 'Ce ai modificat după apăsare NU a plecat și a rămas pe ecran (nesalvat). Alege din nou data ca să vezi ce e salvat acum (modificările de pe ecran se pierd), apoi completează și salvează din nou.'
+        : 'L-am reîncărcat — verifică ce e salvat, completează dacă e cazul și apasă „Actualizează raportul”.'}` })
       return
     }
     setRaportSalvat(r => ({ ...(r || {}), ...rand }))   // doar rubrica; versiunea din stare e deja cea confirmată (identică)

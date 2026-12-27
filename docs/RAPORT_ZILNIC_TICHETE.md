@@ -76,8 +76,9 @@ nicio reluare în urmă (serverul poate avea deja alt conținut — r63 P1-1). U
 e tratat ca apel neconfirmat, nu ca succes (r63 P2). Schimbarea lucrării sau a zilei cu modificări nesalvate cere confirmare înainte să
 golească formularul; „Renunță” lasă selecția și textele cum erau (r63 P1-2). Funcția de tichete lucrează pe raportul SALVAT în acel
 moment, fără să primească versiunea: după apel ecranul recitește rândul raportului (o singură citire) și cere ca versiunea lui să fie cea
-confirmată la salvare — altfel alt telefon a salvat între timp, tichetele s-au făcut pe conținutul lui, iar ecranul reîncarcă starea de pe
-server fără să confirme nimic (Jakarinos r3 P1); citirea picată = neconfirmat (reluare). Aceeași citire aduce rezumatul refăcut de server
+confirmată la salvare — altfel alt telefon a salvat între timp și tichetele pot fi pe conținutul lui: ecranul nu confirmă nimic și nu se
+închide; dacă formularul e exact cel trimis, reîncarcă starea de pe server, iar dacă omul a modificat ceva după apăsare, editările rămân pe
+ecran nesalvate (nu se șterg prin reîncărcare — Jakarinos r3 / r4 P1); citirea picată = neconfirmat (reluare). Aceeași citire aduce rezumatul refăcut de server
 (rubrica „Rezumat”), fără să atingă versiunea din ecran. O poză care nu s-a putut urca oprește salvarea (nimic trimis; pozele deja urcate
 nu se urcă iar) — pe `main` era sărită în tăcere, dar ecranul ar fi confirmat formularul cu ea drept salvat (Jakarinos r3 P1).
 Întoarcerea automată în meniu (1,2 s după o confirmare fără avertismente) reverifică formularul la declanșare: o modificare făcută între
