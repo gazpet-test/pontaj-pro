@@ -9,6 +9,7 @@ import { useState, useEffect } from 'react'
 import { supabase } from './lib/supabase.js'
 import jsPDF from 'jspdf'
 import html2canvas from 'html2canvas'
+import { citesteSumaRo } from './sumeRo.js'
 
 const G = {
   bg:'#0D1117', surface:'#161B22', border:'#21262D', border2:'#30363D',
@@ -274,6 +275,9 @@ function TemplateForm({ tip, slug, contractMama, showToast, onClose, onSaved }) 
   }, [slug])
 
   const completeaza = () => {
+    // suma se verifică ÎNAINTE de pasul de editare: o eroare aflată abia la generare ar arunca corpul editat (review 26.12)
+    const val = citesteSumaRo(meta.valoare_lei)
+    if (val.eroare) { showToast?.('Valoare: ' + val.eroare, 'err'); return }
     let t = tpl.corp_text
     for (const [k, v] of Object.entries(campuri)) {
       if (v) t = t.split(`[${k}]`).join(v)
@@ -283,6 +287,9 @@ function TemplateForm({ tip, slug, contractMama, showToast, onClose, onSaved }) 
 
   const genereaza = async () => {
     if (!meta.prestator.trim()) { showToast?.('Completează prestatorul', 'err'); return }
+    // suma scrisă românește (12.500,00) se citește o singură dată, cu același cititor; ambiguu / invalid = nu se generează nimic
+    const val = citesteSumaRo(meta.valoare_lei)
+    if (val.eroare) { showToast?.('Valoare: ' + val.eroare, 'err'); return }
     setBusy(true)
     try {
       const html = `<div style="font-family:Arial,Helvetica,sans-serif;color:#111;padding:34px 40px;width:794px;box-sizing:border-box;background:#fff;font-size:11.5px;line-height:1.5;white-space:pre-wrap;text-align:justify;">${esc(corp)}</div>`
@@ -298,7 +305,7 @@ function TemplateForm({ tip, slug, contractMama, showToast, onClose, onSaved }) 
         partener_text: meta.prestator,
         categorie: 'prestari_servicii', sens: 'plata', status: 'draft',
         tip_contract: tip,
-        valoare_lei: Number(String(meta.valoare_lei).replace(',', '.')) || null,
+        valoare_lei: val.valoare,
         data_semnare: meta.data_contract || null,
         contract_parinte_id: m?.id || null,
         site_id: m?.site_id || null,
@@ -438,9 +445,14 @@ export default function GeneratorContractMontaj({ onClose, onSaved, showToast, c
     if (!f.prestator_nume.trim() || !f.obiectiv.trim() || !f.valoare_lei || !f.durata_luni) {
       showToast?.('Completează minim: prestator, obiectiv, valoare, durată', 'err'); return
     }
+    // aceeași valoare intră în documentul tipărit și în bază: citită o singură dată (125.000 nu mai devine 125 lei)
+    const val = citesteSumaRo(f.valoare_lei)
+    if (val.eroare || !(val.valoare > 0)) { showToast?.('Valoare: ' + (val.eroare || 'completează o sumă mai mare decât 0.'), 'err'); return }
+    const ret = citesteSumaRo(f.retentie_pct)
+    if (ret.eroare || (ret.valoare != null && ret.valoare > 100)) { showToast?.('Garanție bună execuție: ' + (ret.eroare || 'procentul nu poate trece de 100.'), 'err'); return }
     setBusy(true)
     try {
-      const blob = await renderContractPdf(contractHtml(f))
+      const blob = await renderContractPdf(contractHtml({ ...f, valoare_lei: val.valoare }))
       const safeNr = (f.numar || 'fara-nr').replace(/[^\w.-]+/g, '_')
       const path = `generat/${Date.now()}_contract_montaj_${safeNr}.pdf`
       const { error: upErr } = await supabase.storage.from('contracte-terti')
@@ -452,10 +464,10 @@ export default function GeneratorContractMontaj({ onClose, onSaved, showToast, c
         partener_text: f.prestator_nume,
         categorie: 'prestari_servicii', sens: 'plata', status: 'draft',
         tip_contract: tip,
-        valoare_lei: Number(String(f.valoare_lei).replace(',', '.')) || null,
+        valoare_lei: val.valoare,
         data_semnare: f.data_contract || null,
         termen_plata_zile: Number(f.termen_plata_zile) || null,
-        garantie_buna_executie_pct: Number(String(f.retentie_pct).replace(',', '.')) || null,
+        garantie_buna_executie_pct: ret.valoare || null,
         garantie_perioada_luni: (Number(f.garantie_ani) || 0) * 12 || null,
         contract_parinte_id: m?.id || null,
         site_id: m?.site_id || null,

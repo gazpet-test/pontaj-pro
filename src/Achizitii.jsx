@@ -55,6 +55,7 @@ const S = {
 // pentru testul de prag (nu pentru valori contabile).
 const PRAG_APROBARE_LEI = 2500
 const CURS_EUR_APROX = 5.0
+export const MONEDE_COMANDA = ['RON', 'EUR'] // fără monedă implicită pe formular: omul alege (audit 26.12); folosită și la comanda din cererea internă
 const BUCKET = 'comenzi-furnizor'
 
 const STATUS_INFO = {
@@ -312,7 +313,7 @@ export function buildCerereOfertaHtml(c, ctx, solicitant) {
       </colgroup>
       <thead>
         <tr style="background:#E8F0FE;">
-          ${['Nr.', c.este_servicii ? 'Denumire serviciu' : 'Denumire produs / material', 'Specificații', 'UM', 'Cantitate', `Preț unitar ofertat (${c.moneda || 'RON'})`, c.este_servicii ? 'Termen prestare' : 'Termen livrare']
+          ${['Nr.', c.este_servicii ? 'Denumire serviciu' : 'Denumire produs / material', 'Specificații', 'UM', 'Cantitate', c.moneda ? `Preț unitar ofertat (${c.moneda})` : 'Preț unitar ofertat', c.este_servicii ? 'Termen prestare' : 'Termen livrare']
             .map(h => `<th style="border:1px solid #999;padding:6px;font-size:10px;">${h}</th>`).join('')}
         </tr>
       </thead>
@@ -546,13 +547,13 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
     telefon_contact: comanda.telefon_contact || '',
     livrare_tip: comanda.livrare_tip || 'santier',
     livrare_site_id: comanda.livrare_site_id || '',
-    moneda: comanda.moneda || 'EUR',
+    moneda: comanda.moneda || '',
     confirmare_juridica: !!comanda.confirmare_juridica,
     este_servicii: !!comanda.este_servicii,
     observatii: comanda.observatii || '',
   } : {
     proiect_id:'', furnizor_id:'', persoana_contact:'', telefon_contact:'',
-    livrare_tip:'santier', livrare_site_id:'', moneda:'EUR', confirmare_juridica:false, este_servicii:false, observatii:'',
+    livrare_tip:'santier', livrare_site_id:'', moneda:'', confirmare_juridica:false, este_servicii:false, observatii:'',
   })
   const [linii, setLinii] = useState(() => editMode && comanda.linii?.length
     ? comanda.linii.slice().sort((a, b) => (a.display_order || 0) - (b.display_order || 0)).map(l => ({ _k: uniq8(), denumire: l.denumire || '', um: l.um || '', cantitate: l.cantitate ?? '', pret_unitar: l.pret_unitar ?? '', termen_livrare: l.termen_livrare || '', observatii: l.observatii || '' }))
@@ -616,7 +617,9 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
   const liniiValide = linii.filter(l => l.denumire.trim() && Number(l.cantitate) > 0)
   const total = liniiValide.reduce((a, l) => a + (Number(l.cantitate) || 0) * (Number(l.pret_unitar) || 0), 0)
   const totalLei = form.moneda === 'EUR' ? total * CURS_EUR_APROX : total
-  const vaSariAprobarea = total > 0 && totalLei < PRAG_APROBARE_LEI
+  // fără monedă aleasă nu se poate spune dacă intră în aprobare (pragul e în lei): mesajul apare doar după alegere (review 26.12)
+  const monedaAleasa = MONEDE_COMANDA.includes(form.moneda)
+  const vaSariAprobarea = monedaAleasa && total > 0 && totalLei < PRAG_APROBARE_LEI
 
   // #14 (bug hunt 09.12.2026, L12): un reper început și invalid oprește salvarea cu numărul lui — nu mai e scos tacit
   // (la editare, liniile vechi se șterg și se scriu doar cele trimise, deci reperul scos s-ar fi pierdut).
@@ -626,6 +629,8 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
     const rep = valideazaRepere(linii, REPERE_COMANDA)
     if (!rep.ok) { showToast(rep.eroare, 'error'); return null }
     if (form.livrare_tip === 'santier' && !form.livrare_site_id) { showToast('Alege șantierul de livrare.', 'error'); return null }
+    // moneda nu mai are valoare implicită (EUR implicit a trecut prețuri în euro drept lei): se alege explicit
+    if (!MONEDE_COMANDA.includes(form.moneda)) { showToast('Alege moneda comenzii (RON sau EUR).', 'error'); return null }
     return rep.valide.map(v => v.linie)
   }
 
@@ -740,7 +745,8 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
           </div>
           <div>
             <label style={lbl}>Monedă</label>
-            <select style={S.input} value={form.moneda} onChange={e => set('moneda', e.target.value)}>
+            <select style={{ ...S.input, borderColor: form.moneda ? undefined : G.orange }} value={form.moneda} onChange={e => set('moneda', e.target.value)}>
+              <option value="" disabled>— alege moneda —</option>
               <option value="EUR">EUR</option>
               <option value="RON">RON</option>
             </select>
@@ -802,7 +808,12 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
             <div style={{ fontSize:13, color:G.muted }}>TOTAL comandă:</div>
             <div style={{ fontSize:18, fontWeight:800, color:G.achizitii }}>{fmtNr(total)} {form.moneda}</div>
           </div>
-          {total > 0 && (
+          {total > 0 && !monedaAleasa && (
+            <div style={{ marginTop:8, padding:'9px 13px', borderRadius:8, fontSize:12.5, fontWeight:600, background: G.orange + '15', border: `1px solid ${G.orange}55`, color: G.orange }}>
+              💱 Alege moneda comenzii: de ea depinde dacă intră în aprobare (pragul de {PRAG_APROBARE_LEI} lei).
+            </div>
+          )}
+          {total > 0 && monedaAleasa && (
             <div style={{ marginTop:8, padding:'9px 13px', borderRadius:8, fontSize:12.5, fontWeight:600,
               background: vaSariAprobarea ? G.green + '15' : G.yellow + '15',
               border: `1px solid ${vaSariAprobarea ? G.green + '55' : G.yellow + '55'}`,
@@ -827,7 +838,7 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
         <div style={{ display:'flex', justifyContent:'flex-end', gap:10, marginTop:20 }}>
           <button onClick={onClose} disabled={saving} style={S.btnS}>Anulează</button>
           <button onClick={() => save(false)} disabled={saving} style={{ ...S.btnS, fontWeight:700 }}>{saving ? '...' : '💾 Salvează draft'}</button>
-          <button onClick={() => save(true)} disabled={saving} style={{ ...S.btnP, background:G.achizitii, color:'#0D1117' }}>{saving ? '...' : vaSariAprobarea ? '🚀 Trimite (emitere directă)' : '🚀 Trimite în aprobare'}</button>
+          <button onClick={() => save(true)} disabled={saving} style={{ ...S.btnP, background:G.achizitii, color:'#0D1117' }}>{saving ? '...' : !monedaAleasa ? '🚀 Trimite' : vaSariAprobarea ? '🚀 Trimite (emitere directă)' : '🚀 Trimite în aprobare'}</button>
         </div>
       </div>
     </div>
