@@ -150,4 +150,20 @@ domObligatoriu('Chat · panoul din ERP (jsdom + react-dom)', () => {
       expect(cereri).toBe(0)
     } finally { delete globalThis.Notification }
   })
+
+  it('participanții: apăsarea pe antet arată cine e în conversație; se închide odată cu panoul', async () => {
+    const s = serverFals(); s.adaugaChat({ name: 'Grup test', members: [U2, U1] })
+    const { u, deschide } = await scena(s)
+    await deschide()
+    const antet = () => u.d.querySelector('button[aria-label="Participanți: Grup test"]')
+    await u.pana(() => !!antet())
+    await u.apasa(antet())
+    await u.pana(() => u.d.querySelectorAll('[data-participant]').length === 2)
+    const f = u.d.querySelector('[data-test="participanti"]')
+    expect(f.textContent).toContain('TEST DOI')
+    expect(f.textContent).toContain('TEST UNU (tu)')
+    expect(f.textContent).not.toContain('Modifică membrii')
+    await u.apasa(f.querySelector('button[aria-label="Închide"]'))
+    expect(u.d.querySelector('[data-test="participanti"]')).toBeNull()
+  })
 })

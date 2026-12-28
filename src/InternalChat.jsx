@@ -8,10 +8,10 @@
 //   - src/chat/useMotorChat.js legătura React; src/chat/ChatComponente.jsx + ChatModale.jsx afișarea (comună cu pagina /chat/)
 // Acest fișier e doar cadrul panoului: deschis / închis, lista ↔ conversația pe telefon, notificările browserului.
 // ════════════════════════════════════════════════════════════════════════════
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useMotorChat, usePrezenta } from './chat/useMotorChat.js'
 import { ListaConversatii, CorpConversatie, PALETA_INCHISA } from './chat/ChatComponente.jsx'
-import { AdminChatModal, NewChatModal } from './chat/ChatModale.jsx'
+import { AdminChatModal, NewChatModal, ParticipantiModal } from './chat/ChatModale.jsx'
 import { legaturaChat } from './chat/chatHost.js'
 import { useZonaVizibila, stilZona } from './chat/zonaVizibila.js'
 
@@ -30,6 +30,9 @@ export default function InternalChat({ profile }) {
   const [mobilePane, setMobilePane] = useState('list')  // 'list' | 'conv'
   const zona = useZonaVizibila(open && isMobile)   // telefon: panoul stă deasupra tastaturii
   const [showAdminModal, setShowAdminModal] = useState(false)
+  const [participanti, setParticipanti] = useState(false)
+  const inchideParticipanti = useCallback(() => setParticipanti(false), [])
+  useEffect(() => { setParticipanti(false) }, [open, activeChatId])   // panou închis / altă conversație: fereastra se închide
   const [showNewChatModal, setShowNewChatModal] = useState(false)
 
   // pe calculator se alege singur primul chat (ca până acum); pe telefon rămâne lista
@@ -131,6 +134,8 @@ export default function InternalChat({ profile }) {
               <>
                 <div style={{ padding: isMobile ? '10px 12px' : '12px 18px', borderBottom: `1px solid ${G.border}`, display: 'flex', alignItems: 'center', gap: 12, background: `linear-gradient(135deg, ${G.primary}10, ${G.purple}10)` }}>
                   {isMobile && <button onClick={() => setMobilePane('list')} title="Înapoi la conversații" style={{ background: 'transparent', border: 'none', color: G.text, fontSize: 24, cursor: 'pointer', lineHeight: 1, padding: '0 4px', flexShrink: 0 }}>←</button>}
+                  <button type="button" onClick={() => { setParticipanti(true); motor?.reincarcaMembri() }} title="Vezi participanții" aria-label={`Participanți: ${activeChat.name}`}
+                    style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 12, background: 'transparent', border: 'none', padding: 0, textAlign: 'left', color: 'inherit', font: 'inherit', cursor: 'pointer' }}>
                   <div style={{ width: 46, height: 46, borderRadius: '50%', background: activeChat.is_general ? G.primary : G.purple + '44', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 24, flexShrink: 0 }}>{activeChat.avatar_emoji || '💬'}</div>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 19, fontWeight: 800, color: G.text }}>{activeChat.name}</div>
@@ -140,6 +145,7 @@ export default function InternalChat({ profile }) {
                       {activeChat.my_role === 'admin' && <span style={{ color: G.yellow, marginLeft: 6 }}>· Tu ești ADMIN 👑</span>}
                     </div>
                   </div>
+                  </button>
                   {activeChat.my_role === 'admin' && (
                     <button title="Setări membri & admini" onClick={() => setShowAdminModal(true)}
                       style={{ background: 'transparent', border: `1px solid ${G.border}`, color: G.muted, borderRadius: 6, padding: '6px 9px', fontSize: 14, cursor: 'pointer' }}>⚙️</button>
@@ -158,6 +164,11 @@ export default function InternalChat({ profile }) {
         </div>
       )}
 
+      {participanti && open && activeChat && (
+        <ParticipantiModal chat={activeChat} membri={members} eroare={st.membriEroare} uid={currentUserId} onlineIds={onlineIds} onInchide={inchideParticipanti}
+          onReincearca={() => motor?.reincarcaMembri()}
+          onModifica={activeChat.my_role === 'admin' ? () => { setParticipanti(false); setShowAdminModal(true) } : null} />
+      )}
       {showAdminModal && activeChat && (
         <AdminChatModal chat={activeChat} members={members} currentUserId={currentUserId}
           onClose={() => setShowAdminModal(false)}
