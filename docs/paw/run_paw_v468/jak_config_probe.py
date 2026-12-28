@@ -13,6 +13,8 @@ cheie in plus / lipsa, alt tip, alta valoare (inclusiv o functie true in plus sa
 "nesetat" doar unde instantaneul are null. Provenienta ramane obligatorie pentru toate valorile profilului si pentru orice
 valoare care difera de instantaneul implicit. configRequirements/read = EXACT instantaneul real (derivat din
 forced_login_method = "chatgpt", dovedit pe binar: fara cheie -> requirements null).
+r9: allow_login_shell = false in profil (EXPECTED); true = refuz. daemon_updates ramane false in config/read (profilul
+il trimite false); acceptarea lui "stable true" e doar in `features list` (jak.ps1 GetJakFeaturesAccepted).
 """
 import json
 import os
@@ -49,6 +51,8 @@ EXPECTED = {
     'cli_auth_credentials_store': 'file',
     'check_for_update_on_startup': False,
     'notify': [],
+    # r9 (hotararea coordonatoarei, intarire): implicit true in 0.179.0 -> fixat false in profil si in override-uri.
+    'allow_login_shell': False,
     'windows': {'sandbox': 'unelevated'},
     'skills': {'include_instructions': False, 'bundled': {'enabled': False}},
 }
@@ -57,9 +61,9 @@ PROJECTS = {'C:\\Users\\Gazpet-Ai\\gazpet-erp': {'trust_level': 'untrusted'}}
 # r8: instantaneul EXACT al valorilor implicite din Codex 0.179.0 (config/read real cu profilul jak, 28.12.2026, binar fixat
 # prin amprenta): tot ce raporta binarul in afara valorilor puse de profil (EXPECTED, FEATURES_OFF, PROJECTS). Cheie, tip si
 # valoare; null = nesetat. Schimbat doar printr-o captura noua pe binarul revizuit (test: teste/fixtura_0179_raspuns.json).
+# r9: allow_login_shell (implicit true) a iesit de aici: e acum valoare a profilului (EXPECTED, false), captura refacuta.
 DEFAULTS = json.loads(r'''{
  "agents": null,
- "allow_login_shell": true,
  "allow_symlinked_codex_home": null,
  "analytics": null,
  "approvals_reviewer": null,

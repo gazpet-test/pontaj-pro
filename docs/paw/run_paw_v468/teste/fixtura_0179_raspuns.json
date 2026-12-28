@@ -27,60 +27,22 @@
    "browser_use": null,
    "computer_use": null,
    "desktop": null,
-   "include_environment_context": true,
-   "cli_auth_credentials_store": "file",
-   "include_collaboration_mode_instructions": true,
-   "model_instructions_file": null,
-   "project_doc_fallback_filenames": [],
-   "sqlite_home": null,
-   "ghost_snapshot": null,
-   "file_opener": "vscode",
-   "model_catalog_json": null,
-   "show_raw_agent_reasoning": null,
-   "mcp_oauth_credentials_store": "auto",
-   "mcp_optional_startup_grace_ms": null,
-   "responses_api_metadata": null,
-   "experimental_realtime_webrtc_call_base_url": null,
-   "realtime": null,
-   "suppress_unstable_features_warning": null,
-   "notice": null,
-   "skills": {
-    "bundled": {
-     "enabled": false
-    },
-    "include_instructions": false
-   },
-   "oss_provider": null,
-   "projects": {
-    "C:\\Users\\Gazpet-Ai\\gazpet-erp": {
-     "trust_level": "untrusted"
-    }
-   },
-   "mcp_oauth_callback_port": null,
-   "mcp_enterprise_managed_auth": null,
    "code_mode": null,
-   "auto_review": null,
-   "thread_unload_delay_secs": null,
-   "marketplaces": {},
-   "background_terminal_max_timeout": 300000,
-   "personality": null,
+   "hooks": null,
+   "experimental_realtime_ws_base_url": null,
+   "log_dir": null,
+   "project_doc_max_bytes": 32768,
+   "experimental_realtime_ws_startup_context": null,
+   "notice": null,
+   "file_opener": "vscode",
+   "js_repl_node_path": null,
+   "allow_login_shell": false,
+   "mcp_oauth_credentials_store": "auto",
    "windows": {
     "sandbox": "unelevated",
     "allow_mxc": null
    },
-   "mcp_oauth_callback_url": null,
-   "agents": null,
-   "allow_symlinked_codex_home": null,
-   "orchestrator": null,
-   "allow_login_shell": true,
    "model_post_turn_compact_threshold_percent": null,
-   "profile": null,
-   "log_dir": null,
-   "js_repl_node_module_dirs": null,
-   "include_apps_instructions": true,
-   "js_repl_node_path": null,
-   "tui": null,
-   "notify": [],
    "shell_environment_policy": {
     "inherit": null,
     "ignore_default_excludes": null,
@@ -90,46 +52,65 @@
     "filters": null,
     "experimental_use_profile": null
    },
-   "responses": null,
-   "profiles": {},
-   "project_root_markers": [
-    ".git"
-   ],
-   "experimental_realtime_ws_base_url": null,
+   "mcp_oauth_callback_port": null,
+   "rollout_trace": null,
+   "show_raw_agent_reasoning": null,
+   "personality": null,
+   "tool_suggest": null,
+   "cli_auth_credentials_store": "file",
+   "model_catalog_json": null,
+   "agents": null,
+   "thread_unload_delay_secs": null,
    "include_permissions_instructions": true,
-   "model_providers": {},
+   "model_instructions_file": null,
    "apps_mcp_product_sku": null,
+   "responses": null,
+   "notify": [],
+   "hide_agent_reasoning": false,
+   "responses_api_metadata": null,
+   "tui": null,
+   "experimental_realtime_webrtc_call_base_url": null,
+   "realtime": null,
    "history": {
     "persistence": "save-all",
     "max_bytes": null
    },
-   "rollout_trace": null,
-   "openai_base_url": null,
-   "experimental_realtime_ws_model": null,
-   "project_doc_max_bytes": 32768,
-   "hide_agent_reasoning": false,
-   "plan_mode_reasoning_effort": null,
-   "tool_output_token_limit": null,
-   "mcp_servers": {},
+   "include_environment_context_time": true,
    "experimental_thread_store_endpoint": null,
-   "memories": null,
-   "hooks": null,
+   "plugins": {},
+   "marketplaces": {},
+   "mcp_enterprise_managed_auth": null,
+   "suppress_unstable_features_warning": null,
+   "auto_review": null,
+   "experimental_use_unified_exec_tool": null,
+   "orchestrator": null,
+   "experimental_realtime_ws_model": null,
+   "mcp_oauth_callback_url": null,
+   "plan_mode_reasoning_effort": null,
+   "skills": {
+    "bundled": {
+     "enabled": false
+    },
+    "include_instructions": false
+   },
    "disable_paste_burst": null,
    "otel": null,
-   "experimental_compact_prompt_file": null,
-   "include_environment_context_time": true,
-   "permissions": null,
-   "cloud": null,
-   "audio": null,
-   "experimental_realtime_ws_startup_context": null,
-   "tool_suggest": null,
    "daybreak": null,
-   "experimental_realtime_ws_backend_prompt": null,
-   "check_for_update_on_startup": false,
-   "goals": null,
-   "experimental_realtime_start_instructions": null,
+   "memories": null,
+   "profiles": {},
+   "permissions": null,
+   "experimental_compact_prompt_file": null,
+   "allow_symlinked_codex_home": null,
+   "profile": null,
+   "sqlite_home": null,
+   "include_apps_instructions": true,
+   "js_repl_node_module_dirs": null,
+   "oss_provider": null,
+   "include_environment_context": true,
    "default_permissions": null,
-   "feedback": null,
+   "project_doc_fallback_filenames": [],
+   "model_providers": {},
+   "experimental_realtime_ws_backend_prompt": null,
    "features": {
     "code_mode_host": false,
     "network_proxy": null,
@@ -185,77 +166,102 @@
     "chatgpt_account_switching": false,
     "windows_sandbox_service": false
    },
+   "feedback": null,
+   "tool_output_token_limit": null,
+   "goals": null,
    "experimental_thread_store": null,
-   "experimental_use_unified_exec_tool": null,
+   "include_collaboration_mode_instructions": true,
+   "cloud": null,
+   "ghost_snapshot": null,
+   "mcp_servers": {},
+   "projects": {
+    "C:\\Users\\Gazpet-Ai\\gazpet-erp": {
+     "trust_level": "untrusted"
+    }
+   },
    "chatgpt_base_url": "https://chatgpt.com/backend-api/",
-   "plugins": {}
+   "openai_base_url": null,
+   "project_root_markers": [
+    ".git"
+   ],
+   "check_for_update_on_startup": false,
+   "mcp_optional_startup_grace_ms": null,
+   "background_terminal_max_timeout": 300000,
+   "audio": null,
+   "experimental_realtime_start_instructions": null
   },
   "origins": {
-   "features.enable_mcp_apps": {
+   "features.daemon_updates": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.apps_early_resource_discovery": {
+   "features.remote_plugin": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.daemon_auto_start": {
+   "features.in_app_local_automation": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "features.codex_hooks": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "sandbox_mode": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "features.auth_elicitation": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
    "features.external_agent_memory_import": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.computer_use": {
+   "features.plugin_hooks": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.browser_use": {
+   "features.image_generation": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.plugin_discovery_prefetch": {
+   "features.hooks": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.skill_mcp_dependency_install": {
+   "features.in_app_voice": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "features.in_app_updates": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "features.browser_use_full_cdp_access": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "features.in_app_dictation": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "features.apps": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
    "cli_auth_credentials_store": {
     "name": {
@@ -263,63 +269,55 @@
      "file": "C:\\ProgramData\\Gazpet\\Paw\\state\\jak-home\\config.toml",
      "profile": null
     },
-    "version": "sha256:496403c4187f9dda8339fe0d0a5fb0d532415cbaea340ab3fbc80bf8bf95842a"
+    "version": "sha256:0894c9e3d57b7548a109414f00a8ed0e1a910d2e2e359b1b4d2a04a230f75f79"
    },
-   "features.plugin_sharing": {
+   "allow_login_shell": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.apps": {
+   "windows.sandbox": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "model": {
+   "features.connectors": {
     "name": {
-     "type": "user",
-     "file": "C:\\ProgramData\\Gazpet\\Paw\\state\\jak-home\\config.toml",
-     "profile": null
+     "type": "sessionFlags"
     },
-    "version": "sha256:496403c4187f9dda8339fe0d0a5fb0d532415cbaea340ab3fbc80bf8bf95842a"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "features.codex_hooks": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "features.external_migration": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
    "features.multi_agent": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.daemon_updates": {
+   "features.browser_use": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.in_app_updates": {
+   "features.enable_mcp_apps": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "features.browser_use_external": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "check_for_update_on_startup": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "features.plugin_hooks": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
    "forced_login_method": {
     "name": {
@@ -327,91 +325,49 @@
      "file": "C:\\ProgramData\\Gazpet\\Paw\\state\\jak-home\\config.toml",
      "profile": null
     },
-    "version": "sha256:496403c4187f9dda8339fe0d0a5fb0d532415cbaea340ab3fbc80bf8bf95842a"
+    "version": "sha256:0894c9e3d57b7548a109414f00a8ed0e1a910d2e2e359b1b4d2a04a230f75f79"
    },
-   "features.in_app_local_automation": {
+   "features.goals": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "skills.bundled.enabled": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "features.in_app_chat": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "features.tool_call_mcp_elicitation": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "features.plugins": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "features.code_mode_host": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "features.connectors": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "features.in_app_voice": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "features.remote_plugin": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
    "features.tool_suggest": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "skills.include_instructions": {
+   "skills.bundled.enabled": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.shell_snapshot": {
+   "features.computer_use": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.in_app_dictation": {
+   "features.code_mode_host": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.external_migration": {
+   "features.in_app_chat": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "features.auth_elicitation": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
    "projects.C:\\Users\\Gazpet-Ai\\gazpet-erp.trust_level": {
     "name": {
@@ -419,55 +375,75 @@
      "file": "C:\\ProgramData\\Gazpet\\Paw\\state\\jak-home\\config.toml",
      "profile": null
     },
-    "version": "sha256:496403c4187f9dda8339fe0d0a5fb0d532415cbaea340ab3fbc80bf8bf95842a"
+    "version": "sha256:0894c9e3d57b7548a109414f00a8ed0e1a910d2e2e359b1b4d2a04a230f75f79"
    },
-   "features.goals": {
+   "features.in_app_browser": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "features.recommended_plugins": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "features.browser_use_full_cdp_access": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "approval_policy": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
-   },
-   "features.memory_tool": {
-    "name": {
-     "type": "sessionFlags"
-    },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
    "features.workspace_dependencies": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.hooks": {
+   "features.recommended_plugins": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.remote_control": {
+   "sandbox_mode": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "features.tool_call_mcp_elicitation": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "approval_policy": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "model": {
+    "name": {
+     "type": "user",
+     "file": "C:\\ProgramData\\Gazpet\\Paw\\state\\jak-home\\config.toml",
+     "profile": null
+    },
+    "version": "sha256:0894c9e3d57b7548a109414f00a8ed0e1a910d2e2e359b1b4d2a04a230f75f79"
+   },
+   "skills.include_instructions": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "features.browser_use_external": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "features.shell_snapshot": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "features.daemon_auto_start": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
    "model_reasoning_effort": {
     "name": {
@@ -475,31 +451,61 @@
      "file": "C:\\ProgramData\\Gazpet\\Paw\\state\\jak-home\\config.toml",
      "profile": null
     },
-    "version": "sha256:496403c4187f9dda8339fe0d0a5fb0d532415cbaea340ab3fbc80bf8bf95842a"
+    "version": "sha256:0894c9e3d57b7548a109414f00a8ed0e1a910d2e2e359b1b4d2a04a230f75f79"
    },
-   "windows.sandbox": {
+   "features.plugins": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.image_generation": {
+   "features.remote_control": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
-   "features.in_app_browser": {
+   "features.apps_early_resource_discovery": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "features.plugin_discovery_prefetch": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    },
    "features.memories": {
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "check_for_update_on_startup": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "features.plugin_sharing": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "features.memory_tool": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
+   },
+   "features.skill_mcp_dependency_install": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b"
    }
   },
   "layers": [
@@ -507,13 +513,14 @@
     "name": {
      "type": "sessionFlags"
     },
-    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81",
+    "version": "sha256:1eab17592b12761e7072cb8b99784567b4a5399eac00dc7d2d1ec5e6024d0a4b",
     "config": {
      "windows": {
       "sandbox": "unelevated"
      },
      "notify": [],
      "check_for_update_on_startup": false,
+     "allow_login_shell": false,
      "approval_policy": "never",
      "sandbox_mode": "read-only",
      "skills": {
@@ -571,7 +578,7 @@
      "file": "C:\\ProgramData\\Gazpet\\Paw\\state\\jak-home\\config.toml",
      "profile": null
     },
-    "version": "sha256:496403c4187f9dda8339fe0d0a5fb0d532415cbaea340ab3fbc80bf8bf95842a",
+    "version": "sha256:0894c9e3d57b7548a109414f00a8ed0e1a910d2e2e359b1b4d2a04a230f75f79",
     "config": {
      "model": "gpt-6.3-astra",
      "model_reasoning_effort": "high",
@@ -581,6 +588,7 @@
      "cli_auth_credentials_store": "file",
      "check_for_update_on_startup": false,
      "notify": [],
+     "allow_login_shell": false,
      "windows": {
       "sandbox": "unelevated"
      },

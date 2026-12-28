@@ -40,9 +40,12 @@ A = PowerShell 5.1 admin Gazpet-Ai; N = acelasi cont NE-elevat. Orice eroare = S
   compara configuratia efectiva cu un instantaneu EXACT al valorilor implicite din 0.179.0 (cheie, tip, valoare; null =
   nesetat), iar orice abatere ramane refuz. Valorile profilului jak si tot ce difera de instantaneu cer in continuare
   origine. 12 functii pornite implicit, fara efect asupra uneltelor lui jak, sunt acum oprite; restul functiilor pornite
-  sunt o lista exacta. Proiectul nu mai e trimis din linia de comanda (crea o dublura). **DECIZIE DESCHISA:**
-  `daemon_updates` ramane pornita in 0.179.0 orice am pune in profil; jak o refuza pana decide Razvan (variantele in
-  `RAPORT_V468.md`, runda 8).
+  sunt o lista exacta. Proiectul nu mai e trimis din linia de comanda (crea o dublura).
+- **Runda 9 (deciziile lui Razvan, 28.12.2026):** `daemon_updates` (pornita in 0.179.0 orice am pune in profil) e
+  ACCEPTATA, doar ea si doar exact cum o arata binarul azi (`stable true`); orice alta forma (oprita, alt stadiu, de doua
+  ori, lipsa) sau orice alta functie pornita in plus = jak refuza. `daemon_auto_start` ramane obligatoriu oprita.
+  Shell-ul lui jak nu mai porneste ca "login" (`allow_login_shell = false` in profil si in linia de comanda; `true` = refuz).
+  Unealta de sub-agenti a modelului ramane DECIZIE DESCHISA (dovezile in `RAPORT_V468.md`, runda 9), fara schimbare de cod.
 - **Instalarea si revenirea nu mai lasa nimic pe jumatate:** `bin` nou se pregateste complet ALATURI si se
   verifica, apoi se schimba dintr-o data (redenumirea folderului); la orice eroare totul revine singur. Revenirea
   se poate relua oricand pana reuseste.
@@ -135,17 +138,12 @@ $c = Ruleaza179 $Python (@('-I', '-B', "$Source\jak_config_probe.py", $Node, $Cl
 AssertJakNoExternalContent $Home179 $Repo    # si dupa (Codex nu a creat skills / hooks / plugins in home)
 "features exit=$($f.exit) | mcp exit=$($m.exit) out=$($m.out.Trim()) | sonda exit=$($c.exit) out=$($c.out.Trim())"
 if (Select-String -LiteralPath "$Out\exec_help.txt" -SimpleMatch '--ignore-rules' -Quiet) { 'exec --ignore-rules: DA' } else { throw 'exec --ignore-rules lipseste' }
-# r8: lista trebuie sa fie EXACT instantaneul (oprite = false, aliasurile absente cu canonica false, pornite = exact
-# GetJakFeaturesTrue). Singura abatere cunoscuta pe 0.179.0 e daemon_updates (true, nu se poate opri din profil):
-# e DECIZIE DESCHISA, nu se accepta. Orice alt mesaj = STOP.
-$DecizieDaemon = $false
-try { AssertJakFeaturesList $f.out } catch {
-    if ($_.Exception.Message -ceq 'jak_features_active_sau_necunoscute: daemon_updates') { $DecizieDaemon = $true }
-    else { throw }
-}
+# r8/r9: lista trebuie sa fie EXACT instantaneul (oprite = false, aliasurile absente cu canonica false, pornite = exact
+# GetJakFeaturesTrue, daemon_updates = exact "stable true", decizia A din 28.12). Orice refuz = STOP.
+AssertJakFeaturesList $f.out
 if ($m.exit -ne 0 -or $m.out.Trim() -notmatch '^\[[ \t\r\n]*\]$') { throw 'mcp list nu e gol' }
 if ($c.exit -ne 0 -or $c.out.Trim() -cne 'JAK_CONFIG_OK') { throw "sonda a refuzat: $($c.out.Trim()) (motivul = cheia / stratul; trimite-l chat-ului)" }
-if ($DecizieDaemon) { 'Calibrare OK, cu DECIZIE DESCHISA: daemon_updates = true (jak refuza pana la decizie; NU treci la pasul 3)' } else { 'Calibrare OK' }
+'Calibrare OK'
 ```
 
 Probe NEGATIVE pe binarul real (aceeasi consola; fiecare trebuie sa fie REFUZATA, altfel STOP si spune-i chat-ului).
@@ -164,6 +162,8 @@ $neg.implicit = Sonda179 $Repo @('-c', 'include_apps_instructions=false')
 $neg.alias = Sonda179 $Repo @('-c', 'features.codex_hooks=true')
 $neg.functie = Sonda179 $Repo @('-c', 'features.goals=true')
 $neg.dublura = Sonda179 $Repo @('-c', ('projects."' + $Repo.Replace('\', '\\') + '".trust_level="untrusted"'))
+# (a3) r9: shell-ul "login" repornit din linia de comanda (profilul il fixeaza false)
+$neg.login_shell = Sonda179 $Repo @('-c', 'allow_login_shell=true')
 # (b) un skill pus in home-ul jak: Codex il raporteaza, sonda refuza (si garda pe disc)
 $sk = Join-Path $Home179 'skills\proba-paw'
 [void][IO.Directory]::CreateDirectory($sk)
@@ -185,7 +185,8 @@ $ParinteProba = "C:\Users\Public\livrare\jak179-parinte-$Id"
 try { AssertJakNoExternalContent $Home179 (Join-Path $ParinteProba 'repo'); $neg.parinte_disc = 'NEREFUZAT' } catch { $neg.parinte_disc = $_.Exception.Message }
 $neg | ConvertTo-Json | Set-Content "$Out\probe_negative.txt"
 $neg
-foreach ($k in 'cheie', 'skill', 'implicit', 'alias', 'functie', 'dublura') { if ($neg[$k] -notmatch '^JAK_CONFIG_REFUZAT ') { throw "Proba negativa $k NU a fost refuzata: STOP" } }
+foreach ($k in 'cheie', 'skill', 'implicit', 'alias', 'functie', 'dublura', 'login_shell') { if ($neg[$k] -notmatch '^JAK_CONFIG_REFUZAT ') { throw "Proba negativa $k NU a fost refuzata: STOP" } }
+if ($neg.login_shell -cne 'JAK_CONFIG_REFUZAT allow_login_shell') { throw "Proba login_shell refuzata cu alt motiv: $($neg.login_shell) (STOP, spune-i chat-ului)" }
 # proiect: refuz (stratul "project" e raportat) SAU OK (Codex nu incarca deloc config-ul unui proiect netrusted;
 # daca l-ar fi incarcat, model_verbosity ar fi fost refuzat ca cheie in plus). Orice alt text = STOP.
 if ($neg.proiect -notmatch '^JAK_CONFIG_(REFUZAT [a-z_]+|OK)$') { throw 'Proba negativa proiect: raspuns neasteptat, STOP' }
@@ -193,8 +194,9 @@ foreach ($k in 'skill_disc', 'proiect_disc', 'parinte_disc') { if ($neg[$k] -not
 'Probe negative OK'
 ```
 
-Asteptat (r8): `cheie` si `implicit` = `JAK_CONFIG_REFUZAT valoare_implicita`, `alias` si `functie` =
-`JAK_CONFIG_REFUZAT features`, `dublura` = `JAK_CONFIG_REFUZAT projects`, `skill` = `JAK_CONFIG_REFUZAT skills`, `proiect` =
+Asteptat (r9): `cheie` si `implicit` = `JAK_CONFIG_REFUZAT valoare_implicita`, `alias` si `functie` =
+`JAK_CONFIG_REFUZAT features`, `dublura` = `JAK_CONFIG_REFUZAT projects`, `login_shell` = `JAK_CONFIG_REFUZAT allow_login_shell`,
+`skill` = `JAK_CONFIG_REFUZAT skills`, `proiect` =
 `JAK_CONFIG_REFUZAT strat_nepermis` (sau `JAK_CONFIG_OK`, vezi comentariul), `skill_disc`, `proiect_disc` si
 `parinte_disc` = `jak_continut_extern_refuzat`. Daca
 `Calibrare OK` NU apare din cauza sondei (de ex. `JAK_CONFIG_REFUZAT valoare_implicita` / `cheie_in_plus` / `cheie_lipsa` /

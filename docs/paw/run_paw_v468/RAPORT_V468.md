@@ -1,5 +1,47 @@
 # Paw v4.6.8 - jak pe Codex 0.179.0 + gpt-6.3-astra (NEINSTALAT) - raport
 
+## Runda 9 (28.12.2026): deciziile owner-ului + intarirea shell-ului
+
+Pasul 2b r8 rulat de coordonatoare: `Calibrare OK, cu DECIZIE DESCHISA: daemon_updates` + `Probe negative OK`; teste 97/98
+(picat `RealNegatives.test_each_real_deviation_refused`, asteptare gresita in test, nu in sonda).
+
+| Punct | Ce s-a facut | Unde | Teste |
+|---|---|---|---|
+| Decizia 1 (owner, **A**): `daemon_updates` acceptata | Acceptata DOAR ea, DOAR in forma din instantaneul real: un singur rand, stadiul `stable`, starea `true`. Alta stare (inclusiv `false`), alt stadiu, rand dublat sau lipsa = refuz; orice alta functie pornita in plus ramane refuz; `daemon_auto_start` ramane obligatoriu `false`. Ramane trimisa `false` in config.toml si in `-c` (lista oprita neschimbata, 39), iar config/read o raporteaza `false` (sonda neschimbata pe ea). Pasul 2b revine la `Calibrare OK` simplu (fara ramura de decizie). | `jak.ps1` `GetJakFeaturesAccepted` (nou), `AssertJakFeaturesList` (citeste si stadiul); RUNBOOK 2b | `Parity.test_accepted_exception_is_only_daemon_updates`; `FeaturesList` (lista reala = OK; `daemon_false`, `daemon_lipsa`, `daemon_dubla_true/false`, 5 stadii, `daemon_auto_start_true` = refuz) |
+| Decizia 3 (coordonatoarea, intarire): `allow_login_shell = false` | Fixata `false` in profil (config.toml), in `-c` (`allow_login_shell=false`) si in `EXPECTED`; scoasa din instantaneul implicit (`DEFAULTS`: 120 -> 119 valori). `true` = `JAK_CONFIG_REFUZAT allow_login_shell`. | `GetJakConfig`, `GetJakOverrides`, `EXPECTED`, `DEFAULTS` | `Probe` (true / null / 0 = refuz), `RealShape` (119), `RealNegatives.login_shell_true`, `Parity` (override o data, 8 + 39) |
+| Testul picat (r8) | In config/read REAL, `memory_tool = true` porneste si canonica `memories` (`true`); la `codex_hooks` / `connectors` canonica ramane `false`. Asteptarea si comentariul corectate dupa fixtura; sonda refuza pe `features` in toate trei cazurile. | `teste/test_jak_runtime.py` `RealNegatives` | idem |
+
+**Calibrare pe binarul real (agentul, prin `node`, fara model, fara login, home temporar sters):** captura refacuta cu
+profilul r9: config/read = profilul peste `DEFAULTS` exact (51 de origini, `allow_login_shell` din `sessionFlags`),
+`configRequirements/read` identic, skills 0, `mcp list` gol, `features list` octet cu octet identic cu r8 (`daemon_updates
+stable true`, `daemon_auto_start stable false`). Cele 14 probe negative reale (13 din r8 + `allow_login_shell=true`) au fost
+refuzate cu motivul asteptat de un port al sondei; garda `features list` (port 1:1) accepta lista reala si refuza mutantii
+de mai sus. Fixturi refacute: `fixtura_0179_raspuns.json`, `fixtura_0179_negative.json` (`features_list` neschimbata).
+
+**Dovada `allow_login_shell` pe binar:** cu `false`, promptul (`debug prompt-input`, local) e identic cu cel cu `true` (unealta
+`exec_command` pastreaza parametrul `login`); impunerea e la rulare - binarul contine refuzul "login shell is disabled by config;
+omit `login` or set it to false." `features list` si sonda raman bune (mai sus). Efect: shell-ul PowerShell al lui jak porneste
+fara profiluri (descrierea uneltei: "In PowerShell, false skips profiles").
+
+**Dovada `daemon_updates` (decizia A):** neschimbata din r8 (vezi mai jos): `exec` nu porneste daemonul app-server-ului (bucla de
+actualizare), iar dupa sonda / `features list` / `mcp list` / `exec --help` nu apare niciun fisier de daemon in home.
+
+**DECIZIA 2 - DESCHISA (owner), fara schimbare de cod.** Uneltele de sub-agenti (`collaboration/*`: `spawn_agent`,
+`send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `list_agents`) vin din catalogul `gpt-6.3-astra`, si cu
+`multi_agent = false`. Dovezi fara model ca sub-agentii nu pot iesi din sandbox-ul / politica lui jak:
+1. Schema reala `spawn_agent` (prompt-input): doar `fork_turns`, `message`, `model`, `reasoning_effort`, `task_name`,
+   `timeout_ms` - niciun camp de sandbox / aprobare / permisiuni si nici `agent_type` (rol).
+2. Rolurile incorporate in binar (`awaiter.toml`: `background_terminal_max_timeout`, `model_reasoning_effort`,
+   `developer_instructions`; `explorer.toml` gol) nu seteaza `sandbox_mode` / `approval_policy`; un rol se aplica PESTE
+   configuratia parintelui ("failed to apply role to config"). Roluri proprii doar prin tabelul `agents` - `null` in profil,
+   orice valoare = refuz (sonda).
+3. Mesajul incorporat pentru copil: "action-specific approvals belong to your ancestors ... live tool sessions and process
+   handles are not inherited" - aprobarile date parintelui nu trec la copil (jak are oricum `approval_policy = never`).
+4. Instructiunile modelului: aceleasi unelte, acelasi director; "Do not spawn sub-agents unless the user ... explicitly ask".
+Limita: configuratia EFECTIVA a unui copil se vede doar intr-o rulare cu model (nefacuta). Variante pentru owner: A) se accepta
+(acelasi proces, aceeasi configuratie read-only, dovezile 1-4); B) se cere o proba cu model pe un brief de test (o tura jak
+care incearca `spawn_agent` + o scriere), apoi decizie; C) jak ramane pe 0.162.0 pana la o versiune fara catalogul de sub-agenti.
+
 ## Runda 8 (28.12.2026): sonda pe forma REALA a lui 0.179.0
 
 Pasul 2b rulat de chat pe binarul real a refuzat profilul curat (`JAK_CONFIG_REFUZAT windows`). Politica ramane aceeasi
@@ -29,7 +71,7 @@ Fixturi noi (raspunsuri reale ale binarului, calea home inlocuita cu cea a insta
 (config/read, configRequirements/read, skills/list), `fixtura_0179_features_list.txt` (254 de functii),
 `fixtura_0179_negative.json` (13 probe reale pe binar, cu motivul exact al sondei).
 
-**Decizii deschise (Razvan):**
+**Decizii deschise (Razvan)** - r9: 1 = A (acceptata exact `stable true`), 3 = fixat `false`; 2 ramane deschisa (runda 9):
 1. `daemon_updates`: A) se accepta true in instantaneu (`exec` nu porneste daemonul; dovada de mai sus); B) `requirements.toml`
    local administrat cu `[features] daemon_updates = false` - cere relaxarea `AssertJakRules` (azi orice fisier de cerinte =
    refuz) si poate atinge cdx; C) refuz in continuare, jak ramane pe 0.162.0. Pana la decizie jak REFUZA pe 0.179.0.

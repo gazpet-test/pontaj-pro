@@ -9,6 +9,8 @@ hashlib / tomllib in Python, fixturi scrise de test, lista din cdx_security.ps1 
 r8: fixturile teste/fixtura_0179_*.{json,txt} = raspunsurile REALE ale lui Codex 0.179.0 (binarul fixat prin amprenta,
 fara login, fara model) cu profilul jak al acestui pachet: config/read cu straturi, configRequirements/read, skills/list,
 `features list` si 13 probe negative (o abatere in `-c` fiecare). Singura schimbare: CODEX_HOME temporar -> HOME.
+r9: captura refacuta cu allow_login_shell = false in profil + override (raspuns + negative; `features list` identic cu r8)
+si a 14-a proba negativa (allow_login_shell=true). daemon_updates = "stable true" acceptat in `features list` (decizia A).
 
 In paralel (~1/3 din timp), cate un proces pe grup de clase, de ex.:
     python -B <fisier> Parity Probe RealShape RealNegatives Layers ProbeProtocol FeaturesList
@@ -133,11 +135,12 @@ class Parity(unittest.TestCase):
         data = run_ps(". '%s'\r\n@{off=@(GetJakFeaturesOff);config=(GetJakConfig);"
                       # fara @(): GetJakOverrides intoarce `,$tablou` (un @() l-ar impacheta de doua ori)
                       "overrides=(GetJakOverrides);aliases=(GetJakFeatureAliases);on=@(GetJakFeaturesTrue);"
+                      "accepted=(GetJakFeaturesAccepted);"
                       "version=(GetJakCodexVersion);delta=@(GetJakDeltaFiles)} | ConvertTo-Json -Compress -Depth 5\r\n"
                       % (HERE / 'jak.ps1'))
         cls.off, cls.config_text = data['off'], data['config']
         cls.overrides, cls.version, cls.delta = data['overrides'], data['version'], data['delta']
-        cls.aliases, cls.on = data['aliases'], data['on']
+        cls.aliases, cls.on, cls.accepted = data['aliases'], data['on'], data['accepted']
         cls.config = tomllib.loads(cls.config_text)
 
     def test_version_pinned(self):
@@ -160,6 +163,7 @@ class Parity(unittest.TestCase):
         self.assertEqual(self.config['approval_policy'], 'never')
         self.assertEqual(self.config['notify'], [])
         self.assertIs(self.config['check_for_update_on_startup'], False)
+        self.assertIs(self.config['allow_login_shell'], False)          # r9: implicit true in 0.179.0
         self.assertEqual(self.config['windows'], {'sandbox': 'unelevated'})
         self.assertEqual(self.config['projects'], {r'C:\Users\Gazpet-Ai\gazpet-erp': {'trust_level': 'untrusted'}})
         # r2: skills oprite (nici bundled, nici lista in prompt).
@@ -207,13 +211,13 @@ class Parity(unittest.TestCase):
         self.assertIn('windows.sandbox="unelevated"', values)
         self.assertIn('notify=[]', values)
         self.assertIn('check_for_update_on_startup=false', values)
-        for forced in ('approval_policy="never"', 'sandbox_mode="read-only"',
+        for forced in ('allow_login_shell=false', 'approval_policy="never"', 'sandbox_mode="read-only"',
                        'skills.include_instructions=false', 'skills.bundled.enabled=false'):
             self.assertEqual(values.count(forced), 1, forced)
         # r8: fara proiect in linia de comanda (pe binarul real cheia cu ghilimele crea un al doilea proiect).
         self.assertFalse([v for v in values if v.startswith('projects')])
         self.assertFalse([v for v in values if v.startswith('model')], 'modelul vine doar din config / -m')
-        self.assertEqual(len(values), 7 + len(self.off))
+        self.assertEqual(len(values), 8 + len(self.off))
 
     def test_aliases(self):
         self.assertEqual(self.aliases, ALIASES)
@@ -231,10 +235,26 @@ class Parity(unittest.TestCase):
         self.assertEqual(set(self.on) & set(self.off), set())
         self.assertIn('unified_exec', self.on)
         self.assertNotIn('daemon_updates', self.on)
-        # Sursa independenta: starile true din `features list` real; singura diferenta = daemon_updates (decizie deschisa).
+        # Sursa independenta: starile true din `features list` real; singura diferenta = daemon_updates (acceptata, r9).
         real_on = {name for name, _, state in feature_rows(REAL_FEATURES_LIST) if state == 'true'}
         self.assertEqual(real_on - set(self.on), {'daemon_updates'})
         self.assertEqual(set(self.on) - real_on, set())
+
+    def test_accepted_exception_is_only_daemon_updates(self):
+        # r9 (decizia owner-ului, A): DOAR daemon_updates, in forma EXACTA din `features list` real; ramane trimisa false.
+        self.assertEqual(self.accepted, {'daemon_updates': 'stable'})
+        rows = [row for row in feature_rows(REAL_FEATURES_LIST) if row[0] == 'daemon_updates']
+        self.assertEqual(rows, [('daemon_updates', 'stable', 'true')])
+        self.assertIn('daemon_updates', self.off)
+        self.assertIs(self.config['features']['daemon_updates'], False)
+        self.assertIn('features.daemon_updates=false', self.overrides)
+        # daemon_auto_start ramane oprita fara exceptie: false in `features list` real.
+        self.assertIn('daemon_auto_start', self.off)
+        self.assertNotIn('daemon_auto_start', self.accepted)
+        self.assertEqual([row for row in feature_rows(REAL_FEATURES_LIST) if row[0] == 'daemon_auto_start'],
+                         [('daemon_auto_start', 'stable', 'false')])
+        # In config/read (profilul) daemon_updates e false: acceptarea NU slabeste sonda.
+        self.assertIs(REAL['config/read']['config']['features']['daemon_updates'], False)
 
     def test_snapshots_versus_profile(self):
         # Instantaneul implicit nu dubleaza nicio valoare a profilului (o singura definitie, L19).
@@ -351,7 +371,9 @@ class Probe(unittest.TestCase):
                            ('skills', {'include_instructions': True, 'bundled': {'enabled': False}}),
                            ('skills', {'include_instructions': False, 'bundled': {'enabled': True}}),
                            ('skills', {'include_instructions': False}),
-                           ('skills', {'include_instructions': 0, 'bundled': {'enabled': 0}})):
+                           ('skills', {'include_instructions': 0, 'bundled': {'enabled': 0}}),
+                           # r9: shell-ul "login" fixat false in profil; valoarea implicita a binarului (true) = refuz
+                           ('allow_login_shell', True), ('allow_login_shell', None), ('allow_login_shell', 0)):
             config = self.good()
             config[key] = value
             self.refused(config, key)
@@ -366,7 +388,7 @@ class Probe(unittest.TestCase):
                            ('project_doc_fallback_filenames', ['X.md']), ('sandbox_workspace_write', {'network_access': True}),
                            ('tools', {'web_search': True}), ('agents', {'max_threads': 4}), ('cheie_noua', 1),
                            ('cheie_noua', False), ('cheie_noua', ''), ('include_environment_context', False),
-                           ('allow_login_shell', False), ('project_root_markers', ['.git', '.hg'])):
+                           ('project_root_markers', ['.git', '.hg'])):
             config = self.good()
             config[key] = value
             self.refused(config, 'valoare_implicita' if key in PROBE.DEFAULTS else 'cheie_in_plus')
@@ -427,8 +449,9 @@ class RealShape(unittest.TestCase):
                 del_at(config, path)
                 self.refused(config, 'cheie_lipsa' if len(path) == 1 else reason)
             count += 1
-        # Toate cele 120 de valori implicite: cheile de pe primul nivel, campurile tabelelor, elementele listelor, functiile.
-        self.assertEqual(count, 120)
+        # Toate cele 119 valori implicite: cheile de pe primul nivel, campurile tabelelor, elementele listelor, functiile.
+        # (r9: 120 -> 119, allow_login_shell a trecut in profil.)
+        self.assertEqual(count, 119)
 
     def test_extra_key_or_field_refused(self):
         for value in (None, {}, [], 1, False, ''):
@@ -504,8 +527,10 @@ class RealShape(unittest.TestCase):
 
     def test_defaults_need_no_origin_changes_do(self):
         response = real_read()
-        for key in ('file_opener', 'allow_login_shell', 'features.mentions_v2', 'project_root_markers'):
+        for key in ('file_opener', 'features.mentions_v2', 'project_root_markers'):
             self.assertNotIn(key, response['origins'])
+        # r9: allow_login_shell e acum valoare a profilului, deci are origine (override-ul castiga peste config.toml).
+        self.assertEqual(response['origins']['allow_login_shell']['name'], {'type': 'sessionFlags'})
         # Valoare diferita de instantaneu fara origine = origine_lipsa (garda proprie, independenta de validate).
         config = response['config']
         config['file_opener'] = 'none'
@@ -583,17 +608,27 @@ class RealNegatives(unittest.TestCase):
 
     def test_each_real_deviation_refused(self):
         cases = json.loads((HERE / 'teste' / 'fixtura_0179_negative.json').read_text(encoding='ascii'))
-        self.assertEqual(len(cases), 13)
+        self.assertEqual(len(cases), 14)
         for label, case in cases.items():
             with self.subTest(label=label, argv=case['argv']):
                 with self.assertRaises(ValueError) as ctx:
                     PROBE.validate(case['config'])
                 self.assertEqual(str(ctx.exception), case['motiv'])
-        # Binarul raporteaza aliasul asa cum e scris (canonica ramane false in config/read, dar pe binar aliasul o porneste).
+                # Abaterea e singura: restul profilului ramane (inclusiv allow_login_shell = false, r9).
+                if label != 'login_shell_true':
+                    self.assertIs(case['config']['allow_login_shell'], False)
+        # Binarul raporteaza aliasul asa cum e scris. In config/read REAL (r9, corectat dupa fixtura): `memory_tool` = true
+        # porneste si canonica `memories`; la `codex_hooks` / `connectors` canonica ramane false (pe binar aliasul o porneste
+        # oricum, in `features list`). In toate trei cazurile sonda refuza pe `features` (aliasul true e deja o abatere).
+        canonical_on = {'codex_hooks': False, 'connectors': False, 'memory_tool': True}
+        self.assertEqual(set(canonical_on), set(ALIASES))
         for alias, canonical in ALIASES.items():
             features = cases['alias_%s_true' % alias]['config']['features']
             self.assertIs(features[alias], True)
-            self.assertIs(features[canonical], False)
+            self.assertIs(features[canonical], canonical_on[alias], alias)
+        # r9: proba negativa reala pentru shell-ul "login": binarul raporteaza true, sonda refuza pe cheie.
+        self.assertEqual(cases['login_shell_true']['argv'], ['-c', 'allow_login_shell=true'])
+        self.assertIs(cases['login_shell_true']['config']['allow_login_shell'], True)
         # Proiectul dublat de override-ul din r7 (cheia cu ghilimele) = al doilea proiect, refuzat.
         self.assertEqual(len(cases['proiect_dublura_r7']['config']['projects']), 2)
         # Cerinta urmeaza login-ul: "api" da alta cerinta, refuzata.
@@ -606,7 +641,8 @@ def user_layer_config():
     # e verificata in Parity.test_fixture_layers_are_the_real_config).
     config = {'model': 'gpt-6.3-astra', 'model_reasoning_effort': 'high', 'approval_policy': 'never',
               'sandbox_mode': 'read-only', 'forced_login_method': 'chatgpt', 'cli_auth_credentials_store': 'file',
-              'check_for_update_on_startup': False, 'notify': [], 'windows': {'sandbox': 'unelevated'},
+              'check_for_update_on_startup': False, 'notify': [], 'allow_login_shell': False,
+              'windows': {'sandbox': 'unelevated'},
               'skills': {'include_instructions': False, 'bundled': {'enabled': False}},
               'projects': {REPO: {'trust_level': 'untrusted'}}}
     config['features'] = {name: False for name in PROBE.FEATURES_OFF}
@@ -616,7 +652,7 @@ def user_layer_config():
 def session_layer_config():
     # Stratul sessionFlags = override-urile lansatorului (GetJakOverrides), ca tabel imbricat; r8: fara proiect.
     return {'windows': {'sandbox': 'unelevated'}, 'notify': [], 'check_for_update_on_startup': False,
-            'approval_policy': 'never', 'sandbox_mode': 'read-only',
+            'allow_login_shell': False, 'approval_policy': 'never', 'sandbox_mode': 'read-only',
             'skills': {'include_instructions': False, 'bundled': {'enabled': False}},
             'features': {name: False for name in PROBE.FEATURES_OFF}}
 
@@ -989,15 +1025,32 @@ class FeaturesList(unittest.TestCase):
         assert count == 1, name
         return new
 
+    @staticmethod
+    def restage(text, name, stage):
+        new, count = re.subn(r'^(%s[ \t]+)[a-z][a-z ]*[a-z]([ \t]+(?:true|false))$' % re.escape(name),
+                             r'\g<1>' + stage + r'\g<2>', text, flags=re.M)
+        assert count == 1, name
+        return new
+
     def test_real_list_and_mutants(self):
         rows = feature_rows(REAL_FEATURES_LIST)
         state = {name: value for name, _, value in rows}
         on = sorted(name for name, value in state.items() if value == 'true' and name != 'daemon_updates')
-        off_plain = [name for name in PROBE.FEATURES_OFF if name not in ALIASES]
-        # Baza: lista reala cu daemon_updates false = forma ceruta (ce ar da o cerinta administrata, decizie deschisa).
-        base = self.flip(REAL_FEATURES_LIST, 'daemon_updates', 'false')
-        cases = [('real', REAL_FEATURES_LIST, {'daemon_updates'}), ('baza', base, None),
-                 ('baza_crlf', base.replace('\n', '\r\n'), None)]
+        # r9: daemon_updates are regula ei (acceptata EXACT "stable true"), nu e "oprita simpla".
+        off_plain = [name for name in PROBE.FEATURES_OFF if name not in ALIASES and name != 'daemon_updates']
+        # Baza = lista reala de azi (decizia owner-ului 28.12.2026, A: daemon_updates "stable true" acceptat).
+        base = REAL_FEATURES_LIST
+        cases = [('real', base, None), ('real_crlf', base.replace('\n', '\r\n'), None)]
+        # daemon_updates in orice alta forma = refuz: oprita, lipsa, dublata (true / false), alt stadiu.
+        daemon = {'daemon_updates'}
+        cases.append(('daemon_false', self.flip(base, 'daemon_updates', 'false'), daemon))
+        cases.append(('daemon_lipsa', self.drop(base, 'daemon_updates'), daemon))
+        cases.append(('daemon_dubla_true', base + '%-41s%-19strue\n' % ('daemon_updates', 'stable'), daemon))
+        cases.append(('daemon_dubla_false', base + '%-41s%-19sfalse\n' % ('daemon_updates', 'stable'), daemon))
+        for stage in ('experimental', 'under development', 'deprecated', 'removed', 'stablex'):
+            cases.append(('daemon_stadiu:' + stage, self.restage(base, 'daemon_updates', stage), daemon))
+        # daemon_auto_start ramane obligatoriu false (inclusiv cand daemon_updates e in forma acceptata).
+        cases.append(('daemon_auto_start_true', self.flip(base, 'daemon_auto_start', 'true'), {'daemon_auto_start'}))
         for name in on:
             cases.append(('true_oprita:' + name, self.flip(base, name, 'false'), {name}))
         for name in off_plain:
@@ -1016,7 +1069,7 @@ class FeaturesList(unittest.TestCase):
         cases.append(('rand_strain', base + 'ceva fara format\n', {'format'}))
         cases.append(('majuscule', base + '%-41s%-19sTRUE\n' % ('functie_noua', 'stable'), {'format'}))
         cases.append(('prefix', base.replace('\napps ', '\napps_x '), {'apps', 'connectors'}))
-        cases.append(('gol', '', set(off_plain) | set(ALIASES) | set(on)))
+        cases.append(('gol', '', set(off_plain) | set(ALIASES) | set(on) | daemon))
         results = self.check_many([text for _, text, _ in cases])
         self.assertEqual(len(results), len(cases))
         self.assertGreater(len(cases), 250)
@@ -1026,8 +1079,8 @@ class FeaturesList(unittest.TestCase):
                     self.assertEqual(result, {'ok': True})
                 else:
                     self.assertEqual(self.names(result), expected, result)
-        # Mesajul exact pe lista reala de azi: jak refuza DOAR pentru daemon_updates (decizie deschisa, nu acceptata).
-        self.assertEqual(results[0], {'error': 'jak_features_active_sau_necunoscute: daemon_updates'})
+        # r9: lista reala de azi trece (era refuzata in r8 doar pentru daemon_updates, decizie deschisa atunci).
+        self.assertEqual(results[0], {'ok': True})
 
 
 class Runtime(unittest.TestCase):

@@ -31,8 +31,7 @@ function GetJakFeatureAliases {
 }
 # r8: instantaneul EXACT al functiilor TRUE din `features list` 0.179.0 cu profilul jak (binar fixat prin amprenta). Orice functie
 # true in plus / lipsa = refuz. Ramase true, analizate (RAPORT_V468.md, runda 8): unified_exec = shell-ul modelului (flag ignorat
-# de binar, `exec_command` ruleaza in sandbox-ul read-only); daemon_updates NU e aici (config false; binarul il ia doar din
-# cerinte administrate locale) -> `features list` il arata true si jak REFUZA: decizie deschisa, nu acceptata in cod.
+# de binar, `exec_command` ruleaza in sandbox-ul read-only). daemon_updates NU e aici: e in GetJakFeaturesAccepted.
 function GetJakFeaturesTrue {
  return @('api_key_cyber_access_programs','api_key_model_discovery','bedrock_setup_wizard','browser_annotation_api',
   'cli_daybreak','code_mode_host_output_truncation','code_mode_interrupt','collaboration_modes',
@@ -49,6 +48,13 @@ function GetJakFeaturesTrue {
   'unbounded_connection_retries','unified_exec','unified_exec_tty','unified_image_budget','untrusted_as_tool_output',
   'view_image','worktrees','write_stdin_approval')
 }
+# r9 (decizia owner-ului 28.12.2026, varianta A): singura functie OPRITA in config / override-uri pe care `features list` 0.179.0
+# o arata totusi pornita. Binarul ia daemon_updates doar din cerinte administrate locale, nu din profil; `exec` nu porneste
+# daemonul (RAPORT_V468.md, runda 9). Acceptata DOAR in forma din instantaneul real: un rand, stadiul "stable", starea true.
+# Alta stare (inclusiv false), alt stadiu, rand dublat sau lipsa = refuz. Ramane trimisa false (GetJakFeaturesOff).
+function GetJakFeaturesAccepted {
+ return [ordered]@{daemon_updates='stable'}
+}
 function GetJakConfig {
  # Modelul implicit (fara -m din lansator) = gpt-6.3-astra, efort high. Un -m explicit din lista
  # lansatorului (gpt-6-astra etc.) inlocuieste doar modelul; efortul ramane high.
@@ -61,6 +67,7 @@ forced_login_method = "chatgpt"
 cli_auth_credentials_store = "file"
 check_for_update_on_startup = false
 notify = []
+allow_login_shell = false
 
 [windows]
 sandbox = "unelevated"
@@ -450,6 +457,8 @@ function AssertJakDelta($manifest,[string]$stage,[string]$bin) {
 
 function GetJakOverrides {
  $overrides=@('-c','windows.sandbox="unelevated"','-c','notify=[]','-c','check_for_update_on_startup=false')
+ # r9 (hotararea coordonatoarei, intarire): shell-ul modelului nu porneste ca "login" (implicit true in 0.179.0).
+ $overrides+=@('-c','allow_login_shell=false')
  # r2: politica de aprobare, sandbox-ul si skills fortate si din linia de comanda (ca functiile).
  $overrides+=@('-c','approval_policy="never"','-c','sandbox_mode="read-only"','-c','skills.include_instructions=false','-c','skills.bundled.enabled=false')
  foreach($name in @(GetJakFeaturesOff)){
@@ -466,22 +475,26 @@ function AssertJakFeaturesList([string]$text) {
  # orice alt rand nevid sau un nume de doua ori = refuz. Functiile oprite apar O DATA si sunt false, in afara de aliasuri
  # (GetJakFeatureAliases): aliasul trebuie sa LIPSEASCA, iar canonica lui sa fie prezenta si false. Functiile true =
  # EXACT instantaneul GetJakFeaturesTrue (una in plus sau lipsa = refuz). Motivul numeste functiile (fara valori).
- $state=@{};$bad=New-Object Collections.Generic.List[string]
+ # r9: exceptia GetJakFeaturesAccepted (daemon_updates) = EXACT "stable true", o singura data; orice alta forma = refuz.
+ $state=@{};$stage=@{};$bad=New-Object Collections.Generic.List[string]
  foreach($line in @($text -split "`n")){
   if($line -cmatch '^[ \t\r]*$'){continue}
-  if($line -cnotmatch '^([a-z0-9_.]+)[ \t]+[a-z][a-z ]*[a-z][ \t]+(true|false)[ \t\r]*$'){$bad.Add('format');continue}
+  if($line -cnotmatch '^([a-z0-9_.]+)[ \t]+([a-z][a-z ]*[a-z])[ \t]+(true|false)[ \t\r]*$'){$bad.Add('format');continue}
   if($state.ContainsKey($matches[1])){$bad.Add($matches[1]);continue}
-  $state[$matches[1]]=$matches[2]
+  $state[$matches[1]]=$matches[3];$stage[$matches[1]]=$matches[2]
  }
  $aliases=GetJakFeatureAliases
+ $accepted=GetJakFeaturesAccepted
  foreach($name in @(GetJakFeaturesOff)){
   if($aliases.Contains($name)){
    if($state.ContainsKey($name) -or $state[$aliases[$name]] -cne 'false'){$bad.Add($name)}
+  } elseif($accepted.Contains($name)){
+   if($state[$name] -cne 'true' -or $stage[$name] -cne $accepted[$name]){$bad.Add($name)}
   } elseif($state[$name] -cne 'false'){$bad.Add($name)}
  }
  $want=@(GetJakFeaturesTrue)
  foreach($name in @($state.Keys | Sort-Object)){
-  if(($state[$name] -ceq 'true') -ne ($want -ccontains $name)){$bad.Add($name)}
+  if(($state[$name] -ceq 'true') -ne (($want -ccontains $name) -or $accepted.Contains($name))){$bad.Add($name)}
  }
  foreach($name in $want){if($state[$name] -cne 'true'){$bad.Add($name)}}
  if($bad.Count){throw ('jak_features_active_sau_necunoscute: '+((@($bad | Select-Object -Unique)) -join ','))}
