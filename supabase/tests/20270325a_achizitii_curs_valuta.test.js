@@ -346,6 +346,10 @@ describe('20270325a: forma pentru runner', () => {
     expect(t).toContain('trap curata EXIT INT TERM')
     // (runda 3) stergerea datelor de proba e VERIFICATA inaintea marcajului de succes (ramane ceva = cod 1); trap-ul ramane pentru iesirile premature
     expect(t).toContain('[ "$n" = 0 ] || esec "datele de proba NU s-au sters (ramase: $n)')
+    // (runda 3, P2) stergerea si numaratoarea = instructiuni separate (o numaratoare in aceeasi instructiune cu DELETE-urile din CTE-uri vede snapshotul dinaintea stergerii)
+    expect(t).not.toMatch(/WITH \w+ AS \(DELETE/)
+    expect(t).toContain('|| esec "stergerea datelor de proba a esuat - de curatat manual comanda $CF ($NR)"')
+    expect(t.indexOf('|| esec "stergerea datelor de proba a esuat')).toBeLessThan(t.indexOf('n=$("${PSQL[@]}" -At -c "SELECT (SELECT count(*) FROM public.comenzi_furnizor WHERE id = $CF'))
     expect(t.indexOf('\nsterge_proba\n')).toBeGreaterThan(t.indexOf('[ "$INAINTE" = "$DUPA" ] || esec'))
     expect(t.indexOf('\nsterge_proba\n')).toBeLessThan(t.indexOf('echo "PROBA_CONCURENTA_GATA"'))
     for (const l of t.split('\n').filter(l => /\|\| true/.test(l))) expect(l).toMatch(/wait "\$HPID"|printf 'ROLLBACK;/)

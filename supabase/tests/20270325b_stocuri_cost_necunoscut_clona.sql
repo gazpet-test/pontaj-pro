@@ -3,11 +3,13 @@
 --   psql -X -v ON_ERROR_STOP=1 -f supabase/tests/20270325b_stocuri_cost_necunoscut_clona.sql
 -- Tot ce scrie e intr-O tranzactie ANULATA la final (ROLLBACK): clona ramane cum era. ASCII, fara CR / BOM, fara \ir.
 -- Datele probei sunt CREATE DE EA (repere PROBA325B_<caz>_<txid>, la sediu), prin pozitii de stoc scrise direct si miscari inserate direct
--- (trigger-ul e acelasi pe orice cale: comenzi, transferuri, ajustari). Asteptarile sunt aritmetica, nu codul:
+-- (trigger-ul e acelasi pe orice cale: comenzi, transferuri, ajustari), cu tipurile REALE de miscare din CHECK-ul stocuri_miscari_tip_check
+-- (20270110a: intrare_achizitie, ajustare_plus, consum_proiect, transfer_in ...; un tip inventat ar fi refuzat inaintea verificarii costului).
+-- Asteptarile sunt aritmetica, nu codul:
 --   S1 (cazul din review): 100 buc cu cost NECUNOSCUT + 1 buc la 50 lei -> 101 buc, costul ramane NECUNOSCUT (nu 50 => 5.050 lei);
 --   S2 pozitie noua, 10 buc la 50 -> cost 50;            S3 pozitie GOALA (0 buc, cost necunoscut) + 5 buc la 20 -> cost 20 (ca azi);
---   S4 10 buc la 10 + 10 buc la 30 -> 20 buc, cost 20;   S5 10 buc la 10 + 5 buc FARA pret -> 15 buc, cost 10;
---   S6 100 buc cost necunoscut, iesire 10 -> 90 buc, cost necunoscut;  S7 (transfer) destinatie 20 buc cost necunoscut + transfer_in 5 buc la
+--   S4 10 buc la 10 + 10 buc la 30 -> 20 buc, cost 20;   S5 10 buc la 10 + 5 buc FARA pret (ajustare_plus) -> 15 buc, cost 10;
+--   S6 100 buc cost necunoscut, iesire 10 (consum_proiect) -> 90 buc, cost necunoscut;  S7 (transfer) destinatie 20 buc cost necunoscut + transfer_in 5 buc la
 --   pretul sursei 12 -> 25 buc, costul destinatiei ramane necunoscut;  S8 (review runda 2) destinatie 10 buc la 20 + transfer_in 1 buc FARA
 --   pret (sursa cu cost necunoscut) -> 11 buc, costul destinatiei devine necunoscut (nu 20 => 220 lei);  S9 = S8 prin RPC-ul real al
 --   transferului (fn_transfer_executa, sediu -> primul proiect de pe clona): sursa 5 buc fara cost -> 1 buc la proiect peste 10 x 20 -> 11, necunoscut;
@@ -37,12 +39,12 @@ DECLARE
   v_s text := current_setting('proba.sufix'); v_r text; v_st record;
   -- (caz, cantitate initiala sau NULL = pozitie absenta, cost initial, delta, pret, tip, cantitate asteptata, cost asteptat sau 'NULL')
   v_cazuri text[][] := ARRAY[
-    ['S1', '100', NULL, '1', '50', 'intrare', '101', NULL],
-    ['S2', NULL, NULL, '10', '50', 'intrare', '10', '50'],
-    ['S3', '0', NULL, '5', '20', 'intrare', '5', '20'],
-    ['S4', '10', '10', '10', '30', 'intrare', '20', '20'],
-    ['S5', '10', '10', '5', NULL, 'intrare', '15', '10'],
-    ['S6', '100', NULL, '-10', NULL, 'iesire', '90', NULL],
+    ['S1', '100', NULL, '1', '50', 'intrare_achizitie', '101', NULL],
+    ['S2', NULL, NULL, '10', '50', 'intrare_achizitie', '10', '50'],
+    ['S3', '0', NULL, '5', '20', 'intrare_achizitie', '5', '20'],
+    ['S4', '10', '10', '10', '30', 'intrare_achizitie', '20', '20'],
+    ['S5', '10', '10', '5', NULL, 'ajustare_plus', '15', '10'],
+    ['S6', '100', NULL, '-10', NULL, 'consum_proiect', '90', NULL],
     ['S7', '20', NULL, '5', '12', 'transfer_in', '25', NULL],
     ['S8', '10', '20', '1', NULL, 'transfer_in', '11', NULL]];
   i int;

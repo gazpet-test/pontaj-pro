@@ -126,9 +126,15 @@ describe('20270325b: forma pentru runner', () => {
     expect(/^[\x09\x0a\x20-\x7e]*$/.test(CLONA)).toBe(true)
     expect(faraComentarii(CLONA)).not.toMatch(/\\ir\b/)
     expect(CLONA).toMatch(/^ROLLBACK;\s*$/m)
-    expect(CLONA).toContain("['S1', '100', NULL, '1', '50', 'intrare', '101', NULL]")
-    expect(CLONA).toContain("['S3', '0', NULL, '5', '20', 'intrare', '5', '20']")
-    expect(CLONA).toContain("['S4', '10', '10', '10', '30', 'intrare', '20', '20']")
+    // (runda 3, P2) tipurile de miscare sunt cele REALE din CHECK-ul stocuri_miscari_tip_check (20270110a); 'intrare' / 'iesire' nu exista
+    expect(CLONA).toContain("['S1', '100', NULL, '1', '50', 'intrare_achizitie', '101', NULL]")
+    expect(CLONA).toContain("['S3', '0', NULL, '5', '20', 'intrare_achizitie', '5', '20']")
+    expect(CLONA).toContain("['S4', '10', '10', '10', '30', 'intrare_achizitie', '20', '20']")
+    expect(CLONA).toContain("['S5', '10', '10', '5', NULL, 'ajustare_plus', '15', '10']")
+    expect(CLONA).toContain("['S6', '100', NULL, '-10', NULL, 'consum_proiect', '90', NULL]")
+    expect(CLONA).not.toMatch(/'intrare'|'iesire'|'ajustare'/)
+    const tipuriReale = brut('supabase/migrations/20270110a_achizitii_retur_furnizor.sql').match(/ADD CONSTRAINT stocuri_miscari_tip_check CHECK \(tip = ANY \(ARRAY\[([^\]]+)\]\)\)/)[1]
+    for (const tip of [...CLONA.matchAll(/\['S\d+', (?:'[^']*'|NULL), (?:'[^']*'|NULL), '[^']*', (?:'[^']*'|NULL), '([a-z_]+)'/g)].map(m => m[1])) expect(tipuriReale).toContain(`'${tip}'::text`)
     expect(CLONA).toContain("['S7', '20', NULL, '5', '12', 'transfer_in', '25', NULL]")
     // runda 2: S8 direct (transfer_in fara pret pe destinatie 10 x 20 -> 11, necunoscut) si S9 prin fn_transfer_executa (RPC-ul real), NEACOPERIT declarat fara proiect
     expect(CLONA).toContain("['S8', '10', '20', '1', NULL, 'transfer_in', '11', NULL]")

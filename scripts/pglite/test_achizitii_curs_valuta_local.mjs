@@ -66,8 +66,14 @@ INSERT INTO public.comenzi_furnizor_linii (comanda_furnizor_id, denumire, um, ca
          CASE c.numar_comanda WHEN 'MOSTENIRE_EUR_0' THEN 0 WHEN 'MOSTENIRE_EUR_NULL' THEN NULL ELSE 12.5 END
     FROM public.comenzi_furnizor c ORDER BY c.id;
 `
-// ce are productia si scheletul 320 nu are (din exportul structurii reale, 27.12.2026): lista statusurilor comenzii, pe care migrarea o cere exact
-const COMPLETARI_PROD = `ALTER TABLE public.comenzi_furnizor ADD CONSTRAINT comenzi_furnizor_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'in_aprobare'::text, 'emisa'::text, 'in_tranzit'::text, 'ajunsa'::text, 'receptionata'::text, 'in_stoc'::text, 'anulata'::text, 'respinsa'::text])));`
+// ce are productia si scheletul 320 nu are (din exportul structurii reale, 27.12.2026): lista statusurilor comenzii, pe care migrarea o cere exact,
+// si (jak r5 runda 3, P2) CHECK-urile tipurilor de miscare din 20270110a: probele trebuie sa scrie tipurile REALE (un tip inventat ar fi refuzat pe clona)
+const COMPLETARI_PROD = `ALTER TABLE public.comenzi_furnizor ADD CONSTRAINT comenzi_furnizor_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'in_aprobare'::text, 'emisa'::text, 'in_tranzit'::text, 'ajunsa'::text, 'receptionata'::text, 'in_stoc'::text, 'anulata'::text, 'respinsa'::text])));
+ALTER TABLE public.stocuri_miscari
+  ADD CONSTRAINT stocuri_miscari_tip_check CHECK (tip = ANY (ARRAY['intrare_achizitie'::text, 'ajustare_plus'::text, 'ajustare_minus'::text,
+    'transfer_out'::text, 'transfer_in'::text, 'consum_proiect'::text, 'corectie_initiala'::text, 'retur_furnizor'::text, 'retur_furnizor_anulare'::text])),
+  ADD CONSTRAINT stocuri_miscari_retur_furnizor_check CHECK ((tip <> 'retur_furnizor' OR delta < 0) AND (tip <> 'retur_furnizor_anulare' OR delta > 0)
+    AND (tip NOT IN ('retur_furnizor', 'retur_furnizor_anulare') OR ref_tip IS NOT DISTINCT FROM 'comanda_furnizor_retur'));`
 async function bazaAzi() {
   const db = await bazaChat({ schelet: SCHELET_320 })
   await db.exec(COMPLETARI_PROD)
@@ -873,7 +879,8 @@ if (ruleaza('t7')) {
   const revinoB = (db, t = REV_B) => runner(db, NUME_B + '_ROLLBACK', t)
   // pozitie de stoc scrisa direct (ca o pozitie veche din Magazie) + miscare inserata direct (trigger-ul e acelasi pe orice cale)
   const pozitie = async (db, reper, cant, cost) => db.exec(`INSERT INTO public.stocuri (locatie_tip, locatie_id, material_denumire, um, cantitate, cost_mediu) VALUES ('sediu', NULL, '${reper}', 'buc', ${cant}, ${cost === null ? 'NULL' : cost})`)
-  const miscare = async (db, reper, delta, pret, tip = 'intrare') => {
+  // tipurile sunt cele REALE din CHECK-ul stocuri_miscari_tip_check (20270110a, pus in baza ca o completare din productie): un tip inventat e refuzat
+  const miscare = async (db, reper, delta, pret, tip = 'intrare_achizitie') => {
     try { await db.exec(`INSERT INTO public.stocuri_miscari (locatie_tip, locatie_id, material_denumire, um, delta, tip, motiv, pret_unitar) VALUES ('sediu', NULL, '${reper}', 'buc', ${delta}, '${tip}', 'proba t7', ${pret === null ? 'NULL' : pret})`) } catch (e) { return { err: e.message } }
     return (await db.query(`SELECT cantitate, cost_mediu FROM public.stocuri WHERE locatie_tip = 'sediu' AND locatie_id IS NULL AND material_denumire = '${reper}'`)).rows[0] ?? { err: 'pozitia lipseste' }
   }
@@ -928,10 +935,10 @@ if (ruleaza('t7')) {
   const s4 = await miscare(db, 'MAT_S4', 10, 30)
   ok(!s4.err && n4(s4.cantitate) === '20.0000' && n4(s4.cost_mediu) === '20.0000', `S4: 10 x 10 + 10 x 30 -> 20 buc la 20 (media ponderata, ca azi) (${s4.err || s4.cost_mediu})`)
   await pozitie(db, 'MAT_S5', 10, 10)
-  const s5 = await miscare(db, 'MAT_S5', 5, null)
-  ok(!s5.err && n4(s5.cantitate) === '15.0000' && n4(s5.cost_mediu) === '10.0000', `S5: intrare fara pret -> costul ramane 10 (${s5.err || s5.cost_mediu})`)
+  const s5 = await miscare(db, 'MAT_S5', 5, null, 'ajustare_plus')
+  ok(!s5.err && n4(s5.cantitate) === '15.0000' && n4(s5.cost_mediu) === '10.0000', `S5: ajustare_plus fara pret -> costul ramane 10 (${s5.err || s5.cost_mediu})`)
   await pozitie(db, 'MAT_S6', 100, null)
-  const s6 = await miscare(db, 'MAT_S6', -10, null, 'iesire')
+  const s6 = await miscare(db, 'MAT_S6', -10, null, 'consum_proiect')
   ok(!s6.err && n4(s6.cantitate) === '90.0000' && s6.cost_mediu === null, `S6: iesire din pozitie fara cost -> 90, fara cost (${s6.err || s6.cantitate})`)
   await pozitie(db, 'MAT_S7', 20, null)
   const s7 = await miscare(db, 'MAT_S7', 5, 12, 'transfer_in')
@@ -955,7 +962,7 @@ if (ruleaza('t7')) {
   ok(!s10.err && n4(s10.cantitate) === '20.0000' && n4(s10.cost_mediu) === '25.0000', `S10: transfer_in cu pretul sursei (30) pe 10 x 20 -> 20 buc la 25, ca azi (${s10.err || s10.cost_mediu})`)
   // intrarea obisnuita fara pret (ajustare) pastreaza costul, ca azi (S5): doar transfer_in fara pret inseamna "cost necunoscut la sursa"
   await pozitie(db, 'MAT_S11', 10, 20)
-  const s11 = await miscare(db, 'MAT_S11', 1, null, 'ajustare')
+  const s11 = await miscare(db, 'MAT_S11', 1, null, 'ajustare_plus')
   ok(!s11.err && n4(s11.cantitate) === '11.0000' && n4(s11.cost_mediu) === '20.0000', `S11: ajustare +1 fara pret pe 10 x 20 -> costul ramane 20 (limita declarata: doar transferul si intrarea din comanda fara pret sunt "necunoscute") (${s11.err || s11.cost_mediu})`)
   // runda 3 (jak P1 #2, transportul direct): intrarea din comanda FARA pret la sediu -> costul sediului devine necunoscut; transferul duce NULL
   // spre proiect -> si proiectul necunoscut (sediul 10 x 20 + 1 fara pret - 1 = 10 / NULL; proiectul 10 x 20 + 1 = 11 / NULL)
@@ -1035,7 +1042,7 @@ if (ruleaza('t7')) {
     ['media ponderata stricata', s => s.replace('/ NULLIF(v_cant_veche + NEW.delta, 0);', '/ NULLIF(v_cant_veche, 0);'), async d => { await pozitie(d, 'M3', 10, 10); const r = await miscare(d, 'M3', 10, 30); return n4(r.cost_mediu) === '20.0000' ? null : `S4: cost ${r.cost_mediu}` }],
     // runda 2
     ['transfer_in fara pret lasa costul destinatiei (comportamentul de azi)', s => s.replace("    ELSIF NEW.delta > 0 AND NEW.tip IN ('transfer_in', 'intrare_achizitie') THEN\n", '    ELSIF false THEN\n'), async d => { await pozitie(d, 'M4', 10, 20); const r = await miscare(d, 'M4', 1, null, 'transfer_in'); return r.cost_mediu === null ? null : `S8: cost ${r.cost_mediu}` }],
-    ['orice intrare fara pret face costul necunoscut (prea larg: ajustarea fara pret)', s => s.replace("    ELSIF NEW.delta > 0 AND NEW.tip IN ('transfer_in', 'intrare_achizitie') THEN\n", '    ELSIF NEW.delta > 0 THEN\n'), async d => { await pozitie(d, 'M5', 10, 20); const r = await miscare(d, 'M5', 1, null, 'ajustare'); return n4(r.cost_mediu) === '20.0000' ? null : `S11: cost ${r.cost_mediu}` }],
+    ['orice intrare fara pret face costul necunoscut (prea larg: ajustarea fara pret)', s => s.replace("    ELSIF NEW.delta > 0 AND NEW.tip IN ('transfer_in', 'intrare_achizitie') THEN\n", '    ELSIF NEW.delta > 0 THEN\n'), async d => { await pozitie(d, 'M5', 10, 20); const r = await miscare(d, 'M5', 1, null, 'ajustare_plus'); return n4(r.cost_mediu) === '20.0000' ? null : `S11: cost ${r.cost_mediu}` }],
     // runda 3: ramura doar pe transfer_in = transportul direct duce costul vechi al sediului spre proiect ca pret cunoscut
     ['ramura doar pe transfer_in (intrarea din comanda fara pret pastreaza costul)', s => s.replace("    ELSIF NEW.delta > 0 AND NEW.tip IN ('transfer_in', 'intrare_achizitie') THEN\n", "    ELSIF NEW.delta > 0 AND NEW.tip = 'transfer_in' THEN\n"), async d => { const r = await td(d, 'M6'); return r.err ? `S12: ${r.err}` : (r.sediu.cost_mediu === null && r.proiect?.cost_mediu === null ? null : `S12: sediu ${r.sediu.cost_mediu} / proiect ${r.proiect?.cost_mediu}`) }],
   ]) {

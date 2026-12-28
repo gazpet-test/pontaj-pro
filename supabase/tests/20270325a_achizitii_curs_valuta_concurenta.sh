@@ -42,12 +42,14 @@ curata() {
 }
 trap curata EXIT INT TERM
 esec() { echo "PROBA_CONCURENTA_ESEC: $*"; exit 1; }
-# stergerea VERIFICATA a datelor de proba, inaintea marcajului de succes: ramane ceva = esec (cod 1), nu succes cu date ramase
+# stergerea VERIFICATA a datelor de proba, inaintea marcajului de succes: ramane ceva = esec (cod 1), nu succes cu date ramase.
+# Stergerea si numaratoarea sunt instructiuni SEPARATE (o numaratoare in aceeasi instructiune cu DELETE-urile din CTE-uri ar vedea
+# snapshotul dinaintea stergerii si ar da 3); eroarea stergerii se propaga (psql cu ON_ERROR_STOP, codul de iesire nu e inghitit).
 sterge_proba() {
   local n
-  n=$("${PSQL[@]}" -At -c "WITH l AS (DELETE FROM public.comenzi_furnizor_linii WHERE comanda_furnizor_id = $CF RETURNING id),
-    c AS (DELETE FROM public.comenzi_furnizor WHERE id = $CF AND numar_comanda = '$NR' RETURNING id)
-    SELECT (SELECT count(*) FROM public.comenzi_furnizor WHERE id = $CF OR numar_comanda = '$NR') + (SELECT count(*) FROM public.comenzi_furnizor_linii WHERE comanda_furnizor_id = $CF)" 2>/dev/null || echo x)
+  "${PSQL[@]}" -c "DELETE FROM public.comenzi_furnizor_linii WHERE comanda_furnizor_id = $CF; DELETE FROM public.comenzi_furnizor WHERE id = $CF AND numar_comanda = '$NR'" >/dev/null \
+    || esec "stergerea datelor de proba a esuat - de curatat manual comanda $CF ($NR)"
+  n=$("${PSQL[@]}" -At -c "SELECT (SELECT count(*) FROM public.comenzi_furnizor WHERE id = $CF OR numar_comanda = '$NR') + (SELECT count(*) FROM public.comenzi_furnizor_linii WHERE comanda_furnizor_id = $CF)" 2>/dev/null || echo x)
   [ "$n" = 0 ] || esec "datele de proba NU s-au sters (ramase: $n) - de curatat manual comanda $CF ($NR)"
   CF=''
 }
