@@ -76,10 +76,10 @@ Deno.serve(async (req: Request) => {
       .not('drive_file_id', 'is', null).gte('uploadat_la', acum7),
     // 6. (#69) calificari noi intrate in ultimele 7 zile — angajati SAU externi, fara medicale
     supa.from('hr_autorizatii')
-      .select('numar_autorizatie, emitent, data_expirare, fara_expirare, created_at, employees(name), hr_personal_extern(nume), hr_autorizatii_tipuri!inner(cod, denumire)')
-      .is('deleted_at', null).gte('created_at', acum7)
+      .select('numar_autorizatie, emitent, data_expirare, fara_expirare, uploadat_la, employees(name), hr_personal_extern(nume), hr_autorizatii_tipuri!inner(cod, denumire)')
+      .is('deleted_at', null).gte('uploadat_la', acum7)
       .neq('hr_autorizatii_tipuri.cod', 'AVIZ_MEDICAL')
-      .order('created_at', { ascending: false }),
+      .order('uploadat_la', { ascending: false }),
   ]);
 
   const fiseLipsa = (fise.data || []).map((r: any) => r.employees.name).sort();
@@ -96,6 +96,8 @@ Deno.serve(async (req: Request) => {
     `<td style="padding:4px 10px 4px 0">${esc(r.numar_autorizatie || '—')}</td>` +
     `<td style="padding:4px 0"><b>${esc(r.data_expirare)}</b></td></tr>`).join('');
 
+  // o citire picată nu se raportează ca „0 noi” (așa a stat ascunsă coloana greșită, 15.09–28.12.2026)
+  if (noi.error) console.error('hr-digest: calificări noi', noi.error.message);
   const rN = (noi.data || []) as any[];
   const randuriNoi = rN.map((r) =>
     `<tr><td style="padding:4px 10px 4px 0">${esc(r.employees?.name || (r.hr_personal_extern?.nume ? r.hr_personal_extern.nume + ' (extern)' : '—'))}</td>` +
@@ -123,11 +125,11 @@ Deno.serve(async (req: Request) => {
 
     `<h3 style="margin:18px 0 6px">📥 Intrate automat săptămâna trecută: ${aduse.count ?? 0} documente</h3>` +
 
-    `<h3 style="margin:18px 0 6px">🎓 Calificări noi în ultimele 7 zile: ${rN.length}</h3>` +
+    `<h3 style="margin:18px 0 6px">🎓 Calificări noi în ultimele 7 zile: ${noi.error ? '— (nu s-au putut citi)' : rN.length}</h3>` +
     (rN.length
       ? `<table style="border-collapse:collapse;font-size:13px"><tr style="color:#5a6975"><th align="left" style="padding:2px 10px 2px 0">Angajat</th><th align="left" style="padding:2px 10px 2px 0">Tip</th><th align="left" style="padding:2px 10px 2px 0">Nr.</th><th align="left" style="padding:2px 10px 2px 0">Emitent</th><th align="left">Expiră</th></tr>${randuriNoi}</table>` +
         `<p style="margin:6px 0 0;color:#5a6975">Pentru Ofertare: calificări noi de folosit la licitații (HR → Autorizații).</p>`
-      : '<p style="margin:0;color:#5a6975">Nicio autorizație/atestat nou încărcat.</p>') +
+      : noi.error ? '' : '<p style="margin:0;color:#5a6975">Nicio autorizație/atestat nou încărcat.</p>') +
 
     `<p style="margin:18px 0 0"><a href="https://pontaj-pro-sooty.vercel.app/hr">Deschide modulul HR</a></p>` +
     `<p style="color:#c0392b;font-size:12px;margin-top:16px"><b>⚠️ Nu răspunde la acest email</b> — e trimis automat, căsuța nu e citită. Întrebări: Razvan sau office@gazpet.ro.</p>` +
