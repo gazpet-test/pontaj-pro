@@ -32,7 +32,7 @@ export default function InternalChat({ profile }) {
   const [showAdminModal, setShowAdminModal] = useState(false)
   const [participanti, setParticipanti] = useState(false)
   const inchideParticipanti = useCallback(() => setParticipanti(false), [])
-  useEffect(() => { setParticipanti(false) }, [open, activeChatId])   // panou închis / altă conversație: fereastra se închide
+  useEffect(() => { setParticipanti(false) }, [open, activeChatId, mobilePane])   // panou închis / altă conversație / înapoi la listă: fereastra se închide
   const [showNewChatModal, setShowNewChatModal] = useState(false)
 
   // pe calculator se alege singur primul chat (ca până acum); pe telefon rămâne lista

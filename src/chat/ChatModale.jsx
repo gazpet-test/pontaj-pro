@@ -1,7 +1,7 @@
 // Chat Web Gazpet: ferestrele de administrare (membri + admini) și „Chat nou”, comune panoului din ERP și paginii /chat/.
 // AdminChatModal e mutat neschimbat din InternalChat.jsx; NewChatModal creează grupul printr-un singur apel atomic (fn_chat_creeaza,
 // creatorul devine admin) prin motor — fără migrarea chat-ului aplicată, motorul folosește calea de azi (două scrieri).
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { supabase } from '../lib/supabase.js'
 import { Avatar, PALETA_INCHISA } from './ChatComponente.jsx'
 
@@ -254,13 +254,27 @@ export function ParticipantiModal({ chat, membri, eroare, uid, onlineIds, T = G,
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
   }, [onInchide])
+  // tastatura rămâne în fereastră cât e deschisă; la închidere revine pe antet
+  const cutie = useRef(null)
+  useEffect(() => {
+    const inainte = document.activeElement
+    cutie.current?.querySelector('button')?.focus()
+    return () => { if (inainte?.isConnected) inainte.focus?.() }
+  }, [])
+  const tineFocusul = e => {
+    if (e.key !== 'Tab') return
+    const b = [...(cutie.current?.querySelectorAll('button') || [])]
+    if (!b.length) return
+    const i = b.indexOf(document.activeElement), ultim = b.length - 1
+    if (e.shiftKey ? i <= 0 : i === ultim || i < 0) { e.preventDefault(); b[e.shiftKey ? ultim : 0].focus() }
+  }
   const lista = [...membri].sort((a, b) =>
     (b.member_role === 'admin') - (a.member_role === 'admin') || String(a.name).localeCompare(String(b.name), 'ro'))
   const buton = { background: T.primary, color: '#fff', border: 'none', borderRadius: 8, padding: '9px 16px', fontSize: 14, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }
   return (
     <div role="dialog" aria-modal="true" aria-label="Participanți" onClick={onInchide}
       style={{ position: 'fixed', inset: 0, zIndex: 10003, background: 'rgba(5,10,18,.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-      <div data-test="participanti" onClick={e => e.stopPropagation()}
+      <div data-test="participanti" ref={cutie} onKeyDown={tineFocusul} onClick={e => e.stopPropagation()}
         style={{ background: T.surface, color: T.text, border: `1px solid ${T.border2}`, borderRadius: 14, width: '100%', maxWidth: 440, maxHeight: '85vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 10px 40px rgba(0,0,0,.4)', boxSizing: 'border-box' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '14px 18px', borderBottom: `1px solid ${T.border}` }}>
           <div style={{ flex: 1, minWidth: 0 }}>

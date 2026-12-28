@@ -766,6 +766,13 @@ domObligatoriu('Chat Web Gazpet · pagina pe tot ecranul (jsdom + react-dom)', (
     expect(fereastra()).toBeNull()
     await u.apasa(antet('Al meu'))
     await u.pana(() => nume().length === 3)
+    // tastatura: focusul intră în fereastră și se învârte între butoanele ei
+    const tab = async shiftKey => { await u.act(async () => { u.d.activeElement.dispatchEvent(new u.j.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })) }) }
+    expect(u.d.activeElement.getAttribute('aria-label')).toBe('Închide')
+    await tab(true)
+    expect(u.d.activeElement.textContent).toBe('Modifică membrii')
+    await tab(false)
+    expect(u.d.activeElement.getAttribute('aria-label')).toBe('Închide')
     await u.apasa(u.buton('Modifică membrii'))
     expect(fereastra()).toBeNull()
     expect(u.text()).toContain('+ Adaugă membru')
