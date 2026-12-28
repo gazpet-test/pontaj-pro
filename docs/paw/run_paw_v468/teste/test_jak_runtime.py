@@ -538,6 +538,45 @@ class RealShape(unittest.TestCase):
                     PROBE.check_read(response, HOME)
                 self.assertEqual(str(ctx.exception), 'origine_lipsa')
 
+    def test_empty_profile_containers_proved_by_layers(self):
+        # Jakarinos r8/r1 P2: `notify = []` (profil) nu are origine pe binarul real; scos din TOATE straturile trecea.
+        # Acum o lista / un tabel gol din profil (sau diferit de instantaneu) se dovedeste prin straturi.
+        response = real_read()
+        empty = [path for path, node in PROBE.config_nodes(PROBE.profile())
+                 if path and isinstance(node, (dict, list)) and not node]
+        self.assertIn(('notify',), empty)
+        for path in empty:
+            key = '.'.join(path)
+            self.assertNotIn(key, response['origins'])
+            held = [PROBE.node_at(layer['config'], path) for layer in response['layers']]
+            self.assertEqual([value for value in held if value is not PROBE.MISSING], [[], []])
+            mutants = []
+            gone = real_read()                     # scos din toate straturile, valoarea efectiva neschimbata
+            for layer in gone['layers']:
+                if PROBE.node_at(layer['config'], path) is not PROBE.MISSING:
+                    del_at(layer['config'], path)
+            mutants.append(gone)
+            for kind in ('user', 'sessionFlags'):  # un strat cu alta valoare (celalalt tot gol)
+                for other in (['x'], None, {}, 'abatere'):
+                    other_layer = real_read()
+                    layer = next(item for item in other_layer['layers'] if item['name']['type'] == kind)
+                    set_at(layer['config'], path, other)
+                    mutants.append(other_layer)
+            for mutant in mutants:
+                with self.subTest(path=path):
+                    with self.assertRaises(ValueError) as ctx:
+                        PROBE.validate_origins(mutant['config'], mutant['layers'], mutant['origins'])
+                    self.assertEqual(str(ctx.exception), 'origine_lipsa')
+        # Un tabel / o lista goala din afara profilului, diferita de instantaneu, fara dovada = origine_lipsa.
+        response = real_read()
+        response['config']['project_doc_fallback_filenames'] = {}
+        with self.assertRaises(ValueError) as ctx:
+            PROBE.validate_origins(response['config'], response['layers'], response['origins'])
+        self.assertEqual(str(ctx.exception), 'origine_lipsa')
+        # Calea legitima: straturile reale dovedesc `notify` = [].
+        response = real_read()
+        PROBE.validate_origins(response['config'], response['layers'], response['origins'])
+
 
 class RealNegatives(unittest.TestCase):
     """r8: probe NEGATIVE capturate pe binarul real (profilul jak + O abatere in `-c`): sonda le refuza pe toate."""

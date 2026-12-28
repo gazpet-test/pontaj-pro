@@ -385,13 +385,24 @@ def validate_origins(config, layers, origins):
             raise ValueError('origine_valoare')
         covered.add(key)
     for path, node in config_nodes(config):
-        if not path or node is None or isinstance(node, (dict, list)):
+        # Tabelele / listele NEGOALE se dovedesc prin elementele lor (scalari, verificati aici); cele GOALE nu au
+        # elemente, deci se verifica ele insele (r8, Jakarinos r1 P2: `notify = []` din profil trecea fara dovada).
+        if not path or node is None or (isinstance(node, (dict, list)) and node):
             continue
         in_profile = any(path[:size] in profile_paths for size in range(1, len(path) + 1))
         if not in_profile and exact(node_at(DEFAULTS, path), node):
             continue
-        if not any('.'.join(path[:size]) in covered for size in range(1, len(path) + 1)):
-            raise ValueError('origine_lipsa')
+        if any('.'.join(path[:size]) in covered for size in range(1, len(path) + 1)):
+            continue
+        if isinstance(node, (dict, list)):
+            # Pe binarul real o lista / un tabel gol nu primeste origine (fixtura: `notify` = [] fara origine).
+            # Dovada = straturile raportate (deja limitate la user / sessionFlags / system gol): cel putin unul
+            # contine la aceasta cale EXACT valoarea efectiva si niciunul nu contine alta valoare.
+            held = [node_at(layer.get('config'), path) for layer in layers]
+            held = [value for value in held if value is not MISSING]
+            if held and all(exact(value, node) for value in held):
+                continue
+        raise ValueError('origine_lipsa')
 
 
 def validate_requirements(result):

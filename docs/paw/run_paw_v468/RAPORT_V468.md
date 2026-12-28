@@ -19,6 +19,12 @@ raspunsurile reale sunt fixturile noi din `teste/`.
 | `daemon_updates` TRUE desi e pus false | NU e acceptata: `AssertJakFeaturesList` refuza exact `daemon_updates`. Dovada: ramane true cu config false, `-c` false si `--disable`; binarul spune ca se poate configura DOAR prin cerinte administrate locale (`requirements.toml`). Codul ei e in daemonul app-server-ului (bucla de actualizare), pornit din interfata interactiva; `exec --help` nu il mentioneaza, iar dupa sonda / `features list` / `mcp list` / `exec --help` nu apare niciun fisier de daemon in home. **DECIZIE DESCHISA** (mai jos). | `GetJakFeaturesTrue` (fara ea) | `FeaturesList` (lista reala = exact `jak_features_active_sau_necunoscute: daemon_updates`) |
 | Proiectul dublat (cheia cu ghilimele) | Venea din `-c projects."<cale>"` (Codex nu desparte cheia). Scos din override-uri; proiectul (`untrusted`) vine doar din config.toml, iar sonda cere `projects` EXACT. | `GetJakOverrides`, `InvokeJak`, `PROJECTS` | `Parity.test_overrides`, `RealNegatives.proiect_dublura_r7` |
 
+**Jakarinos r8/r1 (NO-GO, P2):** `validate_origins` sarea peste liste, deci `notify = []` (profil, fara origine pe binarul
+real) trecea si scos din toate straturile. Reparat: listele / tabelele GOALE din profil (sau diferite de instantaneu), fara
+origine, se dovedesc prin straturi - cel putin un strat raportat contine la acea cale exact valoarea efectiva si niciunul
+alta (`origine_lipsa` altfel). Test: `RealShape.test_empty_profile_containers_proved_by_layers` (scos din toate straturile,
+alta valoare intr-un strat, implicit `[]` -> `{}`; calea reala trece).
+
 Fixturi noi (raspunsuri reale ale binarului, calea home inlocuita cu cea a instalarii): `fixtura_0179_raspuns.json`
 (config/read, configRequirements/read, skills/list), `fixtura_0179_features_list.txt` (254 de functii),
 `fixtura_0179_negative.json` (13 probe reale pe binar, cu motivul exact al sondei).
