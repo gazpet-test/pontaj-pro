@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
   RPC_SALVARE, cititLinie, linieFormularDinComanda, liniiFormularPentruServer, liniiExistentePentruServer, planSalvare, rezultatSalvare,
-  reconciliazaFormularDupaConflict, MESAJ_CONFLICT,
+  reconciliazaFormularDupaConflict, MESAJ_CONFLICT, diferenteAntet, rezolvaConflictFormular, pdfEmitere,
 } from './achizitiiSalvare.js'
 import { registruPlanuri, executaPlan, ID_PLAN, mesajEroareCF } from './achizitiiRetur.js'
 
@@ -150,6 +150,55 @@ describe('reconcilierea formularului după conflict (pe identitatea reperelor, n
   })
 })
 
+// r2 (review jak r1): antetul la conflict (P1), reperele citite după conflict (P2), PDF-ul la reluarea emiterii (P1)
+describe('conflict: antetul schimbat de altcineva nu se suprascrie; reperul șters de altcineva nu mai e „sterge”', () => {
+  const citit = { id: 7, proiect_id: 1, furnizor_id: 5, persoana_contact: 'Ion', telefon_contact: null, livrare_tip: 'sediu', livrare_site_id: null,
+    moneda: 'EUR', curs_ron: 4.97, confirmare_juridica: false, este_servicii: false, observatii: null, updated_at: 'v1', linii: [L(1), L(2)] }
+  const form = [{ ...linieFormularDinComanda(L(1), 'a'), cantitate: '9' }, { ...linieFormularDinComanda(L(2), 'b') }]
+  it('conflict DOAR pe antet (colegul a schimbat furnizorul și cursul): notă pe antet, versiunea NU se adoptă, formularul blocat', () => {
+    const rezultat = { conflict: true, versiune: 'v2', antet: { ...citit, furnizor_id: 6, curs_ron: '5.0100', updated_at: 'v2' }, linii: [L(1), L(2)] }
+    const r = rezolvaConflictFormular({ liniiForm: form, antetCitit: citit, rezultat, cheieNoua: () => 'k' })
+    expect(r.antetSchimbat).toBe(true)
+    expect(r.versiune).toBe(null)
+    expect(r.note).toHaveLength(1)
+    expect(r.note[0]).toMatch(/^Antetul comenzii a fost schimbat între timp de altcineva: Furnizorul; Cursul \(acum: 5\.01\)\. Nimic nu s-a salvat\. Închideți formularul/)
+    expect(diferenteAntet(citit, rezultat.antet)).toEqual(['Furnizorul', 'Cursul (acum: 5.01)'])
+  })
+  it('antetul neschimbat (aceleași valori, altă formă: text numeric, "" vs null): versiunea nouă se adoptă, fără notă pe antet', () => {
+    const rezultat = { conflict: true, versiune: 'v2', antet: { ...citit, proiect_id: '1', curs_ron: '4.9700', observatii: '', updated_at: 'v2' }, linii: [L(1), L(2, { cantitate: '5.000' })] }
+    const r = rezolvaConflictFormular({ liniiForm: form, antetCitit: citit, rezultat, cheieNoua: () => 'k' })
+    expect(r.antetSchimbat).toBe(false)
+    expect(r.versiune).toBe('v2')
+    expect(r.note).toEqual([expect.stringMatching(/„Teava 2” a fost schimbat între timp/)])
+  })
+  it('răspuns fără antet (necunoscut ≠ neschimbat): formularul blocat, versiunea nu se adoptă', () => {
+    const r = rezolvaConflictFormular({ liniiForm: form, antetCitit: citit, rezultat: { conflict: true, versiune: 'v2', linii: [L(1), L(2)] } })
+    expect(r.antetSchimbat).toBe(true); expect(r.versiune).toBe(null); expect(r.note[0]).toMatch(/Nu s-a putut verifica antetul/)
+    expect(diferenteAntet(citit, null)).toBe(null)
+  })
+  it('reper șters de altcineva: după conflict NU se mai trimite ca „sterge” (altfel conflict la nesfârșit); reperul adăugat intră cu citit', () => {
+    const rezultat = { conflict: true, versiune: 'v2', antet: { ...citit, updated_at: 'v2' }, linii: [L(1), L(3, { denumire: 'Nou coleg' })] }
+    const r = rezolvaConflictFormular({ liniiForm: form, antetCitit: citit, rezultat, cheieNoua: () => 'k3' })
+    expect(r.liniiCitite).toEqual(rezultat.linii)
+    const trimise = liniiFormularPentruServer(r.linii, r.liniiCitite)
+    expect(trimise.map(x => x.id)).toEqual([1, 3])
+    expect(trimise.some(x => x.sterge)).toBe(false)
+    // cu fotografia veche (comportamentul de dinainte) reperul 2 pleca „sterge” și serverul răspundea iar conflict
+    expect(liniiFormularPentruServer(r.linii, citit.linii).filter(x => x.sterge).map(x => x.id)).toEqual([2])
+  })
+})
+
+describe('emiterea reluată nu regenerează și nu rescrie PDF-ul', () => {
+  it('fără plan vechi: cale nouă (o singură dată); cu plan vechi: calea lui, reluare = true, fără cale nouă', () => {
+    let n = 0
+    const nou = () => { n++; return `7/2026-12-28_abc_comanda.pdf` }
+    expect(pdfEmitere(null, nou)).toEqual({ cale: '7/2026-12-28_abc_comanda.pdf', reluare: false }); expect(n).toBe(1)
+    const planVechi = planSalvare({ comandaId: 7, versiune: 'v1', antet: { data_emitere: '2026-12-27', pdf_comanda_path: '7/2026-12-27_vechi_comanda.pdf' }, linii: null, mod: 'emite', gen: () => 'k' })
+    expect(pdfEmitere(planVechi, nou)).toEqual({ cale: '7/2026-12-27_vechi_comanda.pdf', reluare: true }); expect(n).toBe(1)
+    expect(pdfEmitere({ pasi: [{ args: { p_antet: {} } }] }, nou)).toEqual({ eroare: expect.stringMatching(/nu are PDF-ul înregistrat/) }); expect(n).toBe(1)
+  })
+})
+
 describe('legarea în ecrane (sursă, fără DOM)', () => {
   const ach = citeste('Achizitii.jsx')
   const form = ach.slice(ach.indexOf('function ComandaFormModal'), ach.indexOf('\nfunction ', ach.indexOf('function ComandaFormModal') + 30))
@@ -157,13 +206,32 @@ describe('legarea în ecrane (sursă, fără DOM)', () => {
   it('formularul: un singur apel pe server; nicio scriere directă pe comenzi_furnizor / comenzi_furnizor_linii; retrimiterea identică și bifa „desprinde”', () => {
     expect(form).toMatch(/const idPlan = ID_PLAN\.salvare\(comanda\?\.id\)/)
     expect(form).toMatch(/const salvareNeconfirmata = planNeconfirmat \? planNeconfirmat\(idPlan\) : null/)
-    expect(form).toMatch(/const reluare = !!salvareNeconfirmata\n\s*const deSalvat = reluare \? \[\] : valid\(apoiTrimite\)/)
+    expect(form).toMatch(/const reluare = !!salvareNeconfirmata\n\s*if \(antetSchimbat && !reluare\) \{[^\n]*\}\n\s*const deSalvat = reluare \? \[\] : valid\(apoiTrimite\)/)
     expect(form).not.toMatch(/supabase\.from\('comenzi_furnizor/)
     expect(form).not.toMatch(/supabase\.rpc\(/)
     expect(form).toMatch(/onChange=\{e => setLinie\(l\._k, 'desprinde', e\.target\.checked\)\}/)
     expect(form).toMatch(/<BandaNeconfirmata G=\{G\} plan=\{salvareNeconfirmata\}/)
     expect(form).toMatch(/\{noteConflict\.map\(\(n, i\) => <li key=\{i\}>\{n\}<\/li>\)\}/)
     expect(form).toMatch(/if \(u\.reluat && !reluare\) \{/)
+  })
+  it('r2: la conflict formularul folosește rezolvaConflictFormular (antetul citit = comanda), reperele citite noi și blocajul pe antet', () => {
+    expect(form).toMatch(/linii: liniiFormularPentruServer\(deSalvat, liniiCitite\)/)
+    expect(form).not.toMatch(/liniiFormularPentruServer\(deSalvat, comanda\?\.linii\)/)
+    expect(form).toMatch(/const rc = rezolvaConflictFormular\(\{ liniiForm: linii, antetCitit: comanda, rezultat: u\.rezultat, cheieNoua: uniq8 \}\)/)
+    expect(form).toMatch(/setLiniiCitite\(rc\.liniiCitite\)/)
+    expect(form).toMatch(/if \(rc\.antetSchimbat\) setAntetSchimbat\(true\)\n\s*else setVersiune\(rc\.versiune\)/)
+    expect(form).toMatch(/if \(antetSchimbat && !reluare\) \{ showToast\(/)
+    expect(form).not.toMatch(/setVersiune\(u\.rezultat\.versiune/)
+  })
+  it('r2: emiterea încarcă PDF-ul doar când NU e reluare, fără suprascriere; reluarea folosește calea planului vechi', () => {
+    const e = ach.slice(ach.indexOf('  const emiteComanda = async (c) => {'), ach.indexOf('  // ── TKT-2026-0347'))
+    expect(e).toMatch(/const pdf = pdfEmitere\(planVechi, \(\) => `\$\{c\.id\}\/\$\{todayISO\(\)\}_\$\{uniq8\(\)\}_comanda\.pdf`\)/)
+    const blocNou = e.slice(e.indexOf('    if (!pdf.reluare) {'), e.indexOf('\n    }\n', e.indexOf('    if (!pdf.reluare) {')))
+    expect(blocNou).toMatch(/await uploadPdf\(blob, path, \{ upsert: false \}\)/)
+    expect(blocNou).toMatch(/renderHtmlToPdfBlob\(html\)/)
+    expect(e.split('uploadPdf(').length - 1).toBe(1)
+    expect(e.split('renderHtmlToPdfBlob(').length - 1).toBe(1)
+    expect(ach).toMatch(/async function uploadPdf\(blob, path, \{ upsert = true \} = \{\}\) \{\n\s*const \{ error \} = await supabase\.storage\.from\(BUCKET\)\.upload\(path, blob, \{ contentType: 'application\/pdf', upsert \}\)/)
   })
   it('„Modifică repere”, ștergerea reperului și termenele trec prin fn_cf_salveaza în modul linii, cu TOATE reperele și versiunea comenzii', () => {
     for (const nume of ['salveazaTermene', 'salveazaModificariRepere', 'stergeLinie']) {

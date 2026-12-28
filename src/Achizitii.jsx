@@ -26,7 +26,7 @@ import {
   rezultatSalvareReceptie,
 } from './achizitiiRetur.js'
 // 20270326a: salvarea comenzii (antet + repere + legătura cu cererea internă) într-un singur apel pe server, cu versiune și cheie de intenție
-import { linieFormularDinComanda, liniiFormularPentruServer, liniiExistentePentruServer, planSalvare, rezultatSalvare, reconciliazaFormularDupaConflict } from './achizitiiSalvare.js'
+import { linieFormularDinComanda, liniiFormularPentruServer, liniiExistentePentruServer, planSalvare, rezultatSalvare, rezolvaConflictFormular, pdfEmitere } from './achizitiiSalvare.js'
 import ReturModal, { ReconciliereModal, BandaNeconfirmata } from './achizitii/ReturModal.jsx'
 import ReturIstoric from './achizitii/ReturIstoric.jsx'
 // 20270325a: cursul comenzilor în altă monedă decât leul — îl scrie cine emite comanda; pragul de aprobare se judecă pe lei
@@ -163,8 +163,9 @@ function printeazaListaRepere(c, ctx) {
   return true
 }
 
-async function uploadPdf(blob, path) {
-  const { error } = await supabase.storage.from(BUCKET).upload(path, blob, { contentType: 'application/pdf', upsert: true })
+// upsert = false: încărcarea NU rescrie un document existent pe aceeași cale (emiterea; jak r1 P1) — eroare în loc de suprascriere
+async function uploadPdf(blob, path, { upsert = true } = {}) {
+  const { error } = await supabase.storage.from(BUCKET).upload(path, blob, { contentType: 'application/pdf', upsert })
   if (error) throw error
   return path
 }
@@ -546,6 +547,9 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
   // 20270326a: versiunea comenzii citită la deschidere (CAS pe server); după un „conflict” se trece pe cea întoarsă de server
   const [versiune, setVersiune] = useState(comanda?.updated_at ?? null)
   const [noteConflict, setNoteConflict] = useState([])
+  // r2 (review jak r1): reperele CITITE de pe server (baza pentru „sterge”), înlocuite la conflict; antetul schimbat de altcineva = formular blocat
+  const [liniiCitite, setLiniiCitite] = useState(() => comanda?.linii || [])
+  const [antetSchimbat, setAntetSchimbat] = useState(false)
   const idPlan = ID_PLAN.salvare(comanda?.id)
   // L05: o salvare trimisă fără răspuns confirmat se RETRIMITE identic (aceeași cheie, aceeași încărcătură), nu se compune alta
   const salvareNeconfirmata = planNeconfirmat ? planNeconfirmat(idPlan) : null
@@ -659,6 +663,7 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
   // L04 / L05: cheia de intenție se scrie în registrul local înaintea apelului; la răspuns pierdut se retrimite IDENTIC („Retrimite”).
   const save = async (apoiTrimite) => {
     const reluare = !!salvareNeconfirmata
+    if (antetSchimbat && !reluare) { showToast('Antetul comenzii a fost schimbat între timp de altcineva — închideți formularul și redeschideți comanda. Nimic nu s-a trimis.', 'error'); return }
     const deSalvat = reluare ? [] : valid(apoiTrimite)
     if (!deSalvat) return
     setSaving(true)
@@ -678,15 +683,18 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
         observatii: form.observatii.trim() || null,
       }
       const rez = await executaCF(idPlan, () => planSalvare({
-        comandaId: comanda?.id ?? null, versiune, antet: header, linii: liniiFormularPentruServer(deSalvat, comanda?.linii), mod: 'salveaza',
+        comandaId: comanda?.id ?? null, versiune, antet: header, linii: liniiFormularPentruServer(deSalvat, liniiCitite), mod: 'salveaza',
       }))
       const u = rezultatSalvare(rez)
       if (u.stare === 'conflict') {
-        // nimic scris: formularul păstrează ce a scris omul și arată diferența pe identitatea reperelor; retrimiterea = intenție nouă
-        const rc = reconciliazaFormularDupaConflict(linii, u.rezultat.linii, uniq8)
+        // nimic scris: formularul păstrează ce a scris omul și arată diferența pe identitatea reperelor; retrimiterea = intenție nouă.
+        // Antetul schimbat de altcineva (față de cel citit la deschidere) = versiunea NU se adoptă, formularul se redeschide (jak r1, P1)
+        const rc = rezolvaConflictFormular({ liniiForm: linii, antetCitit: comanda, rezultat: u.rezultat, cheieNoua: uniq8 })
         setLinii(rc.linii.length ? rc.linii : [LINIE_GOALA()])
+        setLiniiCitite(rc.liniiCitite)
         setNoteConflict(rc.note)
-        setVersiune(u.rezultat.versiune ?? null)
+        if (rc.antetSchimbat) setAntetSchimbat(true)
+        else setVersiune(rc.versiune)
         showToast(u.mesaj, 'error')
         return
       }
@@ -1966,17 +1974,16 @@ export default function AchizitiiPage() {
 
   // ── EMITERE: PDF comandă + status emisă ──────────────────────────────────
   const emiteComanda = async (c) => {
-    const aprAprobate = (c.aprobari || []).filter(a => a.status === 'aprobat')
-    const semnaturi = [await semnEmitent()]
-    for (const a of aprAprobate) {
-      const dataUrl = a.employee_id ? await getSemnaturaDataURL(a.employee_id) : null
-      semnaturi.push({ rol: a.rol_afisat || 'Aprobator', nume: profilesMap[a.profile_id] || '', dataUrl, decisLa: a.decis_la })
-    }
     const cFull = { ...c, data_emitere: c.data_emitere || todayISO() }
-    // 20270326a: o emitere trimisă fără răspuns confirmat se retrimite IDENTIC (aceeași cheie, același PDF, aceeași versiune) — L05
+    // 20270326a: o emitere trimisă fără răspuns confirmat se retrimite IDENTIC (aceeași cheie, același PDF, aceeași versiune) — L05.
+    // r2 (jak r1, P1): la reluare PDF-ul NU se regenerează și NU se reîncarcă — documentul de la prima încercare poate fi deja cel emis
+    // (emitere comisă, răspuns pierdut); se retrimite doar planul vechi, cu calea lui. O emitere nouă încarcă pe o cale nouă, fără suprascriere.
     const idEmitere = ID_PLAN.emitere(c.id)
     const planVechi = planNeconfirmat(idEmitere)
-    if (!planVechi) {
+    const pdf = pdfEmitere(planVechi, () => `${c.id}/${todayISO()}_${uniq8()}_comanda.pdf`)
+    if (pdf.eroare) throw new Error(pdf.eroare)
+    const path = pdf.cale
+    if (!pdf.reluare) {
       // 20270325a (review r5, P1.1): emiterea se face pe versiunea comenzii pe care a judecat-o ecranul (pragul, cursul). Înainte de PDF se
       // recitește momentul ultimei scrieri — o comandă schimbată între timp (alt tab a modificat cursul / reperele, altcineva a emis-o) nu se
       // emite pe datele vechi; scrierea finală o face serverul (fn_cf_salveaza 'emite') cu versiunea sub lock (L01) și pragul pe datele din bază.
@@ -1985,11 +1992,16 @@ export default function AchizitiiPage() {
       if (!acum || !['draft', 'in_aprobare'].includes(acum.status) || Date.parse(acum.updated_at) !== Date.parse(c.updated_at)) {
         throw new Error('Comanda a fost modificată între timp (de altcineva sau din alt tab). Reîncarcă și verifică cursul, reperele și pragul înainte de emitere.')
       }
+      const aprAprobate = (c.aprobari || []).filter(a => a.status === 'aprobat')
+      const semnaturi = [await semnEmitent()]
+      for (const a of aprAprobate) {
+        const dataUrl = a.employee_id ? await getSemnaturaDataURL(a.employee_id) : null
+        semnaturi.push({ rol: a.rol_afisat || 'Aprobator', nume: profilesMap[a.profile_id] || '', dataUrl, decisLa: a.decis_la })
+      }
+      const html = buildComandaPdfHtml(cFull, { ...ctxFor(c), semnaturi })
+      const blob = await renderHtmlToPdfBlob(html)
+      await uploadPdf(blob, path, { upsert: false })
     }
-    const html = buildComandaPdfHtml(cFull, { ...ctxFor(c), semnaturi })
-    const blob = await renderHtmlToPdfBlob(html)
-    const path = planVechi?.pasi?.[0]?.args?.p_antet?.pdf_comanda_path || `${c.id}/${todayISO()}_${uniq8()}_comanda.pdf`
-    await uploadPdf(blob, path)
     // serverul: status emisă + cine emite (din sesiune) + PDF-ul, pe versiunea citită; conflict = nimic scris (PDF-ul rămâne nelegat)
     const rez = await executaCF(idEmitere, () => planSalvare({
       comandaId: c.id, versiune: c.updated_at, antet: { data_emitere: cFull.data_emitere, pdf_comanda_path: path }, linii: null, mod: 'emite',

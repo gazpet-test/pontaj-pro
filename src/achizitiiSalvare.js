@@ -120,3 +120,62 @@ export function reconciliazaFormularDupaConflict(liniiForm, liniiServer, cheieNo
   }
   return { linii: pastrate, note }
 }
+
+// ── r2 (review jak r1, P1): ANTETUL la conflict ──────────────────────────────────────────────────────────────────────────────────────
+// Formularul trimite antetul întreg (câmpurile de mai jos). Dacă altcineva a schimbat între timp unul dintre ele, a retrimite formularul cu
+// versiunea nouă ar șterge în tăcere schimbarea colegului. De aceea: antetul curent (venit în răspunsul de conflict) se compară cu cel CITIT
+// la deschidere; orice diferență = formularul nu mai salvează (nu adoptă versiunea nouă) până nu e redeschis pe antetul curent.
+const idSauNull = v => (v === '' || v == null) ? null : Number(v)
+const nrSauNull = v => (v === '' || v == null || !Number.isFinite(Number(v))) ? null : Number(v)
+export const CAMPURI_ANTET_FORMULAR = [
+  ['proiect_id', 'Proiectul', idSauNull, false],
+  ['furnizor_id', 'Furnizorul', idSauNull, false],
+  ['persoana_contact', 'Persoana de contact', textSauNull, true],
+  ['telefon_contact', 'Telefonul de contact', textSauNull, true],
+  ['livrare_tip', 'Livrarea', v => textSauNull(v) || 'santier', true],
+  ['livrare_site_id', 'Șantierul de livrare', idSauNull, false],
+  ['moneda', 'Moneda', textSauNull, true],
+  ['curs_ron', 'Cursul', nrSauNull, true],
+  ['confirmare_juridica', 'Confirmarea juridică', v => !!v, false],
+  ['este_servicii', 'Felul comenzii (servicii)', v => !!v, false],
+  ['observatii', 'Observațiile', textSauNull, true],
+]
+// câmpurile antetului formularului schimbate între `citit` (rândul de la deschidere) și `acum` (antetul din răspunsul de conflict)
+export function diferenteAntet(citit, acum) {
+  if (!acum || typeof acum !== 'object' || Array.isArray(acum)) return null   // necunoscut ≠ neschimbat
+  const dif = []
+  for (const [k, eticheta, norm, arata] of CAMPURI_ANTET_FORMULAR) {
+    const a = norm(citit?.[k]), b = norm(acum[k])
+    if (a !== b) dif.push(arata ? `${eticheta} (acum: ${b === null ? '—' : b})` : eticheta)
+  }
+  return dif
+}
+
+// după „conflict”, tot ce face formularul (fără DOM, testabil):
+//  - reperele: reconciliate pe identitate (reconciliazaFormularDupaConflict);
+//  - reperele CITITE (baza pentru „sterge”) = cele de acum de pe server: un reper șters de altcineva nu se mai trimite ca „sterge” (altfel
+//    serverul ar răspunde iar „conflict”, la nesfârșit);
+//  - antetul: dacă e altul decât cel citit (sau nu se știe), versiunea NU se adoptă și formularul se blochează până la redeschidere;
+//    altfel versiunea nouă se adoptă și retrimiterea pleacă drept intenție nouă.
+export function rezolvaConflictFormular({ liniiForm, antetCitit, rezultat, cheieNoua }) {
+  const rc = reconciliazaFormularDupaConflict(liniiForm, rezultat?.linii, cheieNoua)
+  const dif = diferenteAntet(antetCitit, rezultat?.antet)
+  const antetSchimbat = dif === null || dif.length > 0
+  const note = antetSchimbat
+    ? [dif === null
+        ? 'Nu s-a putut verifica antetul comenzii de acum. Închideți formularul și redeschideți comanda — nimic nu s-a salvat.'
+        : `Antetul comenzii a fost schimbat între timp de altcineva: ${dif.join('; ')}. Nimic nu s-a salvat. Închideți formularul și redeschideți comanda, ca să lucrați pe antetul de acum — formularul acesta nu mai trimite antetul vechi peste schimbare.`,
+      ...rc.note]
+    : rc.note
+  return { linii: rc.linii, note, antetSchimbat, versiune: antetSchimbat ? null : (rezultat?.versiune ?? null), liniiCitite: rezultat?.linii || [] }
+}
+
+// ── r2 (review jak r1, P1): PDF-ul la reluarea emiterii ──────────────────────────────────────────────────────────────────────────────
+// O emitere rămasă fără răspuns se retrimite IDENTIC; PDF-ul ei a fost încărcat ÎNAINTE de primul apel (planul intră în registru abia după
+// încărcare). La reluare documentul NU se regenerează și NU se rescrie (poate fi deja cel emis): se folosește calea din planul vechi.
+export function pdfEmitere(planVechi, caleNoua) {
+  if (!planVechi) return { cale: caleNoua(), reluare: false }
+  const cale = planVechi?.pasi?.[0]?.args?.p_antet?.pdf_comanda_path
+  if (typeof cale !== 'string' || !cale) return { eroare: 'Emiterea rămasă fără răspuns nu are PDF-ul înregistrat — reîncărcați pagina și verificați comanda înainte de a relua.' }
+  return { cale, reluare: true }
+}

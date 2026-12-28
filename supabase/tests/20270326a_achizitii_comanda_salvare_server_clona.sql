@@ -38,7 +38,7 @@ SET LOCAL search_path = public, pg_temp;
 
 DO $pre$
 BEGIN
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_cf_salveaza(uuid, bigint, timestamp with time zone, jsonb, jsonb, text)')) IS DISTINCT FROM '5b50d1424f9518e32fd33e2a74814ba9'
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_cf_salveaza(uuid, bigint, timestamp with time zone, jsonb, jsonb, text)')) IS DISTINCT FROM '37ee706966658496d92fa86f8d0e75c2'
      OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_cfl_prag_aprobare()')) IS DISTINCT FROM 'a280cfae320f1bc02bd2ba336ccfa050'
      OR (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = 'public.comenzi_furnizor_intentii'::regclass AND k.conname = 'comenzi_furnizor_intentii_rpc_check') NOT LIKE '%''fn_cf_salveaza''::text%' THEN
     RAISE EXCEPTION 'PROBA: 20270326a nu e aplicata pe clona (corpurile livrate / CHECK-ul jurnalului lipsesc)';

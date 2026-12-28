@@ -430,6 +430,9 @@ if (ruleaza('t2')) {
   ok(!v1.err && v1.r.ok === false && v1.r.conflict === true && v1.r.reluat === false && v1.r.linii.length === 2 && v1.r.status === 'emisa' && 'cantitate' in v1.r.linii[0]
     && (await db.query(`SELECT ('${v1.r.versiune}'::timestamptz = updated_at) AS e FROM public.comenzi_furnizor WHERE id = ${ID1}`)).rows[0].e === true
     && (await poza(db, ID1)) === p4 && !(await inJurnal(db, kV)), `versiunea veche = raspuns conflict cu starea curenta (versiune + repere intregi), nimic scris, intentia deschisa (${v1.err || 'ok'})`)
+  // r2 (jak r1 P1): raspunsul de conflict aduce si ANTETUL curent (schimbarea colegului), ca ecranul sa nu retrimita antetul vechi peste el
+  ok(!v1.err && v1.r.antet?.observatii === 'altcineva' && v1.r.antet?.id === ID1 && v1.r.antet?.updated_at !== undefined,
+    `conflictul aduce antetul curent (observatii = ${v1.r?.antet?.observatii ?? 'lipsa'})`)
   const v2 = await salv(db, ACH, { cheie: kV, id: ID1, ver: await ver(db, ID1), antet: {}, linii: trimise(R, [6, 11]), mod: 'linii' })
   ok(!v2.err && v2.r.ok === true && (await cant(db, ID1)) === '6/11' && (await inJurnal(db, kV)), 'aceeasi cheie cu versiunea noua: trece si inchide intentia')
   R = await linii(db, ID1); const p5 = await poza(db, ID1)
@@ -461,7 +464,7 @@ if (ruleaza('t2')) {
   const s1 = await salv(db, ACH, { id: c2.id, ver: await ver(db, c2.id), antet: {}, linii: trimise(await linii(db, c2.id)), mod: 'linii' })
   ok(refuz(s1, 'CF_COMANDA_INVALIDA'), `comanda receptionata: modificarea reperelor = CF_COMANDA_INVALIDA (${scurt(s1.err, 70)})`)
   await db.exec(`UPDATE public.comenzi_furnizor SET status = 'anulata' WHERE id = ${c3.id}`)
-  const s2 = await salv(db, ACH, { id: c3.id, ver: await ver(db, c3.id), antet: { observatii: 'x' } })
+  const s2 = await salv(db, ACH, { id: c3.id, ver: await ver(db, c3.id), antet: { observatii: 'x' }, linii: trimise(await linii(db, c3.id)) })
   ok(refuz(s2, 'CF_COMANDA_INVALIDA'), 'comanda anulata = CF_COMANDA_INVALIDA')
   // reper cu dovada de receptie: nu se sterge, nu-si schimba materialul / cantitatea; observatiile da
   const c6 = await comandaNoua(db, ACH, RON, [L('MAT_R1', 5, 10), L('MAT_R2', 5, 10)], { emite: true })
@@ -512,6 +515,26 @@ if (ruleaza('t2')) {
   const g4 = await salv(db, ACH, { id: g1.id, ver: await ver(db, g1.id), antet: {}, linii: [...trimise(RG), L('MAT_AUTO', 3, 2)] })
   RG = await linii(db, g1.id)
   ok(!g4.err && RG[1].comanda_linie_id === cl2 && g4.r.linii[1].comanda_linie_id === cl2, 'reperul nou fara legatura e potrivit automat de trigger-ul din productie; raspunsul il arata')
+  // r2 (jak r1 P1): comanda FARA legaturi mutata de pe proiectul 1 pe 2 + un reper nou care se potriveste cu o cerere a proiectului 1:
+  // potrivirea automata vede proiectul FINAL (2) -> reperul NU se leaga de cererea proiectului 1; cu o cerere potrivita pe proiectul 2 se leaga de ea
+  { const { cl: clA } = await cerere(db, { den: 'MAT_MUT', c: 4 })
+    const m = await comandaNoua(db, ACH, { ...RON, proiect_id: PROIECT }, [L('MAT_FARA', 1, 1)])
+    const x = await salv(db, ACH, { id: m.id, ver: m.ver, antet: { proiect_id: PROIECT2 }, linii: [...trimise(m.linii), L('MAT_MUT', 4, 1)] })
+    const RM = await linii(db, m.id)
+    ok(!x.err && (await cf(db, m.id)).proiect_id === PROIECT2 && RM.length === 2 && RM[1].comanda_linie_id === null && !RM.some(l => l.comanda_linie_id === clA),
+      `mutata pe proiectul 2 + reper nou ca cererea proiectului 1: reperul NU se leaga de proiectul vechi (${x.err || 'legatura ' + RM[1]?.comanda_linie_id})`)
+    const { cl: clB } = await cerere(db, { proiect: PROIECT2, den: 'MAT_MUT2', c: 5 })
+    await cerere(db, { den: 'MAT_MUT2', c: 5 })
+    const m2 = await comandaNoua(db, ACH, { ...RON, proiect_id: PROIECT }, [L('MAT_FARA2', 1, 1)])
+    const y = await salv(db, ACH, { id: m2.id, ver: m2.ver, antet: { proiect_id: PROIECT2 }, linii: [...trimise(m2.linii), L('MAT_MUT2', 5, 1)] })
+    const RM2 = await linii(db, m2.id)
+    ok(!y.err && RM2[1].comanda_linie_id === clB && y.r.linii[1].comanda_linie_id === clB,
+      `mutata pe proiectul 2 + reper nou ca cererea ambelor proiecte: se leaga de cererea proiectului 2 (${y.err || 'legatura ' + RM2[1]?.comanda_linie_id + ' / asteptat ' + clB})`) }
+  // r2 (jak r1 P2): salvarea formularului pe o comanda existenta fara lista reperelor = refuz (proiectul nu se muta ocolind judecata legaturilor)
+  { const pz = await poza(db, g1.id)
+    const x = await salv(db, ACH, { id: g1.id, ver: await ver(db, g1.id), antet: { proiect_id: PROIECT2 }, linii: null })
+    ok(refuz(x, 'CF_LINII_INVALIDE', 'P0001') && (await poza(db, g1.id)) === pz && (await cf(db, g1.id)).proiect_id === PROIECT,
+      `formularul fara lista reperelor (p_linii NULL) pe comanda legata = CF_LINII_INVALIDE, proiectul ramane (${scurt(x.err, 60)})`) }
   // emiterea comenzii legate: rollup-ul cererii (trg_cf_sync_cereri) -> comandata + notificare celui care a deschis cererea
   const g5 = await salv(db, ACH, { id: g1.id, ver: await ver(db, g1.id), antet: { pdf_comanda_path: `${g1.id}/comanda.pdf` }, mod: 'emite' })
   ok(!g5.err && (await statusCerere(db, ci)) === 'comandata' && (await db.query(`SELECT count(*)::int AS c FROM public.notifications WHERE profile_id = '${OWN}' AND type = 'cerere_status'`)).rows[0].c === 1,
@@ -593,7 +616,20 @@ if (ruleaza('t3')) {
     const r = await revino(d)
     ok(r.ok && (await functie(d, SIG_SALVEAZA)) === null && (await checkJurnal(d)) === CHECK_RPC_NOU && (await d.query("SELECT count(*)::int AS c FROM public.comenzi_furnizor_intentii WHERE rpc = 'fn_cf_salveaza'")).rows[0].c === 1,
       `revenirea cu jurnal folosit: functia pleaca, CHECK-ul ramane extins, randurile raman (${r.err || 'ok'})`)
-    ok(!(await aplica(d)).ok && /jurnalul intentiilor/.test((await aplica(d)).err || 'x'), 'reaplicarea cu randuri fn_cf_salveaza in jurnal = refuz (preflight-ul cere jurnalul curat / CHECK-ul 20270110a)') }
+    // r2 (jak r1 P2): ciclul revenire -> reaplicare merge si cu jurnalul folosit; istoricul ramane, aceeasi cheie = acelasi rezultat jurnalizat
+    const ra = await aplica(d)
+    const cheieVeche = (await d.query("SELECT cheie::text AS k FROM public.comenzi_furnizor_intentii WHERE rpc = 'fn_cf_salveaza'")).rows[0]?.k
+    ok(ra.ok && (await checkJurnal(d)) === CHECK_RPC_NOU && (await functie(d, SIG_SALVEAZA)) !== null
+      && (await d.query("SELECT count(*)::int AS c FROM public.comenzi_furnizor_intentii WHERE rpc = 'fn_cf_salveaza'")).rows[0].c === 1,
+      `reaplicarea dupa revenirea cu jurnal folosit trece; CHECK-ul extins, istoricul pastrat (${ra.err || 'ok'})`)
+    const rr = await salv(d, ACH, { cheie: cheieVeche, antet: RON, linii: [L('MAT_J', 1, 1)] })
+    ok(!rr.err && rr.r.reluat === true && rr.r.comanda_id === c.id, `dupa reaplicare, cheia veche intoarce rezultatul jurnalizat, fara a doua comanda (${rr.err || 'reluat ' + rr.r.reluat})`)
+    const rv2 = await revino(d)
+    ok(rv2.ok && (await functie(d, SIG_SALVEAZA)) === null, `a doua revenire (tot cu jurnal) trece (${rv2.err || 'ok'})`)
+    // CHECK-ul jurnalului altfel decat cele doua forme cunoscute = refuz la aplicare
+    { const e = await bazaAzi(); await e.exec("ALTER TABLE public.comenzi_furnizor_intentii DROP CONSTRAINT comenzi_furnizor_intentii_rpc_check; ALTER TABLE public.comenzi_furnizor_intentii ADD CONSTRAINT comenzi_furnizor_intentii_rpc_check CHECK (rpc IS NOT NULL)")
+      const s = await stare(e); const x = await aplica(e)
+      ok(!x.ok && /jurnalul intentiilor/.test(x.err || '') && egal(await stare(e), s), `CHECK-ul jurnalului necunoscut = aplicarea refuza, nimic schimbat (${scurt(x.err, 70)})`) } }
   // deriva: revenirea refuza daca obiectele nu sunt exact cele livrate
   for (const [nume, sql, re] of [
     ['fn_cf_salveaza STRICT', `ALTER FUNCTION ${SIG_SALVEAZA} STRICT`, /fn_cf_salveaza nu e cea livrata/],
@@ -618,14 +654,34 @@ if (ruleaza('t3')) {
 // =============================================================================================================================================
 if (ruleaza('t4')) {
   console.log('t4 mutanti ai corpurilor livrate (reamprentati): prinsi comportamental')
-  // fiecare: [nume, textul mutat, verificare(db) -> null daca mutantul a scapat, altfel ce l-a prins]
+  // r2: ordinea veche a scrierilor (INSERT-ul reperelor noi inaintea antetului), optional fara plasa legaturilor de dupa INSERT
+  const BLOC_INS = felie(MIG_LOCAL, '  IF jsonb_array_length(v_ins) > 0 THEN\n    INSERT INTO public.comenzi_furnizor_linii', '  -- legaturile scrise (inclusiv')
+  const PLASA = felie(MIG_LOCAL, '  -- legaturile scrise (inclusiv', '  -- ce a ramas in baza = exact totalul judecat')
+  const ordineVeche = (t, faraPlasa = false) => {
+    let x = t.split(BLOC_INS); if (x.length !== 2) throw new Error('blocul INSERT nu apare exact o data'); x = x.join('')
+    const ancora = '  IF NOT v_creare THEN\n    -- antetul: MEREU scris'
+    if (x.split(ancora).length !== 2) throw new Error('ancora antetului nu apare exact o data')
+    x = x.replace(ancora, () => BLOC_INS + ancora)
+    if (faraPlasa) { if (x.split(PLASA).length !== 2) throw new Error('plasa nu apare exact o data'); x = x.replace(PLASA, '') }
+    return reamprenteaza(x)
+  }
+  // comanda fara legaturi mutata de pe proiectul 1 pe 2 + reper nou potrivit cu cererea proiectului 1: corect = salvata, reperul nelegat
+  const mutareProiect = async d => {
+    await cerere(d, { den: 'MAT_MUT', c: 4 })
+    const c = await comandaNoua(d, ACH, { ...RON, proiect_id: PROIECT }, [L('MAT_FARA', 1, 1)])
+    const e = await salv(d, ACH, { id: c.id, ver: c.ver, antet: { proiect_id: PROIECT2 }, linii: [...trimise(c.linii), L('MAT_MUT', 4, 1)] })
+    if (e.err) return null
+    const leg = (await linii(d, c.id))[1]?.comanda_linie_id
+    return leg === null ? 'salvata pe proiectul 2, reperul nou nelegat' : null
+  }
+  // fiecare: [nume, textul mutat, verificare(db) -> comportamentul corect gasit (text) sau null; mutantul e prins cand pe el da null]
   const MUTANTI = [
     ['pragul nu se mai judeca in functie', mutant('      IF round(v_lei_total, 2) >= 2500 AND NOT v_aprobata THEN\n', '      IF false THEN\n'),
-      async d => { const c = await comandaNoua(d, ACH, RON, [L('M', 26, 100)]); const e = await salv(d, ACH, { id: c.id, ver: c.ver, antet: { pdf_comanda_path: `${c.id}/c.pdf` }, mod: 'emite' }); return refuz(e, 'CF_PRAG_APROBARE') ? 'emiterea la 2600 refuzata' : null }],
+      async d => { const c = await comandaNoua(d, ACH, RON, [L('M', 26, 100)]); const e = await salv(d, ACH, { id: c.id, ver: c.ver, antet: { pdf_comanda_path: `${c.id}/c.pdf` }, mod: 'emite' }); return refuz(e, 'CF_PRAG_APROBARE') && /la \/ peste pragul/.test(e.err) ? 'emiterea la 2600 refuzata de functie' : null }],
     ['pragul fara rotunjire la bani', mutant('      IF round(v_lei_total, 2) >= 2500 AND NOT v_aprobata THEN\n', '      IF v_lei_total >= 2500 AND NOT v_aprobata THEN\n'),
       async d => { const c = await comandaNoua(d, ACH, RON, [L('M', 6, 116.666), L('N', 18, 100)]); const e = await salv(d, ACH, { id: c.id, ver: c.ver, antet: { pdf_comanda_path: `${c.id}/c.pdf` }, mod: 'emite' }); return refuz(e, 'CF_PRAG_APROBARE') ? '2499.996 refuzat (rotunjit 2500)' : null }],
     ['pragul cu > in loc de >=', mutant('      IF round(v_lei_total, 2) >= 2500 AND NOT v_aprobata THEN\n', '      IF round(v_lei_total, 2) > 2500 AND NOT v_aprobata THEN\n'),
-      async d => { const c = await comandaNoua(d, ACH, { livrare_tip: 'sediu', moneda: 'EUR', curs_ron: 5 }, [L('M', 15, 32.80), L('N', 1, 8)]); const e = await salv(d, ACH, { id: c.id, ver: c.ver, antet: { pdf_comanda_path: `${c.id}/c.pdf` }, mod: 'emite' }); return refuz(e, 'CF_PRAG_APROBARE') ? 'exact 2500 refuzat' : null }],
+      async d => { const c = await comandaNoua(d, ACH, { livrare_tip: 'sediu', moneda: 'EUR', curs_ron: 5 }, [L('M', 15, 32.80), L('N', 1, 8)]); const e = await salv(d, ACH, { id: c.id, ver: c.ver, antet: { pdf_comanda_path: `${c.id}/c.pdf` }, mod: 'emite' }); return refuz(e, 'CF_PRAG_APROBARE') && /la \/ peste pragul/.test(e.err) ? 'exact 2500 refuzat de functie' : null }],
     ['versiunea antetului ignorata', mutant('  v_conflict := v_cf.updated_at IS DISTINCT FROM p_versiune;\n', '  v_conflict := false;\n'),
       async d => { const c = await comandaNoua(d, ACH, RON, [L('M', 1, 1)]); await d.exec(`UPDATE public.comenzi_furnizor SET observatii = 'x' WHERE id = ${c.id}`); const e = await salv(d, ACH, { id: c.id, ver: c.ver, antet: {}, linii: trimise(c.linii, [2]) }); return !e.err && e.r.conflict === true ? 'versiunea veche = conflict' : null }],
     ['multimea reperelor neverificata (reper lipsa din lista)', mutant('    IF NOT (v_ids_azi <@ v_ids_trimise) THEN v_conflict := true; END IF;\n', ''),
@@ -641,9 +697,12 @@ if (ruleaza('t4')) {
     ['mutarea pe alt proiect cu repere legate permisa', mutant("      RAISE EXCEPTION 'CF_LEGATURA_PROIECT: comanda are repere legate", "      RAISE NOTICE 'CF_LEGATURA_PROIECT: comanda are repere legate"),
       async d => { const { cl } = await cerere(d, { den: 'MAT_LEG' }); const c = await comandaNoua(d, ACH, { ...RON, proiect_id: PROIECT, livrare_tip: 'santier' }, [L('MAT_LEG', 10, 1, { comanda_linie_id: cl })]); const e = await salv(d, ACH, { id: c.id, ver: c.ver, antet: { proiect_id: PROIECT2 }, linii: trimise(c.linii) }); return refuz(e, 'CF_LEGATURA_PROIECT') ? 'CF_LEGATURA_PROIECT' : null }],
     ['telefonica -> formala nu mai e judecata', mutant('  v_formalizare := NOT v_creare AND coalesce(v_cf.fara_formular, false) AND NOT coalesce(v_n.fara_formular, false);\n', '  v_formalizare := false;\n'),
-      async d => { const t = await salv(d, ACH, { antet: { ...RON, fara_formular: true }, linii: [L('M', 30, 100)] }); const e = await salv(d, ACH, { id: t.r.comanda_id, ver: await ver(d, t.r.comanda_id), antet: { fara_formular: false }, linii: trimise(await linii(d, t.r.comanda_id)) }); return refuz(e, 'CF_PRAG_APROBARE') ? 'CF_PRAG_APROBARE la formalizare' : null }],
+      async d => { const t = await salv(d, ACH, { antet: { ...RON, fara_formular: true }, linii: [L('M', 30, 100)] }); const e = await salv(d, ACH, { id: t.r.comanda_id, ver: await ver(d, t.r.comanda_id), antet: { fara_formular: false }, linii: trimise(await linii(d, t.r.comanda_id)) }); return refuz(e, 'CF_PRAG_APROBARE') && /la \/ peste pragul/.test(e.err) ? 'CF_PRAG_APROBARE la formalizare, din functie' : null }],
     ['dreptul pe modul neverificat', mutant('  IF NOT coalesce(public.fn_cf_drept_achizitii_intern(v_uid), false) THEN\n    RAISE EXCEPTION', '  IF false THEN\n    RAISE EXCEPTION'),
-      async d => { const e = await salv(d, VIEW, { antet: RON, linii: [L('M', 1, 1)] }); return refuz(e, 'CF_DREPT', '42501') ? 'viewer 42501' : null }],
+      // r2: dreptul e reverificat si la inchiderea intentiei (20270110a); fara verificarea din functie, viewer-ul cu versiunea veche primeste
+      // raspunsul de conflict (starea comenzii) in loc de 42501
+      async d => { const c = await comandaNoua(d, ACH, RON, [L('M', 1, 1)]); await d.exec(`UPDATE public.comenzi_furnizor SET observatii = 'x' WHERE id = ${c.id}`)
+        const e = await salv(d, VIEW, { id: c.id, ver: c.ver, antet: {}, linii: trimise(c.linii) }); return refuz(e, 'CF_DREPT', '42501') ? 'viewer 42501 inaintea raspunsului de conflict' : null }],
     ['identitatea emitentului din incarcatura (emisa_de permis in antet)', mutant("    ELSE ARRAY['data_emitere', 'pdf_comanda_path'] END;\n", "    ELSE ARRAY['data_emitere', 'pdf_comanda_path', 'emisa_de'] END;\n"),
       async d => { const c = await comandaNoua(d, ACH, RON, [L('M', 1, 1)]); const e = await salv(d, ACH, { id: c.id, ver: c.ver, antet: { pdf_comanda_path: `${c.id}/c.pdf`, emisa_de: OWN }, mod: 'emite' }); return refuz(e, 'CF_ANTET_INVALID') ? 'CF_ANTET_INVALID' : null }],
     ['statusul neverificat la emitere (emisa se re-emite)', mutant("      IF v_cf.status NOT IN ('draft', 'in_aprobare') THEN\n", '      IF false THEN\n'),
@@ -651,7 +710,7 @@ if (ruleaza('t4')) {
     ['PDF-ul altei comenzi acceptat', mutant("    IF v_n.pdf_comanda_path IS NULL OR v_n.pdf_comanda_path NOT LIKE v_cf.id::text || '/%' OR position('..' IN v_n.pdf_comanda_path) > 0 THEN\n", '    IF v_n.pdf_comanda_path IS NULL THEN\n'),
       async d => { const c = await comandaNoua(d, ACH, RON, [L('M', 1, 1)]); const e = await salv(d, ACH, { id: c.id, ver: c.ver, antet: { pdf_comanda_path: '777/c.pdf' }, mod: 'emite' }); return refuz(e, 'CF_PDF_INVALID') ? 'CF_PDF_INVALID' : null }],
     ['reperul receptionat se sterge', mutant("          IF v_dovada THEN RAISE EXCEPTION 'CF_LINIE_RECEPTIONATA", "          IF false THEN RAISE EXCEPTION 'CF_LINIE_RECEPTIONATA"),
-      async d => { const c = await comandaNoua(d, ACH, RON, [L('M', 5, 10), L('N', 5, 10)], { emite: true }); await caRol(d, 'authenticated', ACH, `SELECT public.fn_cf_receptie_adauga('${uuid()}', ${c.linii[0].id}, 2, NULL)`); const e = await salv(d, ACH, { id: c.id, ver: await ver(d, c.id), antet: {}, linii: trimise(await linii(d, c.id), [], (l, i) => i === 0 ? { sterge: true } : {}), mod: 'linii' }); return refuz(e, 'CF_LINIE_RECEPTIONATA') ? 'CF_LINIE_RECEPTIONATA' : null }],
+      async d => { const c = await comandaNoua(d, ACH, RON, [L('M', 5, 10), L('N', 5, 10)], { emite: true }); await caRol(d, 'authenticated', ACH, `SELECT public.fn_cf_receptie_adauga('${uuid()}', ${c.linii[0].id}, 2, NULL)`); const e = await salv(d, ACH, { id: c.id, ver: await ver(d, c.id), antet: {}, linii: trimise(await linii(d, c.id), [], (l, i) => i === 0 ? { sterge: true } : {}), mod: 'linii' }); return refuz(e, 'CF_LINIE_RECEPTIONATA') && /are receptie sau intrare in stoc/.test(e.err) ? 'CF_LINIE_RECEPTIONATA din functie (nu din trigger-ul de plasa)' : null }],
     ['repere noi in modul linii', mutant("      IF v_lid IS NULL AND v_mod = 'linii' THEN RAISE EXCEPTION", '      IF false THEN RAISE EXCEPTION'),
       async d => { const c = await comandaNoua(d, ACH, RON, [L('M', 1, 1)]); const e = await salv(d, ACH, { id: c.id, ver: c.ver, antet: {}, linii: [...trimise(c.linii), L('N', 1, 1)], mod: 'linii' }); return refuz(e, 'CF_LINII_INVALIDE') ? 'CF_LINII_INVALIDE' : null }],
     ['comanda noua se naste emisa si cu formular', mutant('  IF v_creare AND coalesce(v_n.fara_formular, false) THEN\n', '  IF v_creare THEN\n'),
@@ -665,11 +724,24 @@ if (ruleaza('t4')) {
         const w = await comandaNoua(d, ACH, { livrare_tip: 'sediu', moneda: 'EUR', curs_ron: 5 }, [L('M', 4, 100)], { emite: true })
         const e = await caRol(d, 'authenticated', ACH, `SELECT public.proba_wrap(${w.id}, '${w.ver}'::timestamptz, '{"curs_ron": 4.9}'::jsonb, ${J(trimise(w.linii, [5]))}) AS r`)
         return !!e.err && /prin repere/.test(e.err) ? 'printr-o functie intermediara plasa a judecat' : null }],
+    // r2 (jak r1): ordinea scrierilor (reperele noi dupa antet), plasa legaturilor pe proiectul final, lista obligatorie, antetul in conflict
+    ['reperele noi inaintea antetului (ordinea veche); plasa legaturilor ramane', ordineVeche(MIG_LOCAL), mutareProiect],
+    ['ordinea veche si fara plasa legaturilor', ordineVeche(MIG_LOCAL, true), mutareProiect],
+    ['formularul fara lista reperelor acceptat', mutant("  IF v_mod = 'salveaza' AND p_linii IS NULL THEN\n", '  IF false THEN\n'),
+      async d => { const c = await comandaNoua(d, ACH, { ...RON, proiect_id: PROIECT }, [L('M', 1, 1)]); const e = await salv(d, ACH, { id: c.id, ver: c.ver, antet: { proiect_id: PROIECT2 }, linii: null })
+        return refuz(e, 'CF_LINII_INVALIDE') ? 'p_linii NULL = CF_LINII_INVALIDE' : null }],
+    ['conflictul fara antetul curent', mutant("'versiune', v_cf.updated_at, 'antet', to_jsonb(v_cf), 'linii', v_linii_rez", "'versiune', v_cf.updated_at, 'linii', v_linii_rez"),
+      async d => { const c = await comandaNoua(d, ACH, RON, [L('M', 1, 1)]); await d.exec(`UPDATE public.comenzi_furnizor SET observatii = 'coleg' WHERE id = ${c.id}`)
+        const e = await salv(d, ACH, { id: c.id, ver: c.ver, antet: { observatii: 'eu' }, linii: trimise(c.linii) })
+        return !e.err && e.r.conflict === true && e.r.antet?.observatii === 'coleg' ? 'conflictul aduce antetul colegului' : null }],
   ]
+  // r2: verificarea intoarce comportamentul CORECT (text) sau null; pe migrarea livrata trebuie sa-l gaseasca, pe mutant NU (= prins).
+  // (pana la r2 bucla aplica migrarea livrata in loc de mutant, deci "prins" era doar verificarea pe original - reparat aici)
   for (const [nume, txt, verif] of MUTANTI) {
-    const d = await bazaAzi(); const a = await aplica(d)
-    const prins = a.ok ? await verif(d) : 'aplicare refuzata: ' + scurt(a.err, 60)
-    ok(a.ok && prins !== null, `mutant "${nume}": prins (${prins})`)
+    const d0 = await bazaAzi(); const a0 = await aplica(d0); const corect = a0.ok ? await verif(d0) : null
+    const d = await bazaAzi(); const a = await aplica(d, txt)
+    const peMutant = a.ok ? await verif(d) : 'aplicare refuzata: ' + scurt(a.err, 60)
+    ok(corect !== null && a.ok && peMutant === null, `mutant "${nume}": prins (livrata: ${corect}; mutant: ${peMutant === null ? 'comportamentul corect lipseste' : peMutant})`)
   }
 }
 
@@ -707,6 +779,19 @@ if (ruleaza('t5')) {
   // scriptul de concurenta: forma (rulat doar pe clona, de coordonatoare)
   ok(/^#!\/usr\/bin\/env bash/.test(CONC) && /set -euo pipefail/.test(CONC) && /PROBA_326_CLONA_SCRIE/.test(CONC) && /PROBA_CONCURENTA_GATA/.test(CONC) && /55P03/.test(CONC) && /"conflict": true/.test(CONC) && !/\r/.test(CONC),
     'scriptul de concurenta: bash strict, poarta de mediu, asteapta 55P03 (lock_timeout) si conflict, linia finala PROBA_CONCURENTA_GATA, fara CR')
+  // r2 (jak r1 P2): SQL-ul reperelor din script (functia bash linii) ruleaza pe PG real si da cantitatile pe pozitie (inainte: functie fereastra
+  // in argumentul lui jsonb_agg = eroare); C6 (asteptare -> COMMIT -> conflict) e in script
+  { const m = CONC.match(/^linii\(\) \{\n  printf "(.*)" "\$1" "\$CF"\n\}$/m)
+    const d = await bazaAzi(); await aplica(d)
+    const c = await comandaNoua(d, ACH, RON, [L('C1', 8, 100), L('C2', 8, 100), L('C3', 8, 100)])
+    let rez = null, err = null
+    if (m) { const sql = m[1].replace('%s', '7, 11, 6').replace('%s', String(c.id)); try { rez = (await d.query(`SELECT ${sql} AS r`)).rows[0].r } catch (e) { err = e.message } }
+    const ex = c.linii.map((l, i) => [l.id, [7, 11, 6][i]])
+    ok(!!m && !err && Array.isArray(rez) && egal(rez.map(x => [x.id, Number(x.cantitate)]), ex) && rez.every((x, i) => Number(x.citit.cantitate) === 8 && x.citit.denumire === c.linii[i].denumire),
+      `scriptul de concurenta: SQL-ul reperelor ruleaza si pune 7/11/6 pe reperele in ordinea id-urilor (${err || (m ? 'ok' : 'functia linii negasita')})`)
+    const s = await salv(d, ACH, { id: c.id, ver: c.ver, antet: {}, linii: rez || [], mod: 'linii' })
+    ok(!s.err && s.r.ok === true && (await cant(d, c.id)) === '7/11/6', `incarcatura scriptului e acceptata de functie (${s.err || 'ok'})`)
+    ok(/^# C6 \(r2, jak r1 P2\)/m.test(CONC) && /asteapta_s_blocata C6\npas_h 20 'COMMIT;'/.test(CONC) && /wait_event_type = 'Lock'/.test(CONC), 'scriptul de concurenta are C6: S blocata (pg_stat_activity), apoi COMMIT-ul lui H, apoi conflictul') }
 }
 
 // =============================================================================================================================================

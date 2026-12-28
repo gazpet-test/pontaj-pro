@@ -22,6 +22,9 @@
 #       raspuns {ok:false, conflict:true} (00000, nu eroare), nimic scris (amprenta reperelor identica); apoi H readuce observatiile si comite.
 #   C5: invers: H tine receptia unui reper prin RPC-ul 20270110a necomisa (comanda FOR SHARE, linia FOR UPDATE). S salveaza reperele prin functie
 #       -> asteapta randul comenzii (55P03 la lock_timeout), nimic scris, fara deadlock.
+#   C6: (r2) H schimba antetul (proiectul, daca clona are proiecte) si NU comite; S salveaza cu versiunea citita in FUNDAL -> asteapta (confirmat
+#       in pg_stat_activity); H comite -> S primeste {conflict:true} cu antetul de acum (00000), nimic scris de S. C1 dovedeste doar asteptarea
+#       pana la timeout; C6 dovedeste ce urmeaza dupa COMMIT. Readucerea antetului se comite in H.
 # Iesire: "PROBA_CONCURENTA_GATA" si cod 0; orice abatere = cod 1 (datele de proba se sterg oricum, in trap).
 set -euo pipefail
 [ "${PROBA_326_CLONA_SCRIE:-}" = da ] || { echo 'PROBA_CONCURENTA: lipseste PROBA_326_CLONA_SCRIE=da (scrie date de proba pe clona); nimic facut'; exit 2; }
@@ -30,6 +33,7 @@ TMP=$(mktemp -d)
 HPID=''; CF=''
 NR="PROBA326C-$$"
 curata() {
+  if [ -n "${SPID:-}" ] && kill -0 "$SPID" 2>/dev/null; then kill "$SPID" 2>/dev/null || true; wait "$SPID" 2>/dev/null || true; fi
   if [ -n "$HPID" ] && kill -0 "$HPID" 2>/dev/null; then
     printf 'ROLLBACK;\n\\q\n' >&"$HIN" 2>/dev/null || true
     wait "$HPID" 2>/dev/null || true
@@ -76,8 +80,9 @@ INAINTE=$("${PSQL[@]}" -At -c "$AMPRENTA")
 [ "$INAINTE" = "emisa:RON:-/$L1=8x100,$L2=8x100,$L3=8x100/0" ] || esec "amprenta de pornire neasteptata: $INAINTE"
 VER=$("${PSQL[@]}" -At -c "SELECT updated_at FROM public.comenzi_furnizor WHERE id = $CF")
 # reperele asa cum le trimite ecranul in modul 'linii' (valorile citite + cantitatile noi)
+# r2 (jak r1 P2): numarul de ordine se calculeaza intr-o subinterogare (o functie fereastra nu poate sta in argumentul unui agregat)
 linii() {
-  printf "(SELECT jsonb_agg(jsonb_build_object('id', l.id, 'denumire', l.denumire, 'um', l.um, 'cantitate', (ARRAY[%s]::numeric[])[row_number() OVER (ORDER BY l.id)], 'pret_unitar', l.pret_unitar, 'display_order', l.display_order, 'citit', jsonb_build_object('denumire', l.denumire, 'um', l.um, 'cantitate', l.cantitate, 'pret_unitar', l.pret_unitar, 'termen_livrare', l.termen_livrare, 'observatii', l.observatii, 'comanda_linie_id', l.comanda_linie_id)) ORDER BY l.id) FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = %s)" "$1" "$CF"
+  printf "(SELECT jsonb_agg(jsonb_build_object('id', l.id, 'denumire', l.denumire, 'um', l.um, 'cantitate', (ARRAY[%s]::numeric[])[l.rn], 'pret_unitar', l.pret_unitar, 'display_order', l.display_order, 'citit', jsonb_build_object('denumire', l.denumire, 'um', l.um, 'cantitate', l.cantitate, 'pret_unitar', l.pret_unitar, 'termen_livrare', l.termen_livrare, 'observatii', l.observatii, 'comanda_linie_id', l.comanda_linie_id)) ORDER BY l.id) FROM (SELECT x.*, row_number() OVER (ORDER BY x.id) AS rn FROM public.comenzi_furnizor_linii x WHERE x.comanda_furnizor_id = %s) l)" "$1" "$CF"
 }
 salveaza() { printf "SELECT public.fn_cf_salveaza(gen_random_uuid(), %s, '%s'::timestamptz, '{}'::jsonb, %s, 'linii') AS r;" "$CF" "$2" "$(linii "$1")"; }
 
@@ -100,6 +105,22 @@ opreste_h() { pas_h "$1" "$2"; printf '\\q\n' >&"$HIN"; wait "$HPID" 2>/dev/null
 sesiune_s() {
   printf 'BEGIN;\nSET LOCAL lock_timeout = %s;\n%s\n\\set REZ_R -\n%s\n\\gset\n\\echo REZ :SQLSTATE|:LAST_ERROR_MESSAGE|:REZ_R\nROLLBACK;\n' "'1500ms'" "$CA_OM" "${1/ AS r;/ AS REZ_R;}" \
     | "${PSQL[@]}" -v ON_ERROR_STOP=0 -At -f - 2>/dev/null | sed -n 's/^REZ //p' | tail -n 1
+}
+# sesiunea S in FUNDAL (lock_timeout lung): porneste, iar asteapta_s_blocata confirma (pg_stat_activity) ca a ajuns sa astepte un lock
+sesiune_s_fundal() {
+  rm -f "$TMP/s.rez"
+  ( printf 'BEGIN;\nSET LOCAL lock_timeout = %s;\n%s\n\\set REZ_R -\n%s\n\\gset\n\\echo REZ :SQLSTATE|:LAST_ERROR_MESSAGE|:REZ_R\nROLLBACK;\n' "'20s'" "$CA_OM" "${1/ AS r;/ AS REZ_R;}" \
+      | PGAPPNAME=proba326_s "${PSQL[@]}" -v ON_ERROR_STOP=0 -At -f - 2>/dev/null | sed -n 's/^REZ //p' | tail -n 1 > "$TMP/s.rez" ) &
+  SPID=$!
+}
+asteapta_s_blocata() {
+  local i n
+  for i in $(seq 1 75); do
+    n=$("${PSQL[@]}" -At -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'proba326_s' AND wait_event_type = 'Lock'")
+    [ "$n" = 1 ] && return 0
+    sleep 0.2
+  done
+  esec "$1: sesiunea S nu a ajuns sa astepte lock-ul comenzii (15 s)"
 }
 cod() { printf '%s' "${1%%|*}"; }
 msg() { local r=${1#*|}; printf '%s' "${r%%|*}"; }
@@ -154,6 +175,29 @@ S=$(sesiune_s "$(salveaza '8, 8, 8' "$VER")")
 case "$(msg "$S")" in *"lock timeout"*) ;; *) esec "C5: asteptarea trebuia sa se termine prin lock_timeout (nu deadlock), a fost: $(msg "$S")" ;; esac
 echo "OK C5 receptie necomisa -> salvarea prin functie asteapta comanda (55P03 la lock_timeout), fara deadlock"
 opreste_h 16 'ROLLBACK;'
+
+# C6 (r2, jak r1 P2): S salveaza cu versiunea citita si ASTEAPTA cat H tine antetul schimbat (mutat pe alt proiect, daca clona are proiecte);
+# H COMITE -> S, deblocata, vede versiunea noua = raspuns conflict (00000) cu antetul de acum, nimic scris de S. H e o scriere directa pe antet
+# (nu prin functie), ca jurnalul intentiilor sa ramana neatins; S e anulata (ROLLBACK), ca peste tot in proba.
+P1=$("${PSQL[@]}" -At -c "SELECT coalesce(min(id)::text, '') FROM public.executie_proiecte")
+if [ -n "$P1" ]; then SCHIMB="proiect_id = $P1, observatii = 'C6'"; ASTEPT="\"proiect_id\": $P1"; else SCHIMB="observatii = 'C6'"; ASTEPT='"observatii": "C6"'; echo "NEACOPERIT C6: clona nu are proiecte; H schimba doar observatiile"; fi
+porneste_h
+pas_h 17 'BEGIN;'; pas_h 18 "$CA_OM"
+pas_h 19 "UPDATE public.comenzi_furnizor SET $SCHIMB WHERE id = $CF;"; [ "$REZ" = 00000 ] || esec "C6 schimbarea antetului in H (necomisa): $REZ"
+sesiune_s_fundal "$(salveaza '7, 11, 6' "$VER")"
+asteapta_s_blocata C6
+pas_h 20 'COMMIT;'; [ "$REZ" = 00000 ] || esec "C6 COMMIT in H: $REZ"
+wait "$SPID" || true
+S=$(cat "$TMP/s.rez" 2>/dev/null || echo 'lipsa||')
+[ "$(cod "$S")" = 00000 ] || esec "C6: salvarea deblocata dupa COMMIT trebuia raspuns (nu eroare / timeout), a dat $S"
+case "$(rand "$S")" in *'"conflict": true'*) ;; *) esec "C6: dupa COMMIT-ul lui H, salvarea cu versiunea veche trebuia conflict, a fost: $(rand "$S")" ;; esac
+case "$(rand "$S")" in *"$ASTEPT"*) ;; *) esec "C6: raspunsul de conflict trebuia sa aduca antetul de acum ($ASTEPT), a fost: $(rand "$S")" ;; esac
+DUPA=$("${PSQL[@]}" -At -c "$AMPRENTA")
+[ "$DUPA" = "emisa:RON:C6/$L1=8x100,$L2=8x100,$L3=8x100/0" ] || esec "C6: reperele s-au schimbat (S a scris peste H): $DUPA"
+echo "OK C6 a doua salvare asteapta antetul tinut de H; dupa COMMIT primeste conflict cu antetul de acum (${ASTEPT}), nimic scris de ea"
+pas_h 21 'BEGIN;'; pas_h 22 "$CA_OM"
+pas_h 23 "UPDATE public.comenzi_furnizor SET proiect_id = NULL, observatii = NULL WHERE id = $CF;"; [ "$REZ" = 00000 ] || esec "C6 readucerea antetului in H: $REZ"
+opreste_h 24 'COMMIT;'; [ "$REZ" = 00000 ] || esec "C6 COMMIT-ul readucerii: $REZ"
 
 DUPA=$("${PSQL[@]}" -At -c "$AMPRENTA")
 [ "$INAINTE" = "$DUPA" ] || esec "comanda / reperele de proba s-au schimbat (ceva s-a comis): $DUPA"

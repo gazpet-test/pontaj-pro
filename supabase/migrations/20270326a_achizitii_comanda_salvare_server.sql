@@ -45,10 +45,13 @@
 --      -> copil, aceeasi ordine); trigger-ul pragului pe linii (scrieri directe) ia parintele NOWAIT (pica imediat, nu asteapta).
 --      PRAGUL se judeca INAINTE de orice scriere, pe totalul FINAL adunat din reperele trimise (cele pastrate cu valorile noi + cele noi; la
 --      emitere, fara repere trimise, totalul de azi), iar dupa scrieri functia verifica ca totalul ramas in baza e exact cel judecat (CF_INTERN).
---      ORDINEA SCRIERILOR: la editare intai reperele (DELETE, un singur UPDATE pentru toate cele schimbate, un singur INSERT pentru cele noi),
---      apoi antetul (versiunea); la creare antetul intai (id-ul). Regula 5 din trigger-ul antetului (fn_cf_curs_regula_intern, 20270325a) vede
---      astfel reperele FINALE x antetul nou = acelasi total ca judecata functiei (nu poate refuza ceva ce functia ar accepta: conditia ei e
---      inclusa in a functiei, fara rotunjire; refuzul care se vede e al functiei, dat mai devreme). Trigger-ul pragului pe linii
+--      ORDINEA SCRIERILOR: la editare intai reperele existente (DELETE, un singur UPDATE pentru toate cele schimbate), apoi antetul (versiunea),
+--      apoi reperele NOI (un singur INSERT); la creare antetul intai (id-ul). Reperele noi dupa antet (review jak r1, P1): potrivirea automata
+--      (trg_cfl_automatch, productie) citeste proiectul din antet, deci leaga reperul nou de o cerere a proiectului FINAL, nu a celui vechi;
+--      liniile de cerere pe care le poate alege sunt blocate la pasul 5, iar dupa INSERT functia verifica legaturile pe proiectul final
+--      (CF_INTERN). Regula 5 din trigger-ul antetului (fn_cf_curs_regula_intern, 20270325a) vede reperele pastrate x antetul nou: un total cel
+--      mult egal cu cel final (cantitati / preturi >= 0), deci refuza cel mult ce ar fi refuzat si pe reperele finale (refuzul care se vede e
+--      al functiei, dat mai devreme). La conflict raspunsul aduce si antetul curent (ecranul nu retrimite peste el). Trigger-ul pragului pe linii
 --      (fn_cfl_prag_aprobare) iese pe calea functiei (pct. 2) - altfel ar judeca starea de dupa fiecare instructiune (7/11/8), pe rand.
 --   2. public.fn_cfl_prag_aprobare(): CREATE OR REPLACE cu corpul 20270325a (verificat pe md5) + O inlocuire numarata
 --      (scripts/achizitii/20270326a_corpuri.mjs, INLOCUIRI_PRAG): la inceput, daca stiva serverului (GET DIAGNOSTICS PG_CONTEXT, ancorata la
@@ -73,7 +76,8 @@
 --   jurnalului (text exact), coloanele citite / scrise (tip exact), lista statusurilor. Revenirea 20270325a refuza cat timp 20270326a e
 --   aplicata (corpul fn_cfl_prag_aprobare difera): se revine intai 20270326a.
 -- Revenire: supabase/revenire/20270326a_achizitii_comanda_salvare_server_ROLLBACK.sql (scoate functia, pune la loc corpul 20270325a verbatim,
---   CHECK-ul vechi daca jurnalul n-are inca randuri fn_cf_salveaza - altfel il lasa extins si spune). Proba pe clona:
+--   CHECK-ul vechi daca jurnalul n-are inca randuri fn_cf_salveaza - altfel il lasa extins si spune; nu e revenire exacta de schema in acest
+--   caz, dar reaplicarea trece si pastreaza istoricul: preflight-ul accepta si CHECK-ul extins). Proba pe clona:
 --   supabase/tests/20270326a_achizitii_comanda_salvare_server_clona.sql + _concurenta.sh (doua sesiuni). Proba locala PGlite:
 --   scripts/pglite/test_achizitii_comanda_server_local.mjs.
 -- IZO_PORTI: neatins - doar Achizitii (comenzi_furnizor, comenzi_furnizor_linii, jurnalul intentiilor; citiri pe comenzi / comanda_linii);
@@ -124,6 +128,7 @@ DECLARE
   c_trg_protectie CONSTANT text := 'CREATE TRIGGER trg_cfl_protectie BEFORE INSERT OR UPDATE ON comenzi_furnizor_linii FOR EACH ROW EXECUTE FUNCTION fn_cfl_protectie()';
   c_trg_cfl_sync CONSTANT text := 'CREATE TRIGGER trg_cfl_sync_cereri AFTER INSERT OR DELETE OR UPDATE OF comanda_linie_id ON comenzi_furnizor_linii FOR EACH ROW EXECUTE FUNCTION fn_cfl_sync_cereri()';
   c_check_azi CONSTANT text := 'CHECK ((rpc = ANY (ARRAY[''fn_cf_receptie_adauga''::text, ''fn_cf_intra_stoc''::text, ''fn_cf_retur_inregistreaza''::text, ''fn_cf_retur_anuleaza''::text, ''fn_cf_retur_inchide_fara_inlocuire''::text, ''fn_cf_reconciliaza_linie''::text])))';
+  c_check_extins CONSTANT text := 'CHECK ((rpc = ANY (ARRAY[''fn_cf_receptie_adauga''::text, ''fn_cf_intra_stoc''::text, ''fn_cf_retur_inregistreaza''::text, ''fn_cf_retur_anuleaza''::text, ''fn_cf_retur_inchide_fara_inlocuire''::text, ''fn_cf_reconciliaza_linie''::text, ''fn_cf_salveaza''::text])))';
   c_status_check CONSTANT text := 'CHECK ((status = ANY (ARRAY[''draft''::text, ''in_aprobare''::text, ''emisa''::text, ''in_tranzit''::text, ''ajunsa''::text, ''receptionata''::text, ''in_stoc''::text, ''anulata''::text, ''respinsa''::text])))';
   v_cf CONSTANT oid := 'public.comenzi_furnizor'::regclass;
   v_cfl CONSTANT oid := 'public.comenzi_furnizor_linii'::regclass;
@@ -196,11 +201,13 @@ BEGIN
                       || ' trg_cfl_protectie=' || c_trg_protectie || ' trg_cfl_sync_cereri=' || c_trg_cfl_sync THEN
     RAISE EXCEPTION '20270326a: trigger-ele tg_cf_touch / trg_cf_sync_cereri / trg_cfl_automatch / trg_cfl_protectie / trg_cfl_sync_cereri nu sunt cele din productie sau nu sunt active - nimic schimbat';
   END IF;
-  -- jurnalul intentiilor: CHECK-ul rpc exact (20270110a), hash-ul, cheia primara; niciun rand fn_cf_salveaza (numele e liber)
+  -- jurnalul intentiilor: CHECK-ul rpc exact (20270110a), hash-ul, cheia primara. Dupa o revenire cu jurnalul folosit, CHECK-ul a ramas extins
+  -- si randurile fn_cf_salveaza sunt istoric (revenirea nu le sterge): reaplicarea le pastreaza (aceleasi chei = aceleasi rezultate jurnalizate);
+  -- randuri fn_cf_salveaza cu CHECK-ul vechi nu pot exista (CHECK-ul le-ar fi refuzat)
   IF (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = v_j AND k.conname = 'comenzi_furnizor_intentii_rpc_check') IS DISTINCT FROM c_check_azi
+        AND (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = v_j AND k.conname = 'comenzi_furnizor_intentii_rpc_check') IS DISTINCT FROM c_check_extins
      OR (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = v_j AND k.conname = 'comenzi_furnizor_intentii_hash_check') IS DISTINCT FROM 'CHECK ((payload_hash ~ ''^[0-9a-f]{32}$''::text))'
-     OR (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = v_j AND k.contype = 'p') IS DISTINCT FROM 'PRIMARY KEY (cheie)'
-     OR EXISTS (SELECT 1 FROM public.comenzi_furnizor_intentii i WHERE i.rpc = 'fn_cf_salveaza') THEN
+     OR (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = v_j AND k.contype = 'p') IS DISTINCT FROM 'PRIMARY KEY (cheie)' THEN
     RAISE EXCEPTION '20270326a: jurnalul intentiilor (comenzi_furnizor_intentii: CHECK-ul rpc / hash / cheia) nu e cel din 20270110a - nimic schimbat';
   END IF;
   -- coloanele citite / scrise (tip exact) si lista statusurilor
@@ -312,6 +319,10 @@ BEGIN
   END IF;
   IF v_creare AND (v_mod <> 'salveaza' OR p_linii IS NULL OR jsonb_array_length(p_linii) = 0) THEN
     RAISE EXCEPTION 'CF_FARA_LINII: o comanda noua se salveaza cu cel putin un reper' USING ERRCODE = 'P0001';
+  END IF;
+  -- formularul trimite MEREU lista reperelor (fara ea legaturile nu s-ar mai judeca fata de antetul nou, de ex. proiectul mutat)
+  IF v_mod = 'salveaza' AND p_linii IS NULL THEN
+    RAISE EXCEPTION 'CF_LINII_INVALIDE: salvarea formularului cere lista reperelor' USING ERRCODE = 'P0001';
   END IF;
   IF NOT v_creare AND p_versiune IS NULL THEN
     RAISE EXCEPTION 'CF_VERSIUNE_LIPSA: versiunea citita a comenzii lipseste; reincarcati pagina' USING ERRCODE = 'P0001';
@@ -463,8 +474,18 @@ BEGIN
   END IF;
   IF v_conflict THEN
     SELECT coalesce(jsonb_agg(to_jsonb(l) ORDER BY l.display_order, l.id), '[]'::jsonb) INTO v_linii_rez FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = v_cf.id;
+    -- antetul curent intra in raspuns: ecranul il compara cu ce a citit si NU retrimite peste schimbarea altcuiva (formularul se redeschide)
     RETURN jsonb_build_object('ok', false, 'conflict', true, 'comanda_id', v_cf.id, 'numar_comanda', v_cf.numar_comanda, 'status', v_cf.status,
-                              'versiune', v_cf.updated_at, 'linii', v_linii_rez, 'reluat', false);
+                              'versiune', v_cf.updated_at, 'antet', to_jsonb(v_cf), 'linii', v_linii_rez, 'reluat', false);
+  END IF;
+  -- potrivirea automata (trg_cfl_automatch) a reperelor noi fara legatura se face pe proiectul FINAL (antetul se scrie inaintea lor, mai jos):
+  -- liniile de cerere pe care le poate alege intra in lock-urile pasului 5 (NOWAIT), ca cele legate explicit
+  IF v_n.proiect_id IS NOT NULL AND jsonb_array_length(v_ins) > 0 THEN
+    SELECT v_leg_atinse || coalesce(array_agg(cl.id ORDER BY cl.id), ARRAY[]::bigint[]) INTO v_leg_atinse
+      FROM jsonb_array_elements(v_ins) e
+      JOIN public.comanda_linii cl ON lower(btrim(cl.denumire)) = lower(btrim(e ->> 'denumire')) AND cl.cantitate = (e ->> 'cantitate')::numeric
+      JOIN public.comenzi c ON c.id = cl.comanda_id AND c.proiect_id = v_n.proiect_id AND c.status NOT IN ('anulata', 'respinsa')
+     WHERE (e ->> 'comanda_linie_id') IS NULL;
   END IF;
   -- 5. cererile interne atinse (alt modul: ultimele, NOWAIT): intai cererile (parintii), apoi liniile lor; apoi regulile legaturii
   IF cardinality(v_leg_atinse) > 0 THEN
@@ -534,7 +555,8 @@ BEGIN
       END IF;
     END IF;
   END IF;
-  -- SCRIERILE. Creare: antetul intai (id-ul), apoi reperele. Editare: reperele intai (DELETE, un UPDATE, un INSERT), apoi antetul (versiunea).
+  -- SCRIERILE. Creare: antetul intai (id-ul), apoi reperele. Editare: reperele existente intai (DELETE, un UPDATE), apoi antetul (versiunea),
+  -- apoi reperele NOI (un INSERT): potrivirea automata (trg_cfl_automatch) citeste proiectul din antet, deci il vede pe cel FINAL.
   IF v_creare THEN
     INSERT INTO public.comenzi_furnizor (numar_comanda, proiect_id, furnizor_id, furnizor_contract_id, persoana_contact, telefon_contact, livrare_tip, livrare_site_id,
                                          moneda, curs_ron, confirmare_juridica, confirmare_juridica_de, confirmare_juridica_la, este_servicii, observatii, fara_formular,
@@ -557,12 +579,6 @@ BEGIN
        AND (l.denumire, l.um, l.cantitate, l.pret_unitar, l.termen_livrare, l.observatii, l.display_order, l.comanda_linie_id)
            IS DISTINCT FROM (u.denumire, u.um, u.cantitate, u.pret_unitar, u.termen_livrare, u.observatii, u.display_order, u.comanda_linie_id);
   END IF;
-  IF jsonb_array_length(v_ins) > 0 THEN
-    INSERT INTO public.comenzi_furnizor_linii (comanda_furnizor_id, denumire, um, cantitate, pret_unitar, termen_livrare, observatii, display_order, comanda_linie_id)
-    SELECT v_id, u.denumire, u.um, u.cantitate, u.pret_unitar, u.termen_livrare, u.observatii, u.display_order, u.comanda_linie_id
-      FROM jsonb_to_recordset(v_ins) AS u(denumire text, um text, cantitate numeric, pret_unitar numeric, termen_livrare date, observatii text, display_order int, comanda_linie_id bigint)
-     ORDER BY u.display_order;
-  END IF;
   IF NOT v_creare THEN
     -- antetul: MEREU scris (tg_cf_touch pune updated_at = now() = versiunea noua); trigger-ul cursului (20270325a) isi aplica regulile pe el
     UPDATE public.comenzi_furnizor c
@@ -574,6 +590,19 @@ BEGIN
            updated_at = now()
      WHERE c.id = v_id
      RETURNING c.* INTO v_n;
+  END IF;
+  IF jsonb_array_length(v_ins) > 0 THEN
+    INSERT INTO public.comenzi_furnizor_linii (comanda_furnizor_id, denumire, um, cantitate, pret_unitar, termen_livrare, observatii, display_order, comanda_linie_id)
+    SELECT v_id, u.denumire, u.um, u.cantitate, u.pret_unitar, u.termen_livrare, u.observatii, u.display_order, u.comanda_linie_id
+      FROM jsonb_to_recordset(v_ins) AS u(denumire text, um text, cantitate numeric, pret_unitar numeric, termen_livrare date, observatii text, display_order int, comanda_linie_id bigint)
+     ORDER BY u.display_order;
+  END IF;
+  -- legaturile scrise (inclusiv cele puse de potrivirea automata) sunt toate pe proiectul FINAL al comenzii; cu lista trimisa, cele pastrate
+  -- au fost judecate mai sus, deci aici raspund doar reperele noi (plasa: altfel refuz, nimic ramane scris)
+  IF p_linii IS NOT NULL AND EXISTS (SELECT 1 FROM public.comenzi_furnizor_linii l JOIN public.comanda_linii cl ON cl.id = l.comanda_linie_id
+                                        LEFT JOIN public.comenzi c ON c.id = cl.comanda_id
+                                       WHERE l.comanda_furnizor_id = v_id AND c.proiect_id IS DISTINCT FROM v_n.proiect_id) THEN
+    RAISE EXCEPTION 'CF_INTERN: un reper a ramas legat de cererea altui proiect decat al comenzii; nimic salvat' USING ERRCODE = 'P0001';
   END IF;
   -- ce a ramas in baza = exact totalul judecat (altfel judecata n-a fost pe starea scrisa: refuz, nimic ramane scris)
   SELECT coalesce(sum(coalesce(l.cantitate, 0) * coalesce(l.pret_unitar, 0)), 0) INTO v_suma_db FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = v_id;
@@ -649,7 +678,7 @@ ALTER TABLE public.comenzi_furnizor_intentii ADD CONSTRAINT comenzi_furnizor_int
 DO $post$
 DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR al corpurilor de mai sus; scripts/achizitii/20270326a_corpuri.mjs)
-  c_salveaza CONSTANT text := '5b50d1424f9518e32fd33e2a74814ba9';
+  c_salveaza CONSTANT text := '37ee706966658496d92fa86f8d0e75c2';
   c_prag_nou CONSTANT text := 'a280cfae320f1bc02bd2ba336ccfa050';
   -- C_POST sfarsit
   c_atr_salveaza CONSTANT text := 'p_cheie uuid, p_comanda_id bigint, p_versiune timestamp with time zone, p_antet jsonb, p_linii jsonb, p_mod text DEFAULT ''salveaza''::text|jsonb|f|u|f|100|0';
