@@ -203,12 +203,15 @@ describe('legarea în ecrane (sursă)', () => {
     expect(emite.length).toBeGreaterThan(200)
     expect(emite).toMatch(/\.select\('id, status, updated_at'\)\.eq\('id', c\.id\)\.maybeSingle\(\)/)
     expect(emite).toMatch(/if \(!acum \|\| !\['draft', 'in_aprobare'\]\.includes\(acum\.status\) \|\| Date\.parse\(acum\.updated_at\) !== Date\.parse\(c\.updated_at\)\)/)
-    expect(emite.indexOf("select('id, status, updated_at')")).toBeLessThan(emite.indexOf('renderHtmlToPdfBlob(html)'))
+    // r3: PDF-ul se generează în facePdf, chemată abia la încărcare — recitirea vine înaintea ei
+    expect(emite.indexOf("select('id, status, updated_at')")).toBeGreaterThan(0)
+    expect(emite.indexOf("select('id, status, updated_at')")).toBeLessThan(emite.indexOf('await uploadPdf(await facePdf(), path, { upsert: false })'))
     // 20270326a: scrierea „emisă” o face serverul, pe versiunea citită; o emitere fără răspuns se retrimite identic (același PDF)
     expect(emite).toMatch(/executaCF\(idEmitere, \(\) => planSalvare\(\{\n\s*comandaId: c\.id, versiune: c\.updated_at, antet: \{ data_emitere: cFull\.data_emitere, pdf_comanda_path: path \}, linii: null, mod: 'emite',/)
     // r2 (jak r1 P1): calea PDF-ului la reluare vine din planul vechi (pdfEmitere), fără regenerare / reîncărcare
     expect(emite).toMatch(/const pdf = pdfEmitere\(planVechi, \(\) => /)
-    expect(emite).toMatch(/const path = pdf\.cale\n\s*if \(!pdf\.reluare\) \{/)
+    expect(emite).toMatch(/const path = pdf\.cale\n/)
+    expect(emite).toMatch(/\n    if \(!pdf\.reluare\) \{/)
     expect(emite).toMatch(/if \(u\.stare === 'conflict'\) throw new Error\(/)
     expect(emite).toMatch(/if \(u\.stare !== 'ok'\) throw new Error\(u\.mesaj\)/)
     expect(emite).not.toMatch(/status: 'emisa'|emisa_de: profile\.id|\.from\('comenzi_furnizor'\)\.update/)

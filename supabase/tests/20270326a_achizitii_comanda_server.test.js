@@ -259,6 +259,11 @@ describe('20270326a / 20270326b: forma pentru runner, probele pe clona, scriptul
     expect(CONC).toContain('PROBA_CONCURENTA_GATA')
     expect(CONC).toMatch(/^trap curata EXIT/m)
     expect(CONC.includes(CR)).toBe(false)
+    // r3 (jak r2): \gset pe aceeasi linie cu instructiunea fara ";" (dupa ";" ar retrimite-o); C6 dovedeste "nimic scris" in tranzactia lui S
+    expect(CONC).not.toMatch(/\\n\\\\gset/)
+    expect(CONC).toContain('%s \\\\gset')
+    expect(CONC).toContain('[ "$S_JUR" = "$JURNAL0" ]')
+    expect(CONC).toMatch(/pg_blocking_pids\(w\.pid\)/)
   })
   it('.gitattributes tine migrarile, revenirile, probele, scripturile si modulul ecranului pe LF', () => {
     const ga = brut('.gitattributes')

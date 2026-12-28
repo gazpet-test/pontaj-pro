@@ -791,7 +791,30 @@ if (ruleaza('t5')) {
       `scriptul de concurenta: SQL-ul reperelor ruleaza si pune 7/11/6 pe reperele in ordinea id-urilor (${err || (m ? 'ok' : 'functia linii negasita')})`)
     const s = await salv(d, ACH, { id: c.id, ver: c.ver, antet: {}, linii: rez || [], mod: 'linii' })
     ok(!s.err && s.r.ok === true && (await cant(d, c.id)) === '7/11/6', `incarcatura scriptului e acceptata de functie (${s.err || 'ok'})`)
-    ok(/^# C6 \(r2, jak r1 P2\)/m.test(CONC) && /asteapta_s_blocata C6\npas_h 20 'COMMIT;'/.test(CONC) && /wait_event_type = 'Lock'/.test(CONC), 'scriptul de concurenta are C6: S blocata (pg_stat_activity), apoi COMMIT-ul lui H, apoi conflictul') }
+    ok(/^# C6 \(r2, jak r1 P2\)/m.test(CONC) && /asteapta_s_blocata C6 "\$PIDH"\npas_h 20 'COMMIT;'/.test(CONC), 'scriptul de concurenta are C6: S blocata (pg_locks pe pid-ul lui H), apoi COMMIT-ul lui H, apoi conflictul') }
+  // r3 (jak r2 P2): C6 - dovada "S nu a scris" se ia in tranzactia lui S, inaintea ROLLBACK-ului; observarea nu depinde de pg_stat_activity;
+  // \gset nu mai urmeaza dupa ";" (ar retrimite instructiunea de proba: doua apeluri)
+  { const fundal = (CONC.match(/^sesiune_s_fundal\(\) \{\n[\s\S]*?\n\}$/m) || [''])[0]
+    const s = (CONC.match(/^sesiune_s\(\) \{\n[\s\S]*?\n\}$/m) || [''])[0]
+    const oRollback = fundal.indexOf('ROLLBACK;'), oAmp = fundal.indexOf('%s AS REZ_A \\\\gset'), oJur = fundal.indexOf('FROM public.comenzi_furnizor_intentii \\\\gset')
+    ok(!!fundal && oAmp > 0 && oJur > oAmp && oRollback > oJur && /\\\\set S_COD :SQLSTATE\\nRESET ROLE;/.test(fundal) && /"\$AMPRENTA"/.test(fundal),
+      'C6: amprenta si jurnalul se citesc in tranzactia lui S, dupa apel (SQLSTATE-ul apelului pastrat), inaintea ROLLBACK-ului')
+    ok(/\[ "\$S_AMP" = "emisa:RON:C6\//.test(CONC) && /\[ "\$S_JUR" = "\$JURNAL0" \]/.test(CONC), 'C6: amprenta din tranzactia lui S = cea lasata de H, jurnalul neschimbat')
+    ok(!/pg_stat_activity/.test(CONC.replace(/^#.*$/gm, '')) && /pg_blocking_pids\(w\.pid\)/.test(CONC), 'C6: observarea prin pg_locks / pg_blocking_pids, nu prin pg_stat_activity')
+    ok(!!s && !/\\n\\\\gset/.test(s + fundal) && /%s \\\\gset/.test(s) && /^stmt_s\(\) \{ local q=\$\{1\/ AS r;\/ AS REZ_R;\}; printf '%s' "\$\{q%;\}"; \}$/m.test(CONC),
+      'S: instructiunea de proba pleaca fara ";" cu \\gset pe aceeasi linie (o singura trimitere)')
+    // SQL-ul observatorului ruleaza pe PG real: fara nicio sesiune blocata, iese cu exceptia lui (bucla scurtata la 2 sondaje)
+    const d = await bazaAzi(); await aplica(d)
+    const c = await comandaNoua(d, ACH, RON, [L('C1', 8, 100)])
+    const m2 = CONC.match(/-c "(DO 'BEGIN FOR i IN 1\.\.300 LOOP[^"]*)"/)
+    let e2 = null
+    if (m2) { try { await d.exec(m2[1].replace('1..300', '1..2').replace('$2', '-1')) } catch (e) { e2 = e.message } }
+    ok(!!m2 && /S nu asteapta/.test(e2 || ''), `observatorul C6 ruleaza (pg_locks + pg_blocking_pids) si refuza cand nimeni nu asteapta (${e2 || (m2 ? 'fara eroare' : 'negasit')})`)
+    // amprenta + jurnalul din tranzactia lui S ruleaza (forma lor SQL)
+    const amp = (CONC.match(/^AMPRENTA="([\s\S]*?)"$/m) || [])[1]
+    let e3 = null, r3 = null
+    if (amp) { try { r3 = (await d.query(amp.split('$CF').join(String(c.id)) + ' AS rez_a')).rows[0].rez_a; await d.query('SELECT count(*) AS rez_j FROM public.comenzi_furnizor_intentii') } catch (e) { e3 = e.message } }
+    ok(!!amp && !e3 && typeof r3 === 'string' && /^[a-z_]+:RON:-\/\d+=8(\.0+)?x100(\.0+)?\/0$/.test(r3), `amprenta din tranzactia lui S ruleaza (${e3 || r3})`) }
 }
 
 // =============================================================================================================================================

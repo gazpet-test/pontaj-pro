@@ -26,7 +26,7 @@ import {
   rezultatSalvareReceptie,
 } from './achizitiiRetur.js'
 // 20270326a: salvarea comenzii (antet + repere + legătura cu cererea internă) într-un singur apel pe server, cu versiune și cheie de intenție
-import { linieFormularDinComanda, liniiFormularPentruServer, liniiExistentePentruServer, planSalvare, rezultatSalvare, rezolvaConflictFormular, pdfEmitere } from './achizitiiSalvare.js'
+import { linieFormularDinComanda, liniiFormularPentruServer, liniiExistentePentruServer, planSalvare, rezultatSalvare, rezolvaConflictFormular, pdfEmitere, pdfInListare, eDuplicatStorage, decizieReluareEmitere } from './achizitiiSalvare.js'
 import ReturModal, { ReconciliereModal, BandaNeconfirmata } from './achizitii/ReturModal.jsx'
 import ReturIstoric from './achizitii/ReturIstoric.jsx'
 // 20270325a: cursul comenzilor în altă monedă decât leul — îl scrie cine emite comanda; pragul de aprobare se judecă pe lei
@@ -168,6 +168,14 @@ async function uploadPdf(blob, path, { upsert = true } = {}) {
   const { error } = await supabase.storage.from(BUCKET).upload(path, blob, { contentType: 'application/pdf', upsert })
   if (error) throw error
   return path
+}
+
+// r3 (jak r2, P1): există documentul la cale? true / false / null (nu se știe). Căutare exactă pe nume, în dosarul comenzii.
+async function existaPdf(path) {
+  const i = path.lastIndexOf('/')
+  try {
+    return pdfInListare(await supabase.storage.from(BUCKET).list(i >= 0 ? path.slice(0, i) : '', { search: path.slice(i + 1), limit: 100 }), path)
+  } catch { return null }
 }
 
 async function openStorageFile(path) {
@@ -715,12 +723,15 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
   }
 
   const lbl = { fontSize:12, color:G.muted, marginBottom:4, display:'block', fontWeight:600 }
+  // r3: după un conflict (antet schimbat de altcineva sau repere schimbate), închiderea reîncarcă lista — redeschiderea pornește de la
+  // comanda de acum, nu de la rândul vechi din ecran (altfel formularul redeschis s-ar bloca din nou pe același antet)
+  const inchide = () => onClose(antetSchimbat || noteConflict.length > 0)
   return (
-    <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,.7)', zIndex:1000, display:'flex', alignItems:'flex-start', justifyContent:'center', overflowY:'auto', padding:'30px 14px' }} onClick={onClose}>
+    <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,.7)', zIndex:1000, display:'flex', alignItems:'flex-start', justifyContent:'center', overflowY:'auto', padding:'30px 14px' }} onClick={inchide}>
       <div style={{ ...S.card, width:'min(980px,100%)', padding:22 }} onClick={e => e.stopPropagation()}>
         <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:16 }}>
           <div style={{ fontSize:18, fontWeight:800 }}>🛒 {editMode ? `Editează ${comanda.numar_comanda}` : 'Comandă furnizor nouă'}</div>
-          <button onClick={onClose} style={{ ...S.btnIcon, border:'none', fontSize:20 }}>✕</button>
+          <button onClick={inchide} style={{ ...S.btnIcon, border:'none', fontSize:20 }}>✕</button>
         </div>
 
         <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:14 }}>
@@ -884,7 +895,7 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
         )}
         {salvareNeconfirmata && <div style={{ marginTop:14 }}><BandaNeconfirmata G={G} plan={salvareNeconfirmata} descriere="Valorile din formular nu se folosesc până la confirmarea salvării anterioare." /></div>}
         <div style={{ display:'flex', justifyContent:'flex-end', gap:10, marginTop:20 }}>
-          <button onClick={onClose} disabled={saving} style={S.btnS}>Anulează</button>
+          <button onClick={inchide} disabled={saving} style={S.btnS}>Anulează</button>
           <button onClick={() => save(false)} disabled={saving} style={{ ...S.btnS, fontWeight:700 }}>{saving ? '...' : salvareNeconfirmata ? '🔁 Retrimite aceeași salvare' : '💾 Salvează draft'}</button>
           {!salvareNeconfirmata && <button onClick={() => save(true)} disabled={saving} style={{ ...S.btnP, background:G.achizitii, color:'#0D1117' }}>{saving ? '...' : !cursCunoscut ? '🚀 Trimite' : vaSariAprobarea ? '🚀 Trimite (emitere directă)' : '🚀 Trimite în aprobare'}</button>}
         </div>
@@ -1983,6 +1994,17 @@ export default function AchizitiiPage() {
     const pdf = pdfEmitere(planVechi, () => `${c.id}/${todayISO()}_${uniq8()}_comanda.pdf`)
     if (pdf.eroare) throw new Error(pdf.eroare)
     const path = pdf.cale
+    // documentul comenzii (aceeași cale de generare pentru emiterea nouă și pentru refacerea unui document lipsă la reluare)
+    const facePdf = async (dataEmitere) => {
+      const aprAprobate = (c.aprobari || []).filter(a => a.status === 'aprobat')
+      const semnaturi = [await semnEmitent()]
+      for (const a of aprAprobate) {
+        const dataUrl = a.employee_id ? await getSemnaturaDataURL(a.employee_id) : null
+        semnaturi.push({ rol: a.rol_afisat || 'Aprobator', nume: profilesMap[a.profile_id] || '', dataUrl, decisLa: a.decis_la })
+      }
+      const html = buildComandaPdfHtml({ ...cFull, data_emitere: dataEmitere || cFull.data_emitere }, { ...ctxFor(c), semnaturi })
+      return await renderHtmlToPdfBlob(html)
+    }
     if (!pdf.reluare) {
       // 20270325a (review r5, P1.1): emiterea se face pe versiunea comenzii pe care a judecat-o ecranul (pragul, cursul). Înainte de PDF se
       // recitește momentul ultimei scrieri — o comandă schimbată între timp (alt tab a modificat cursul / reperele, altcineva a emis-o) nu se
@@ -1992,15 +2014,22 @@ export default function AchizitiiPage() {
       if (!acum || !['draft', 'in_aprobare'].includes(acum.status) || Date.parse(acum.updated_at) !== Date.parse(c.updated_at)) {
         throw new Error('Comanda a fost modificată între timp (de altcineva sau din alt tab). Reîncarcă și verifică cursul, reperele și pragul înainte de emitere.')
       }
-      const aprAprobate = (c.aprobari || []).filter(a => a.status === 'aprobat')
-      const semnaturi = [await semnEmitent()]
-      for (const a of aprAprobate) {
-        const dataUrl = a.employee_id ? await getSemnaturaDataURL(a.employee_id) : null
-        semnaturi.push({ rol: a.rol_afisat || 'Aprobator', nume: profilesMap[a.profile_id] || '', dataUrl, decisLa: a.decis_la })
+      await uploadPdf(await facePdf(), path, { upsert: false })
+    } else {
+      // r3 (jak r2, P1): la reluare documentul din plan trebuie să EXISTE înainte de retrimitere (altfel comanda s-ar emite cu o cale fără
+      // document). Lipsă + comanda încă neemisă la versiunea planului = documentul se reface pe ACEEAȘI cale, fără suprascriere; nu se știe = nimic trimis.
+      const exista = await existaPdf(path)
+      let acum = null
+      if (exista === false) {
+        const { data, error } = await supabase.from('comenzi_furnizor').select('id, status, updated_at, pdf_comanda_path').eq('id', c.id).maybeSingle()
+        acum = error ? null : data
       }
-      const html = buildComandaPdfHtml(cFull, { ...ctxFor(c), semnaturi })
-      const blob = await renderHtmlToPdfBlob(html)
-      await uploadPdf(blob, path, { upsert: false })
+      const dec = decizieReluareEmitere({ planVechi, exista, acum, versiuneEcran: c.updated_at })
+      if (dec.eroare) throw new Error(dec.eroare)
+      if (dec.actiune === 'refa') {
+        try { await uploadPdf(await facePdf(dec.dataEmitere), path, { upsert: false }) }
+        catch (e) { if (!eDuplicatStorage(e)) throw e }   // încărcat între timp (alt tab) = documentul există
+      }
     }
     // serverul: status emisă + cine emite (din sesiune) + PDF-ul, pe versiunea citită; conflict = nimic scris (PDF-ul rămâne nelegat)
     const rez = await executaCF(idEmitere, () => planSalvare({
@@ -2799,7 +2828,7 @@ export default function AchizitiiPage() {
             return data
           }}
           profile={profile} showToast={showToast} executaCF={executaCF} planNeconfirmat={planNeconfirmat}
-          onClose={() => { setShowForm(false); setEditComanda(null) }}
+          onClose={async (reincarca) => { setShowForm(false); setEditComanda(null); if (reincarca === true) await loadAll() }}
           onSaved={async (comandaId, apoiTrimite) => {
             setShowForm(false); setEditComanda(null)
             await loadAll()

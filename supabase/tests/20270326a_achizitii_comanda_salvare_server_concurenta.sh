@@ -22,9 +22,11 @@
 #       raspuns {ok:false, conflict:true} (00000, nu eroare), nimic scris (amprenta reperelor identica); apoi H readuce observatiile si comite.
 #   C5: invers: H tine receptia unui reper prin RPC-ul 20270110a necomisa (comanda FOR SHARE, linia FOR UPDATE). S salveaza reperele prin functie
 #       -> asteapta randul comenzii (55P03 la lock_timeout), nimic scris, fara deadlock.
-#   C6: (r2) H schimba antetul (proiectul, daca clona are proiecte) si NU comite; S salveaza cu versiunea citita in FUNDAL -> asteapta (confirmat
-#       in pg_stat_activity); H comite -> S primeste {conflict:true} cu antetul de acum (00000), nimic scris de S. C1 dovedeste doar asteptarea
-#       pana la timeout; C6 dovedeste ce urmeaza dupa COMMIT. Readucerea antetului se comite in H.
+#   C6: (r2, r3) H schimba antetul (proiectul, daca clona are proiecte) si NU comite; S salveaza cu versiunea citita in FUNDAL -> asteapta
+#       (confirmat in pg_locks: exact o sesiune blocata de pid-ul lui H); H comite -> S primeste {conflict:true} cu antetul de acum (00000), iar
+#       IN tranzactia lui S, dupa apel si inaintea ROLLBACK-ului, amprenta = cea lasata de H si jurnalul neschimbat (S nu a scris nimic).
+#       C1 dovedeste doar asteptarea pana la timeout; C6 dovedeste ce urmeaza dupa COMMIT. Readucerea antetului se comite in H.
+# Toate instructiunile citite cu \gset pleaca FARA ";" (cu ";" inainte, \gset ar retrimite instructiunea: doua apeluri).
 # Iesire: "PROBA_CONCURENTA_GATA" si cod 0; orice abatere = cod 1 (datele de proba se sterg oricum, in trap).
 set -euo pipefail
 [ "${PROBA_326_CLONA_SCRIE:-}" = da ] || { echo 'PROBA_CONCURENTA: lipseste PROBA_326_CLONA_SCRIE=da (scrie date de proba pe clona); nimic facut'; exit 2; }
@@ -101,26 +103,30 @@ pas_h() {
   esec "sesiunea tinuta nu a ajuns la pasul $n"
 }
 opreste_h() { pas_h "$1" "$2"; printf '\\q\n' >&"$HIN"; wait "$HPID" 2>/dev/null || true; HPID=''; }
+# instructiunea de proba pentru S: FARA ";" final, ca \gset (pus pe aceeasi linie) sa o trimita O SINGURA data. r3 (jak r2): cu ";" inainte,
+# \gset gaseste bufferul gol si RETRIMITE ultima instructiune (doua apeluri; al doilea ar da 25P02 dupa un 55P03).
+stmt_s() { local q=${1/ AS r;/ AS REZ_R;}; printf '%s' "${q%;}"; }
 # sesiunea S: o tranzactie scurta, anulata; intoarce "SQLSTATE|mesaj|ultimul rand" ale instructiunii de proba
 sesiune_s() {
-  printf 'BEGIN;\nSET LOCAL lock_timeout = %s;\n%s\n\\set REZ_R -\n%s\n\\gset\n\\echo REZ :SQLSTATE|:LAST_ERROR_MESSAGE|:REZ_R\nROLLBACK;\n' "'1500ms'" "$CA_OM" "${1/ AS r;/ AS REZ_R;}" \
+  printf 'BEGIN;\nSET LOCAL lock_timeout = %s;\n%s\n\\set REZ_R -\n%s \\gset\n\\echo REZ :SQLSTATE|:LAST_ERROR_MESSAGE|:REZ_R\nROLLBACK;\n' "'1500ms'" "$CA_OM" "$(stmt_s "$1")" \
     | "${PSQL[@]}" -v ON_ERROR_STOP=0 -At -f - 2>/dev/null | sed -n 's/^REZ //p' | tail -n 1
 }
-# sesiunea S in FUNDAL (lock_timeout lung): porneste, iar asteapta_s_blocata confirma (pg_stat_activity) ca a ajuns sa astepte un lock
+# sesiunea S in FUNDAL. r3 (jak r2 P2): dovada "S nu a scris" se ia IN tranzactia lui S, dupa apel si INAINTEA ROLLBACK-ului: amprenta comenzii
+# si numarul randurilor din jurnalul intentiilor, citite ca utilizatorul conexiunii (RESET ROLE). Intoarce "SQLSTATE apel|amprenta|jurnal|raspuns".
+# Termenul efectiv al asteptarii lui S e lock_timeout-ul pus de functie (5 s, il inlocuieste pe cel de aici) si curge abia de cand S e blocata.
 sesiune_s_fundal() {
   rm -f "$TMP/s.rez"
-  ( printf 'BEGIN;\nSET LOCAL lock_timeout = %s;\n%s\n\\set REZ_R -\n%s\n\\gset\n\\echo REZ :SQLSTATE|:LAST_ERROR_MESSAGE|:REZ_R\nROLLBACK;\n' "'20s'" "$CA_OM" "${1/ AS r;/ AS REZ_R;}" \
-      | PGAPPNAME=proba326_s "${PSQL[@]}" -v ON_ERROR_STOP=0 -At -f - 2>/dev/null | sed -n 's/^REZ //p' | tail -n 1 > "$TMP/s.rez" ) &
+  ( printf 'BEGIN;\nSET LOCAL lock_timeout = %s;\n%s\n\\set REZ_R -\n\\set REZ_A -\n\\set REZ_J -\n%s \\gset\n\\set S_COD :SQLSTATE\nRESET ROLE;\n%s AS REZ_A \\gset\nSELECT count(*) AS REZ_J FROM public.comenzi_furnizor_intentii \\gset\n\\echo REZ :S_COD|:REZ_A|:REZ_J|:REZ_R\nROLLBACK;\n' "'20s'" "$CA_OM" "$(stmt_s "$1")" "$AMPRENTA" \
+      | "${PSQL[@]}" -v ON_ERROR_STOP=0 -At -f - 2>/dev/null | sed -n 's/^REZ //p' | tail -n 1 > "$TMP/s.rez" ) &
   SPID=$!
 }
+# r3 (jak r2 P2): asteptarea se observa in pg_locks (vizibil oricarui rol, citit LIVE la fiecare interogare; pg_stat_activity e o fotografie pe
+# tranzactie si ascunde coloanele sesiunilor altor roluri), ca "exact o sesiune asteapta un lock tinut de H" (pg_blocking_pids pe pid-ul lui H).
+# O singura instructiune care sondeaza la 50 ms (fara o conexiune noua la fiecare sondaj): dupa ce S s-a blocat, COMMIT-ul lui H pleaca in
+# ~50 ms + timpul unui mesaj catre H, mult sub cele 5 s ale lui S. Pana sa se blocheze S, asteptarea (max 15 s) nu consuma din termenul lui S.
 asteapta_s_blocata() {
-  local i n
-  for i in $(seq 1 75); do
-    n=$("${PSQL[@]}" -At -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'proba326_s' AND wait_event_type = 'Lock'")
-    [ "$n" = 1 ] && return 0
-    sleep 0.2
-  done
-  esec "$1: sesiunea S nu a ajuns sa astepte lock-ul comenzii (15 s)"
+  "${PSQL[@]}" -c "DO 'BEGIN FOR i IN 1..300 LOOP IF (SELECT count(DISTINCT w.pid) FROM pg_locks w WHERE NOT w.granted AND $2 = ANY (pg_blocking_pids(w.pid))) = 1 THEN RETURN; END IF; PERFORM pg_sleep(0.05); END LOOP; RAISE EXCEPTION ''S nu asteapta''; END'" >/dev/null 2>&1 \
+    || esec "$1: sesiunea S nu a ajuns sa astepte un lock tinut de H (15 s)"
 }
 cod() { printf '%s' "${1%%|*}"; }
 msg() { local r=${1#*|}; printf '%s' "${r%%|*}"; }
@@ -183,15 +189,21 @@ P1=$("${PSQL[@]}" -At -c "SELECT coalesce(min(id)::text, '') FROM public.executi
 if [ -n "$P1" ]; then SCHIMB="proiect_id = $P1, observatii = 'C6'"; ASTEPT="\"proiect_id\": $P1"; else SCHIMB="observatii = 'C6'"; ASTEPT='"observatii": "C6"'; echo "NEACOPERIT C6: clona nu are proiecte; H schimba doar observatiile"; fi
 porneste_h
 pas_h 17 'BEGIN;'; pas_h 18 "$CA_OM"
+pas_h 18p "SELECT pg_backend_pid() AS pid_h \\gset"; pas_h 18q "\\warn PID_H :pid_h"
+PIDH=$(sed -n 's/^PID_H //p' "$TMP/h.err" | tail -n 1); [[ "$PIDH" =~ ^[0-9]+$ ]] || esec "C6: nu am pid-ul sesiunii H ($PIDH)"
 pas_h 19 "UPDATE public.comenzi_furnizor SET $SCHIMB WHERE id = $CF;"; [ "$REZ" = 00000 ] || esec "C6 schimbarea antetului in H (necomisa): $REZ"
 sesiune_s_fundal "$(salveaza '7, 11, 6' "$VER")"
-asteapta_s_blocata C6
+asteapta_s_blocata C6 "$PIDH"
 pas_h 20 'COMMIT;'; [ "$REZ" = 00000 ] || esec "C6 COMMIT in H: $REZ"
 wait "$SPID" || true
-S=$(cat "$TMP/s.rez" 2>/dev/null || echo 'lipsa||')
-[ "$(cod "$S")" = 00000 ] || esec "C6: salvarea deblocata dupa COMMIT trebuia raspuns (nu eroare / timeout), a dat $S"
-case "$(rand "$S")" in *'"conflict": true'*) ;; *) esec "C6: dupa COMMIT-ul lui H, salvarea cu versiunea veche trebuia conflict, a fost: $(rand "$S")" ;; esac
-case "$(rand "$S")" in *"$ASTEPT"*) ;; *) esec "C6: raspunsul de conflict trebuia sa aduca antetul de acum ($ASTEPT), a fost: $(rand "$S")" ;; esac
+S=$(cat "$TMP/s.rez" 2>/dev/null || echo 'lipsa||||')
+# campurile: SQLSTATE-ul apelului | amprenta si jurnalul citite IN tranzactia lui S, dupa apel | raspunsul functiei
+S_COD=${S%%|*}; S_REST=${S#*|}; S_AMP=${S_REST%%|*}; S_REST=${S_REST#*|}; S_JUR=${S_REST%%|*}; S_RASP=${S_REST#*|}
+[ "$S_COD" = 00000 ] || esec "C6: salvarea deblocata dupa COMMIT trebuia raspuns (nu eroare / timeout), a dat $S"
+case "$S_RASP" in *'"conflict": true'*) ;; *) esec "C6: dupa COMMIT-ul lui H, salvarea cu versiunea veche trebuia conflict, a fost: $S_RASP" ;; esac
+case "$S_RASP" in *"$ASTEPT"*) ;; *) esec "C6: raspunsul de conflict trebuia sa aduca antetul de acum ($ASTEPT), a fost: $S_RASP" ;; esac
+[ "$S_AMP" = "emisa:RON:C6/$L1=8x100,$L2=8x100,$L3=8x100/0" ] || esec "C6: in tranzactia lui S, dupa apel, comanda / reperele nu sunt cele lasate de H (S a scris): $S_AMP"
+[ "$S_JUR" = "$JURNAL0" ] || esec "C6: in tranzactia lui S, dupa apel, jurnalul intentiilor are $S_JUR randuri (inainte $JURNAL0): S a scris o intentie"
 DUPA=$("${PSQL[@]}" -At -c "$AMPRENTA")
 [ "$DUPA" = "emisa:RON:C6/$L1=8x100,$L2=8x100,$L3=8x100/0" ] || esec "C6: reperele s-au schimbat (S a scris peste H): $DUPA"
 echo "OK C6 a doua salvare asteapta antetul tinut de H; dupa COMMIT primeste conflict cu antetul de acum (${ASTEPT}), nimic scris de ea"

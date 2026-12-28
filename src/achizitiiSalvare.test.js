@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import {
   RPC_SALVARE, cititLinie, linieFormularDinComanda, liniiFormularPentruServer, liniiExistentePentruServer, planSalvare, rezultatSalvare,
   reconciliazaFormularDupaConflict, MESAJ_CONFLICT, diferenteAntet, rezolvaConflictFormular, pdfEmitere,
+  pdfInListare, eDuplicatStorage, decizieReluareEmitere,
 } from './achizitiiSalvare.js'
 import { registruPlanuri, executaPlan, ID_PLAN, mesajEroareCF } from './achizitiiRetur.js'
 
@@ -199,6 +200,64 @@ describe('emiterea reluată nu regenerează și nu rescrie PDF-ul', () => {
   })
 })
 
+// r3 (review jak r2): PDF-ul lipsă la reluarea emiterii (P1); comparația antetului fără Number() (P2)
+describe('reluarea emiterii verifică documentul înainte de retrimitere', () => {
+  const CALE = '7/2026-12-27_vechi_comanda.pdf'
+  const plan = planSalvare({ comandaId: 7, versiune: '2026-12-27T10:00:00+00:00', antet: { data_emitere: '2026-12-27', pdf_comanda_path: CALE }, linii: null, mod: 'emite', gen: () => 'k' })
+  const neemisa = { id: 7, status: 'in_aprobare', updated_at: '2026-12-27T10:00:00Z', pdf_comanda_path: null }
+  it('pdfInListare: exact pe nume (nu prefix), eroare / răspuns ciudat = nu se știe', () => {
+    expect(pdfInListare({ data: [{ name: '2026-12-27_vechi_comanda.pdf' }], error: null }, CALE)).toBe(true)
+    expect(pdfInListare({ data: [{ name: '2026-12-27_vechi_comanda.pdf.bak' }, { name: 'x' }], error: null }, CALE)).toBe(false)
+    expect(pdfInListare({ data: [], error: null }, CALE)).toBe(false)
+    expect(pdfInListare({ data: null, error: { message: 'retea' } }, CALE)).toBe(null)
+    expect(pdfInListare({ data: {}, error: null }, CALE)).toBe(null)
+    expect(pdfInListare(null, CALE)).toBe(null)
+  })
+  it('documentul există → retrimitere identică; nu se știe → nimic trimis', () => {
+    expect(decizieReluareEmitere({ planVechi: plan, exista: true })).toEqual({ actiune: 'retrimite' })
+    expect(decizieReluareEmitere({ planVechi: plan, exista: null }).eroare).toMatch(/nimic nu s-a trimis/)
+    expect(decizieReluareEmitere({ planVechi: plan, exista: false, acum: null }).eroare).toMatch(/Nu s-a putut reciti comanda/)
+  })
+  it('documentul lipsește, comanda neemisă la versiunea planului → se reface pe ACEEAȘI cale, cu data emiterii din plan', () => {
+    expect(decizieReluareEmitere({ planVechi: plan, exista: false, acum: neemisa, versiuneEcran: '2026-12-27T10:00:00.000Z' })).toEqual({ actiune: 'refa', dataEmitere: '2026-12-27' })
+    // ecranul pe altă versiune: PDF-ul ar ieși din alte date → nimic
+    expect(decizieReluareEmitere({ planVechi: plan, exista: false, acum: neemisa, versiuneEcran: '2026-12-27T10:00:01Z' }).eroare).toMatch(/reîncărcați pagina/)
+  })
+  it('documentul lipsește, emiterea comisă cu calea planului → retrimitere (rezultatul jurnalizat); comanda schimbată → retrimitere (conflict pe server)', () => {
+    expect(decizieReluareEmitere({ planVechi: plan, exista: false, acum: { ...neemisa, status: 'emisa', updated_at: '2026-12-27T10:00:05Z', pdf_comanda_path: CALE } })).toEqual({ actiune: 'retrimite' })
+    expect(decizieReluareEmitere({ planVechi: plan, exista: false, acum: { ...neemisa, updated_at: '2026-12-27T11:00:00Z' }, versiuneEcran: '2026-12-27T11:00:00Z' })).toEqual({ actiune: 'retrimite' })
+    expect(decizieReluareEmitere({ planVechi: { pasi: [{ args: { p_antet: {} } }] }, exista: true }).eroare).toMatch(/nu are PDF-ul înregistrat/)
+  })
+  it('eDuplicatStorage: „există deja” (409 / mesaj) ≠ altă eroare', () => {
+    expect(eDuplicatStorage({ statusCode: '409', message: 'Duplicate' })).toBe(true)
+    expect(eDuplicatStorage({ status: 400, message: 'The resource already exists' })).toBe(true)
+    expect(eDuplicatStorage({ status: 403, message: 'new row violates row-level security policy' })).toBe(false)
+    expect(eDuplicatStorage(null)).toBe(false)
+  })
+})
+
+describe('antetul la conflict: comparație fără pierdere de precizie', () => {
+  const baza = { proiect_id: 1, furnizor_id: 5, persoana_contact: null, telefon_contact: null, livrare_tip: 'sediu', livrare_site_id: null,
+    moneda: 'EUR', curs_ron: 4.97, confirmare_juridica: false, este_servicii: false, observatii: null }
+  it('id-uri bigint diferite peste 2^53 (text) se văd diferite; număr JS nesigur = nu se știe', () => {
+    expect(diferenteAntet({ ...baza, furnizor_id: '9007199254740993' }, { ...baza, furnizor_id: '9007199254740992' })).toEqual(['Furnizorul'])
+    expect(diferenteAntet({ ...baza, furnizor_id: 9007199254740993 }, { ...baza, furnizor_id: 9007199254740992 })).toBe(null)
+    expect(diferenteAntet({ ...baza, proiect_id: '0012' }, { ...baza, proiect_id: 12 })).toEqual([])
+    expect(diferenteAntet({ ...baza, proiect_id: 'x1' }, { ...baza })).toBe(null)
+  })
+  it('cursul: text canonic (zerourile de la coadă nu contează), cifre în plus contează, numere JS cu prea multe cifre = nu se știe', () => {
+    expect(diferenteAntet({ ...baza, curs_ron: '4.9700' }, { ...baza, curs_ron: 4.97 })).toEqual([])
+    expect(diferenteAntet({ ...baza, curs_ron: '4.97000000000000001' }, { ...baza, curs_ron: '4.97' })).toEqual(['Cursul (acum: 4.97)'])
+    expect(diferenteAntet({ ...baza, curs_ron: 4.970000000000001 }, { ...baza, curs_ron: 4.97 })).toBe(null)
+    expect(diferenteAntet({ ...baza, curs_ron: '1e3' }, { ...baza, curs_ron: 1000 })).toBe(null)
+    expect(diferenteAntet({ ...baza, curs_ron: '' }, { ...baza, curs_ron: null })).toEqual([])
+  })
+  it('valorile nesigure blochează formularul (versiunea nu se adoptă)', () => {
+    const r = rezolvaConflictFormular({ liniiForm: [], antetCitit: { ...baza, furnizor_id: 9007199254740993 }, rezultat: { conflict: true, versiune: 'v2', antet: { ...baza, furnizor_id: 9007199254740992 }, linii: [] } })
+    expect(r.antetSchimbat).toBe(true); expect(r.versiune).toBe(null)
+  })
+})
+
 describe('legarea în ecrane (sursă, fără DOM)', () => {
   const ach = citeste('Achizitii.jsx')
   const form = ach.slice(ach.indexOf('function ComandaFormModal'), ach.indexOf('\nfunction ', ach.indexOf('function ComandaFormModal') + 30))
@@ -227,10 +286,25 @@ describe('legarea în ecrane (sursă, fără DOM)', () => {
     const e = ach.slice(ach.indexOf('  const emiteComanda = async (c) => {'), ach.indexOf('  // ── TKT-2026-0347'))
     expect(e).toMatch(/const pdf = pdfEmitere\(planVechi, \(\) => `\$\{c\.id\}\/\$\{todayISO\(\)\}_\$\{uniq8\(\)\}_comanda\.pdf`\)/)
     const blocNou = e.slice(e.indexOf('    if (!pdf.reluare) {'), e.indexOf('\n    }\n', e.indexOf('    if (!pdf.reluare) {')))
-    expect(blocNou).toMatch(/await uploadPdf\(blob, path, \{ upsert: false \}\)/)
-    expect(blocNou).toMatch(/renderHtmlToPdfBlob\(html\)/)
-    expect(e.split('uploadPdf(').length - 1).toBe(1)
+    expect(blocNou).toMatch(/await uploadPdf\(await facePdf\(\), path, \{ upsert: false \}\)/)
+    expect(e).toMatch(/return await renderHtmlToPdfBlob\(html\)/)
+    // r3: două încărcări (emiterea nouă și refacerea documentului lipsă), amândouă fără suprascriere; o singură generare (facePdf)
+    expect(e.split('uploadPdf(').length - 1).toBe(2)
+    expect(e.split('uploadPdf(').slice(1).every(x => /^await facePdf\([^)]*\), path, \{ upsert: false \}\)/.test(x))).toBe(true)
     expect(e.split('renderHtmlToPdfBlob(').length - 1).toBe(1)
+    // r3 (jak r2, P1): la reluare documentul se verifică ÎNAINTE de retrimitere (executaCF vine după), refacerea doar la decizia „refa”
+    const blocReluare = e.slice(e.indexOf('    } else {\n'), e.indexOf('const rez = await executaCF(idEmitere'))
+    expect(blocReluare).toMatch(/const exista = await existaPdf\(path\)/)
+    expect(blocReluare).toMatch(/select\('id, status, updated_at, pdf_comanda_path'\)\.eq\('id', c\.id\)\.maybeSingle\(\)/)
+    expect(blocReluare).toMatch(/const dec = decizieReluareEmitere\(\{ planVechi, exista, acum, versiuneEcran: c\.updated_at \}\)\n\s*if \(dec\.eroare\) throw new Error\(dec\.eroare\)/)
+    expect(blocReluare).toMatch(/if \(dec\.actiune === 'refa'\) \{\n\s*try \{ await uploadPdf\(await facePdf\(dec\.dataEmitere\), path, \{ upsert: false \}\) \}\n\s*catch \(e\) \{ if \(!eDuplicatStorage\(e\)\) throw e \}/)
+    expect(ach).toMatch(/async function existaPdf\(path\) \{[\s\S]{0,200}return pdfInListare\(await supabase\.storage\.from\(BUCKET\)\.list\(/)
+  })
+  it('r3: închiderea formularului după un conflict reîncarcă lista (redeschiderea pornește de la comanda de acum)', () => {
+    expect(form).toMatch(/const inchide = \(\) => onClose\(antetSchimbat \|\| noteConflict\.length > 0\)/)
+    expect(form).not.toMatch(/onClick=\{onClose\}/)
+    expect(form.split('onClick={inchide}').length - 1).toBe(3)
+    expect(ach).toMatch(/onClose=\{async \(reincarca\) => \{ setShowForm\(false\); setEditComanda\(null\); if \(reincarca === true\) await loadAll\(\) \}\}/)
     expect(ach).toMatch(/async function uploadPdf\(blob, path, \{ upsert = true \} = \{\}\) \{\n\s*const \{ error \} = await supabase\.storage\.from\(BUCKET\)\.upload\(path, blob, \{ contentType: 'application\/pdf', upsert \}\)/)
   })
   it('„Modifică repere”, ștergerea reperului și termenele trec prin fn_cf_salveaza în modul linii, cu TOATE reperele și versiunea comenzii', () => {

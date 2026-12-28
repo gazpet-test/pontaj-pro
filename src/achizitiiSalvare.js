@@ -125,8 +125,34 @@ export function reconciliazaFormularDupaConflict(liniiForm, liniiServer, cheieNo
 // Formularul trimite antetul întreg (câmpurile de mai jos). Dacă altcineva a schimbat între timp unul dintre ele, a retrimite formularul cu
 // versiunea nouă ar șterge în tăcere schimbarea colegului. De aceea: antetul curent (venit în răspunsul de conflict) se compară cu cel CITIT
 // la deschidere; orice diferență = formularul nu mai salvează (nu adoptă versiunea nouă) până nu e redeschis pe antetul curent.
-const idSauNull = v => (v === '' || v == null) ? null : Number(v)
-const nrSauNull = v => (v === '' || v == null || !Number.isFinite(Number(v))) ? null : Number(v)
+// r3 (jak r2, P2): valorile se compară ca TEXT canonic, fără Number() (un bigint peste 2^53 sau un numeric cu multe cifre s-ar rotunji și
+// două valori diferite ar părea egale). Ce nu se poate reprezenta sigur (număr JS nesigur, text nenumeric) = NECUNOSCUT → antetul „nu se știe”.
+const NECUNOSCUT = Symbol('necunoscut')
+const idSauNull = v => {
+  if (v === '' || v == null) return null
+  if (typeof v === 'number') return Number.isSafeInteger(v) && v >= 0 ? String(v) : NECUNOSCUT
+  const s = String(v).trim()
+  if (s === '') return null
+  return /^\d+$/.test(s) ? s.replace(/^0+(?=\d)/, '') : NECUNOSCUT
+}
+const nrSauNull = v => {
+  if (v === '' || v == null) return null
+  let s
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v)) return NECUNOSCUT
+    s = String(v)
+    // un număr JS poartă sigur cel mult 15 cifre semnificative; exponentul (1e21, 1e-7) nu se mai compară ca text
+    if (/e/i.test(s) || s.replace(/^-|\./g, '').replace(/^0+/, '').length > 15) return NECUNOSCUT
+  } else {
+    s = String(v).trim()
+    if (s === '') return null
+  }
+  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(s)
+  if (!m) return NECUNOSCUT
+  const intreg = m[2].replace(/^0+(?=\d)/, ''), zecimale = (m[3] || '').replace(/0+$/, '')
+  const t = zecimale ? `${intreg}.${zecimale}` : intreg
+  return t === '0' ? '0' : m[1] + t
+}
 export const CAMPURI_ANTET_FORMULAR = [
   ['proiect_id', 'Proiectul', idSauNull, false],
   ['furnizor_id', 'Furnizorul', idSauNull, false],
@@ -146,6 +172,7 @@ export function diferenteAntet(citit, acum) {
   const dif = []
   for (const [k, eticheta, norm, arata] of CAMPURI_ANTET_FORMULAR) {
     const a = norm(citit?.[k]), b = norm(acum[k])
+    if (a === NECUNOSCUT || b === NECUNOSCUT) return null   // nu se poate compara sigur ≠ neschimbat
     if (a !== b) dif.push(arata ? `${eticheta} (acum: ${b === null ? '—' : b})` : eticheta)
   }
   return dif
@@ -178,4 +205,44 @@ export function pdfEmitere(planVechi, caleNoua) {
   const cale = planVechi?.pasi?.[0]?.args?.p_antet?.pdf_comanda_path
   if (typeof cale !== 'string' || !cale) return { eroare: 'Emiterea rămasă fără răspuns nu are PDF-ul înregistrat — reîncărcați pagina și verificați comanda înainte de a relua.' }
   return { cale, reluare: true }
+}
+
+// ── r3 (review jak r2, P1): documentul TREBUIE să existe înainte de retrimiterea emiterii ──────────────────────────────────────────────
+// Calea din planul vechi poate rămâne fără document (obiectul șters între timp); retrimiterea orbească ar emite comanda legată de un PDF lipsă.
+// pdfInListare: răspunsul listării dosarului comenzii (storage.list) → true (există) / false (sigur lipsește) / null (nu se știe: eroare).
+export function pdfInListare(raspuns, cale) {
+  if (!raspuns || raspuns.error || !Array.isArray(raspuns.data) || typeof cale !== 'string') return null
+  const nume = cale.slice(cale.lastIndexOf('/') + 1)
+  return raspuns.data.some(o => o && o.name === nume)
+}
+// eroarea de încărcare „există deja” (încărcare fără suprascriere peste un obiect existent)
+export function eDuplicatStorage(err) {
+  if (!err) return false
+  const cod = String(err.statusCode ?? err.status ?? '')
+  return cod === '409' || /already exists|duplicate/i.test(String(err.message || err.error || ''))
+}
+// ce face reluarea emiterii, după verificarea documentului:
+//  - documentul există → retrimitere identică;
+//  - nu se știe (listare eșuată / comanda necitită) → NIMIC trimis, eroare (planul rămâne pentru o reîncercare);
+//  - lipsește, iar comanda are deja exact calea planului (emiterea s-a comis, documentul a dispărut după) → retrimitere (serverul întoarce
+//    rezultatul jurnalizat, nimic nou scris);
+//  - lipsește, comanda e neemisă și la versiunea planului → documentul se REFACE pe ACEEAȘI cale (fără suprascriere), apoi retrimitere
+//    identică (aceeași cheie, aceeași cale); ecranul trebuie să arate aceeași versiune, altfel PDF-ul ar ieși din alte date;
+//  - lipsește și comanda s-a schimbat → retrimitere: serverul răspunde „conflict” pe versiunea veche, nimic scris (și nicio legătură spre PDF).
+export function decizieReluareEmitere({ planVechi, exista, acum, versiuneEcran }) {
+  const args = planVechi?.pasi?.[0]?.args
+  const cale = args?.p_antet?.pdf_comanda_path
+  if (typeof cale !== 'string' || !cale) return { eroare: 'Emiterea rămasă fără răspuns nu are PDF-ul înregistrat — reîncărcați pagina și verificați comanda înainte de a relua.' }
+  if (exista === true) return { actiune: 'retrimite' }
+  if (exista !== false) return { eroare: 'Nu s-a putut verifica PDF-ul emiterii rămase fără răspuns — nimic nu s-a trimis. Reîncercați.' }
+  if (!acum || typeof acum !== 'object') return { eroare: 'Nu s-a putut reciti comanda — nimic nu s-a trimis. Reîncercați.' }
+  if (acum.pdf_comanda_path === cale) return { actiune: 'retrimite' }
+  const laVersiune = args.p_versiune != null && Date.parse(acum.updated_at) === Date.parse(args.p_versiune)
+  if (['draft', 'in_aprobare'].includes(acum.status) && laVersiune) {
+    if (versiuneEcran == null || Date.parse(versiuneEcran) !== Date.parse(args.p_versiune)) {
+      return { eroare: 'PDF-ul emiterii rămase fără răspuns lipsește, iar comanda din ecran nu e cea a emiterii — reîncărcați pagina și reluați emiterea.' }
+    }
+    return { actiune: 'refa', dataEmitere: args.p_antet.data_emitere ?? null }
+  }
+  return { actiune: 'retrimite' }
 }
