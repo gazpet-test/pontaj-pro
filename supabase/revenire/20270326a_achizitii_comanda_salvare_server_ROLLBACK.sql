@@ -30,7 +30,7 @@ DO $pre$
 DECLARE
   -- C_REV inceput (md5 pe prosrc fara CR al corpurilor livrate de 20270326a; scripts/achizitii/20270326a_corpuri.mjs)
   c_salveaza CONSTANT text := '8890378c4366d16b17be54a1e24ef75a';
-  c_prag_nou CONSTANT text := 'a280cfae320f1bc02bd2ba336ccfa050';
+  c_prag_nou CONSTANT text := '58db3d231962c50b4b4823df355bf839';
   -- C_REV sfarsit
   c_atr_salveaza CONSTANT text := 'p_cheie uuid, p_comanda_id bigint, p_versiune timestamp with time zone, p_antet jsonb, p_linii jsonb, p_mod text DEFAULT ''salveaza''::text|jsonb|f|u|f|100|0';
   c_trg_prag CONSTANT text := 'CREATE TRIGGER trg_cfl_prag_aprobare AFTER INSERT OR UPDATE OF cantitate, pret_unitar, comanda_furnizor_id ON comenzi_furnizor_linii FOR EACH ROW EXECUTE FUNCTION fn_cfl_prag_aprobare()';

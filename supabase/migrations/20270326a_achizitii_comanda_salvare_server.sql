@@ -43,7 +43,8 @@
 --      -> 4 reperele ORDER BY id FOR UPDATE -> 5 cererile
 --      interne atinse (comenzi FOR NO KEY UPDATE NOWAIT, apoi comanda_linii FOR SHARE NOWAIT, ambele ORDER BY id; alt modul: ultimele, NOWAIT,
 --      ocupat = 55P03, nimic scris) -> dreptul -> validari -> scrieri. RPC-urile 20270110a iau comanda FOR SHARE apoi linia FOR UPDATE (parinte
---      -> copil, aceeasi ordine); trigger-ul pragului pe linii (scrieri directe) ia parintele NOWAIT (pica imediat, nu asteapta).
+--      -> copil, aceeasi ordine); trigger-ul pragului pe linii (scrieri directe) ia parintele NOWAIT (pica imediat, nu asteapta) doar pe o
+--      comanda judecata (emisa si mai departe); pe ciorna / in aprobare / telefonica ia FOR SHARE cu asteptare (r5, ca fn_cfl_protectie).
 --      PRAGUL se judeca INAINTE de orice scriere, pe totalul FINAL adunat din reperele trimise (cele pastrate cu valorile noi + cele noi; la
 --      emitere, fara repere trimise, totalul de azi), iar dupa scrieri functia verifica ca totalul ramas in baza e exact cel judecat (CF_INTERN).
 --      ORDINEA SCRIERILOR: la editare intai reperele existente (DELETE, un singur UPDATE pentru toate cele schimbate), apoi antetul (versiunea),
@@ -54,12 +55,16 @@
 --      mult egal cu cel final (cantitati / preturi >= 0), deci refuza cel mult ce ar fi refuzat si pe reperele finale (refuzul care se vede e
 --      al functiei, dat mai devreme). La conflict raspunsul aduce si antetul curent (ecranul nu retrimite peste el). Trigger-ul pragului pe linii
 --      (fn_cfl_prag_aprobare) iese pe calea functiei (pct. 2) - altfel ar judeca starea de dupa fiecare instructiune (7/11/8), pe rand.
---   2. public.fn_cfl_prag_aprobare(): CREATE OR REPLACE cu corpul 20270325a (verificat pe md5) + O inlocuire numarata
+--   2. public.fn_cfl_prag_aprobare(): CREATE OR REPLACE cu corpul 20270325a (verificat pe md5) + DOUA inlocuiri numarate; a doua (r5, review
+--      jak pe filele vechi): pe o comanda nejudecata (ciorna / in aprobare / telefonica) parintele nu mai e luat NOWAIT - un client vechi care
+--      sterge reperele ciornei si le reinsereaza (cereri separate) ar fi ramas fara repere cand altcineva tinea antetul (55P03 la INSERT, iar
+--      pe main inserarea doar astepta); statusul se citeste fara lock, apoi FOR SHARE cu asteptare (acelasi lock ca fn_cfl_protectie) si
+--      recitit: nejudecata = iesire, judecata intre timp = calea de azi (NOWAIT + pragul). Prima inlocuire
 --      (scripts/achizitii/20270326a_corpuri.mjs, INLOCUIRI_PRAG): la inceput, daca stiva serverului (GET DIAGNOSTICS PG_CONTEXT, ancorata la
 --      ambele capete: acest trigger <- instructiunea SQL <- fn_cf_salveaza cu semnatura exacta <- nimic, si pg_trigger_depth() = 1) arata calea
 --      functiei de salvare, trigger-ul iese fara judecata: pragul e judecat o data, in functie, pe totalul final, iar NOWAIT-ul lui nu mai e pe
 --      calea functiei (comanda e oricum tinuta FOR UPDATE de aceeasi tranzactie). Pentru scrierile directe pe linii (client vechi, alte cai)
---      ramane plasa de azi, neschimbata. Niciun marcaj / parametru / GUC: calea nu se poate imita din client (o instructiune PostgREST nu apare
+--      ramane plasa de azi (pe comenzile judecate neschimbata; vezi a doua inlocuire). Niciun marcaj / parametru / GUC: calea nu se poate imita din client (o instructiune PostgREST nu apare
 --      in stiva; functia cu acest nume exista deja; actiunile FK / regulile nu lasa cadru PL, deci nu pot potrivi tiparul ancorat).
 --      Oid / trigger / ACL neschimbate.
 --   3. comenzi_furnizor_intentii_rpc_check: CHECK-ul jurnalului (20270110a, text exact verificat) primeste si 'fn_cf_salveaza' (DROP + ADD,
@@ -726,6 +731,14 @@ BEGIN
   IF v_delta <= 0 THEN
     RETURN NULL;
   END IF;
+  -- 20270326a r5: comanda nejudecata (ciorna / in aprobare / telefonica) = fara NOWAIT: FOR SHARE cu asteptare, recitita, apoi iesire
+  SELECT c.* INTO v_cf FROM public.comenzi_furnizor c WHERE c.id = NEW.comanda_furnizor_id;
+  IF FOUND AND (v_cf.status NOT IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc') OR coalesce(v_cf.fara_formular, false)) IS TRUE THEN
+    SELECT c.* INTO v_cf FROM public.comenzi_furnizor c WHERE c.id = NEW.comanda_furnizor_id FOR SHARE;
+    IF (v_cf.status NOT IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc') OR coalesce(v_cf.fara_formular, false)) IS TRUE THEN
+      RETURN NULL;
+    END IF;
+  END IF;
   SELECT c.* INTO v_cf FROM public.comenzi_furnizor c WHERE c.id = NEW.comanda_furnizor_id FOR NO KEY UPDATE NOWAIT;
   IF NOT FOUND OR v_cf.status NOT IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc') OR coalesce(v_cf.fara_formular, false) THEN
     RETURN NULL;
@@ -757,7 +770,7 @@ DO $post$
 DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR al corpurilor de mai sus; scripts/achizitii/20270326a_corpuri.mjs)
   c_salveaza CONSTANT text := '8890378c4366d16b17be54a1e24ef75a';
-  c_prag_nou CONSTANT text := 'a280cfae320f1bc02bd2ba336ccfa050';
+  c_prag_nou CONSTANT text := '58db3d231962c50b4b4823df355bf839';
   -- C_POST sfarsit
   c_atr_salveaza CONSTANT text := 'p_cheie uuid, p_comanda_id bigint, p_versiune timestamp with time zone, p_antet jsonb, p_linii jsonb, p_mod text DEFAULT ''salveaza''::text|jsonb|f|u|f|100|0';
   c_trg_prag CONSTANT text := 'CREATE TRIGGER trg_cfl_prag_aprobare AFTER INSERT OR UPDATE OF cantitate, pret_unitar, comanda_furnizor_id ON comenzi_furnizor_linii FOR EACH ROW EXECUTE FUNCTION fn_cfl_prag_aprobare()';

@@ -30,6 +30,9 @@
 #       2.400 lei, aprobarea owner-ului 'aprobat', COMISE, sterse la final). (a) H retrage aprobarea (UPDATE pe randul aprobarii) si NU comite;
 #       S emite prin emite_aprobare -> asteapta (55P03 la lock_timeout), nu emite pe o aprobare pe cale sa cada. (b) invers: H emite prin
 #       emite_aprobare si NU comite (aprobarile FOR SHARE); S retrage aprobarea -> asteapta (55P03), fara deadlock. Ambele anulate (ROLLBACK).
+#   C8: (r5) pe aceeasi comanda nejudecata (in_aprobare) H tine antetul (observatii, necomis); S insereaza DIRECT un reper (client vechi) in
+#       FUNDAL -> asteapta (pg_locks: blocata de H; plasa nu mai ia NOWAIT pe o comanda nejudecata), H anuleaza -> inserarea trece (00000,
+#       id intors), apoi S anuleaza. Pe forma veche (NOWAIT pe orice comanda) S pica imediat cu 55P03 si C8 raporteaza "S nu asteapta".
 # Toate instructiunile citite cu \gset pleaca FARA ";" (cu ";" inainte, \gset ar retrimite instructiunea: doua apeluri).
 # Iesire: "PROBA_CONCURENTA_GATA" si cod 0; orice abatere = cod 1 (datele de proba se sterg oricum, in trap).
 set -euo pipefail
@@ -258,6 +261,21 @@ S=$(sesiune_s "RESET ROLE; $RETRAGE_A")
 case "$(msg "$S")" in *"lock timeout"*) ;; *) esec "C7b: asteptarea trebuia sa se termine prin lock_timeout (nu deadlock), a fost: $(msg "$S")" ;; esac
 opreste_h 31 'ROLLBACK;'
 echo "OK C7b emiterea necomisa a aprobatorului -> retragerea aprobarii asteapta (55P03 la lock_timeout), fara deadlock"
+# C8 (r5, jak pe filele vechi): pe o comanda NEJUDECATA (aici in_aprobare) un client vechi care insereaza un reper cat altcineva tine antetul
+# ASTEAPTA (plasa ia FOR SHARE cu asteptare, ca pe main), nu pica imediat cu 55P03 (NOWAIT); dupa ce H se termina, inserarea trece.
+porneste_h
+pas_h 32 'BEGIN;'; pas_h 33 "$CA_OM"
+pas_h 33p "SELECT pg_backend_pid() AS pid_h8 \\gset"; pas_h 33q "\\warn PID_H8 :pid_h8"
+PIDH8=$(sed -n 's/^PID_H8 //p' "$TMP/h.err" | tail -n 1); [[ "$PIDH8" =~ ^[0-9]+$ ]] || esec "C8: nu am pid-ul sesiunii H ($PIDH8)"
+pas_h 34 "UPDATE public.comenzi_furnizor SET observatii = 'C8' WHERE id = $CF2;"; [ "$REZ" = 00000 ] || esec "C8 schimbarea antetului in H (necomisa): $REZ"
+sesiune_s_fundal "INSERT INTO public.comenzi_furnizor_linii (comanda_furnizor_id, denumire, um, cantitate, pret_unitar, display_order) VALUES ($CF2, 'PROBA326C-A4', 'buc', 1, 1, 3) RETURNING id AS r;"
+asteapta_s_blocata C8 "$PIDH8"
+opreste_h 35 'ROLLBACK;'
+wait "$SPID" || true
+S=$(cat "$TMP/s.rez" 2>/dev/null || echo 'lipsa||||')
+[ "${S%%|*}" = 00000 ] || esec "C8: inserarea reperului pe comanda nejudecata trebuia sa astepte antetul si apoi sa treaca (00000), a dat $S"
+[[ "${S##*|}" =~ ^[0-9]+$ ]] || esec "C8: inserarea nu a intors id-ul reperului: $S"
+echo "OK C8 comanda nejudecata: reperul inserat direct asteapta antetul tinut de H (fara NOWAIT), apoi trece; anulat"
 DUPA2=$("${PSQL[@]}" -At -c "$AMPRENTA2")
 [ "$INAINTE2" = "$DUPA2" ] || esec "C7: comanda / aprobarile de proba s-au schimbat (ceva s-a comis): $DUPA2"
 

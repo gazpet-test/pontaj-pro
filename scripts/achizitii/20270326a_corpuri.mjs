@@ -60,6 +60,20 @@ export const INLOCUIRI_PRAG = [
    "                    || 'PL/pgSQL function (public\\.)?fn_cf_salveaza\\(uuid,bigint,timestamp with time zone,jsonb,jsonb,text\\) line [0-9]+ at SQL statement$')) IS TRUE THEN\n" +
    '    RETURN NULL;\n' +
    '  END IF;\n'],
+  // r5 (jak, filele vechi): o comanda pe care plasa nu o judeca (ciorna / in aprobare / telefonica) nu mai e luata NOWAIT - altfel un client
+  // vechi care sterge reperele ciornei si le reinsereaza (cereri separate) ramanea fara repere cand altcineva tinea antetul (55P03 la INSERT).
+  // Statusul se citeste intai fara lock; pe o comanda nejudecata, FOR SHARE CU asteptare (ca fn_cfl_protectie, 20270110a), apoi recitit: tinut
+  // pana la final, statusul nu se mai schimba sub scriere; daca intre timp a devenit judecata, se continua pe calea de azi (NOWAIT + pragul).
+  ['  SELECT c.* INTO v_cf FROM public.comenzi_furnizor c WHERE c.id = NEW.comanda_furnizor_id FOR NO KEY UPDATE NOWAIT;\n',
+   '  -- 20270326a r5: comanda nejudecata (ciorna / in aprobare / telefonica) = fara NOWAIT: FOR SHARE cu asteptare, recitita, apoi iesire\n' +
+   '  SELECT c.* INTO v_cf FROM public.comenzi_furnizor c WHERE c.id = NEW.comanda_furnizor_id;\n' +
+   "  IF FOUND AND (v_cf.status NOT IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc') OR coalesce(v_cf.fara_formular, false)) IS TRUE THEN\n" +
+   '    SELECT c.* INTO v_cf FROM public.comenzi_furnizor c WHERE c.id = NEW.comanda_furnizor_id FOR SHARE;\n' +
+   "    IF (v_cf.status NOT IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc') OR coalesce(v_cf.fara_formular, false)) IS TRUE THEN\n" +
+   '      RETURN NULL;\n' +
+   '    END IF;\n' +
+   '  END IF;\n' +
+   '  SELECT c.* INTO v_cf FROM public.comenzi_furnizor c WHERE c.id = NEW.comanda_furnizor_id FOR NO KEY UPDATE NOWAIT;\n'],
 ]
 export function corpPragNou(azi = corpPragAzi()) {
   let s = azi
