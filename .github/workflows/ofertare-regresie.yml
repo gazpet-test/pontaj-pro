@@ -122,7 +122,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'   # testele de ecran folosesc `navigator` global (Node ≥ 21), ca în admin-alerte.yml
       - run: npm ci
       # testele de ecran cer jsdom (nu e dependență a proiectului); instalat în afara lui, ca în admin-alerte.yml
       - name: jsdom pentru testele de ecran (în afara proiectului)
