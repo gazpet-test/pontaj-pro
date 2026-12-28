@@ -245,11 +245,19 @@ describe('antetul la conflict: comparație fără pierdere de precizie', () => {
     expect(diferenteAntet({ ...baza, proiect_id: '0012' }, { ...baza, proiect_id: 12 })).toEqual([])
     expect(diferenteAntet({ ...baza, proiect_id: 'x1' }, { ...baza })).toBe(null)
   })
-  it('cursul: text canonic (zerourile de la coadă nu contează), cifre în plus contează, numere JS cu prea multe cifre = nu se știe', () => {
+  it('cursul: text canonic în domeniul coloanei (0 < curs < 1000, max 4 zecimale); în afara lui = nu se știe', () => {
     expect(diferenteAntet({ ...baza, curs_ron: '4.9700' }, { ...baza, curs_ron: 4.97 })).toEqual([])
-    expect(diferenteAntet({ ...baza, curs_ron: '4.97000000000000001' }, { ...baza, curs_ron: '4.97' })).toEqual(['Cursul (acum: 4.97)'])
+    expect(diferenteAntet({ ...baza, curs_ron: 4.9701 }, { ...baza, curs_ron: 4.97 })).toEqual(['Cursul (acum: 4.97)'])
+    expect(diferenteAntet({ ...baza, curs_ron: 999.9999 }, { ...baza, curs_ron: '999.99990' })).toEqual([])
+    // r4 (jak r3, P2): 4.97000000000000001 din bază ajunge în JS ca 4.97 → nu se poate spune „egal”: orice valoare cu > 4 zecimale = nu se știe
+    expect(JSON.parse('{"c": 4.97000000000000001}').c).toBe(4.97)
+    expect(diferenteAntet({ ...baza, curs_ron: '4.97000000000000001' }, { ...baza, curs_ron: '4.97' })).toBe(null)
     expect(diferenteAntet({ ...baza, curs_ron: 4.970000000000001 }, { ...baza, curs_ron: 4.97 })).toBe(null)
-    expect(diferenteAntet({ ...baza, curs_ron: '1e3' }, { ...baza, curs_ron: 1000 })).toBe(null)
+    expect(diferenteAntet({ ...baza, curs_ron: 4.97 }, { ...baza, curs_ron: 4.97001 })).toBe(null)
+    expect(diferenteAntet({ ...baza, curs_ron: '1e3' }, { ...baza, curs_ron: 4.97 })).toBe(null)
+    expect(diferenteAntet({ ...baza, curs_ron: 1000 }, { ...baza, curs_ron: 4.97 })).toBe(null)
+    expect(diferenteAntet({ ...baza, curs_ron: 0 }, { ...baza, curs_ron: 4.97 })).toBe(null)
+    expect(diferenteAntet({ ...baza, curs_ron: -4.97 }, { ...baza, curs_ron: 4.97 })).toBe(null)
     expect(diferenteAntet({ ...baza, curs_ron: '' }, { ...baza, curs_ron: null })).toEqual([])
   })
   it('valorile nesigure blochează formularul (versiunea nu se adoptă)', () => {

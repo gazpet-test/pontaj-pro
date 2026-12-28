@@ -135,23 +135,24 @@ const idSauNull = v => {
   if (s === '') return null
   return /^\d+$/.test(s) ? s.replace(/^0+(?=\d)/, '') : NECUNOSCUT
 }
+// Cursul: domeniul coloanei (CHECK 20270325a: 0 < curs < 1000, cel mult 4 zecimale) = cel mult 7 cifre semnificative. În domeniu, numărul
+// JS citit din JSON e exact valoarea din bază (două valori distincte diferă cu ≥ 0,0001, iar String() dă forma scurtă exactă). r4 (jak r3, P2):
+// ce iese din domeniu — inclusiv o valoare cu mai multe zecimale, care la parsarea JSON s-ar fi putut rotunji — = NECUNOSCUT, nu „egal”.
 const nrSauNull = v => {
   if (v === '' || v == null) return null
   let s
   if (typeof v === 'number') {
     if (!Number.isFinite(v)) return NECUNOSCUT
     s = String(v)
-    // un număr JS poartă sigur cel mult 15 cifre semnificative; exponentul (1e21, 1e-7) nu se mai compară ca text
-    if (/e/i.test(s) || s.replace(/^-|\./g, '').replace(/^0+/, '').length > 15) return NECUNOSCUT
   } else {
     s = String(v).trim()
     if (s === '') return null
   }
-  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(s)
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(s)
   if (!m) return NECUNOSCUT
-  const intreg = m[2].replace(/^0+(?=\d)/, ''), zecimale = (m[3] || '').replace(/0+$/, '')
-  const t = zecimale ? `${intreg}.${zecimale}` : intreg
-  return t === '0' ? '0' : m[1] + t
+  const intreg = m[1].replace(/^0+(?=\d)/, ''), zecimale = (m[2] || '').replace(/0+$/, '')
+  if (intreg.length > 3 || zecimale.length > 4 || (intreg === '0' && zecimale === '')) return NECUNOSCUT
+  return zecimale ? `${intreg}.${zecimale}` : intreg
 }
 export const CAMPURI_ANTET_FORMULAR = [
   ['proiect_id', 'Proiectul', idSauNull, false],
