@@ -105,6 +105,14 @@
 --      (confirmare_juridica_reconfirmata) si la ORICE schimbare de furnizor / contract; furnizorul schimbat fara confirmare = confirmarea cade.
 --   d. regulile legaturii pe reperele care raman legate de ACEEASI linie de cerere judeca doar ce se schimba (material / UM daca se schimba,
 --      cantitatea daca scade, proiectul daca se muta comanda): termenul / observatiile / pretul se schimba pe orice reper existent.
+-- Runda 5 (review r63 pe #1541 r4, 28.12.2026), in functie:
+--   e. reper primit PARTIAL: cantitatea comandata se corecteaza (10 comandate, 4 primite -> 8), ca pe main, dar nu sub cantitatea primita plus
+--      inlocuirile asteptate din retururile deschise (CF_CANTITATE_SUB_PRIMIT); materialul / UM-ul raman blocate; fara cantitatea primita pe
+--      reper (dovada doar pe comanda) = CF_MATERIAL_RECEPTIONAT, ca azi. Citeste comenzi_furnizor_retururi (coloanele in preflight).
+--   f. o legatura NOUA cu o linie de cerere deja repartizata altei comenzi active (sau de doua ori in aceeasi comanda) = CF_LEGATURA_REPARTIZATA,
+--      cu numarul comenzii care o tine (comanda telefonica reluata dupa ce un coleg a repartizat reperul); sub lock-ul cererii de la pasul 5.
+--   g. conditia de instalare, verificata de preflight sub lock: 0 randuri in comenzi_furnizor_retururi si 0 comenzi draft in valuta; altfel
+--      migrarea refuza (nimic schimbat); retururile istorice si ciornele in valuta ale ecranului vechi se rezolva procedural inainte.
 DO $garda$ BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270326a_achizitii_comanda_salvare_server:' || txid_current() THEN
@@ -119,8 +127,12 @@ DO $garda$ BEGIN
   PERFORM set_config('lock_timeout', '2000ms', true);
 END $garda$;
 SET LOCAL search_path = public, pg_temp;
--- L06: intai liniile (corpul trigger-ului lor se schimba; nicio scriere directa cat se schimba), apoi jurnalul (ALTER TABLE), apoi catalogul
+-- L06: intai comenzile (conditia de instalare pe date, r5), apoi liniile (corpul trigger-ului lor se schimba; nicio scriere directa cat se
+-- schimba), apoi retururile (conditia de instalare), apoi jurnalul (ALTER TABLE), apoi catalogul; ordinea RPC-urilor existente (comanda ->
+-- repere -> retururi). Un lock ocupat peste 2 s = migrarea pica, nimic schimbat.
+LOCK TABLE public.comenzi_furnizor IN SHARE MODE;
 LOCK TABLE public.comenzi_furnizor_linii IN SHARE ROW EXCLUSIVE MODE;
+LOCK TABLE public.comenzi_furnizor_retururi IN SHARE MODE;
 LOCK TABLE public.comenzi_furnizor_intentii IN ACCESS EXCLUSIVE MODE;
 
 DO $pre$
@@ -253,6 +265,9 @@ BEGIN
              ('comenzi_furnizor_aprobari', 'id'), ('comenzi_furnizor_aprobari', 'profile_id'),
              ('comenzi_furnizor_intentii', 'cheie'), ('comenzi_furnizor_intentii', 'rpc'), ('comenzi_furnizor_intentii', 'payload_hash'),
              ('comenzi_furnizor_intentii', 'autor'), ('comenzi_furnizor_intentii', 'rezultat'),
+             ('comenzi_furnizor_retururi', 'linie_id'), ('comenzi_furnizor_retururi', 'tip'), ('comenzi_furnizor_retururi', 'asteapta_inlocuire'),
+             ('comenzi_furnizor_retururi', 'inchis_fel'), ('comenzi_furnizor_retururi', 'cantitate'), ('comenzi_furnizor_retururi', 'cantitate_inlocuita'),
+             ('comenzi_furnizor_retururi', 'cantitate_renuntata'),
              ('comenzi', 'id'), ('comenzi', 'proiect_id'), ('comenzi', 'status'),
              ('comanda_linii', 'id'), ('comanda_linii', 'comanda_id'), ('comanda_linii', 'denumire'), ('comanda_linii', 'um'), ('comanda_linii', 'cantitate')))
      IS DISTINCT FROM 'comanda_linii.cantitate:numeric(15,3)!,comanda_linii.comanda_id:bigint!,comanda_linii.denumire:text!,comanda_linii.id:bigint!,comanda_linii.um:text,'
@@ -270,11 +285,22 @@ BEGIN
        || 'comenzi_furnizor_intentii.rezultat:jsonb!,comenzi_furnizor_intentii.rpc:text!,'
        || 'comenzi_furnizor_linii.cantitate:numeric!,comenzi_furnizor_linii.comanda_furnizor_id:bigint!,comenzi_furnizor_linii.comanda_linie_id:bigint,'
        || 'comenzi_furnizor_linii.denumire:text!,comenzi_furnizor_linii.display_order:integer!,comenzi_furnizor_linii.id:bigint!,'
-       || 'comenzi_furnizor_linii.observatii:text,comenzi_furnizor_linii.pret_unitar:numeric,comenzi_furnizor_linii.termen_livrare:date,comenzi_furnizor_linii.um:text' THEN
-    RAISE EXCEPTION '20270326a: coloanele comenzi_furnizor / linii / aprobari / comenzi / comanda_linii nu sunt cele asteptate - nimic schimbat';
+       || 'comenzi_furnizor_linii.observatii:text,comenzi_furnizor_linii.pret_unitar:numeric,comenzi_furnizor_linii.termen_livrare:date,comenzi_furnizor_linii.um:text,'
+       || 'comenzi_furnizor_retururi.asteapta_inlocuire:boolean!,comenzi_furnizor_retururi.cantitate:numeric!,comenzi_furnizor_retururi.cantitate_inlocuita:numeric!,'
+       || 'comenzi_furnizor_retururi.cantitate_renuntata:numeric!,comenzi_furnizor_retururi.inchis_fel:text,comenzi_furnizor_retururi.linie_id:bigint!,'
+       || 'comenzi_furnizor_retururi.tip:text!' THEN
+    RAISE EXCEPTION '20270326a: coloanele comenzi_furnizor / linii / aprobari / retururi / comenzi / comanda_linii nu sunt cele asteptate - nimic schimbat';
   END IF;
   IF (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = v_cf AND k.conname = 'comenzi_furnizor_status_check') IS DISTINCT FROM c_status_check THEN
     RAISE EXCEPTION '20270326a: lista statusurilor comenzii (comenzi_furnizor_status_check) nu e cea asteptata - nimic schimbat';
+  END IF;
+  -- conditia de instalare pe date (r5, sub lock-urile de mai sus): niciun retur la furnizor si nicio comanda draft in valuta. Retururile
+  -- istorice si ciornele in valuta scrise de ecranul vechi nu au fost judecate de regulile noi; se rezolva procedural INAINTE de instalare.
+  IF EXISTS (SELECT 1 FROM public.comenzi_furnizor_retururi) THEN
+    RAISE EXCEPTION '20270326a: exista retururi la furnizor (conditia de instalare: 0) - nimic schimbat';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.comenzi_furnizor c WHERE c.status = 'draft' AND upper(btrim(coalesce(c.moneda, ''))) NOT IN ('RON', 'LEI')) THEN
+    RAISE EXCEPTION '20270326a: exista comenzi draft in valuta (conditia de instalare: 0) - nimic schimbat';
   END IF;
   -- obiectul nou nu exista inca (nume liber, oricare ar fi semnatura)
   IF EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fn_cf_salveaza') THEN
@@ -319,6 +345,8 @@ DECLARE
   -- r4 (review r63 #1541): emiterea comenzii aprobate (modul emite_aprobare) e si a aprobatorului ei; dreptul general se tine minte
   v_emite boolean := coalesce(p_mod, 'salveaza') IN ('emite', 'emite_aprobare'); v_drept boolean; v_aprobator boolean := false;
   v_mutata boolean := false; v_furnizor_schimbat boolean := false; v_pastrate_leg bigint[] := ARRAY[]::bigint[]; v_schimba_mat boolean; v_scade boolean;
+  -- r5 (review r63 pe #1541 r4): minimul cantitatii pe un reper primit partial; legaturile noi ale acestei salvari si comanda care tine deja linia cererii
+  v_minim numeric; v_leg_noi bigint[] := ARRAY[]::bigint[]; v_alta text;
 BEGIN
   -- identitatea: doar din JWT (L08); modul cerut
   IF v_uid IS NULL THEN RAISE EXCEPTION 'CF_DREPT: operatie nepermisa' USING ERRCODE = '42501'; END IF;
@@ -510,8 +538,23 @@ BEGIN
       IF v_leg_noua IS NOT NULL THEN v_leg_atinse := v_leg_atinse || v_leg_noua; v_are_legate := true; END IF;
       IF v_lid IS NOT NULL THEN
         -- reper cu dovada de receptie: materialul / UM-ul / cantitatea nu se mai schimba (aceeasi regula ca protectia liniilor din 20270110a)
-        IF v_dovada AND (v_den IS DISTINCT FROM v_l.denumire OR v_um IS DISTINCT FROM v_l.um OR v_cant IS DISTINCT FROM v_l.cantitate) THEN
+        IF v_dovada AND (v_den IS DISTINCT FROM v_l.denumire OR v_um IS DISTINCT FROM v_l.um) THEN
           RAISE EXCEPTION 'CF_MATERIAL_RECEPTIONAT: reperul % a fost receptionat; corectati prin retur sau ajustare de stoc', v_l.denumire USING ERRCODE = 'P0001';
+        END IF;
+        -- r5 (P1): dupa o receptie PARTIALA cantitatea comandata se corecteaza (furnizorul confirma mai putin: 10 comandate, 4 primite -> 8), ca
+        -- pe main (protectia liniilor din 20270110a o lasa cand reperul are cantitatea primita), dar niciodata sub ce s-a primit plus ce mai e de
+        -- inlocuit din retururile deschise (marfa datorata de furnizor). Fara cantitatea primita pe reper (dovada doar pe comanda / intrari
+        -- vechi) ramane refuzul, ca pe main. Retururile se scriu doar de RPC-urile 20270110a, care tin reperul FOR UPDATE: tinut si aici (pasul 4).
+        IF v_dovada AND v_cant IS DISTINCT FROM v_l.cantitate THEN
+          IF v_l.cantitate_primita IS NULL THEN
+            RAISE EXCEPTION 'CF_MATERIAL_RECEPTIONAT: reperul % a fost receptionat; corectati prin retur sau ajustare de stoc', v_l.denumire USING ERRCODE = 'P0001';
+          END IF;
+          v_minim := v_l.cantitate_primita + coalesce((SELECT sum(t.cantitate - t.cantitate_inlocuita - t.cantitate_renuntata) FROM public.comenzi_furnizor_retururi t
+                                                         WHERE t.linie_id = v_l.id AND t.tip = 'retur' AND t.asteapta_inlocuire AND t.inchis_fel IS NULL), 0);
+          IF v_cant < v_minim THEN
+            RAISE EXCEPTION 'CF_CANTITATE_SUB_PRIMIT: reperul % are % primite (cu inlocuirile asteptate); cantitatea comandata nu scade sub ele', v_l.denumire, trim_scale(v_minim)
+              USING ERRCODE = 'P0001';
+          END IF;
         END IF;
         -- r4 (P1, termene pe reperele legate): pe un reper care ramane legat de ACEEASI linie de cerere, regulile legaturii judeca doar ce se
         -- SCHIMBA acum - materialul / UM-ul daca se schimba, cantitatea doar daca SCADE (si ajunge sub cea ceruta), proiectul doar daca se muta
@@ -564,7 +607,9 @@ BEGIN
     RAISE EXCEPTION 'CF_LEGATURA_SERVICII: comanda are repere legate de cereri interne; felul ei (materiale / servicii) nu se schimba cat sunt legate' USING ERRCODE = 'P0001';
   END IF;
   -- legatura NOUA (nou): toate regulile. Legatura PASTRATA: doar ce se schimba acum (r4): proiectul daca se muta comanda, materialul / UM-ul
-  -- daca se schimba, cantitatea daca scade
+  -- daca se schimba, cantitatea daca scade. r5: liniile de cerere tinute de reperele PASTRATE ale acestei comenzi nu se leaga a doua oara
+  SELECT coalesce(array_agg((e ->> 'comanda_linie_id')::bigint), ARRAY[]::bigint[]) INTO v_leg_noi FROM jsonb_array_elements(v_upd) e
+   WHERE (e ->> 'comanda_linie_id') IS NOT NULL AND (e ->> 'legatura_veche')::bigint IS NOT DISTINCT FROM (e ->> 'comanda_linie_id')::bigint;
   FOR v_cl IN SELECT x.den, x.um, x.cant, x.leg, x.nou, x.schimba_mat, x.scade, cl.id AS cl_id, cl.denumire AS cl_den, cl.um AS cl_um, cl.cantitate AS cl_cant,
                      c.proiect_id AS cl_proiect, c.status AS cl_status
                 FROM (SELECT e ->> 'denumire' AS den, e ->> 'um' AS um, (e ->> 'cantitate')::numeric AS cant, (e ->> 'comanda_linie_id')::bigint AS leg,
@@ -584,6 +629,21 @@ BEGIN
     END IF;
     IF v_cl.nou AND v_cl.cl_status IN ('anulata', 'respinsa') THEN
       RAISE EXCEPTION 'CF_LEGATURA_INVALIDA: cererea interna a reperului % e anulata / respinsa', v_cl.den USING ERRCODE = 'P0001';
+    END IF;
+    -- r5 (P1, comanda telefonica dubla): o legatura NOUA cere ca linia cererii sa nu fie deja repartizata altei comenzi active (orice status in
+    -- afara de anulata / respinsa) si sa nu apara de doua ori in aceeasi salvare. Sub lock: cererea (parintele liniei) e tinuta FOR NO KEY
+    -- UPDATE NOWAIT la pasul 5, deci doua salvari care leaga aceeasi linie nu trec deodata (a doua = 55P03, iar la reincercare vede legatura).
+    IF v_cl.nou THEN
+      IF v_cl.leg = ANY (v_leg_noi) THEN
+        RAISE EXCEPTION 'CF_LEGATURA_REPARTIZATA: reperul % al cererii interne apare de doua ori in aceeasi comanda', v_cl.den USING ERRCODE = 'P0001';
+      END IF;
+      v_leg_noi := v_leg_noi || v_cl.leg;
+      SELECT c.numar_comanda INTO v_alta FROM public.comenzi_furnizor_linii l JOIN public.comenzi_furnizor c ON c.id = l.comanda_furnizor_id
+       WHERE l.comanda_linie_id = v_cl.leg AND c.id IS DISTINCT FROM v_cf.id AND c.status NOT IN ('anulata', 'respinsa') ORDER BY c.id LIMIT 1;
+      IF FOUND THEN
+        RAISE EXCEPTION 'CF_LEGATURA_REPARTIZATA: reperul % al cererii interne e deja pe comanda %; reincarcati cererea (nimic salvat)', v_cl.den, coalesce(v_alta, '?')
+          USING ERRCODE = 'P0001';
+      END IF;
     END IF;
     IF (v_cl.nou OR v_cl.schimba_mat)
        AND (lower(btrim(v_cl.den)) IS DISTINCT FROM lower(btrim(v_cl.cl_den)) OR lower(btrim(coalesce(v_cl.um, ''))) IS DISTINCT FROM lower(btrim(coalesce(v_cl.cl_um, '')))) THEN
@@ -769,7 +829,7 @@ ALTER TABLE public.comenzi_furnizor_intentii ADD CONSTRAINT comenzi_furnizor_int
 DO $post$
 DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR al corpurilor de mai sus; scripts/achizitii/20270326a_corpuri.mjs)
-  c_salveaza CONSTANT text := '8890378c4366d16b17be54a1e24ef75a';
+  c_salveaza CONSTANT text := '43d17a7b5bef4f9c735e92977ad679e1';
   c_prag_nou CONSTANT text := '58db3d231962c50b4b4823df355bf839';
   -- C_POST sfarsit
   c_atr_salveaza CONSTANT text := 'p_cheie uuid, p_comanda_id bigint, p_versiune timestamp with time zone, p_antet jsonb, p_linii jsonb, p_mod text DEFAULT ''salveaza''::text|jsonb|f|u|f|100|0';

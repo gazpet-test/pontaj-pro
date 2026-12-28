@@ -117,8 +117,10 @@ INSERT INTO public.profiles (id, email, name, role, is_owner, can_create_comenzi
 INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES ('${ACH}', 'achizitii', 'editor'), ('${VIEW}', 'achizitii', 'viewer');
 INSERT INTO public.executie_proiecte (nume) VALUES ('Proiect azi'), ('Proiect doi');
 INSERT INTO public.sites (id, name) VALUES (7, 'Santier azi');
--- doi furnizori (r4: confirmarea juridica la schimbarea furnizorului)
+-- doi furnizori (r4: confirmarea juridica la schimbarea furnizorului); r5: numele (coloana din productie) - proba pe clona S12 isi creeaza furnizorii
+ALTER TABLE public.logistica_furnizori ADD COLUMN nume text;
 INSERT INTO public.logistica_furnizori (id) VALUES (1), (2);
+SELECT setval(pg_get_serial_sequence('public.logistica_furnizori', 'id'), 100);
 -- comenzile VECHI (dinaintea 20270325a): EUR fara curs, emise / receptionate; RON (ca in proba 325a)
 INSERT INTO public.comenzi_furnizor (numar_comanda, livrare_tip, moneda, status, proiect_id) VALUES
   ('MOSTENIRE_EUR', 'sediu', 'EUR', 'receptionata', NULL), ('MOSTENIRE_EUR_MARE', 'sediu', 'EUR', 'emisa', NULL), ('VECHE_RON', 'sediu', 'RON', 'emisa', NULL);
@@ -273,7 +275,14 @@ if (ruleaza('t0')) {
     ['tg_cf_touch dezactivat (versiunea nu s-ar mai misca)', 'ALTER TABLE public.comenzi_furnizor DISABLE TRIGGER tg_cf_touch', /trigger-ele tg_cf_touch .* nu sunt cele din productie sau nu sunt active/],
     ['trg_cfl_automatch lipsa', 'DROP TRIGGER trg_cfl_automatch ON public.comenzi_furnizor_linii', /trigger-ele tg_cf_touch/],
     ['CHECK-ul jurnalului schimbat', "ALTER TABLE public.comenzi_furnizor_intentii DROP CONSTRAINT comenzi_furnizor_intentii_rpc_check; ALTER TABLE public.comenzi_furnizor_intentii ADD CONSTRAINT comenzi_furnizor_intentii_rpc_check CHECK (rpc IN ('fn_cf_receptie_adauga', 'fn_cf_intra_stoc', 'fn_cf_retur_inregistreaza', 'fn_cf_retur_anuleaza', 'fn_cf_retur_inchide_fara_inlocuire', 'fn_cf_reconciliaza_linie', 'altceva'))", /jurnalul intentiilor .* nu e cel din 20270110a/],
-    ['coloana cantitate a liniei cererii cu alt tip', 'ALTER TABLE public.comanda_linii ALTER COLUMN cantitate TYPE numeric', /coloanele comenzi_furnizor \/ linii \/ aprobari \/ comenzi \/ comanda_linii nu sunt cele asteptate/],
+    ['coloana cantitate a liniei cererii cu alt tip', 'ALTER TABLE public.comanda_linii ALTER COLUMN cantitate TYPE numeric', /coloanele comenzi_furnizor \/ linii \/ aprobari \/ retururi \/ comenzi \/ comanda_linii nu sunt cele asteptate/],
+    // r5: minimul cantitatii dupa receptie partiala citeste retururile care asteapta inlocuirea
+    ['coloana cantitate_renuntata a returului nullable (r5)', 'ALTER TABLE public.comenzi_furnizor_retururi ALTER COLUMN cantitate_renuntata DROP NOT NULL', /coloanele comenzi_furnizor .* retururi/],
+    // r5: conditia de instalare pe date (0 retururi, 0 drafturi in valuta), verificata de preflight sub lock (randuri ca
+    // cele lasate de ecranul vechi / RPC-urile 20270110a)
+    ['un retur la furnizor existent (conditia de instalare, r5)', "INSERT INTO public.comenzi_furnizor_retururi (comanda_furnizor_id, linie_id, tip, cantitate, din_stoc, motiv, denumire, locatie_tip, cheie, payload_hash, creat_de) SELECT l.comanda_furnizor_id, l.id, 'retur', 1, 0, 'proba retur', l.denumire, 'sediu', gen_random_uuid(), md5('r'), gen_random_uuid() FROM public.comenzi_furnizor_linii l ORDER BY l.id LIMIT 1", /exista retururi la furnizor \(conditia de instalare: 0\)/],
+    ['o comanda draft in EUR (conditia de instalare, r5)', "INSERT INTO public.comenzi_furnizor (numar_comanda, livrare_tip, moneda, status) VALUES ('DRAFT_EUR', 'sediu', 'EUR', 'draft')", /exista comenzi draft in valuta \(conditia de instalare: 0\)/],
+    ['o comanda draft in moneda goala (conditia de instalare, r5)', "INSERT INTO public.comenzi_furnizor (numar_comanda, livrare_tip, moneda, status) VALUES ('DRAFT_X', 'sediu', ' ', 'draft')", /exista comenzi draft in valuta/],
     ['coloana updated_at nullable', 'ALTER TABLE public.comenzi_furnizor ALTER COLUMN updated_at DROP NOT NULL', /coloanele comenzi_furnizor/],
     ['lista statusurilor schimbata', "ALTER TABLE public.comenzi_furnizor DROP CONSTRAINT comenzi_furnizor_status_check; ALTER TABLE public.comenzi_furnizor ADD CONSTRAINT comenzi_furnizor_status_check CHECK (status IN ('draft', 'in_aprobare', 'emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc', 'anulata', 'respinsa', 'noua'))", /lista statusurilor comenzii/],
     ['o functie fn_cf_salveaza exista deja (alta semnatura)', 'CREATE FUNCTION public.fn_cf_salveaza(x int) RETURNS int LANGUAGE sql AS $q$ SELECT 1 $q$', /o functie fn_cf_salveaza exista deja/],
@@ -287,6 +296,9 @@ if (ruleaza('t0')) {
   }
   { const d = await bazaFara325(); const inainte = await stare(d); const r = await aplica(d)
     ok(!r.ok && /necesita 20270325a aplicata \(fn_cfl_prag_aprobare lipseste\)/.test(r.err) && egal(await stare(d), inainte), `fara 20270325a: refuz (${scurt(r.err, 90)})`) }
+  { const d = await bazaAzi(); await d.exec("INSERT INTO public.comenzi_furnizor (numar_comanda, livrare_tip, moneda, status) VALUES ('DRAFT_LEI', 'sediu', 'lei', 'draft'), ('DRAFT_RON', 'sediu', 'RON', 'draft')")
+    const r = await aplica(d)
+    ok(r.ok, `r5: drafturile in lei / RON si comenzile EUR emise / receptionate nu opresc instalarea (${r.err || 'ok'})`) }
   { const d = await bazaAzi({ cu325b: false }); const r = await aplica(d)
     ok(r.ok, `20270326a nu depinde de 20270325b (aplicare fara ea: ${r.err || 'ok'})`) }
   ok(egal(await stare(db), s1), 'dupa refuzuri: baza principala neschimbata')
@@ -482,8 +494,12 @@ if (ruleaza('t2')) {
   let R7 = await linii(db, c6.id)
   const d1 = await salv(db, ACH, { id: c6.id, ver: await ver(db, c6.id), antet: {}, linii: trimise(R7, [], (l, i) => i === 0 ? { sterge: true } : {}), mod: 'linii' })
   ok(refuz(d1, 'CF_LINIE_RECEPTIONATA'), `stergerea reperului receptionat = CF_LINIE_RECEPTIONATA (${scurt(d1.err, 60)})`)
-  const d2 = await salv(db, ACH, { id: c6.id, ver: await ver(db, c6.id), antet: {}, linii: trimise(R7, [9, 5]), mod: 'linii' })
-  ok(refuz(d2, 'CF_MATERIAL_RECEPTIONAT'), 'cantitatea reperului receptionat = CF_MATERIAL_RECEPTIONAT')
+  // r5: cantitatea reperului primit partial se corecteaza (vezi blocul r5), dar nu sub cea primita; materialul nu se schimba
+  const p7 = await poza(db, c6.id)
+  const d2 = await salv(db, ACH, { id: c6.id, ver: await ver(db, c6.id), antet: {}, linii: trimise(R7, [1, 5]), mod: 'linii' })
+  ok(refuz(d2, 'CF_CANTITATE_SUB_PRIMIT', 'P0001') && (await poza(db, c6.id)) === p7, `cantitatea reperului receptionat sub cea primita (1 < 2) = CF_CANTITATE_SUB_PRIMIT, nimic scris (${scurt(d2.err, 60)})`)
+  const d2m = await salv(db, ACH, { id: c6.id, ver: await ver(db, c6.id), antet: {}, linii: trimise(R7, [], (l, i) => i === 0 ? { denumire: 'MAT_R1_ALT' } : {}), mod: 'linii' })
+  ok(refuz(d2m, 'CF_MATERIAL_RECEPTIONAT') && (await poza(db, c6.id)) === p7, 'materialul reperului receptionat = CF_MATERIAL_RECEPTIONAT')
   const d3 = await salv(db, ACH, { id: c6.id, ver: await ver(db, c6.id), antet: {}, linii: trimise(R7, [], (l, i) => i === 0 ? { observatii: 'ok' } : { cantitate: 6 }), mod: 'linii' })
   R7 = await linii(db, c6.id)
   ok(!d3.err && R7[0].observatii === 'ok' && R7[1].cantitate === 6, 'observatiile reperului receptionat si cantitatea celuilalt se schimba')
@@ -671,6 +687,51 @@ if (ruleaza('t2')) {
     const pr = await pas({ observatii: 'cererea e pe alt proiect' }, 'linii')
     const mt = await salv(db, ACH, { id: c.id, ver: await ver(db, c.id), antet: { proiect_id: null }, linii: trimise(await linii(db, c.id)) })
     ok(!pr.err && refuz(mt, 'CF_LEGATURA_PROIECT'), `r4: cererea mutata pe alt proiect (legatura veche): observatiile trec; mutarea comenzii = CF_LEGATURA_PROIECT (${pr.err || 'ok'} / ${mt.cod})`) }
+
+  // r5 (review r63 #1541 r4) ------------------------------------------------------------------------------------------------------------------------
+  // (1) reducerea dupa receptie partiala (P1): 10 comandate, 4 primite -> 8 trece, ca pe main; sub cea primita = refuz; cu un retur deschis care
+  //     asteapta inlocuirea minimul = primit + de inlocuit
+  { const c = await comandaNoua(db, ACH, RON, [L('MAT_P1', 10, 10)], { emite: true })
+    const lid = c.linii[0].id
+    const rec = await caRol(db, 'authenticated', ACH, `SELECT public.fn_cf_receptie_adauga('${uuid()}', ${lid}, 4, NULL) AS r`)
+    const pas = async (n, mod = 'linii') => salv(db, ACH, { id: c.id, ver: await ver(db, c.id), antet: {}, linii: trimise(await linii(db, c.id), [n]), mod })
+    const a = await pas(8)
+    ok(!rec.err && !a.err && (await cant(db, c.id)) === '8', `r5: 10 comandate, 4 primite -> 8 trece (${rec.err || a.err || 'ok'})`)
+    const p0 = await poza(db, c.id)
+    const b = await pas(3)
+    ok(refuz(b, 'CF_CANTITATE_SUB_PRIMIT', 'P0001') && /are 4 primite/.test(b.err) && (await poza(db, c.id)) === p0, `r5: 3 < 4 primite = CF_CANTITATE_SUB_PRIMIT, nimic scris (${scurt(b.err, 70)})`)
+    const e = await pas(4); const f = await pas(9, 'salveaza')
+    ok(!e.err && !f.err && (await cant(db, c.id)) === '9', `r5: exact cea primita (4) trece; cresterea din formular (9) trece (${e.err || f.err || 'ok'})`)
+    const rt = await caRol(db, 'authenticated', ACH, `SELECT public.fn_cf_retur_inregistreaza('${uuid()}', ${lid}, 2, 0, 'sediu', NULL, 'Proba 326a r5: retur', NULL, true) AS r`)
+    const p1 = await poza(db, c.id)
+    const g = await pas(3); const h = await pas(4)
+    ok(!rt.err && refuz(g, 'CF_CANTITATE_SUB_PRIMIT') && /are 4 primite/.test(g.err) && !h.err && (await cant(db, c.id)) === '4' && p1 !== null,
+      `r5: retur de 2 care asteapta inlocuirea: minimul ramane 2 primite + 2 de inlocuit = 4 (3 refuz, 4 trece) (${rt.err || g.cod + ' / ' + (h.err || 'ok')})`) }
+  // (2) comanda telefonica dubla (P1): o legatura NOUA cu o linie de cerere deja pe alta comanda activa = CF_LEGATURA_REPARTIZATA cu numarul ei
+  { const { cl } = await cerere(db, { den: 'MAT_DUBLA', c: 5 })
+    const tel = { ...RON, proiect_id: PROIECT, livrare_tip: 'santier', fara_formular: true }
+    const nrCf = async () => (await db.query('SELECT count(*)::int AS c FROM public.comenzi_furnizor')).rows[0].c
+    const a = await salv(db, ACH, { antet: { ...tel, furnizor_id: 1 }, linii: [L('MAT_DUBLA', 5, 10, { comanda_linie_id: cl })] })
+    const n0 = await nrCf()
+    const b = await salv(db, ACH, { antet: { ...tel, furnizor_id: 2 }, linii: [L('MAT_DUBLA', 5, 10, { comanda_linie_id: cl })] })
+    const d = await salv(db, ACH, { antet: { ...RON, proiect_id: PROIECT, livrare_tip: 'santier', furnizor_id: 2 }, linii: [L('MAT_DUBLA', 5, 10, { comanda_linie_id: cl })] })
+    ok(!a.err && a.r.status === 'emisa' && refuz(b, 'CF_LEGATURA_REPARTIZATA', 'P0001') && b.err.includes(a.r.numar_comanda) && refuz(d, 'CF_LEGATURA_REPARTIZATA') && (await nrCf()) === n0,
+      `r5: a doua comanda (telefonica / draft) pe linia de cerere deja repartizata = CF_LEGATURA_REPARTIZATA cu numarul ${a.r?.numar_comanda}, nimic scris (${scurt(b.err, 80)})`)
+    // pe o comanda existenta: legarea unui reper la linia tinuta de alta comanda = refuz; relegarea pe ACEEASI comanda (dupa desprindere) trece
+    const m = await comandaNoua(db, ACH, { ...RON, proiect_id: PROIECT, livrare_tip: 'santier' }, [L('MAT_DUBLA_X', 1, 1)])
+    const pm = await poza(db, m.id)
+    const x = await salv(db, ACH, { id: m.id, ver: m.ver, antet: {}, linii: [...trimise(m.linii), L('MAT_DUBLA', 5, 10, { comanda_linie_id: cl })] })
+    ok(refuz(x, 'CF_LEGATURA_REPARTIZATA') && (await poza(db, m.id)) === pm, `r5: reper nou pe comanda existenta legat de linia altei comenzi = CF_LEGATURA_REPARTIZATA (${x.cod})`)
+    // de doua ori in aceeasi salvare / peste un reper pastrat al aceleiasi comenzi
+    const { cl: cl3 } = await cerere(db, { den: 'MAT_DUBLA3', c: 1 })
+    const dd = await salv(db, ACH, { antet: { ...RON, proiect_id: PROIECT, livrare_tip: 'santier' }, linii: [L('MAT_DUBLA3', 1, 1, { comanda_linie_id: cl3 }), L('MAT_DUBLA3', 1, 1, { comanda_linie_id: cl3 })] })
+    const k = await comandaNoua(db, ACH, { ...RON, proiect_id: PROIECT, livrare_tip: 'santier' }, [L('MAT_DUBLA3', 1, 1, { comanda_linie_id: cl3 })])
+    const kk = await salv(db, ACH, { id: k.id, ver: k.ver, antet: {}, linii: [...trimise(k.linii), L('MAT_DUBLA3', 1, 1, { comanda_linie_id: cl3 })] })
+    ok(refuz(dd, 'CF_LEGATURA_REPARTIZATA') && !k.err && refuz(kk, 'CF_LEGATURA_REPARTIZATA'), `r5: aceeasi linie de cerere de doua ori in aceeasi comanda = CF_LEGATURA_REPARTIZATA (${dd.cod} / ${k.err || 'ok'} / ${kk.cod})`)
+    // comanda anulata elibereaza linia: o comanda noua pe ea trece
+    await db.exec(`UPDATE public.comenzi_furnizor SET status = 'anulata' WHERE id = ${a.r.comanda_id}`)
+    const y = await salv(db, ACH, { antet: { ...tel, furnizor_id: 2 }, linii: [L('MAT_DUBLA', 5, 10, { comanda_linie_id: cl })] })
+    ok(!y.err && y.r.status === 'emisa', `r5: dupa anularea comenzii care o tinea, linia cererii se poate comanda din nou (${y.err || 'ok'})`) }
 }
 
 // =============================================================================================================================================
@@ -861,15 +922,23 @@ if (ruleaza('t5')) {
   const db = await bazaAzi(); ok((await aplica(db)).ok, 'migrarea aplicata')
   const s0 = await stare(db)
   const c = await ruleazaClona(db, CLONA)
-  const S = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10', 'S11', 'S12', 'S13']
+  const S = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10', 'S11', 'S12', 'S13', 'S14', 'S15']
   ok(!c.err && c.fin === 'PROBA_20270326a_GATA neacoperite=0' && S.every(s => c.note.some(n => n.startsWith(`OK ${s}:`))) && egal(await stare(db), s0),
-    `clona 326a: S1..S13 trec, GATA neacoperite=0, nicio urma (${c.err || c.fin} | ${c.note.filter(n => /^(OK|NEACOPERIT) S/.test(n)).map(n => n.slice(0, 7)).join(' ')})`)
+    `clona 326a: S1..S15 trec, GATA neacoperite=0, nicio urma (${c.err || c.fin} | ${c.note.filter(n => /^(OK|NEACOPERIT) S/.test(n)).map(n => n.slice(0, 7)).join(' ')})`)
   if (c.err) console.log('      ' + c.note.slice(-3).join(' | '))
+  // r5: S12 isi creeaza furnizorii si contul (nu cade pe datele existente cand crearea merge)
+  ok(!c.note.some(n => /^S12: (furnizorii|contul) probei nu s-au? putut crea/.test(n)), 'clona 326a r5: S12 si-a creat singura furnizorii si al doilea cont')
   { const d = await bazaAzi(); await aplica(d); await d.exec('DELETE FROM public.executie_proiecte'); const x = await ruleazaClona(d, CLONA)
-    ok(!x.err && x.fin === 'PROBA_20270326a_GATA neacoperite=2' && x.note.some(n => /^NEACOPERIT S6:/.test(n)) && x.note.some(n => /^NEACOPERIT S13:/.test(n)),
-      `clona fara proiecte: S6 si S13 NEACOPERIT declarate, neacoperite=2 (${x.err || x.fin})`) }
-  { const d = await bazaAzi(); await aplica(d); await d.exec('UPDATE public.comenzi_furnizor SET furnizor_id = NULL; DELETE FROM public.logistica_furnizori'); const x = await ruleazaClona(d, CLONA)
-    ok(!x.err && x.fin === 'PROBA_20270326a_GATA neacoperite=1' && x.note.some(n => /^NEACOPERIT S12:/.test(n)), `clona fara furnizori: S12 NEACOPERIT declarat, neacoperite=1 (${x.err || x.fin})`) }
+    ok(!x.err && x.fin === 'PROBA_20270326a_GATA neacoperite=3' && ['S6', 'S13', 'S15'].every(s => x.note.some(n => n.startsWith(`NEACOPERIT ${s}:`))),
+      `clona fara proiecte: S6, S13 si S15 NEACOPERIT declarate, neacoperite=3 (${x.err || x.fin})`) }
+  { const d = await bazaAzi(); await aplica(d); await d.exec('UPDATE public.comenzi_furnizor SET furnizor_id = NULL; DELETE FROM public.logistica_furnizori; DELETE FROM public.user_module_access WHERE profile_id <> \'' + OWN + '\'; DELETE FROM public.profiles WHERE id <> \'' + OWN + '\''); const x = await ruleazaClona(d, CLONA)
+    ok(!x.err && x.note.some(n => /^OK S12:/.test(n)) && !x.note.some(n => /^NEACOPERIT S12:/.test(n)),
+      `r5: clona fara furnizori si cu un singur cont: S12 isi creeaza furnizorii si contul si trece (${x.err || x.fin})`) }
+  { const d = await bazaAzi(); await aplica(d)
+    await d.exec("UPDATE public.comenzi_furnizor SET furnizor_id = NULL; DELETE FROM public.logistica_furnizori; ALTER TABLE public.logistica_furnizori ADD CONSTRAINT proba_fara_furnizori_noi CHECK (false) NOT VALID")
+    const x = await ruleazaClona(d, CLONA)
+    ok(!x.err && x.note.some(n => /^S12: furnizorii probei nu s-au putut crea/.test(n)) && x.note.some(n => /^NEACOPERIT S12:/.test(n)) && /neacoperite=[1-9]/.test(x.fin || ''),
+      `r5: clona unde furnizorii nu se pot crea si nu exista: S12 spune de ce si e NEACOPERIT (${x.err || x.fin})`) }
   { const d = await bazaAzi(); const x = await ruleazaClona(d, CLONA)
     ok(/nu e aplicata/.test(x.err || ''), `clona fara migrare = oprire cu mesaj clar (${scurt(x.err, 80)})`) }
   { const d = await bazaAzi(); await aplica(d); await d.exec("INSERT INTO public.comenzi_furnizor (numar_comanda, livrare_tip, moneda, persoana_contact) VALUES ('REST', 'sediu', 'RON', 'Proba 20270326a')"); const x = await ruleazaClona(d, CLONA)
@@ -890,6 +959,10 @@ if (ruleaza('t5')) {
     // S9 cheama functia direct, la nivelul de sus (nu intr-un DO cu EXCEPTION): refuzul plasei iese ca eroare bruta a probei
     ['ancora scoasa (plasa judeca si pe calea functiei)', '    RETURN NULL;\n  END IF;\n  -- cat adauga ACEST rand', '    NULL;\n  END IF;\n  -- cat adauga ACEST rand', /^CF_PRAG_APROBARE: comanda .* ajunge la 2500 lei prin repere/],
     ['identitatea din incarcatura', "                               'data_livrare_estimata', 'data_emitere']\n", "                               'data_livrare_estimata', 'data_emitere', 'emisa_de']\n", /^PROBA S1: identitatea din incarcatura/],
+    // r5
+    ['reducerea dupa receptie partiala refuzata (forma e620e1f4)', '          IF v_l.cantitate_primita IS NULL THEN\n', '          IF true THEN\n', /^PROBA S14: 10 comandate, 4 primite -> 8 trebuia sa treaca/],
+    ['cantitatea sub cea primita permisa', '          IF v_cant < v_minim THEN\n', '          IF false THEN\n', /^PROBA S14: 3 sub cele 4 primite/],
+    ['repartizarea altei comenzi nejudecata', "      IF FOUND THEN\n        RAISE EXCEPTION 'CF_LEGATURA_REPARTIZATA: reperul % al cererii interne e deja pe comanda", "      IF false THEN\n        RAISE EXCEPTION 'CF_LEGATURA_REPARTIZATA: reperul % al cererii interne e deja pe comanda", /^PROBA S15: a doua comanda telefonica pe linia repartizata/],
   ]) {
     const tm = mutant(de, la), cm = CLONA.split(MD5_SALVEAZA).join(md5(corpDinText(tm, ANTET_SALVEAZA))).split(MD5_PRAG_NOU).join(md5(corpDinText(tm, ANTET_PRAG_OR)))
     const d = await bazaAzi(); const a = await aplica(d, tm); const x = a.ok ? await ruleazaClona(d, cm) : { err: 'aplicare refuzata: ' + a.err }

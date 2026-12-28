@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import {
   RPC_SALVARE, cititLinie, linieFormularDinComanda, liniiFormularPentruServer, liniiExistentePentruServer, planSalvare, rezultatSalvare,
   reconciliazaFormularDupaConflict, MESAJ_CONFLICT, diferenteAntet, rezolvaConflictFormular, pdfEmitere,
-  pdfInListare, eDuplicatStorage, decizieReluareEmitere,
+  pdfInListare, eDuplicatStorage, decizieReluareEmitere, utilizatorEmitere,
   executaIntentie, reiaIntentie, renuntaIntentie, alegeIntentieVeche, descriereIntentie, comandaDinCerere, amprentaIntentie,
 } from './achizitiiSalvare.js'
 import { registruPlanuri, executaPlan, ID_PLAN, mesajEroareCF } from './achizitiiRetur.js'
@@ -90,7 +90,59 @@ describe('planul și cheia de intenție (L04 / L05)', () => {
     expect(apeluri[1].args).toEqual(apeluri[0].args)   // aceeași cheie, aceeași încărcătură
     expect(apeluri[0].inRegistru).toBe(true)
     expect(registru.citeste(ID_PLAN.salvare(7))).toBeNull()
-    expect(ID_PLAN.salvare(null)).toBe('salvare:noua'); expect(ID_PLAN.salvare(7)).toBe('salvare:7'); expect(ID_PLAN.emitere(7)).toBe('emitere:7')
+    expect(ID_PLAN.salvare(null)).toBe('salvare:noua'); expect(ID_PLAN.salvare(7)).toBe('salvare:7'); expect(ID_PLAN.emitere(7, 'u-1')).toBe('emitere:7:u-1')
+  })
+})
+
+describe('r5 (review r63 pe #1541 r4)', () => {
+  // P1: PDF-ul semnat de alt utilizator — planul emiterii e legat de cel logat
+  it('planul emiterii stă pe cheia (comanda, utilizator): alt cont nu vede planul (și PDF-ul) altcuiva; fără utilizator = nicio cheie', () => {
+    expect(ID_PLAN.emitere(7, 'A')).not.toBe(ID_PLAN.emitere(7, 'B'))
+    expect(ID_PLAN.emitere(7, null)).toBeNull(); expect(ID_PLAN.emitere(7, ' ')).toBeNull(); expect(ID_PLAN.emitere(7)).toBeNull()
+    const registru = registruPlanuri(memorie())
+    const planA = planSalvare({ comandaId: 7, versiune: 'v1', antet: { data_emitere: '2026-12-28', pdf_comanda_path: '7/2026-12-28_A_comanda.pdf' }, linii: null, mod: 'emite', gen: () => 'kA' })
+    expect(registru.scrie(ID_PLAN.emitere(7, 'A'), { v: 1, ...planA })).toBe(true)
+    // B intră în același browser: nu găsește planul lui A → documentul se reface (cale nouă), cheie nouă
+    const pB = pdfEmitere(registru.citeste(ID_PLAN.emitere(7, 'B')), () => '7/2026-12-28_B_comanda.pdf')
+    expect(pB).toEqual({ cale: '7/2026-12-28_B_comanda.pdf', reluare: false })
+    // A, revenit, își regăsește planul și PDF-ul lui (reluare identică)
+    expect(pdfEmitere(registru.citeste(ID_PLAN.emitere(7, 'A')), () => 'nou')).toEqual({ cale: '7/2026-12-28_A_comanda.pdf', reluare: true })
+  })
+  it('utilizatorul emiterii = sesiunea din browser, egală cu contul paginii; lipsă / altul = nu se emite', () => {
+    expect(utilizatorEmitere('u-1', 'u-1')).toEqual({ uid: 'u-1' })
+    expect(utilizatorEmitere(null, 'u-1').eroare).toMatch(/nu se știe cine e logat/)
+    expect(utilizatorEmitere('u-2', 'u-1').eroare).toMatch(/nu mai e cel din pagină/)
+    expect(utilizatorEmitere('u-2', undefined).eroare).toMatch(/nu mai e cel din pagină/)
+  })
+  it('ecranul: emiterea citește sesiunea, verifică contul paginii și ține planul pe (comanda, utilizator)', () => {
+    const src = citeste('Achizitii.jsx')
+    const emite = src.slice(src.indexOf('  const emiteComanda = async (c) => {'), src.indexOf('  // ── TKT-2026-0347: cererile către RPC-urile 20270110a'))
+    expect(emite).toMatch(/const \{ data: dSesiune \} = await supabase\.auth\.getSession\(\)\n\s*const cine = utilizatorEmitere\(dSesiune\?\.session\?\.user\?\.id, profile\?\.id\)\n\s*if \(cine\.eroare\) throw new Error\(cine\.eroare\)\n\s*const idEmitere = ID_PLAN\.emitere\(c\.id, cine\.uid\)\n\s*const planVechi = planNeconfirmat\(idEmitere\)/)
+    expect(src.match(/ID_PLAN\.emitere\(/g)).toHaveLength(1)
+    // sesiunea se citește înaintea PDF-ului și a oricărui apel
+    expect(emite.indexOf('getSession()')).toBeLessThan(emite.indexOf('facePdf'))
+  })
+  // P2: „Modifică repere” pe comanda emisă — desprinderea se confirmă în același panou
+  it('modul linii trimite desprinde doar pe reperul legat, bifat', () => {
+    const comanda = { id: 7, linii: [L(1), L(2, { comanda_linie_id: 40 })] }
+    const linii = liniiExistentePentruServer(comanda, l => ({ cantitate: 5, observatii: null, desprinde: true }))
+    expect(linii[0]).not.toHaveProperty('desprinde')
+    expect(linii[1]).toMatchObject({ id: 2, cantitate: 5, desprinde: true })
+    expect(liniiExistentePentruServer(comanda, () => ({ cantitate: 5, desprinde: false }))[1]).not.toHaveProperty('desprinde')
+  })
+  it('panoul „Modifică repere”: bifa „desprinde de cerere” pe reperele legate, trimisă la salvare', () => {
+    const src = citeste('Achizitii.jsx')
+    const panou = src.slice(src.indexOf('{editRepere && ('), src.indexOf('{/* Panel modificare termene livrare'))
+    expect(panou).toMatch(/\{l\.comanda_linie_id != null && \(\n\s*<label[^\n]*\n\s*<input type="checkbox" checked=\{!!repereLocal\[l\.id\]\?\.desprinde\} onChange=\{e => setRepereLocal\(p => \(\{ \.\.\.p, \[l\.id\]: \{ \.\.\.p\[l\.id\], desprinde: e\.target\.checked \} \}\)\)\}/)
+    expect(panou).toMatch(/desprinde de cerere/)
+    const act = src.slice(src.indexOf('    salveazaModificariRepere: async'), src.indexOf('    stergeLinie: async'))
+    expect(act).toMatch(/desprinde: !!p\.desprinde \}/)
+  })
+  it('mesajele noilor refuzuri: sub cea primită; linia cererii deja comandată (cu numărul comenzii)', () => {
+    const m = msg => mesajEroareCF({ code: 'P0001', message: msg })
+    expect(m('CF_CANTITATE_SUB_PRIMIT: reperul Teava are 4 primite (cu inlocuirile asteptate); cantitatea comandata nu scade sub ele')).toMatch(/^Cantitatea comandată nu scade sub cea primită: reperul Teava are 4 primite/)
+    expect(m('CF_LEGATURA_REPARTIZATA: reperul Teava al cererii interne e deja pe comanda CF-1-0023; reincarcati cererea (nimic salvat)')).toMatch(/^Reperul cererii interne e deja comandat.*CF-1-0023/)
+    expect(m('CF_LEGATURA_CANTITATE: reperul X e legat')).toMatch(/bifa „desprinde de cerere”/)
   })
 })
 

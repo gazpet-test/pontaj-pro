@@ -51,12 +51,13 @@ export function liniiFormularPentruServer(liniiForm, liniiComanda) {
 }
 
 // reperele EXISTENTE ale comenzii (modul 'linii': „Modifică repere”, termene, ștergere): toate, cu valorile citite; `schimbare(l)` întoarce
-// ce se schimbă pe reper ({ cantitate, observatii, termen_livrare } parțial sau { sterge: true }) ori null (neschimbat)
+// ce se schimbă pe reper ({ cantitate, observatii, termen_livrare, desprinde } parțial sau { sterge: true }) ori null (neschimbat).
+// r5 (review r63, P2): `desprinde: true` = omul a bifat „desprinde de cerere” în „Modifică repere” (doar pe un reper legat de cererea internă)
 export function liniiExistentePentruServer(comanda, schimbare = () => null) {
   return sortate(comanda?.linii).map(l => {
     const s = schimbare(l) || {}
     if (s.sterge) return { id: l.id, citit: cititLinie(l), sterge: true }
-    return {
+    const r = {
       id: l.id, citit: cititLinie(l), denumire: l.denumire, um: l.um ?? null,
       cantitate: s.cantitate !== undefined ? s.cantitate : Number(l.cantitate),
       pret_unitar: numarSauNull(l.pret_unitar),
@@ -64,6 +65,8 @@ export function liniiExistentePentruServer(comanda, schimbare = () => null) {
       observatii: s.observatii !== undefined ? s.observatii : (l.observatii ?? null),
       display_order: l.display_order ?? 0,
     }
+    if (s.desprinde === true && l.comanda_linie_id != null) r.desprinde = true
+    return r
   })
 }
 
@@ -330,6 +333,17 @@ export function pdfEmitere(planVechi, caleNoua) {
   const cale = planVechi?.pasi?.[0]?.args?.p_antet?.pdf_comanda_path
   if (typeof cale !== 'string' || !cale) return { eroare: 'Emiterea rămasă fără răspuns nu are PDF-ul înregistrat — reîncărcați pagina și verificați comanda înainte de a relua.' }
   return { cale, reluare: true }
+}
+
+// ── r5 (review r63 pe #1541 r4, P1): PDF-ul emiterii poartă semnătura celui LOGAT ───────────────────────────────────────────────────
+// Planul emiterii stă în registru pe cheia (comanda, utilizator) — ID_PLAN.emitere(comandaId, uid): un alt cont care intră în același
+// browser nu vede planul (și PDF-ul) altcuiva, ci emite cu documentul lui, refăcut. Utilizatorul = sesiunea din browser (cea cu care serverul
+// scrie emisa_de = auth.uid()), care trebuie să fie și contul paginii (al cărui nume / semnătură intră în PDF); altfel nu se emite.
+export function utilizatorEmitere(uidSesiune, uidPagina) {
+  const s = uidSesiune == null ? '' : String(uidSesiune).trim(), p = uidPagina == null ? '' : String(uidPagina).trim()
+  if (!s) return { eroare: 'Sesiunea a expirat sau nu se știe cine e logat — reîncărcați pagina înainte de emitere.' }
+  if (s !== p) return { eroare: 'Contul logat în acest browser nu mai e cel din pagină (s-a schimbat utilizatorul) — reîncărcați pagina înainte de emitere; nimic nu s-a trimis.' }
+  return { uid: s }
 }
 
 // ── r3 (review jak r2, P1): documentul TREBUIE să existe înainte de retrimiterea emiterii ──────────────────────────────────────────────

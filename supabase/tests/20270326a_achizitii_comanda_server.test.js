@@ -336,7 +336,7 @@ describe('20270326a / 20270326b: forma pentru runner, probele pe clona, scriptul
     expect(ecran).not.toMatch(/from\('comenzi_furnizor'\)\s*\.\s*insert\(/)
     expect(ecran).toMatch(/planSalvare\(\{/)
     expect(ecran).toMatch(/rezultatSalvare\(rez\)/)
-    expect(ecran).toContain('ID_PLAN.emitere(c.id)')
+    expect(ecran).toContain('ID_PLAN.emitere(c.id, cine.uid)')   // r5: planul emiterii e al utilizatorului logat
     expect(ecran).toContain('ID_PLAN.salvare(')
     // pragul in ecran: aceeasi rotunjire la bani ca serverul (round(total, 2) >= 2500; (15 x 32,80 + 8) x 5 = 2500)
     expect(brut('src/achizitiiCurs.js')).toContain('export const leiRotunjiti = lei => (lei == null ? null : Math.round(Number(lei) * 100) / 100)')

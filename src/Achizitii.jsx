@@ -26,7 +26,7 @@ import {
   rezultatSalvareReceptie,
 } from './achizitiiRetur.js'
 // 20270326a: salvarea comenzii (antet + repere + legătura cu cererea internă) într-un singur apel pe server, cu versiune și cheie de intenție
-import { linieFormularDinComanda, liniiFormularPentruServer, liniiExistentePentruServer, planSalvare, rezultatSalvare, rezolvaConflictFormular, pdfEmitere, pdfInListare, eDuplicatStorage, decizieReluareEmitere,
+import { linieFormularDinComanda, liniiFormularPentruServer, liniiExistentePentruServer, planSalvare, rezultatSalvare, rezolvaConflictFormular, pdfEmitere, pdfInListare, eDuplicatStorage, decizieReluareEmitere, utilizatorEmitere,
   executaIntentie, reiaIntentie, renuntaIntentie, alegeIntentieVeche, descriereIntentie } from './achizitiiSalvare.js'
 import ReturModal, { ReconciliereModal, BandaNeconfirmata } from './achizitii/ReturModal.jsx'
 import ReturIstoric from './achizitii/ReturIstoric.jsx'
@@ -1412,7 +1412,7 @@ function ComandaDetailModal({ comanda, ctx, profile, profilesMap, onClose, actio
   const [repereLocal, setRepereLocal] = useState({})
   const deschideEditRepere = () => {
     const init = {}
-    ;(c.linii || []).forEach(l => { init[l.id] = { cantitate: l.cantitate ?? '', observatii: l.observatii || '' } })
+    ;(c.linii || []).forEach(l => { init[l.id] = { cantitate: l.cantitate ?? '', observatii: l.observatii || '', desprinde: false } })
     setRepereLocal(init)
     setEditRepere(true)
   }
@@ -1661,13 +1661,21 @@ function ComandaDetailModal({ comanda, ctx, profile, profilesMap, onClose, actio
         {editRepere && (
           <div style={{ marginTop:14, padding:14, background:G.bg, borderRadius:10, border:`1px solid ${G.red}55` }}>
             <div style={{ fontSize:13, fontWeight:800, color:G.red, marginBottom:4 }}>✏️ Modifică / șterge repere</div>
-            <div style={{ fontSize:11, color:G.muted, marginBottom:10 }}>Pentru repere anulate sau modificate de furnizor. Ștergerea scoate reperul definitiv din comandă (nu va intra în PV/stoc). Cantitatea 0 îl păstrează în comandă dar nu intră în stoc.</div>
+            <div style={{ fontSize:11, color:G.muted, marginBottom:10 }}>Pentru repere anulate sau modificate de furnizor. Ștergerea scoate reperul definitiv din comandă (nu va intra în PV/stoc). Cantitatea 0 îl păstrează în comandă dar nu intră în stoc. După o recepție parțială cantitatea se poate micșora, dar nu sub cea primită.</div>
             {(c.linii || []).slice().sort((a, b) => (a.display_order || 0) - (b.display_order || 0)).map(l => (
               <div key={l.id} style={{ display:'flex', alignItems:'center', gap:10, padding:'7px 0', borderTop:`1px solid ${G.border}`, flexWrap:'wrap' }}>
                 <div style={{ flex:1, minWidth:180, fontSize:13 }}>{l.denumire}<span style={{ color:G.muted }}> · {l.um || ''}</span></div>
                 <input type="number" min="0" step="any" value={repereLocal[l.id]?.cantitate ?? ''} onChange={e => setRepereLocal(p => ({ ...p, [l.id]: { ...p[l.id], cantitate: e.target.value } }))} placeholder="cant." style={{ ...S.input, maxWidth:110 }} />
                 <input value={repereLocal[l.id]?.observatii ?? ''} onChange={e => setRepereLocal(p => ({ ...p, [l.id]: { ...p[l.id], observatii: e.target.value } }))} placeholder="specificații / motiv modificare" style={{ ...S.input, maxWidth:260 }} />
                 <button onClick={() => actions.stergeLinie(c, l)} disabled={busy} title="Șterge reperul (anulat de furnizor)" style={{ ...S.btnS, fontSize:13, color:G.red, borderColor:G.red + '66' }}>🗑</button>
+                {/* r5 (review r63, P2): pe comanda emisă, reperul legat de cererea internă nu scade sub cantitatea cerută cât e legat — desprinderea
+                    se confirmă aici, în același panou (ca în formularul ciornei); serverul o primește pe reper (desprinde) */}
+                {l.comanda_linie_id != null && (
+                  <label style={{ flexBasis:'100%', display:'flex', alignItems:'center', gap:8, fontSize:11.5, color: repereLocal[l.id]?.desprinde ? G.orange : G.muted, cursor:'pointer' }}>
+                    <input type="checkbox" checked={!!repereLocal[l.id]?.desprinde} onChange={e => setRepereLocal(p => ({ ...p, [l.id]: { ...p[l.id], desprinde: e.target.checked } }))} style={{ accentColor:G.orange }} />
+                    🔗 legat de cererea internă (cantitatea nu scade sub cea cerută cât e legat) — <b>desprinde de cerere</b>{repereLocal[l.id]?.desprinde ? ' (confirmat: la salvare legătura se rupe, restul cererii rămâne de comandat)' : ''}
+                  </label>
+                )}
               </div>
             ))}
             <div style={{ display:'flex', gap:10, justifyContent:'flex-end', marginTop:12 }}>
@@ -2034,7 +2042,13 @@ export default function AchizitiiPage() {
     // 20270326a: o emitere trimisă fără răspuns confirmat se retrimite IDENTIC (aceeași cheie, același PDF, aceeași versiune) — L05.
     // r2 (jak r1, P1): la reluare PDF-ul NU se regenerează și NU se reîncarcă — documentul de la prima încercare poate fi deja cel emis
     // (emitere comisă, răspuns pierdut); se retrimite doar planul vechi, cu calea lui. O emitere nouă încarcă pe o cale nouă, fără suprascriere.
-    const idEmitere = ID_PLAN.emitere(c.id)
+    // r5 (review r63, P1): planul emiterii e al utilizatorului LOGAT (PDF-ul poartă semnătura lui): alt cont în același browser nu vede planul
+    // altcuiva și emite cu documentul lui, refăcut pe o cale nouă; fără utilizator cunoscut nu se emite
+    // (sesiunea din browser = cea cu care serverul înregistrează emitentul; trebuie să fie contul pentru care se semnează PDF-ul)
+    const { data: dSesiune } = await supabase.auth.getSession()
+    const cine = utilizatorEmitere(dSesiune?.session?.user?.id, profile?.id)
+    if (cine.eroare) throw new Error(cine.eroare)
+    const idEmitere = ID_PLAN.emitere(c.id, cine.uid)
     const planVechi = planNeconfirmat(idEmitere)
     const pdf = pdfEmitere(planVechi, () => `${c.id}/${todayISO()}_${uniq8()}_comanda.pdf`)
     if (pdf.eroare) throw new Error(pdf.eroare)
@@ -2391,7 +2405,7 @@ export default function AchizitiiPage() {
           comandaId: c.id, versiune: c.updated_at, antet: {}, mod: 'linii',
           linii: liniiExistentePentruServer(c, l => {
             const p = (patchMap || {})[l.id]
-            return p ? { cantitate: p.cantitate === '' ? 0 : Number(p.cantitate), observatii: p.observatii?.trim() || null } : null
+            return p ? { cantitate: p.cantitate === '' ? 0 : Number(p.cantitate), observatii: p.observatii?.trim() || null, desprinde: !!p.desprinde } : null
           }),
           descriere: `modificarea reperelor ${atinse.join(', ') || ''} din ${c.numar_comanda || ''}`,
         }))

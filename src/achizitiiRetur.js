@@ -196,7 +196,10 @@ const MESAJE_CF_CU_DETALIU = {
   CF_LEGATURA_INVALIDA: 'Legătura cu cererea internă nu se poate face',
   CF_LEGATURA_PROIECT: 'Comanda are repere legate de cererile proiectului ei — mutarea pe alt proiect cere desprinderea lor explicită',
   CF_LEGATURA_MATERIAL: 'Materialul / UM-ul unui reper legat de cererea internă nu se schimbă — desprindeți-l explicit',
-  CF_LEGATURA_CANTITATE: 'Cantitatea unui reper legat de cererea internă nu scade sub cea cerută (restul nu are gestiune) — desprindeți-l explicit',
+  CF_LEGATURA_CANTITATE: 'Cantitatea unui reper legat de cererea internă nu scade sub cea cerută (restul nu are gestiune) — desprindeți-l explicit (bifa „desprinde de cerere”)',
+  // r5: reperul primit parțial nu scade sub cantitatea primită; linia cererii e deja pe altă comandă activă (detaliul spune numărul ei)
+  CF_CANTITATE_SUB_PRIMIT: 'Cantitatea comandată nu scade sub cea primită',
+  CF_LEGATURA_REPARTIZATA: 'Reperul cererii interne e deja comandat — nimic nu s-a salvat',
 }
 export const MESAJ_NECUNOSCUT = 'Rezultat necunoscut (conexiunea s-a întrerupt). Apăsați din nou: se retrimite exact aceeași cerere, fără dublare.'
 export function codCF(error) {
@@ -442,7 +445,9 @@ export const ID_PLAN = {
   transport: (comandaId) => `transport:${comandaId}`,
   // 20270326a: salvarea comenzii pe server (formular / repere / termene: o intenție pe comandă; comanda nouă = pe fereastra care o creează)
   salvare: (comandaId) => `salvare:${comandaId ?? 'noua'}`,
-  emitere: (comandaId) => `emitere:${comandaId}`,
+  // r5 (review r63, P1): emiterea poartă PDF-ul SEMNAT de cel logat → planul ei e al utilizatorului: alt cont în același browser nu-l vede
+  // (nu-l retrimite cu semnătura altuia), ci emite cu documentul lui, refăcut. Fără utilizator cunoscut = null (ecranul nu emite)
+  emitere: (comandaId, utilizator) => (utilizator == null || String(utilizator).trim() === '') ? null : `emitere:${comandaId}:${String(utilizator).trim()}`,
 }
 // O cerere neconfirmată rămâne accesibilă indiferent dacă operația ar mai fi permisă ACUM: un retur integral comis cu răspunsul pierdut
 // lasă primit efectiv 0, deci butonul „↩️ Retur” ar dispărea și planul n-ar mai putea fi retrimis / confirmat. Cât există planul în
