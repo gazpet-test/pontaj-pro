@@ -1,5 +1,41 @@
 # Paw v4.6.8 - jak pe Codex 0.179.0 + gpt-6.3-astra (NEINSTALAT) - raport
 
+## Runda 8 (28.12.2026): sonda pe forma REALA a lui 0.179.0
+
+Pasul 2b rulat de chat pe binarul real a refuzat profilul curat (`JAK_CONFIG_REFUZAT windows`). Politica ramane aceeasi
+(orice abatere = refuz); s-a schimbat doar referinta: in loc de "tot ce nu e in profil e null / gol" (fals pe 0.179.0),
+configuratia efectiva se compara cu un INSTANTANEU exact al valorilor implicite din 0.179.0, scris in sonda. In aceasta
+runda agentul a putut rula Codex 0.179.0 prin `node` (fara model, fara login, `CODEX_HOME` temporar sters dupa):
+raspunsurile reale sunt fixturile noi din `teste/`.
+
+| Cauza (2b real) | Reparatie | Unde | Teste |
+|---|---|---|---|
+| `windows.allow_mxc: null`; config/read completeaza implicitele fara origine | `DEFAULTS` = instantaneul exact al configuratiei efective 0.179.0 fara frunzele profilului jak (98 de chei, cheie + tip + valoare; null = nesetat, doar pentru cheile din instantaneu). `validate()`: intai cheile profilului (EXPECTED + `features` + `projects`) exact, apoi orice cheie necunoscuta = `cheie_in_plus`, lipsa = `cheie_lipsa`, alta valoare = `valoare_implicita`. Dovada: configuratia reala = `DEFAULTS` + profil, identic. | `jak_config_probe.py` `DEFAULTS`, `profile`, `merged`, `wanted`, `validate` | `RealShape` (fiecare din cele 120 de valori implicite schimbata / stearsa, camp / cheie in plus), `Probe`, `RealNegatives` |
+| Provenienta | Neschimbata pentru tot ce conteaza: fiecare frunza a profilului (50) cere origine din stratul ei; o valoare fara origine e admisa DOAR daca nu e in profil SI e exact cea din instantaneu (orice abatere fara origine = `origine_lipsa`). | `validate_origins` | `RealShape` (implicitele fara origine trec, cele schimbate nu; fiecare din cele 50 de origini reale stearsa pe rand = refuz) |
+| `features` are functii implicite true si un null | `DEFAULTS.features` = 14 functii neoprite din config/read (valori exacte, `network_proxy` null). Restul = cele oprite din profil, exact `false`. | `DEFAULTS['features']` | `RealShape`, `RealNegatives` (`functie_true_in_plus`, `functie_implicita_oprita`, `functie_oprita_repornita`) |
+| `configRequirements` nu e null | `REQUIREMENTS` = raspunsul exact pentru profilul jak (`allowedLoginMethods ["chatgpt"]`, `allowLocal true`, restul null). Dovada: deriva din `forced_login_method` (profil gol = null, "api" = ["api"]); comparat EXACT, orice alta forma = `requirements`. | `validate_requirements` | `ProbeProtocol`, `Layers`, `RealShape` (>250 de mutanti pe cerinte) |
+| `features list` fara `codex_hooks` / `connectors` / `memory_tool` | Aliasuri dovedite pe binar: `codex_hooks`->`hooks`, `connectors`->`apps`, `memory_tool`->`memories` (aliasul singur muta canonica; nu apar in lista). Acceptate doar ABSENTE din lista, cu canonica prezenta si `false`. Raman oprite in config / override. | `jak.ps1` `GetJakFeatureAliases`, `AssertJakFeaturesList`; sonda (alias true = `features`) | `FeaturesList` (~336 de cazuri), `RealNegatives` (cele 3 aliasuri puse true) |
+| Functii true necunoscute | Instantaneu exact al functiilor pornite (`GetJakFeaturesTrue`, 64): orice true in plus / lipsa / alta stare = refuz. Analizate pe rand cele riscante: 12 oprite acum (`shell_snapshot`, `goals`, `multi_agent`, `workspace_dependencies`, `code_mode_host`, `browser_use_full_cdp_access`, `in_app_chat`, `in_app_dictation`, `in_app_local_automation`, `in_app_voice`, `auth_elicitation`, `tool_call_mcp_elicitation`; total oprite 39). Fiecare dovedita true->false in `features list`; `debug prompt-input` identic inainte / dupa (uneltele vazute de model nu se schimba; martor: prompt-input reactioneaza la `sandbox_mode` si la `view_image` oprit). `unified_exec` nu se poate opri (binarul ignora flagul; catalogul modelului cere shell unified_exec): ramane in instantaneu. | `GetJakFeaturesOff`, `GetJakFeaturesTrue`, `GetJakConfig`, `FEATURES_OFF` | `Parity` (paritate pe 39, instantaneul true = lista reala minus `daemon_updates`) |
+| `daemon_updates` TRUE desi e pus false | NU e acceptata: `AssertJakFeaturesList` refuza exact `daemon_updates`. Dovada: ramane true cu config false, `-c` false si `--disable`; binarul spune ca se poate configura DOAR prin cerinte administrate locale (`requirements.toml`). Codul ei e in daemonul app-server-ului (bucla de actualizare), pornit din interfata interactiva; `exec --help` nu il mentioneaza, iar dupa sonda / `features list` / `mcp list` / `exec --help` nu apare niciun fisier de daemon in home. **DECIZIE DESCHISA** (mai jos). | `GetJakFeaturesTrue` (fara ea) | `FeaturesList` (lista reala = exact `jak_features_active_sau_necunoscute: daemon_updates`) |
+| Proiectul dublat (cheia cu ghilimele) | Venea din `-c projects."<cale>"` (Codex nu desparte cheia). Scos din override-uri; proiectul (`untrusted`) vine doar din config.toml, iar sonda cere `projects` EXACT. | `GetJakOverrides`, `InvokeJak`, `PROJECTS` | `Parity.test_overrides`, `RealNegatives.proiect_dublura_r7` |
+
+Fixturi noi (raspunsuri reale ale binarului, calea home inlocuita cu cea a instalarii): `fixtura_0179_raspuns.json`
+(config/read, configRequirements/read, skills/list), `fixtura_0179_features_list.txt` (254 de functii),
+`fixtura_0179_negative.json` (13 probe reale pe binar, cu motivul exact al sondei).
+
+**Decizii deschise (Razvan):**
+1. `daemon_updates`: A) se accepta true in instantaneu (`exec` nu porneste daemonul; dovada de mai sus); B) `requirements.toml`
+   local administrat cu `[features] daemon_updates = false` - cere relaxarea `AssertJakRules` (azi orice fisier de cerinte =
+   refuz) si poate atinge cdx; C) refuz in continuare, jak ramane pe 0.162.0. Pana la decizie jak REFUZA pe 0.179.0.
+2. Catalogul modelului `gpt-6.3-astra` da modelului unelte de colaborare (sub-agenti) indiferent de `features.multi_agent`;
+   sub-agentii au acelasi sandbox read-only, iar instructiunile modelului spun sa nu-i creeze decat la cerere. De acceptat sau nu.
+3. `allow_login_shell = true` e implicit in 0.179.0 (si in instantaneu): shell-ul poate fi pornit ca "login". De decis daca
+   se fixeaza `false` in profil (runda noua, cheie in plus in EXPECTED).
+
+NERULATE de agent in r8: `python` si `powershell` cu scripturi cer aprobare in aceasta sesiune. Testele Python si copia
+pasului 2b se ruleaza de chat; echivalentul pe binar s-a facut prin `node` (aceleasi cereri app-server, aceeasi validare
+portata, aceleasi 13 probe negative + calibrarea: refuz doar pe `daemon_updates`).
+
 ## Rebazare r7 (28.12.2026): baza = Gemini v4.6.7c, instalat azi
 
 v4.6.7c (PR #1493 head `c637bdcb`: `gemini_pw.py` `6208C95C...`, `SHA256.json` `3DC39330...`) s-a instalat pe 28.12 si testul ei de
@@ -172,7 +208,7 @@ chat: `"C:\Program Files\Python313\python.exe" -B docs/paw/run_paw_v468/teste/te
 | L09 | n/a. |
 | L10 | Fara secrete in pachet / runbook; mediul copilului jak ramane pe lista inchisa (neschimbat). |
 | L11 | n/a. |
-| L12 | `AssertJakFeaturesList`: lipsa / dublura / alt format = refuz (lista goala nu e "oprit"). |
+| L12 | `AssertJakFeaturesList`: lipsa / dublura / alt format = refuz (lista goala nu e "oprit"); r8: pornitele = instantaneu exact, aliasul trece doar absent cu canonica `false`. |
 | L13 | Regex ancorat cu `[regex]::Escape` si `[ \t]` (`AssertJakFeaturesList`); test pozitiv + negativ (prefixe). |
 | L14-L16 | n/a (fara migrari / porti BD / chei unice). |
 | L17 | n/a. |
@@ -181,4 +217,4 @@ chat: `"C:\Program Files\Python313\python.exe" -B docs/paw/run_paw_v468/teste/te
 | L20 | Teste pe calea legitima (config curat, `packagedDefaults`, `\\?\`, `.system`, `AGENTS.md` din repo, instalare reusita, revenire idempotenta) si pe refuzuri; probe negative pe binarul real la 2b; revenirea are proba proprie (pasul 4 + smoke). |
 | L21-L22 | n/a (fara raspunsuri AI scrise / cost nou; efortul fixat high). |
 | L23-L24 | n/a. |
-| L25 | Asteptari din surse independente (`tomllib`, `hashlib`, octetii scrisi de test pentru bin / config, lista din `cdx_security.ps1`, `run_paw_v464`); PowerShell real (inclusiv `cdx.ps1` pentru certificat), doar ACL-ul admin simulat; sonda rulata ca proces, pe stdio, ca de `AssertJakMcp`. Probele OS / Codex live (inclusiv cele negative) sunt in runbook (2b, 5), nerulate de agent. |
+| L25 | r8: asteptarile sondei = raspunsurile REALE ale binarului 0.179.0 (fixturi capturate, nu scrise de mana), straturile comparate cu `tomllib` pe config.toml jak. Asteptari din surse independente (`tomllib`, `hashlib`, octetii scrisi de test pentru bin / config, lista din `cdx_security.ps1`, `run_paw_v464`); PowerShell real (inclusiv `cdx.ps1` pentru certificat), doar ACL-ul admin simulat; sonda rulata ca proces, pe stdio, ca de `AssertJakMcp`. Probele OS / Codex live (inclusiv cele negative) sunt in runbook (2b, 5), nerulate de agent. |

@@ -6,6 +6,13 @@ fiecarei chei (doar profilul jak + override-urile lansatorului + valorile implic
 cerintele administrate (registru / requirements.toml / cloud) si inventarul de skills al runtime-ului.
 r3: provenienta e DOVEDITA pe fiecare valoare efectiva (validate_origins): origine prezenta, strat raportat exact,
 valoare identica in acel strat; origins gol / partial = refuz.
+r8 (forma REALA a lui Codex 0.179.0, 28.12.2026): config/read intoarce si valorile implicite completate de binar (chei
+tipate cu null, tabele cu campuri null, functii implicite). Binarul e fixat prin amprenta, deci configuratia efectiva
+trebuie sa fie EXACT profilul jak peste instantaneul versionat al valorilor implicite (DEFAULTS, luat din raspunsul real):
+cheie in plus / lipsa, alt tip, alta valoare (inclusiv o functie true in plus sau un alias pus true) = refuz. null e
+"nesetat" doar unde instantaneul are null. Provenienta ramane obligatorie pentru toate valorile profilului si pentru orice
+valoare care difera de instantaneul implicit. configRequirements/read = EXACT instantaneul real (derivat din
+forced_login_method = "chatgpt", dovedit pe binar: fara cheie -> requirements null).
 """
 import json
 import os
@@ -24,7 +31,10 @@ FEATURES_OFF = (
     'browser_use', 'browser_use_external', 'in_app_browser', 'computer_use', 'remote_control',
     'external_migration', 'external_agent_memory_import', 'memories', 'memory_tool', 'image_generation',
     'recommended_plugins', 'plugin_discovery_prefetch', 'plugin_sharing', 'tool_suggest',
-    'daemon_auto_start', 'daemon_updates', 'in_app_updates')
+    'daemon_auto_start', 'daemon_updates', 'in_app_updates',
+    'shell_snapshot', 'goals', 'multi_agent', 'workspace_dependencies', 'code_mode_host',
+    'browser_use_full_cdp_access', 'in_app_chat', 'in_app_dictation', 'in_app_local_automation', 'in_app_voice',
+    'auth_elicitation', 'tool_call_mcp_elicitation')
 # Aceleasi valori ca in GetJakConfig (jak.ps1); "ultra" ar delega automat sarcini (multi-agent).
 EXPECTED_MODEL = 'gpt-6.3-astra'
 EXPECTED_EFFORT = 'high'
@@ -42,8 +52,169 @@ EXPECTED = {
     'windows': {'sandbox': 'unelevated'},
     'skills': {'include_instructions': False, 'bundled': {'enabled': False}},
 }
-# Orice alta cheie din configuratia efectiva trebuie sa fie nesetata (null) sau goala.
-EMPTY = (None, {}, [])
+# r8: proiectul din config.toml jak, EXACT (fara alt proiect; dublura din `-c projects."..."` a fost scoasa din override-uri).
+PROJECTS = {'C:\\Users\\Gazpet-Ai\\gazpet-erp': {'trust_level': 'untrusted'}}
+# r8: instantaneul EXACT al valorilor implicite din Codex 0.179.0 (config/read real cu profilul jak, 28.12.2026, binar fixat
+# prin amprenta): tot ce raporta binarul in afara valorilor puse de profil (EXPECTED, FEATURES_OFF, PROJECTS). Cheie, tip si
+# valoare; null = nesetat. Schimbat doar printr-o captura noua pe binarul revizuit (test: teste/fixtura_0179_raspuns.json).
+DEFAULTS = json.loads(r'''{
+ "agents": null,
+ "allow_login_shell": true,
+ "allow_symlinked_codex_home": null,
+ "analytics": null,
+ "approvals_reviewer": null,
+ "apps": null,
+ "apps_mcp_product_sku": null,
+ "audio": null,
+ "auto_review": null,
+ "background_terminal_max_timeout": 300000,
+ "browser_use": null,
+ "chatgpt_base_url": "https://chatgpt.com/backend-api/",
+ "cloud": null,
+ "code_mode": null,
+ "compact_prompt": null,
+ "computer_use": null,
+ "daybreak": null,
+ "default_permissions": null,
+ "desktop": null,
+ "developer_instructions": null,
+ "disable_paste_burst": null,
+ "experimental_compact_prompt_file": null,
+ "experimental_realtime_start_instructions": null,
+ "experimental_realtime_webrtc_call_base_url": null,
+ "experimental_realtime_ws_backend_prompt": null,
+ "experimental_realtime_ws_base_url": null,
+ "experimental_realtime_ws_model": null,
+ "experimental_realtime_ws_startup_context": null,
+ "experimental_thread_store": null,
+ "experimental_thread_store_endpoint": null,
+ "experimental_use_unified_exec_tool": null,
+ "feedback": null,
+ "file_opener": "vscode",
+ "forced_chatgpt_workspace_id": null,
+ "ghost_snapshot": null,
+ "goals": null,
+ "hide_agent_reasoning": false,
+ "history": {"max_bytes": null, "persistence": "save-all"},
+ "hooks": null,
+ "include_apps_instructions": true,
+ "include_collaboration_mode_instructions": true,
+ "include_environment_context": true,
+ "include_environment_context_time": true,
+ "include_permissions_instructions": true,
+ "instructions": null,
+ "js_repl_node_module_dirs": null,
+ "js_repl_node_path": null,
+ "log_dir": null,
+ "marketplaces": {},
+ "mcp_enterprise_managed_auth": null,
+ "mcp_oauth_callback_port": null,
+ "mcp_oauth_callback_url": null,
+ "mcp_oauth_credentials_store": "auto",
+ "mcp_optional_startup_grace_ms": null,
+ "mcp_servers": {},
+ "memories": null,
+ "model_auto_compact_token_limit": null,
+ "model_auto_compact_token_limit_scope": null,
+ "model_catalog_json": null,
+ "model_context_window": null,
+ "model_instructions_file": null,
+ "model_post_turn_compact_threshold_percent": null,
+ "model_provider": null,
+ "model_providers": {},
+ "model_reasoning_summary": null,
+ "model_verbosity": null,
+ "notice": null,
+ "openai_base_url": null,
+ "orchestrator": null,
+ "oss_provider": null,
+ "otel": null,
+ "permissions": null,
+ "personality": null,
+ "plan_mode_reasoning_effort": null,
+ "plugins": {},
+ "profile": null,
+ "profiles": {},
+ "project_doc_fallback_filenames": [],
+ "project_doc_max_bytes": 32768,
+ "project_root_markers": [".git"],
+ "realtime": null,
+ "responses": null,
+ "responses_api_metadata": null,
+ "review_model": null,
+ "rollout_trace": null,
+ "sandbox_workspace_write": null,
+ "service_tier": null,
+ "shell_environment_policy": {"exclude": null, "experimental_use_profile": null, "filters": null, "ignore_default_excludes": null, "include_only": null, "inherit": null, "set": null},
+ "show_raw_agent_reasoning": null,
+ "sqlite_home": null,
+ "suppress_unstable_features_warning": null,
+ "thread_unload_delay_secs": null,
+ "tool_output_token_limit": null,
+ "tool_suggest": null,
+ "tools": null,
+ "tui": null,
+ "web_search": null,
+ "windows": {"allow_mxc": null}
+}''')
+# Functiile implicite raportate de config/read in tabelul `features` (in afara celor din FEATURES_OFF), EXACT.
+DEFAULTS['features'] = json.loads(r'''{
+ "api_key_cyber_access_programs": true,
+ "api_key_model_discovery": true,
+ "background_paginated_rollout_migration": false,
+ "chatgpt_account_switching": false,
+ "codex_apps_mcp_2026_07_28": false,
+ "daybreak_program_propagation": false,
+ "mcp_2026_07_28": false,
+ "mcp_connection_sharing": true,
+ "mcp_lazy_stdio_startup": true,
+ "mcp_shared_repl_cwd": true,
+ "mentions_v2": true,
+ "network_proxy": null,
+ "realtime_frames_local": false,
+ "windows_sandbox_service": false
+}''')
+# r8: configRequirements/read pe binarul real, EXACT. allowedLoginMethods / allowLocal vin din forced_login_method = "chatgpt"
+# (dovedit: profil gol -> requirements null; "api" -> ["api"]). Orice cerinta in plus / alta = refuz.
+REQUIREMENTS = {'supportsIndependentSpeedModes': True, 'requirements': json.loads(r'''{
+ "additionalDeveloperInstructions": null,
+ "allowAppshots": null,
+ "allowBrowserAndComputerUse": null,
+ "allowLocal": true,
+ "allowLoginShell": null,
+ "allowManagedHooksOnly": null,
+ "allowRemoteControl": null,
+ "allowedApprovalPolicies": null,
+ "allowedApprovalsReviewers": null,
+ "allowedLoginMethods": ["chatgpt"],
+ "allowedModelProviders": null,
+ "allowedPermissionProfiles": null,
+ "allowedSandboxModes": null,
+ "allowedWebSearchModes": null,
+ "allowedWindowsSandboxImplementations": null,
+ "application": null,
+ "autoReview": null,
+ "browserUse": null,
+ "chatgptBaseUrl": null,
+ "checkForUpdateOnStartup": null,
+ "cliAuthCredentialsStore": null,
+ "computerUse": null,
+ "defaultPermissions": null,
+ "enforceResidency": null,
+ "featureRequirements": null,
+ "feedback": null,
+ "hooks": null,
+ "inAppBrowser": null,
+ "logDir": null,
+ "modelCatalogJson": null,
+ "modelProvider": null,
+ "modelProviders": null,
+ "models": null,
+ "network": null,
+ "otel": null,
+ "sqliteHome": null,
+ "workspaceAnnouncements": null
+}''')}
 # Straturi permise: profilul jak (user), override-urile lansatorului (sessionFlags), stratul system GOL
 # (fisierul lipseste, AssertJakRules) si valorile implicite incorporate in binarul revizuit (packagedDefaults).
 # Refuzate: project, profile, mdm, enterpriseManaged, legacyManagedConfig*, orice tip necunoscut.
@@ -62,38 +233,47 @@ def exact(actual, expected):
     return actual == expected
 
 
-def is_empty(value):
-    return any(exact(value, empty) for empty in EMPTY)
+def profile():
+    """Valorile puse de profilul jak (config.toml + override-uri): EXPECTED + functiile oprite + proiectul."""
+    value = json.loads(json.dumps(EXPECTED))
+    value['features'] = {name: False for name in FEATURES_OFF}
+    value['projects'] = json.loads(json.dumps(PROJECTS))
+    return value
+
+
+def merged(base, top):
+    """Copie a lui base cu top pus deasupra (tabelele se imbina pe chei, restul se inlocuieste)."""
+    out = json.loads(json.dumps(base))
+    for key, value in top.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = merged(out[key], value)
+        else:
+            out[key] = json.loads(json.dumps(value))
+    return out
+
+
+def wanted():
+    """Configuratia efectiva asteptata: profilul jak peste instantaneul valorilor implicite."""
+    return merged(DEFAULTS, profile())
 
 
 def validate(config):
-    """Configuratia efectiva (config/read): lista alba completa, orice abatere = refuz."""
+    """Configuratia efectiva (config/read): EXACT wanted(), orice abatere = refuz (motivul = cheia, fara valori)."""
     if not isinstance(config, dict):
         raise ValueError('config')
-    for key, value in EXPECTED.items():
-        if not exact(config.get(key, MISSING), value):
+    want = wanted()
+    # Intai cheile profilului (motivul spune ce valoare a profilului a fost schimbata), apoi restul.
+    for key in tuple(EXPECTED) + ('features', 'projects'):
+        if not exact(config.get(key, MISSING), want[key]):
             raise ValueError(key)
-    features = config.get('features')
-    if not isinstance(features, dict):
-        raise ValueError('features')
-    for name in FEATURES_OFF:
-        if features.get(name, MISSING) is not False:
-            raise ValueError('features')
-    # O functie in plus (din alt strat) poate fi doar oprita.
-    for name, value in features.items():
-        if value is not False:
-            raise ValueError('features')
-    projects = config.get('projects')
-    if not isinstance(projects, dict) or not projects:
-        raise ValueError('projects')
-    for value in projects.values():
-        if not exact(value, {'trust_level': 'untrusted'}):
-            raise ValueError('projects')
-    for key, value in config.items():
-        if key in EXPECTED or key in ('features', 'projects'):
-            continue
-        if not is_empty(value):
+    for key in config:
+        if key not in want:
             raise ValueError('cheie_in_plus')
+    for key, value in want.items():
+        if key not in config:
+            raise ValueError('cheie_lipsa')
+        if not exact(config[key], value):
+            raise ValueError('valoare_implicita')
 
 
 def normalize_path(value):
@@ -175,9 +355,13 @@ def validate_origins(config, layers, origins):
     origine, la calea ei sau la lista care o contine; (2) fiecare origine indica o valoare reala din configuratia
     efectiva (scalar sau lista, nu tabel / lipsa); (3) originea numeste EXACT un strat raportat (acelasi nume si
     aceeasi versiune), iar acel strat contine la acea cale EXACT valoarea efectiva. origins gol / partial = refuz.
+    r8: pe forma reala, valorile implicite completate de binar NU au origine. Origine obligatorie: (a) fiecare valoare
+    a profilului jak (profile()) si (b) orice valoare care difera de instantaneul DEFAULTS sau nu exista in el. O valoare
+    identica cu instantaneul si din afara profilului poate lipsi din origins; daca are origine, (2) si (3) se aplica.
     """
     if not isinstance(config, dict) or not origins:
         raise ValueError('origine_lipsa')
+    profile_paths = {path for path, node in config_nodes(profile()) if path and not isinstance(node, dict)}
     by_key = {}
     for path, node in config_nodes(config):
         if path:
@@ -203,13 +387,20 @@ def validate_origins(config, layers, origins):
     for path, node in config_nodes(config):
         if not path or node is None or isinstance(node, (dict, list)):
             continue
+        in_profile = any(path[:size] in profile_paths for size in range(1, len(path) + 1))
+        if not in_profile and exact(node_at(DEFAULTS, path), node):
+            continue
         if not any('.'.join(path[:size]) in covered for size in range(1, len(path) + 1)):
             raise ValueError('origine_lipsa')
 
 
 def validate_requirements(result):
-    """Cerinte administrate (registru, requirements.toml, MDM, cloud): trebuie sa lipseasca."""
-    if not isinstance(result, dict) or 'requirements' not in result or result['requirements'] is not None:
+    """Cerinte administrate (registru, requirements.toml, MDM, cloud): EXACT instantaneul real (REQUIREMENTS).
+
+    r8: pe 0.179.0 raspunsul nu e null - contine cerinta derivata din forced_login_method (allowedLoginMethods ["chatgpt"],
+    allowLocal true), restul null. Orice alta cerinta / valoare / cheie (in plus sau lipsa) = refuz.
+    """
+    if not exact(result, REQUIREMENTS):
         raise ValueError('requirements')
 
 

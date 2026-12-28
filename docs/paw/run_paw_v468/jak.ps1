@@ -7,13 +7,47 @@ function GetJakCodexVersion { return '0.179.0' }
 # ale altor agenti, pastreaza memorie intre rulari sau pornesc procese / actualizari durabile.
 # Toate: false in config.toml SI in override-uri, verificate in config/read (sonda) SI in `features list`.
 # Aceeasi lista in jak_config_probe.py (FEATURES_OFF), cu test de paritate.
+# r8 (forma reala 0.179.0, 28.12.2026): +12 functii TRUE implicit care pornesc procese / dau continut extern / stare intre
+# rulari (shell_snapshot ... tool_call_mcp_elicitation); fiecare dovedita "true -> false" in `features list` pe binarul real,
+# fara nicio schimbare in uneltele vazute de model (`debug prompt-input` identic). daemon_updates si unified_exec NU se pot
+# opri din config (vezi GetJakFeaturesTrue si RAPORT_V468.md, runda 8).
 function GetJakFeaturesOff {
  return @('apps','plugins','remote_plugin','skill_mcp_dependency_install','hooks',
   'plugin_hooks','codex_hooks','connectors','enable_mcp_apps','apps_early_resource_discovery',
   'browser_use','browser_use_external','in_app_browser','computer_use','remote_control',
   'external_migration','external_agent_memory_import','memories','memory_tool','image_generation',
   'recommended_plugins','plugin_discovery_prefetch','plugin_sharing','tool_suggest',
-  'daemon_auto_start','daemon_updates','in_app_updates')
+  'daemon_auto_start','daemon_updates','in_app_updates',
+  'shell_snapshot','goals','multi_agent','workspace_dependencies','code_mode_host',
+  'browser_use_full_cdp_access','in_app_chat','in_app_dictation','in_app_local_automation','in_app_voice',
+  'auth_elicitation','tool_call_mcp_elicitation')
+}
+# r8: nume vechi pe care `features list` 0.179.0 NU le mai afiseaza; fiecare e un alias al functiei canonice (dovedit pe binarul
+# real: aliasul singur = true/false schimba canonica; cu ambele puse, castiga cea scrisa ULTIMA in ordine alfabetica - la
+# connectors / memory_tool castiga aliasul). Deci aliasul ramane in config + override-uri ca false, sonda cere aliasul EXACT
+# false in config/read, iar `features list` cere aliasul ABSENT si canonica prezenta si false.
+function GetJakFeatureAliases {
+ return [ordered]@{codex_hooks='hooks';connectors='apps';memory_tool='memories'}
+}
+# r8: instantaneul EXACT al functiilor TRUE din `features list` 0.179.0 cu profilul jak (binar fixat prin amprenta). Orice functie
+# true in plus / lipsa = refuz. Ramase true, analizate (RAPORT_V468.md, runda 8): unified_exec = shell-ul modelului (flag ignorat
+# de binar, `exec_command` ruleaza in sandbox-ul read-only); daemon_updates NU e aici (config false; binarul il ia doar din
+# cerinte administrate locale) -> `features list` il arata true si jak REFUZA: decizie deschisa, nu acceptata in cod.
+function GetJakFeaturesTrue {
+ return @('api_key_cyber_access_programs','api_key_model_discovery','bedrock_setup_wizard','browser_annotation_api',
+  'cli_daybreak','code_mode_host_output_truncation','code_mode_interrupt','collaboration_modes',
+  'command_sessions_world_state','compaction_image_budget','concurrent_reasoning_summaries','content_item_kinds',
+  'defer_async_user_messaging','defer_goal_tools','deferred_tool_world_state','enable_request_compression','fast_mode',
+  'gateway_setup_wizard','gcp_setup_wizard','guardian_approval','guardian_include_additional_context',
+  'guardian_reuse_parent_compaction','hide_model_catalog_in_context','incremental_tools','incremental_tools_legacy',
+  'incremental_tools_legacy_gcp','instant_interrupt','item_ids','mcp_connection_sharing','mcp_lazy_stdio_startup',
+  'mcp_oauth_refresh_coordination','mcp_shared_repl_cwd','mentions_v2','model_catalog_in_context','model_catalog_lookup',
+  'omit_skill_descriptions','pets','pets_creation','prediction_preserve_parent_tools','realtime_conversation',
+  'reasoning_effort_override','resize_all_images','retain_client_tool_outputs','secret_auth_storage','shell_tool',
+  'sleep_tool','sqlite','steer','system_proxy_fallback','terminal_resize_reflow','tool_search_always_defer_mcp_tools',
+  'tui_app_server','tui_extensions_statusline','tui_multi_backend','tui_workspace','ultrafast_mode',
+  'unbounded_connection_retries','unified_exec','unified_exec_tty','unified_image_budget','untrusted_as_tool_output',
+  'view_image','worktrees','write_stdin_approval')
 }
 function GetJakConfig {
  # Modelul implicit (fara -m din lansator) = gpt-6.3-astra, efort high. Un -m explicit din lista
@@ -59,6 +93,18 @@ tool_suggest = false
 daemon_auto_start = false
 daemon_updates = false
 in_app_updates = false
+shell_snapshot = false
+goals = false
+multi_agent = false
+workspace_dependencies = false
+code_mode_host = false
+browser_use_full_cdp_access = false
+in_app_chat = false
+in_app_dictation = false
+in_app_local_automation = false
+in_app_voice = false
+auth_elicitation = false
+tool_call_mcp_elicitation = false
 
 [skills]
 include_instructions = false
@@ -402,27 +448,43 @@ function AssertJakDelta($manifest,[string]$stage,[string]$bin) {
  }
 }
 
-function GetJakOverrides([string]$repo) {
+function GetJakOverrides {
  $overrides=@('-c','windows.sandbox="unelevated"','-c','notify=[]','-c','check_for_update_on_startup=false')
  # r2: politica de aprobare, sandbox-ul si skills fortate si din linia de comanda (ca functiile).
  $overrides+=@('-c','approval_policy="never"','-c','sandbox_mode="read-only"','-c','skills.include_instructions=false','-c','skills.bundled.enabled=false')
  foreach($name in @(GetJakFeaturesOff)){
   $overrides+=@('-c',('features.'+$name+'=false'))
  }
- $repoToml=$repo.Replace('\','\\').Replace('"','\"')
- $overrides+=@('-c',('projects."'+$repoToml+'".trust_level="untrusted"'))
+ # r8: proiectul NU mai e fortat din linia de comanda. Pe binarul real, `-c projects."<cale>".trust_level` nu desparte cheia
+ # cu ghilimele: crea un AL DOILEA proiect, cu numele "<cale>" intre ghilimele (dublura in config/read). Proiectul (untrusted)
+ # vine doar din config.toml jak, comparat exact cu GetJakConfig inainte de fiecare rulare; sonda cere `projects` EXACT.
  return ,$overrides
 }
 
 function AssertJakFeaturesList([string]$text) {
- # `features list` aplica si cerintele administrate: fiecare functie oprita apare O DATA si e false.
- # Lipsa / dublura / true / alt format = refuz (necunoscut != oprit).
- $lines=@($text -split "`n")
- foreach($name in @(GetJakFeaturesOff)){
-  $prefix='^'+[regex]::Escape($name)+'[ \t]+'
-  $rows=@($lines | Where-Object {$_ -cmatch $prefix})
-  if($rows.Count -ne 1 -or $rows[0] -cnotmatch ($prefix+'[a-z_ ]+[ \t]+false[ \t\r]*$')){throw 'jak_features_active_sau_necunoscute'}
+ # `features list` aplica si cerintele administrate. r8 (forma reala 0.179.0): fiecare rand = nume, stadiu, stare;
+ # orice alt rand nevid sau un nume de doua ori = refuz. Functiile oprite apar O DATA si sunt false, in afara de aliasuri
+ # (GetJakFeatureAliases): aliasul trebuie sa LIPSEASCA, iar canonica lui sa fie prezenta si false. Functiile true =
+ # EXACT instantaneul GetJakFeaturesTrue (una in plus sau lipsa = refuz). Motivul numeste functiile (fara valori).
+ $state=@{};$bad=New-Object Collections.Generic.List[string]
+ foreach($line in @($text -split "`n")){
+  if($line -cmatch '^[ \t\r]*$'){continue}
+  if($line -cnotmatch '^([a-z0-9_.]+)[ \t]+[a-z][a-z ]*[a-z][ \t]+(true|false)[ \t\r]*$'){$bad.Add('format');continue}
+  if($state.ContainsKey($matches[1])){$bad.Add($matches[1]);continue}
+  $state[$matches[1]]=$matches[2]
  }
+ $aliases=GetJakFeatureAliases
+ foreach($name in @(GetJakFeaturesOff)){
+  if($aliases.Contains($name)){
+   if($state.ContainsKey($name) -or $state[$aliases[$name]] -cne 'false'){$bad.Add($name)}
+  } elseif($state[$name] -cne 'false'){$bad.Add($name)}
+ }
+ $want=@(GetJakFeaturesTrue)
+ foreach($name in @($state.Keys | Sort-Object)){
+  if(($state[$name] -ceq 'true') -ne ($want -ccontains $name)){$bad.Add($name)}
+ }
+ foreach($name in $want){if($state[$name] -cne 'true'){$bad.Add($name)}}
+ if($bad.Count){throw ('jak_features_active_sau_necunoscute: '+((@($bad | Select-Object -Unique)) -join ','))}
 }
 
 # CLI 0.179.0 (verificat in binar, ca la 0.162.0): `exec --ignore-rules` = "Do not load user or project
@@ -562,7 +624,7 @@ function InvokeJak([string]$exe,[string[]]$argv,[string]$prompt,[string]$repo,[i
  }
  $childEnv.CODEX_HOME=$jakHomePath
  if($argv[-1] -cne '-'){throw 'jak_stdin_obligatoriu'}
- $overrides=GetJakOverrides $repo
+ $overrides=GetJakOverrides
  $argv=@($argv | Select-Object -SkipLast 1)+@('--ephemeral','--ignore-rules')+$overrides+@('-')
  AssertJakHome $jakHomePath $repo
  AssertJakMcp $exe $argv[0] $overrides $repo ([Math]::Min(60,$timeout)) $childEnv

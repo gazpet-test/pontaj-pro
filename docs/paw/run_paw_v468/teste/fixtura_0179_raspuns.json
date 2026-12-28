@@ -1,0 +1,704 @@
+{
+ "config/read": {
+  "config": {
+   "model": "gpt-6.3-astra",
+   "review_model": null,
+   "model_context_window": null,
+   "model_auto_compact_token_limit": null,
+   "model_auto_compact_token_limit_scope": null,
+   "model_provider": null,
+   "approval_policy": "never",
+   "approvals_reviewer": null,
+   "sandbox_mode": "read-only",
+   "sandbox_workspace_write": null,
+   "forced_chatgpt_workspace_id": null,
+   "forced_login_method": "chatgpt",
+   "web_search": null,
+   "tools": null,
+   "instructions": null,
+   "developer_instructions": null,
+   "compact_prompt": null,
+   "model_reasoning_effort": "high",
+   "model_reasoning_summary": null,
+   "model_verbosity": null,
+   "service_tier": null,
+   "analytics": null,
+   "apps": null,
+   "browser_use": null,
+   "computer_use": null,
+   "desktop": null,
+   "include_environment_context": true,
+   "cli_auth_credentials_store": "file",
+   "include_collaboration_mode_instructions": true,
+   "model_instructions_file": null,
+   "project_doc_fallback_filenames": [],
+   "sqlite_home": null,
+   "ghost_snapshot": null,
+   "file_opener": "vscode",
+   "model_catalog_json": null,
+   "show_raw_agent_reasoning": null,
+   "mcp_oauth_credentials_store": "auto",
+   "mcp_optional_startup_grace_ms": null,
+   "responses_api_metadata": null,
+   "experimental_realtime_webrtc_call_base_url": null,
+   "realtime": null,
+   "suppress_unstable_features_warning": null,
+   "notice": null,
+   "skills": {
+    "bundled": {
+     "enabled": false
+    },
+    "include_instructions": false
+   },
+   "oss_provider": null,
+   "projects": {
+    "C:\\Users\\Gazpet-Ai\\gazpet-erp": {
+     "trust_level": "untrusted"
+    }
+   },
+   "mcp_oauth_callback_port": null,
+   "mcp_enterprise_managed_auth": null,
+   "code_mode": null,
+   "auto_review": null,
+   "thread_unload_delay_secs": null,
+   "marketplaces": {},
+   "background_terminal_max_timeout": 300000,
+   "personality": null,
+   "windows": {
+    "sandbox": "unelevated",
+    "allow_mxc": null
+   },
+   "mcp_oauth_callback_url": null,
+   "agents": null,
+   "allow_symlinked_codex_home": null,
+   "orchestrator": null,
+   "allow_login_shell": true,
+   "model_post_turn_compact_threshold_percent": null,
+   "profile": null,
+   "log_dir": null,
+   "js_repl_node_module_dirs": null,
+   "include_apps_instructions": true,
+   "js_repl_node_path": null,
+   "tui": null,
+   "notify": [],
+   "shell_environment_policy": {
+    "inherit": null,
+    "ignore_default_excludes": null,
+    "exclude": null,
+    "set": null,
+    "include_only": null,
+    "filters": null,
+    "experimental_use_profile": null
+   },
+   "responses": null,
+   "profiles": {},
+   "project_root_markers": [
+    ".git"
+   ],
+   "experimental_realtime_ws_base_url": null,
+   "include_permissions_instructions": true,
+   "model_providers": {},
+   "apps_mcp_product_sku": null,
+   "history": {
+    "persistence": "save-all",
+    "max_bytes": null
+   },
+   "rollout_trace": null,
+   "openai_base_url": null,
+   "experimental_realtime_ws_model": null,
+   "project_doc_max_bytes": 32768,
+   "hide_agent_reasoning": false,
+   "plan_mode_reasoning_effort": null,
+   "tool_output_token_limit": null,
+   "mcp_servers": {},
+   "experimental_thread_store_endpoint": null,
+   "memories": null,
+   "hooks": null,
+   "disable_paste_burst": null,
+   "otel": null,
+   "experimental_compact_prompt_file": null,
+   "include_environment_context_time": true,
+   "permissions": null,
+   "cloud": null,
+   "audio": null,
+   "experimental_realtime_ws_startup_context": null,
+   "tool_suggest": null,
+   "daybreak": null,
+   "experimental_realtime_ws_backend_prompt": null,
+   "check_for_update_on_startup": false,
+   "goals": null,
+   "experimental_realtime_start_instructions": null,
+   "default_permissions": null,
+   "feedback": null,
+   "features": {
+    "code_mode_host": false,
+    "network_proxy": null,
+    "apps": false,
+    "apps_early_resource_discovery": false,
+    "auth_elicitation": false,
+    "browser_use": false,
+    "browser_use_external": false,
+    "browser_use_full_cdp_access": false,
+    "codex_hooks": false,
+    "computer_use": false,
+    "connectors": false,
+    "daemon_auto_start": false,
+    "daemon_updates": false,
+    "enable_mcp_apps": false,
+    "external_agent_memory_import": false,
+    "external_migration": false,
+    "goals": false,
+    "hooks": false,
+    "image_generation": false,
+    "in_app_browser": false,
+    "in_app_chat": false,
+    "in_app_dictation": false,
+    "in_app_local_automation": false,
+    "in_app_updates": false,
+    "in_app_voice": false,
+    "memories": false,
+    "memory_tool": false,
+    "multi_agent": false,
+    "plugin_discovery_prefetch": false,
+    "plugin_hooks": false,
+    "plugin_sharing": false,
+    "plugins": false,
+    "recommended_plugins": false,
+    "remote_control": false,
+    "remote_plugin": false,
+    "shell_snapshot": false,
+    "skill_mcp_dependency_install": false,
+    "tool_call_mcp_elicitation": false,
+    "tool_suggest": false,
+    "workspace_dependencies": false,
+    "api_key_cyber_access_programs": true,
+    "api_key_model_discovery": true,
+    "background_paginated_rollout_migration": false,
+    "codex_apps_mcp_2026_07_28": false,
+    "daybreak_program_propagation": false,
+    "mcp_2026_07_28": false,
+    "mcp_connection_sharing": true,
+    "mcp_lazy_stdio_startup": true,
+    "mcp_shared_repl_cwd": true,
+    "mentions_v2": true,
+    "realtime_frames_local": false,
+    "chatgpt_account_switching": false,
+    "windows_sandbox_service": false
+   },
+   "experimental_thread_store": null,
+   "experimental_use_unified_exec_tool": null,
+   "chatgpt_base_url": "https://chatgpt.com/backend-api/",
+   "plugins": {}
+  },
+  "origins": {
+   "features.enable_mcp_apps": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.apps_early_resource_discovery": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.daemon_auto_start": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.codex_hooks": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "sandbox_mode": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.auth_elicitation": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.external_agent_memory_import": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.computer_use": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.browser_use": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.plugin_discovery_prefetch": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.skill_mcp_dependency_install": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "cli_auth_credentials_store": {
+    "name": {
+     "type": "user",
+     "file": "C:\\ProgramData\\Gazpet\\Paw\\state\\jak-home\\config.toml",
+     "profile": null
+    },
+    "version": "sha256:496403c4187f9dda8339fe0d0a5fb0d532415cbaea340ab3fbc80bf8bf95842a"
+   },
+   "features.plugin_sharing": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.apps": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "model": {
+    "name": {
+     "type": "user",
+     "file": "C:\\ProgramData\\Gazpet\\Paw\\state\\jak-home\\config.toml",
+     "profile": null
+    },
+    "version": "sha256:496403c4187f9dda8339fe0d0a5fb0d532415cbaea340ab3fbc80bf8bf95842a"
+   },
+   "features.multi_agent": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.daemon_updates": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.in_app_updates": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.browser_use_external": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "check_for_update_on_startup": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.plugin_hooks": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "forced_login_method": {
+    "name": {
+     "type": "user",
+     "file": "C:\\ProgramData\\Gazpet\\Paw\\state\\jak-home\\config.toml",
+     "profile": null
+    },
+    "version": "sha256:496403c4187f9dda8339fe0d0a5fb0d532415cbaea340ab3fbc80bf8bf95842a"
+   },
+   "features.in_app_local_automation": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "skills.bundled.enabled": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.in_app_chat": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.tool_call_mcp_elicitation": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.plugins": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.code_mode_host": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.connectors": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.in_app_voice": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.remote_plugin": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.tool_suggest": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "skills.include_instructions": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.shell_snapshot": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.in_app_dictation": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.external_migration": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "projects.C:\\Users\\Gazpet-Ai\\gazpet-erp.trust_level": {
+    "name": {
+     "type": "user",
+     "file": "C:\\ProgramData\\Gazpet\\Paw\\state\\jak-home\\config.toml",
+     "profile": null
+    },
+    "version": "sha256:496403c4187f9dda8339fe0d0a5fb0d532415cbaea340ab3fbc80bf8bf95842a"
+   },
+   "features.goals": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.recommended_plugins": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.browser_use_full_cdp_access": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "approval_policy": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.memory_tool": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.workspace_dependencies": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.hooks": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.remote_control": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "model_reasoning_effort": {
+    "name": {
+     "type": "user",
+     "file": "C:\\ProgramData\\Gazpet\\Paw\\state\\jak-home\\config.toml",
+     "profile": null
+    },
+    "version": "sha256:496403c4187f9dda8339fe0d0a5fb0d532415cbaea340ab3fbc80bf8bf95842a"
+   },
+   "windows.sandbox": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.image_generation": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.in_app_browser": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   },
+   "features.memories": {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81"
+   }
+  },
+  "layers": [
+   {
+    "name": {
+     "type": "sessionFlags"
+    },
+    "version": "sha256:e00115406170ccfaf73776efc8c8b8ce282c11a978f852de7b2149af761eeb81",
+    "config": {
+     "windows": {
+      "sandbox": "unelevated"
+     },
+     "notify": [],
+     "check_for_update_on_startup": false,
+     "approval_policy": "never",
+     "sandbox_mode": "read-only",
+     "skills": {
+      "include_instructions": false,
+      "bundled": {
+       "enabled": false
+      }
+     },
+     "features": {
+      "apps": false,
+      "plugins": false,
+      "remote_plugin": false,
+      "skill_mcp_dependency_install": false,
+      "hooks": false,
+      "plugin_hooks": false,
+      "codex_hooks": false,
+      "connectors": false,
+      "enable_mcp_apps": false,
+      "apps_early_resource_discovery": false,
+      "browser_use": false,
+      "browser_use_external": false,
+      "in_app_browser": false,
+      "computer_use": false,
+      "remote_control": false,
+      "external_migration": false,
+      "external_agent_memory_import": false,
+      "memories": false,
+      "memory_tool": false,
+      "image_generation": false,
+      "recommended_plugins": false,
+      "plugin_discovery_prefetch": false,
+      "plugin_sharing": false,
+      "tool_suggest": false,
+      "daemon_auto_start": false,
+      "daemon_updates": false,
+      "in_app_updates": false,
+      "shell_snapshot": false,
+      "goals": false,
+      "multi_agent": false,
+      "workspace_dependencies": false,
+      "code_mode_host": false,
+      "browser_use_full_cdp_access": false,
+      "in_app_chat": false,
+      "in_app_dictation": false,
+      "in_app_local_automation": false,
+      "in_app_voice": false,
+      "auth_elicitation": false,
+      "tool_call_mcp_elicitation": false
+     }
+    }
+   },
+   {
+    "name": {
+     "type": "user",
+     "file": "C:\\ProgramData\\Gazpet\\Paw\\state\\jak-home\\config.toml",
+     "profile": null
+    },
+    "version": "sha256:496403c4187f9dda8339fe0d0a5fb0d532415cbaea340ab3fbc80bf8bf95842a",
+    "config": {
+     "model": "gpt-6.3-astra",
+     "model_reasoning_effort": "high",
+     "approval_policy": "never",
+     "sandbox_mode": "read-only",
+     "forced_login_method": "chatgpt",
+     "cli_auth_credentials_store": "file",
+     "check_for_update_on_startup": false,
+     "notify": [],
+     "windows": {
+      "sandbox": "unelevated"
+     },
+     "features": {
+      "apps": false,
+      "plugins": false,
+      "remote_plugin": false,
+      "skill_mcp_dependency_install": false,
+      "hooks": false,
+      "plugin_hooks": false,
+      "codex_hooks": false,
+      "connectors": false,
+      "enable_mcp_apps": false,
+      "apps_early_resource_discovery": false,
+      "browser_use": false,
+      "browser_use_external": false,
+      "in_app_browser": false,
+      "computer_use": false,
+      "remote_control": false,
+      "external_migration": false,
+      "external_agent_memory_import": false,
+      "memories": false,
+      "memory_tool": false,
+      "image_generation": false,
+      "recommended_plugins": false,
+      "plugin_discovery_prefetch": false,
+      "plugin_sharing": false,
+      "tool_suggest": false,
+      "daemon_auto_start": false,
+      "daemon_updates": false,
+      "in_app_updates": false,
+      "shell_snapshot": false,
+      "goals": false,
+      "multi_agent": false,
+      "workspace_dependencies": false,
+      "code_mode_host": false,
+      "browser_use_full_cdp_access": false,
+      "in_app_chat": false,
+      "in_app_dictation": false,
+      "in_app_local_automation": false,
+      "in_app_voice": false,
+      "auth_elicitation": false,
+      "tool_call_mcp_elicitation": false
+     },
+     "skills": {
+      "include_instructions": false,
+      "bundled": {
+       "enabled": false
+      }
+     },
+     "projects": {
+      "C:\\Users\\Gazpet-Ai\\gazpet-erp": {
+       "trust_level": "untrusted"
+      }
+     }
+    }
+   },
+   {
+    "name": {
+     "type": "system",
+     "file": "C:\\ProgramData\\OpenAI\\Codex\\config.toml"
+    },
+    "version": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "config": {}
+   }
+  ]
+ },
+ "configRequirements/read": {
+  "supportsIndependentSpeedModes": true,
+  "requirements": {
+   "modelProvider": null,
+   "allowedModelProviders": null,
+   "modelProviders": null,
+   "allowedLoginMethods": [
+    "chatgpt"
+   ],
+   "cliAuthCredentialsStore": null,
+   "chatgptBaseUrl": null,
+   "additionalDeveloperInstructions": null,
+   "workspaceAnnouncements": null,
+   "allowedApprovalPolicies": null,
+   "allowedApprovalsReviewers": null,
+   "allowedSandboxModes": null,
+   "allowedWindowsSandboxImplementations": null,
+   "allowedPermissionProfiles": null,
+   "defaultPermissions": null,
+   "allowedWebSearchModes": null,
+   "allowManagedHooksOnly": null,
+   "allowBrowserAndComputerUse": null,
+   "allowAppshots": null,
+   "allowRemoteControl": null,
+   "allowLocal": true,
+   "computerUse": null,
+   "browserUse": null,
+   "inAppBrowser": null,
+   "featureRequirements": null,
+   "hooks": null,
+   "enforceResidency": null,
+   "network": null,
+   "application": null,
+   "autoReview": null,
+   "models": null,
+   "sqliteHome": null,
+   "logDir": null,
+   "modelCatalogJson": null,
+   "checkForUpdateOnStartup": null,
+   "allowLoginShell": null,
+   "feedback": null,
+   "otel": null
+  }
+ },
+ "skills/list": {
+  "data": [
+   {
+    "cwd": "C:\\Users\\Gazpet-Ai\\gazpet-erp",
+    "skills": [],
+    "errors": []
+   }
+  ]
+ }
+}

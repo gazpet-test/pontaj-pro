@@ -6,6 +6,14 @@ Rulare (din radacina repo-ului, Windows, ne-elevat):
 PowerShell 5.1 ruleaza codul REAL din jak.ps1 / cdx_security.ps1; doar AssertCdxAdminAcl e
 inlocuit (ACL-urile admin nu se pot crea ne-elevat). Asteptarile vin din surse independente:
 hashlib / tomllib in Python, fixturi scrise de test, lista din cdx_security.ps1 citita ca text.
+r8: fixturile teste/fixtura_0179_*.{json,txt} = raspunsurile REALE ale lui Codex 0.179.0 (binarul fixat prin amprenta,
+fara login, fara model) cu profilul jak al acestui pachet: config/read cu straturi, configRequirements/read, skills/list,
+`features list` si 13 probe negative (o abatere in `-c` fiecare). Singura schimbare: CODEX_HOME temporar -> HOME.
+
+In paralel (~1/3 din timp), cate un proces pe grup de clase, de ex.:
+    python -B <fisier> Parity Probe RealShape RealNegatives Layers ProbeProtocol FeaturesList
+    python -B <fisier> Runtime TreeHashAndDelta Policies ExternalContent AtomicWrite CdxPinnedVersion CdxCertificate
+    python -B <fisier> InstallRollback PublicJakRollback
 """
 import hashlib
 import importlib.util
@@ -60,18 +68,76 @@ def sha_file(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest().upper()
 
 
+HOME = r'C:\ProgramData\Gazpet\Paw\state\jak-home'
+USER_SOURCE = {'type': 'user', 'file': HOME + r'\config.toml'}
+SESSION_SOURCE = {'type': 'sessionFlags'}
+REPO = r'C:\Users\Gazpet-Ai\gazpet-erp'
+# r8: raspunsul REAL al lui Codex 0.179.0 (binarul fixat prin amprenta) cu profilul jak al ACESTUI pachet: config/read cu
+# straturi, configRequirements/read, skills/list, capturate pe server fara login si fara model (28.12.2026). Singura
+# schimbare: calea CODEX_HOME temporara inlocuita cu HOME. `features list` real, cu acelasi profil, neschimbat.
+REAL = json.loads((HERE / 'teste' / 'fixtura_0179_raspuns.json').read_text(encoding='ascii'))
+REAL_FEATURES_LIST = (HERE / 'teste' / 'fixtura_0179_features_list.txt').read_text(encoding='ascii')
+# Aliasurile dovedite pe binarul real (sursa independenta de jak.ps1; paritatea in Parity.test_aliases).
+ALIASES = {'codex_hooks': 'hooks', 'connectors': 'apps', 'memory_tool': 'memories'}
+
+
+def real_read():
+    return json.loads(json.dumps(REAL['config/read']))
+
+
+def feature_rows(text):
+    """Randurile `features list` (nume, stadiu, stare), citite independent de jak.ps1."""
+    rows = []
+    for line in text.splitlines():
+        if line.strip():
+            match = re.match(r'^([a-z0-9_.]+)[ \t]+([a-z][a-z ]*[a-z])[ \t]+(true|false)[ \t]*$', line)
+            assert match, line
+            rows.append(match.groups())
+    return rows
+
+
+def merge_toml_overrides(overrides):
+    merged = {}
+
+    def merge(into, value):
+        for key, child in value.items():
+            if isinstance(child, dict):
+                merge(into.setdefault(key, {}), child)
+            else:
+                into[key] = child
+    for override in overrides[1::2]:
+        merge(merged, tomllib.loads(override))
+    return merged
+
+
+def set_at(value, path, new):
+    for segment in path[:-1]:
+        value = value[int(segment)] if isinstance(value, list) else value[segment]
+    if isinstance(value, list):
+        value[int(path[-1])] = new
+    else:
+        value[path[-1]] = new
+
+
+def del_at(value, path):
+    for segment in path[:-1]:
+        value = value[int(segment)] if isinstance(value, list) else value[segment]
+    del value[int(path[-1]) if isinstance(value, list) else path[-1]]
+
+
 class Parity(unittest.TestCase):
-    """O singura definitie (L19): jak.ps1, config.toml, override-uri si sonda spun acelasi lucru."""
+    """O singura definitie (L19): jak.ps1, config.toml, override-uri, sonda si fixtura reala spun acelasi lucru."""
 
     @classmethod
     def setUpClass(cls):
         data = run_ps(". '%s'\r\n@{off=@(GetJakFeaturesOff);config=(GetJakConfig);"
                       # fara @(): GetJakOverrides intoarce `,$tablou` (un @() l-ar impacheta de doua ori)
-                      "overrides=(GetJakOverrides 'C:\\Users\\Gazpet-Ai\\gazpet-erp');"
+                      "overrides=(GetJakOverrides);aliases=(GetJakFeatureAliases);on=@(GetJakFeaturesTrue);"
                       "version=(GetJakCodexVersion);delta=@(GetJakDeltaFiles)} | ConvertTo-Json -Compress -Depth 5\r\n"
                       % (HERE / 'jak.ps1'))
         cls.off, cls.config_text = data['off'], data['config']
         cls.overrides, cls.version, cls.delta = data['overrides'], data['version'], data['delta']
+        cls.aliases, cls.on = data['aliases'], data['on']
         cls.config = tomllib.loads(cls.config_text)
 
     def test_version_pinned(self):
@@ -80,6 +146,7 @@ class Parity(unittest.TestCase):
     def test_probe_list_equals_jak_list(self):
         self.assertEqual(list(PROBE.FEATURES_OFF), self.off)
         self.assertEqual(len(set(self.off)), len(self.off))
+        self.assertEqual(len(self.off), 39)
 
     def test_config_features_exactly_the_off_list(self):
         self.assertEqual(self.config['features'], {name: False for name in self.off})
@@ -102,29 +169,35 @@ class Parity(unittest.TestCase):
             self.assertNotIn(key, self.config)
 
     def test_probe_expected_is_exactly_the_config(self):
-        # L19: lista alba a sondei = config.toml jak (fara features / projects, verificate separat).
+        # L19: lista alba a sondei = config.toml jak (EXPECTED + FEATURES_OFF + PROJECTS = profile()).
         rest = {k: v for k, v in self.config.items() if k not in ('features', 'projects')}
         self.assertEqual(rest, PROBE.EXPECTED)
         for key, value in rest.items():
             self.assertTrue(PROBE.exact(value, PROBE.EXPECTED[key]), key)
+        self.assertEqual(self.config['projects'], PROBE.PROJECTS)
+        self.assertTrue(PROBE.exact(PROBE.profile(), self.config))
 
     def test_probe_accepts_the_installed_config(self):
-        PROBE.validate(dict(self.config))
+        # r8: configuratia efectiva = config.toml jak peste valorile implicite reale.
+        PROBE.validate(PROBE.merged(PROBE.DEFAULTS, self.config))
+
+    def test_fixture_is_this_package_on_the_real_binary(self):
+        # r8: fixtura reala a fost capturata cu ACEST profil: stratul user = config.toml jak (tomllib), stratul
+        # sessionFlags = override-urile lansatorului, stratul system gol; nimic altceva.
+        layers = {layer['name']['type']: layer for layer in REAL['config/read']['layers']}
+        self.assertEqual(len(REAL['config/read']['layers']), 3)
+        self.assertEqual(sorted(layers), ['sessionFlags', 'system', 'user'])
+        self.assertEqual(layers['user']['config'], self.config)
+        self.assertEqual(layers['user']['name'], {'type': 'user', 'file': HOME + r'\config.toml', 'profile': None})
+        self.assertEqual(layers['sessionFlags']['config'], merge_toml_overrides(self.overrides))
+        self.assertEqual(layers['system']['config'], {})
+        self.assertEqual(REAL['configRequirements/read'], PROBE.REQUIREMENTS)
+        self.assertEqual(REAL['skills/list'], {'data': [{'cwd': REPO, 'skills': [], 'errors': []}]})
 
     def test_fixture_layers_are_the_real_config(self):
-        # r3: straturile din fixturile Layers = config.toml jak real si override-urile reale ale lansatorului.
+        # Straturile sintetice din Layers = config.toml jak real si override-urile reale ale lansatorului.
         self.assertEqual(user_layer_config(), self.config)
-        merged = {}
-
-        def merge(into, value):
-            for key, child in value.items():
-                if isinstance(child, dict):
-                    merge(into.setdefault(key, {}), child)
-                else:
-                    into[key] = child
-        for override in self.overrides[1::2]:
-            merge(merged, tomllib.loads(override))
-        self.assertEqual(session_layer_config(), merged)
+        self.assertEqual(session_layer_config(), merge_toml_overrides(self.overrides))
 
     def test_overrides_force_every_feature_once(self):
         values = [self.overrides[i + 1] for i in range(0, len(self.overrides), 2)]
@@ -137,8 +210,41 @@ class Parity(unittest.TestCase):
         for forced in ('approval_policy="never"', 'sandbox_mode="read-only"',
                        'skills.include_instructions=false', 'skills.bundled.enabled=false'):
             self.assertEqual(values.count(forced), 1, forced)
-        self.assertEqual(values[-1], r'projects."C:\\Users\\Gazpet-Ai\\gazpet-erp".trust_level="untrusted"')
+        # r8: fara proiect in linia de comanda (pe binarul real cheia cu ghilimele crea un al doilea proiect).
+        self.assertFalse([v for v in values if v.startswith('projects')])
         self.assertFalse([v for v in values if v.startswith('model')], 'modelul vine doar din config / -m')
+        self.assertEqual(len(values), 7 + len(self.off))
+
+    def test_aliases(self):
+        self.assertEqual(self.aliases, ALIASES)
+        for alias, canonical in ALIASES.items():
+            self.assertIn(alias, self.off)
+            self.assertIn(canonical, self.off)
+        # Pe binarul real aliasurile NU apar in `features list`, canonicele da.
+        names = [row[0] for row in feature_rows(REAL_FEATURES_LIST)]
+        for alias, canonical in ALIASES.items():
+            self.assertNotIn(alias, names)
+            self.assertEqual(names.count(canonical), 1)
+
+    def test_true_snapshot(self):
+        self.assertEqual(self.on, sorted(set(self.on)))
+        self.assertEqual(set(self.on) & set(self.off), set())
+        self.assertIn('unified_exec', self.on)
+        self.assertNotIn('daemon_updates', self.on)
+        # Sursa independenta: starile true din `features list` real; singura diferenta = daemon_updates (decizie deschisa).
+        real_on = {name for name, _, state in feature_rows(REAL_FEATURES_LIST) if state == 'true'}
+        self.assertEqual(real_on - set(self.on), {'daemon_updates'})
+        self.assertEqual(set(self.on) - real_on, set())
+
+    def test_snapshots_versus_profile(self):
+        # Instantaneul implicit nu dubleaza nicio valoare a profilului (o singura definitie, L19).
+        for path, node in PROBE.config_nodes(PROBE.profile()):
+            if path and not isinstance(node, dict):
+                self.assertIs(PROBE.node_at(PROBE.DEFAULTS, path), PROBE.MISSING, path)
+        # Cerinta raportata de binar vine din forced_login_method (dovedit pe binar: fara cheie -> null).
+        self.assertEqual(PROBE.REQUIREMENTS['requirements']['allowedLoginMethods'], [PROBE.EXPECTED['forced_login_method']])
+        others = {k: v for k, v in PROBE.REQUIREMENTS['requirements'].items() if v is not None}
+        self.assertEqual(others, {'allowedLoginMethods': ['chatgpt'], 'allowLocal': True})
 
     def test_delta_never_touches_cdx_binding(self):
         # Lista legaturii cdx citita din cdx_security.ps1 (sursa independenta de jak.ps1).
@@ -167,52 +273,45 @@ class Parity(unittest.TestCase):
 
 
 class Probe(unittest.TestCase):
-    """validate() pe config/read: orice abatere = refuz (L18: lipsa != oprit)."""
+    """validate() pe config/read: EXACT profilul jak peste instantaneul implicit real (L18: lipsa != oprit)."""
 
     def good(self):
-        # Ca raspunsul config/read: valorile profilului jak + chei tipate nesetate (null).
-        config = json.loads(json.dumps(PROBE.EXPECTED))
-        config['features'] = {name: False for name in PROBE.FEATURES_OFF}
-        config['projects'] = {r'C:\Users\Gazpet-Ai\gazpet-erp': {'trust_level': 'untrusted'}}
-        for key in ('model_provider', 'profile', 'review_model', 'developer_instructions', 'compact_prompt',
-                    'sandbox_workspace_write', 'forced_chatgpt_workspace_id', 'model_reasoning_summary',
-                    'model_verbosity', 'service_tier', 'analytics'):
-            config[key] = None
-        return config
+        # r8: configuratia efectiva REALA (fixtura 0.179.0 cu profilul jak), nu o forma presupusa.
+        return real_read()['config']
 
-    def refused(self, config):
-        with self.assertRaises(ValueError):
+    def refused(self, config, reason=None):
+        with self.assertRaises(ValueError) as ctx:
             PROBE.validate(config)
+        if reason:
+            self.assertEqual(str(ctx.exception), reason)
 
     def test_good(self):
         PROBE.validate(self.good())
+        self.assertTrue(PROBE.exact(self.good(), PROBE.wanted()))
 
     def test_each_feature_true_or_missing_refused(self):
         for name in PROBE.FEATURES_OFF:
             for value in (True, None, 'false', 0):
                 config = self.good()
                 config['features'][name] = value
-                self.refused(config)
+                self.refused(config, 'features')
             config = self.good()
             del config['features'][name]
-            self.refused(config)
+            self.refused(config, 'features')
 
     def test_features_not_a_table_refused(self):
         for value in (None, [], 'off'):
             config = self.good()
             config['features'] = value
-            self.refused(config)
+            self.refused(config, 'features')
 
     def test_extensions_refused(self):
         for key, value in (('mcp_servers', {'x': {'command': 'node'}}), ('hooks', {'PreToolUse': []}),
-                           ('plugins', {'p@m': {'enabled': True}}), ('marketplaces', {'m': {}})):
+                           ('plugins', {'p@m': {'enabled': True}}), ('marketplaces', {'m': {}}), ('hooks', {}),
+                           ('mcp_servers', None), ('plugins', [])):
             config = self.good()
             config[key] = value
-            self.refused(config)
-        for key in ('mcp_servers', 'hooks', 'plugins', 'marketplaces'):
-            config = self.good()
-            config[key] = {}
-            PROBE.validate(config)
+            self.refused(config, 'valoare_implicita')
 
     def test_model_effort_update_notify_refused(self):
         for key, value in (('model', 'gpt-6-astra'), ('model', None), ('model_reasoning_effort', 'ultra'),
@@ -221,28 +320,33 @@ class Probe(unittest.TestCase):
                            ('notify', ['x']), ('notify', None)):
             config = self.good()
             config[key] = value
-            self.refused(config)
+            self.refused(config, key)
 
     # --- r2 (Jakarinos r1, P1 #1): ORICE abatere de configuratie, nu doar campurile alese ---
 
     def test_every_expected_key_changed_or_missing_refused(self):
+        want = PROBE.wanted()
         for key in PROBE.EXPECTED:
             for value in ('abatere', None, 0, True, {}, []):
-                if PROBE.exact(value, PROBE.EXPECTED[key]):
+                if PROBE.exact(value, want[key]):
                     continue
                 config = self.good()
                 config[key] = value
-                self.refused(config)
+                self.refused(config, key)
             config = self.good()
             del config[key]
-            self.refused(config)
+            self.refused(config, key)
 
     def test_policy_and_sandbox_deviations_refused(self):
         # Scenariul din review: aceleasi campuri verificate pana acum, alta politica de aprobare / alt sandbox.
         for key, value in (('approval_policy', 'on-request'), ('approval_policy', 'untrusted'),
                            ('approval_policy', 'on-failure'), ('approval_policy', {'granular': {}}),
                            ('sandbox_mode', 'workspace-write'), ('sandbox_mode', 'danger-full-access'),
-                           ('windows', {'sandbox': 'elevated'}), ('windows', {'sandbox': 'unelevated', 'x': 1}),
+                           ('windows', {'sandbox': 'elevated', 'allow_mxc': None}),
+                           ('windows', {'sandbox': 'unelevated', 'allow_mxc': None, 'x': 1}),
+                           ('windows', {'sandbox': 'unelevated', 'allow_mxc': True}),
+                           # r8: forma presupusa in decembrie (fara campul null allow_mxc) nu e cea reala
+                           ('windows', {'sandbox': 'unelevated'}),
                            ('forced_login_method', 'api'), ('cli_auth_credentials_store', 'keyring'),
                            ('skills', {'include_instructions': True, 'bundled': {'enabled': False}}),
                            ('skills', {'include_instructions': False, 'bundled': {'enabled': True}}),
@@ -250,7 +354,7 @@ class Probe(unittest.TestCase):
                            ('skills', {'include_instructions': 0, 'bundled': {'enabled': 0}})):
             config = self.good()
             config[key] = value
-            self.refused(config)
+            self.refused(config, key)
 
     def test_any_other_key_set_refused(self):
         # Furnizori de modele, profiluri, instructiuni, URL-uri, home legat, env shell etc. = refuz.
@@ -261,41 +365,201 @@ class Probe(unittest.TestCase):
                            ('linked_codex_home', 'C:\\x'), ('shell_environment_policy', {'inherit': 'all'}),
                            ('project_doc_fallback_filenames', ['X.md']), ('sandbox_workspace_write', {'network_access': True}),
                            ('tools', {'web_search': True}), ('agents', {'max_threads': 4}), ('cheie_noua', 1),
-                           ('cheie_noua', False), ('cheie_noua', '')):
+                           ('cheie_noua', False), ('cheie_noua', ''), ('include_environment_context', False),
+                           ('allow_login_shell', False), ('project_root_markers', ['.git', '.hg'])):
             config = self.good()
             config[key] = value
-            self.refused(config)
+            self.refused(config, 'valoare_implicita' if key in PROBE.DEFAULTS else 'cheie_in_plus')
+        # r8: o cheie necunoscuta e refuzata si cand e null / goala (null = nesetat DOAR pe cheile din instantaneu).
         for value in (None, {}, []):
             config = self.good()
             config['cheie_noua'] = value
-            PROBE.validate(config)
+            self.refused(config, 'cheie_in_plus')
 
-    def test_extra_features_only_off(self):
-        config = self.good()
-        config['features']['functie_noua'] = False
-        PROBE.validate(config)
-        for value in (True, None, 0, 'false'):
+    def test_extra_features_refused(self):
+        # r8: in plus nu mai e admisa nici o functie oprita: tabelul `features` e exact.
+        for value in (False, True, None, 0, 'false'):
             config = self.good()
             config['features']['functie_noua'] = value
-            self.refused(config)
+            self.refused(config, 'features')
 
-    def test_projects_only_untrusted(self):
-        for value in ({}, None, [], {'C:\\r': {'trust_level': 'trusted'}},
-                      {'C:\\r': {'trust_level': 'untrusted', 'x': 1}}, {'C:\\r': {}}):
+    def test_projects_exact(self):
+        for value in ({}, None, [], {REPO: {'trust_level': 'trusted'}}, {REPO: {'trust_level': 'untrusted', 'x': 1}},
+                      {REPO: {}}, {'C:\\r': {'trust_level': 'untrusted'}}):
             config = self.good()
             config['projects'] = value
-            self.refused(config)
-        config = self.good()
-        config['projects']['C:\\alt'] = {'trust_level': 'untrusted'}
-        PROBE.validate(config)
+            self.refused(config, 'projects')
+        # Al doilea proiect, chiar netrusted (inclusiv dublura reala cu ghilimele din `-c projects."..."`) = refuz.
+        for extra in ('C:\\alt', '"C:\\\\Users\\\\Gazpet-Ai\\\\gazpet-erp"'):
+            config = self.good()
+            config['projects'][extra] = {'trust_level': 'untrusted'}
+            self.refused(config, 'projects')
 
 
-HOME = r'C:\ProgramData\Gazpet\Paw\state\jak-home'
+class RealShape(unittest.TestCase):
+    """r8: forma REALA din 0.179.0 (fixtura) + mutanti: fiecare valoare implicita, cheie / functie / cerinta in plus, alias."""
+
+    def refused(self, config, reason):
+        with self.assertRaises(ValueError) as ctx:
+            PROBE.validate(config)
+        self.assertEqual(str(ctx.exception), reason)
+
+    def test_real_response_accepted(self):
+        PROBE.check_read(real_read(), HOME)
+        PROBE.validate_requirements(json.loads(json.dumps(REAL['configRequirements/read'])))
+        PROBE.validate_skills(REAL['skills/list'])
+
+    def test_every_default_value_changed_or_missing_refused(self):
+        count = 0
+        for path, node in list(PROBE.config_nodes(PROBE.DEFAULTS)):
+            if not path or (isinstance(node, dict) and node):
+                continue
+            reason = path[0] if path[0] in ('features', 'windows') else 'valoare_implicita'
+            for value in (None, 'abatere', 0, 1, True, False, {}, [], ['x']):
+                if PROBE.exact(value, node):
+                    continue
+                with self.subTest(path=path, value=value):
+                    config = real_read()['config']
+                    set_at(config, path, value)
+                    self.refused(config, reason)
+            with self.subTest(path=path, value='sters'):
+                config = real_read()['config']
+                del_at(config, path)
+                self.refused(config, 'cheie_lipsa' if len(path) == 1 else reason)
+            count += 1
+        # Toate cele 120 de valori implicite: cheile de pe primul nivel, campurile tabelelor, elementele listelor, functiile.
+        self.assertEqual(count, 120)
+
+    def test_extra_key_or_field_refused(self):
+        for value in (None, {}, [], 1, False, ''):
+            config = real_read()['config']
+            config['cheie_noua'] = value
+            self.refused(config, 'cheie_in_plus')
+        for table, reason in (('windows', 'windows'), ('skills', 'skills'), ('features', 'features'),
+                              ('history', 'valoare_implicita'), ('shell_environment_policy', 'valoare_implicita'),
+                              ('mcp_servers', 'valoare_implicita'), ('profiles', 'valoare_implicita')):
+            for value in (None, False, {}):
+                config = real_read()['config']
+                config[table]['camp_nou'] = value
+                self.refused(config, reason)
+
+    def test_extra_true_feature_refused(self):
+        # Orice functie a binarului pusa true in config (in afara celor implicite true) = refuz.
+        names = {name for name, _, _ in feature_rows(REAL_FEATURES_LIST)} | set(ALIASES)
+        default_true = {k for k, v in PROBE.DEFAULTS['features'].items() if v is True}
+        for name in sorted(names - default_true):
+            config = real_read()['config']
+            config['features'][name] = True
+            self.refused(config, 'features')
+        for name in default_true:
+            config = real_read()['config']
+            config['features'][name] = False
+            self.refused(config, 'features')
+
+    def test_alias_true_refused(self):
+        # Dovedit pe binar: aliasul pus true porneste canonica (la connectors / memory_tool castiga chiar daca
+        # canonica e false). Aliasul true = refuz, si cu straturi / origini coerente.
+        for alias, canonical in ALIASES.items():
+            config = real_read()['config']
+            config['features'][alias] = True
+            self.assertIs(config['features'][canonical], False)
+            self.refused(config, 'features')
+            response = real_read()
+            response['config']['features'][alias] = True
+            session = next(layer for layer in response['layers'] if layer['name']['type'] == 'sessionFlags')
+            session['config']['features'][alias] = True
+            with self.assertRaises(ValueError) as ctx:
+                PROBE.check_read(response, HOME)
+            self.assertEqual(str(ctx.exception), 'features')
+
+    def test_requirements_mutants(self):
+        PROBE.validate_requirements(json.loads(json.dumps(REAL['configRequirements/read'])))
+        refusals = []
+        for key, value in REAL['configRequirements/read']['requirements'].items():
+            for other in (None, [], ['chatgpt', 'api'], ['api'], True, False, 'x', {}):
+                if not PROBE.exact(other, value):
+                    result = json.loads(json.dumps(REAL['configRequirements/read']))
+                    result['requirements'][key] = other
+                    refusals.append(result)
+            result = json.loads(json.dumps(REAL['configRequirements/read']))
+            del result['requirements'][key]
+            refusals.append(result)
+        result = json.loads(json.dumps(REAL['configRequirements/read']))
+        result['requirements']['cerintaNoua'] = None
+        refusals.append(result)
+        for other in (False, None):
+            result = json.loads(json.dumps(REAL['configRequirements/read']))
+            result['supportsIndependentSpeedModes'] = other
+            refusals.append(result)
+        result = json.loads(json.dumps(REAL['configRequirements/read']))
+        del result['supportsIndependentSpeedModes']
+        refusals.append(result)
+        # Forma presupusa in decembrie (requirements null) si formele stricate.
+        refusals += [{'supportsIndependentSpeedModes': True, 'requirements': None}, {'requirements': None},
+                     {'requirements': {}}, {}, None, []]
+        for result in refusals:
+            with self.assertRaises(ValueError):
+                PROBE.validate_requirements(result)
+        self.assertGreater(len(refusals), 250)
+
+    def test_defaults_need_no_origin_changes_do(self):
+        response = real_read()
+        for key in ('file_opener', 'allow_login_shell', 'features.mentions_v2', 'project_root_markers'):
+            self.assertNotIn(key, response['origins'])
+        # Valoare diferita de instantaneu fara origine = origine_lipsa (garda proprie, independenta de validate).
+        config = response['config']
+        config['file_opener'] = 'none'
+        with self.assertRaises(ValueError) as ctx:
+            PROBE.validate_origins(config, response['layers'], response['origins'])
+        self.assertEqual(str(ctx.exception), 'origine_lipsa')
+        # Cu origine dintr-un strat care chiar o contine, provenienta e dovedita; validate o refuza oricum.
+        user = next(layer for layer in response['layers'] if layer['name']['type'] == 'user')
+        user['config']['file_opener'] = 'none'
+        response['origins']['file_opener'] = {'name': user['name'], 'version': user['version']}
+        PROBE.validate_origins(config, response['layers'], response['origins'])
+        self.refused(config, 'valoare_implicita')
+        # O origine pe o valoare implicita, dintr-un strat care NU o contine = origine_valoare.
+        response = real_read()
+        response['origins']['file_opener'] = {'name': user['name'], 'version': user['version']}
+        with self.assertRaises(ValueError) as ctx:
+            PROBE.check_read(response, HOME)
+        self.assertEqual(str(ctx.exception), 'origine_valoare')
+
+    def test_each_real_origin_required(self):
+        origins = REAL['config/read']['origins']
+        profile_leaves = [path for path, node in PROBE.config_nodes(PROBE.profile())
+                          if path and node is not None and not isinstance(node, (dict, list))]
+        self.assertEqual(sorted(origins), sorted('.'.join(path) for path in profile_leaves))
+        for key in origins:
+            with self.subTest(key=key):
+                response = real_read()
+                del response['origins'][key]
+                with self.assertRaises(ValueError) as ctx:
+                    PROBE.check_read(response, HOME)
+                self.assertEqual(str(ctx.exception), 'origine_lipsa')
 
 
-USER_SOURCE = {'type': 'user', 'file': HOME + r'\config.toml'}
-SESSION_SOURCE = {'type': 'sessionFlags'}
-REPO = r'C:\Users\Gazpet-Ai\gazpet-erp'
+class RealNegatives(unittest.TestCase):
+    """r8: probe NEGATIVE capturate pe binarul real (profilul jak + O abatere in `-c`): sonda le refuza pe toate."""
+
+    def test_each_real_deviation_refused(self):
+        cases = json.loads((HERE / 'teste' / 'fixtura_0179_negative.json').read_text(encoding='ascii'))
+        self.assertEqual(len(cases), 13)
+        for label, case in cases.items():
+            with self.subTest(label=label, argv=case['argv']):
+                with self.assertRaises(ValueError) as ctx:
+                    PROBE.validate(case['config'])
+                self.assertEqual(str(ctx.exception), case['motiv'])
+        # Binarul raporteaza aliasul asa cum e scris (canonica ramane false in config/read, dar pe binar aliasul o porneste).
+        for alias, canonical in ALIASES.items():
+            features = cases['alias_%s_true' % alias]['config']['features']
+            self.assertIs(features[alias], True)
+            self.assertIs(features[canonical], False)
+        # Proiectul dublat de override-ul din r7 (cheia cu ghilimele) = al doilea proiect, refuzat.
+        self.assertEqual(len(cases['proiect_dublura_r7']['config']['projects']), 2)
+        # Cerinta urmeaza login-ul: "api" da alta cerinta, refuzata.
+        with self.assertRaises(ValueError):
+            PROBE.validate_requirements(cases['login_api']['requirements'])
 
 
 def user_layer_config():
@@ -311,12 +575,11 @@ def user_layer_config():
 
 
 def session_layer_config():
-    # Stratul sessionFlags = override-urile lansatorului (GetJakOverrides), ca tabel imbricat.
+    # Stratul sessionFlags = override-urile lansatorului (GetJakOverrides), ca tabel imbricat; r8: fara proiect.
     return {'windows': {'sandbox': 'unelevated'}, 'notify': [], 'check_for_update_on_startup': False,
             'approval_policy': 'never', 'sandbox_mode': 'read-only',
             'skills': {'include_instructions': False, 'bundled': {'enabled': False}},
-            'features': {name: False for name in PROBE.FEATURES_OFF},
-            'projects': {REPO: {'trust_level': 'untrusted'}}}
+            'features': {name: False for name in PROBE.FEATURES_OFF}}
 
 
 def scalar_paths(value, prefix=()):
@@ -449,12 +712,14 @@ class Layers(unittest.TestCase):
     def test_full_origins_both_list_forms_accepted(self):
         PROBE.check_read(read_response(), HOME)
         PROBE.check_read(read_response(origins=full_origins(list_leaves=True)), HOME)
-        # Sanity pe fixtura: toate cele 27 de functii + politicile au origine (enumerare a testului).
+        # Sanity pe fixtura: toate cele 39 de functii + politicile au origine (enumerare a testului).
         origins = full_origins()
         for name in PROBE.FEATURES_OFF:
             self.assertEqual(origins['features.' + name]['name'], SESSION_SOURCE)
         self.assertEqual(origins['model']['name'], USER_SOURCE)
-        self.assertEqual(origins['projects.%s.trust_level' % REPO]['name'], SESSION_SOURCE)
+        # r8: proiectul vine doar din config.toml jak (nu mai e in override-uri), ca in raspunsul real.
+        self.assertEqual(origins['projects.%s.trust_level' % REPO]['name'], USER_SOURCE)
+        self.assertEqual(REAL['config/read']['origins']['projects.%s.trust_level' % REPO]['name']['type'], 'user')
 
     def test_empty_origins_refused(self):
         # Scenariul din review: valori conforme, straturile obligatorii si origins {} = refuz.
@@ -540,8 +805,10 @@ class Layers(unittest.TestCase):
                                origins)
 
     def test_requirements(self):
-        PROBE.validate_requirements({'requirements': None})
-        for value in ({'requirements': {}}, {'requirements': {'allowedSandboxModes': ['read-only']}}, {}, None, []):
+        # r8: forma reala (cerinta derivata din forced_login_method); mutantii completi in RealShape.
+        PROBE.validate_requirements(json.loads(json.dumps(REAL['configRequirements/read'])))
+        for value in ({'requirements': None}, {'supportsIndependentSpeedModes': True, 'requirements': None},
+                      {'requirements': {}}, {'requirements': {'allowedSandboxModes': ['read-only']}}, {}, None, []):
             with self.assertRaises(ValueError):
                 PROBE.validate_requirements(value)
 
@@ -585,7 +852,8 @@ class ProbeProtocol(unittest.TestCase):
     """main() cap-coada pe un app-server fals (JSON-RPC pe stdio, ca Codex): cererile reale si refuzurile."""
 
     def run_probe(self, results=None, errors=(), codex_home=HOME):
-        good = {'initialize': {}, 'config/read': read_response(), 'configRequirements/read': {'requirements': None},
+        good = {'initialize': {}, 'config/read': read_response(),
+                'configRequirements/read': json.loads(json.dumps(REAL['configRequirements/read'])),
                 'skills/list': {'data': [{'cwd': 'C:\\r', 'skills': [], 'errors': []}]}}
         good.update(results or {})
         with tempfile.TemporaryDirectory(dir=HERE / 'teste') as directory:
@@ -613,6 +881,9 @@ class ProbeProtocol(unittest.TestCase):
         self.assertEqual(requests['config/read']['params'], {'includeLayers': True, 'cwd': cwd})
         self.assertIn('configRequirements/read', requests)
         self.assertEqual(requests['skills/list']['params'], {'cwds': [cwd], 'forceReload': True})
+        # r8: raspunsurile REALE ale lui 0.179.0 (fixtura), cap-coada prin protocol.
+        code, out, _, _ = self.run_probe({'config/read': real_read(), 'skills/list': REAL['skills/list']})
+        self.assertEqual((code, out), (0, 'JAK_CONFIG_OK'))
 
     def test_deviations_refused_end_to_end(self):
         bad_policy = read_response()
@@ -621,9 +892,15 @@ class ProbeProtocol(unittest.TestCase):
         project['layers'].append({'name': {'type': 'project', 'dotCodexFolder': 'C:\\r\\.codex'}, 'version': 'x',
                                   'config': {}, 'disabledReason': None})
         skill = {'data': [{'cwd': 'C:\\r', 'skills': [{'name': 'x', 'path': 'C:\\s\\SKILL.md'}], 'errors': []}]}
+        # r8: forma presupusa in decembrie (windows fara campul null allow_mxc) pe raspunsul real = refuz.
+        real_windows = real_read()
+        del real_windows['config']['windows']['allow_mxc']
         for results, errors, reason in (({'config/read': bad_policy}, (), 'approval_policy'),
                                         ({'config/read': project}, (), 'strat_nepermis'),
                                         ({'configRequirements/read': {'requirements': {'x': 1}}}, (), 'requirements'),
+                                        ({'configRequirements/read': {'supportsIndependentSpeedModes': True,
+                                                                      'requirements': None}}, (), 'requirements'),
+                                        ({'config/read': real_windows}, (), 'windows'),
                                         ({'skills/list': skill}, (), 'skills'),
                                         ({}, ('skills/list',), 'rpc'), ({}, ('configRequirements/read',), 'rpc')):
             with self.subTest(reason=reason, errors=errors):
@@ -637,43 +914,81 @@ class ProbeProtocol(unittest.TestCase):
 
 
 class FeaturesList(unittest.TestCase):
-    """AssertJakFeaturesList pe iesiri sintetice `features list` (format 0.162.0: nume, stadiu, efectiv)."""
+    """AssertJakFeaturesList pe `features list` REAL (0.179.0, fixtura) si pe mutantii lui, intr-un singur proces PowerShell."""
 
-    def check(self, text):
-        body = (". '%s'\r\n$t=[IO.File]::ReadAllText('%%s')\r\n"
-                "try {AssertJakFeaturesList $t;@{ok=$true}|ConvertTo-Json -Compress}\r\n"
-                "catch {@{error=$_.Exception.Message}|ConvertTo-Json -Compress}\r\n" % (HERE / 'jak.ps1'))
+    @staticmethod
+    def check_many(texts):
+        # Cate un fisier pe text (octetii exacti, LF / CRLF pastrate), un singur proces PowerShell pentru toate.
+        body = (". '%s'\r\n$r=@()\r\n"
+                "for($i=0;$i -lt %d;$i++){\r\n"
+                " $t=[IO.File]::ReadAllText((Join-Path '%s' ('t'+$i+'.txt')))\r\n"
+                " try {AssertJakFeaturesList $t;$r+=,@{ok=$true}}\r\n"
+                " catch {$r+=,@{error=$_.Exception.Message}}\r\n"
+                "}\r\nConvertTo-Json -InputObject @($r) -Compress -Depth 3\r\n")
         with tempfile.TemporaryDirectory(dir=HERE / 'teste') as directory:
-            path = Path(directory) / 'features.txt'
-            path.write_bytes(text.encode('ascii'))
-            return run_ps(body % path)
+            for index, text in enumerate(texts):
+                (Path(directory) / ('t%d.txt' % index)).write_bytes(text.encode('ascii'))
+            result = run_ps(body % (HERE / 'jak.ps1', len(texts), directory), timeout=300)
+        return result if isinstance(result, list) else [result]
 
-    def rows(self, overrides=None, crlf=False):
-        lines = ['web_search                      stable              true',
-                 'unified_exec                    stable              true']
-        for name in PROBE.FEATURES_OFF:
-            lines.append('%-32s%-20s%s' % (name, 'under development', (overrides or {}).get(name, 'false')))
-        return ('\r\n' if crlf else '\n').join(lines) + '\n'
+    @staticmethod
+    def names(result):
+        prefix = 'jak_features_active_sau_necunoscute: '
+        error = result.get('error', '')
+        return set(error[len(prefix):].split(',')) if error.startswith(prefix) else None
 
-    def test_all_off_passes_lf_and_crlf(self):
-        self.assertEqual(self.check(self.rows()), {'ok': True})
-        self.assertEqual(self.check(self.rows(crlf=True)), {'ok': True})
+    @staticmethod
+    def flip(text, name, state):
+        new, count = re.subn(r'^(%s[ \t]+[a-z][a-z ]*[a-z][ \t]+)(true|false)$' % re.escape(name), r'\g<1>' + state,
+                             text, flags=re.M)
+        assert count == 1, name
+        return new
 
-    def test_true_missing_duplicate_refused(self):
-        for name in ('hooks', 'memories', 'remote_control', 'in_app_updates'):
-            self.assertIn('jak_features_active_sau_necunoscute', self.check(self.rows({name: 'true'}))['error'])
-            text = '\n'.join(line for line in self.rows().splitlines() if not line.startswith(name + ' '))
-            self.assertIn('jak_features_active_sau_necunoscute', self.check(text)['error'])
-            self.assertIn('jak_features_active_sau_necunoscute',
-                          self.check(self.rows() + '%-32s%-20sfalse\n' % (name, 'stable'))['error'])
+    @staticmethod
+    def drop(text, name):
+        new, count = re.subn(r'^%s[ \t]+[^\n]*\n' % re.escape(name), '', text, flags=re.M)
+        assert count == 1, name
+        return new
 
-    def test_prefix_names_do_not_count(self):
-        # `apps_x` / `memory_tool_v2` nu pot tine locul lui `apps` / `memory_tool`.
-        text = self.rows().replace('\napps ', '\napps_x ').replace('memory_tool ', 'memory_tool_v2 ')
-        self.assertIn('jak_features_active_sau_necunoscute', self.check(text)['error'])
-
-    def test_empty_refused(self):
-        self.assertIn('jak_features_active_sau_necunoscute', self.check('')['error'])
+    def test_real_list_and_mutants(self):
+        rows = feature_rows(REAL_FEATURES_LIST)
+        state = {name: value for name, _, value in rows}
+        on = sorted(name for name, value in state.items() if value == 'true' and name != 'daemon_updates')
+        off_plain = [name for name in PROBE.FEATURES_OFF if name not in ALIASES]
+        # Baza: lista reala cu daemon_updates false = forma ceruta (ce ar da o cerinta administrata, decizie deschisa).
+        base = self.flip(REAL_FEATURES_LIST, 'daemon_updates', 'false')
+        cases = [('real', REAL_FEATURES_LIST, {'daemon_updates'}), ('baza', base, None),
+                 ('baza_crlf', base.replace('\n', '\r\n'), None)]
+        for name in on:
+            cases.append(('true_oprita:' + name, self.flip(base, name, 'false'), {name}))
+        for name in off_plain:
+            aliases = {alias for alias, canonical in ALIASES.items() if canonical == name}
+            cases.append(('oprita_true:' + name, self.flip(base, name, 'true'), {name} | aliases))
+            cases.append(('oprita_lipsa:' + name, self.drop(base, name), {name} | aliases))
+            cases.append(('oprita_dubla:' + name, base + '%-41s%-19sfalse\n' % (name, 'stable'), {name}))
+        for alias in ALIASES:
+            cases.append(('alias_prezent:' + alias, base + '%-41s%-19sfalse\n' % (alias, 'stable'), {alias}))
+        for name, value in sorted(state.items()):
+            if value == 'false' and name not in PROBE.FEATURES_OFF:
+                cases.append(('true_in_plus:' + name, self.flip(base, name, 'true'), {name}))
+        for name in on[:3]:
+            cases.append(('true_dubla:' + name, base + '%-41s%-19strue\n' % (name, 'stable'), {name}))
+        cases.append(('true_lipsa:' + on[0], self.drop(base, on[0]), {on[0]}))
+        cases.append(('rand_strain', base + 'ceva fara format\n', {'format'}))
+        cases.append(('majuscule', base + '%-41s%-19sTRUE\n' % ('functie_noua', 'stable'), {'format'}))
+        cases.append(('prefix', base.replace('\napps ', '\napps_x '), {'apps', 'connectors'}))
+        cases.append(('gol', '', set(off_plain) | set(ALIASES) | set(on)))
+        results = self.check_many([text for _, text, _ in cases])
+        self.assertEqual(len(results), len(cases))
+        self.assertGreater(len(cases), 250)
+        for (label, _, expected), result in zip(cases, results):
+            with self.subTest(label=label):
+                if expected is None:
+                    self.assertEqual(result, {'ok': True})
+                else:
+                    self.assertEqual(self.names(result), expected, result)
+        # Mesajul exact pe lista reala de azi: jak refuza DOAR pentru daemon_updates (decizie deschisa, nu acceptata).
+        self.assertEqual(results[0], {'error': 'jak_features_active_sau_necunoscute: daemon_updates'})
 
 
 class Runtime(unittest.TestCase):
