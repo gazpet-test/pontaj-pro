@@ -247,12 +247,15 @@ export default function OfertareLoturi({ licitatieId, profileId = null, responsa
   const poateDecide = drSt === 'permis'
   // review jak r1 P1 (L24): o acțiune async (mai ales trierea pe bucăți) continuă doar cât ecranul e montat, pe ACEEAȘI
   // licitație + cont, cu dreptul încă „permis”. Ref-urile se actualizează la fiecare randare; montat = false la demontare.
-  const curent = useRef({ cheie: null, poate: false, montat: true })
-  curent.current.cheie = `${licitatieId}|${profileId}`
+  // review jak r2 P1: acțiunea se leagă de GENERAȚIA ecranului, nu de cheie — A → B → A în timpul unui apel dă altă generație
+  // (cheia ar fi din nou egală). Generația crește la fiecare schimbare de licitație / cont (idempotent la re-randarea aceleiași chei).
+  const curent = useRef({ cheie: null, gen: 0, poate: false, montat: true })
+  const cheieAcum = `${licitatieId}|${profileId}`
+  if (curent.current.cheie !== cheieAcum) { curent.current.cheie = cheieAcum; curent.current.gen++ }
   curent.current.poate = poateDecide
   useEffect(() => { curent.current.montat = true; return () => { curent.current.montat = false } }, [])
-  const acelasiEcran = cheie => curent.current.montat && curent.current.cheie === cheie
-  const totValabil = cheie => acelasiEcran(cheie) && curent.current.poate
+  const acelasiEcran = gen => curent.current.montat && curent.current.gen === gen
+  const totValabil = gen => acelasiEcran(gen) && curent.current.poate
   // refuz de drept venit de la server (dreptul s-a schimbat între timp) → se recitește, ca butoanele să arate starea reală
   const laRefuz = error => { if (error?.code === '42501') setDreptTry(k => k + 1) }
   const motivBlocare = drSt === 'verific' ? 'Se verifică dreptul de setare…' : drSt === 'eroare' ? 'Dreptul de setare nu s-a putut verifica' : null
@@ -267,10 +270,10 @@ export default function OfertareLoturi({ licitatieId, profileId = null, responsa
   const seteazaFara = async () => {
     if (!poateDecide || busy) return
     if (!window.confirm('Licitația NU are loturi: toate documentele devin procesabile (citirea AI plătită se deblochează). Continui?')) return
-    const cheie = curent.current.cheie
+    const gen = curent.current.gen
     setBusy('salvez…'); setMsg(null)
     const { error } = await supabase.rpc('fn_ofertare_licitatie_loturi_seteaza', { p_licitatie_id: licitatieId, p_stare: 'fara_loturi', p_loturi: [] })
-    if (!acelasiEcran(cheie)) { if (curent.current.montat) setBusy(null); return }   // altă licitație / alt cont: rezultatul vechi nu se aplică
+    if (!acelasiEcran(gen)) { if (curent.current.montat) setBusy(null); return }   // altă licitație / alt cont: rezultatul vechi nu se aplică
     setBusy(null)
     if (error) { laRefuz(error); return setMsg({ t: mesajEroareLoturi(error), err: true }) }
     setEditeaza(false); setMsg({ t: '✅ Licitația e marcată „fără loturi”.' }); await reincarcaTot()
@@ -289,10 +292,10 @@ export default function OfertareLoturi({ licitatieId, profileId = null, responsa
     }
     if (!out.length) return setMsg({ t: '⚠️ „Are loturi” cere cel puțin un lot.', err: true })
     out.sort((a, b) => a.nr - b.nr)
-    const cheie = curent.current.cheie
+    const gen = curent.current.gen
     setBusy('salvez loturile…'); setMsg(null)
     const { error } = await supabase.rpc('fn_ofertare_licitatie_loturi_seteaza', { p_licitatie_id: licitatieId, p_stare: 'are_loturi', p_loturi: out })
-    if (!acelasiEcran(cheie)) { if (curent.current.montat) setBusy(null); return }
+    if (!acelasiEcran(gen)) { if (curent.current.montat) setBusy(null); return }
     setBusy(null)
     if (error) { laRefuz(error); return setMsg({ t: mesajEroareLoturi(error), err: true }) }
     setEditeaza(false)
@@ -353,20 +356,20 @@ export default function OfertareLoturi({ licitatieId, profileId = null, responsa
     if (!ids.length || !poateDecide || busy) return
     if (st === 'alocat' && !loturiArr.length) return setMsg({ t: '⚠️ Alege cel puțin un lot (bifele de lângă „Lot …”).', err: true })
     if (st === 'necunoscut' && !window.confirm(`Resetez ${ids.length} documente la „de triat”? (alocarea și nota se șterg; istoricul rămâne în jurnal)`)) return
-    const cheie = curent.current.cheie
+    const gen = curent.current.gen
     setMsg(null)
     let gata = 0
     for (const b of bucati(ids, 500)) {
       // review jak r1 P1: înaintea FIECĂREI bucăți — același ecran (montat, aceeași licitație + cont) și dreptul încă „permis”
-      if (!acelasiEcran(cheie)) { if (curent.current.montat) setBusy(null); return }   // nimic din rezultatul vechi nu se aplică pe noul ecran
-      if (!totValabil(cheie)) {
+      if (!acelasiEcran(gen)) { if (curent.current.montat) setBusy(null); return }   // nimic din rezultatul vechi nu se aplică pe noul ecran
+      if (!totValabil(gen)) {
         setMsg({ t: `⚠️ Trierea s-a oprit: dreptul de triere nu mai e confirmat${gata ? ` (s-au aplicat ${gata} din ${ids.length})` : ''}.`, err: true })
         break
       }
       setBusy(`aplic ${Math.min(gata + b.length, ids.length)}/${ids.length}…`)
       const { data, error } = await supabase.rpc('fn_ofertare_documente_lot_seteaza',
         { p_document_ids: b, p_stare: st, p_loturi: st === 'alocat' ? loturiArr : [], p_nota: st === 'necunoscut' ? null : (nota.trim() || null) })
-      if (!acelasiEcran(cheie)) { if (curent.current.montat) setBusy(null); return }
+      if (!acelasiEcran(gen)) { if (curent.current.montat) setBusy(null); return }
       if (error) {
         laRefuz(error)
         setMsg({ t: mesajEroareLoturi(error) + (gata ? ` (s-au aplicat ${gata} din ${ids.length} înainte de eroare)` : ''), err: true })

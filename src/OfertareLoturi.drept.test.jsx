@@ -232,6 +232,12 @@ dom('Loturi — trierea documentelor după drept (aceeași regulă pe fn_ofertar
     expect(m.text()).not.toContain('documente comune')
     expect(m.text()).not.toContain('aplic ')   // „ocupat” eliberat
   })
+  it('A → B → A în timpul primei bucăți (cheia redevine egală): a doua NU mai pleacă, nimic vechi afișat (review jak r2 P1)', async () => {
+    const { m, apeluri } = await trierePeBucati(async (m) => { await m.randeaza({ profileId: 'u2' }); await m.randeaza({ profileId: 'u1' }) })
+    expect(apeluri()).toBe(1)
+    expect(m.text()).not.toContain('documente comune')
+    expect(m.text()).not.toContain('aplic ')
+  })
   it('ecranul închis în timpul primei bucăți: a doua NU mai pleacă', async () => {
     const { apeluri } = await trierePeBucati(async (m) => { m.demonteaza() })
     expect(apeluri()).toBe(1)
