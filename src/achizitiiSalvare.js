@@ -4,10 +4,11 @@
 // intenție (L04 / L05: generată înaintea primului apel, refolosită IDENTIC la reîncercare după un răspuns pierdut).
 // Serverul scrie totul într-o tranzacție sau nimic; pragul de 2.500 lei îl judecă o singură dată, pe totalul FINAL (nu pe reper).
 // Aici stau doar funcțiile pure (încărcătura, citirea răspunsului, reconcilierea formularului după conflict) — testabile fără DOM.
-import { uuidNou, MESAJ_NECUNOSCUT } from './achizitiiRetur.js'
+import { uuidNou, MESAJ_NECUNOSCUT, planNou, ruleazaPlan, mesajEroareCF } from './achizitiiRetur.js'
 
 export const RPC_SALVARE = 'fn_cf_salveaza'
-export const MODURI_SALVARE = ['salveaza', 'linii', 'emite']
+// r4: 'emite_aprobare' = emiterea comenzii aprobate complet (din „în aprobare”), permisă și aprobatorului ei (dreptul lui = rândul lui aprobat)
+export const MODURI_SALVARE = ['salveaza', 'linii', 'emite', 'emite_aprobare']
 
 const sortate = (linii) => (linii || []).slice().sort((a, b) => (a.display_order || 0) - (b.display_order || 0) || (a.id || 0) - (b.id || 0))
 const numarSauNull = (v) => (v === '' || v == null) ? null : Number(v)
@@ -67,13 +68,133 @@ export function liniiExistentePentruServer(comanda, schimbare = () => null) {
 }
 
 // planul (un singur pas) pentru executaPlan: cheia de intenție se naște aici, înaintea primului apel, și rămâne în registrul local
-export function planSalvare({ comandaId = null, versiune = null, antet = {}, linii = null, mod = 'salveaza', gen = uuidNou }) {
+// `descriere` = ce a cerut omul, în cuvintele ecranului (ex. „ștergerea reperului «Țeavă PE 110»”): se arată dacă intenția rămâne neconfirmată
+export function planSalvare({ comandaId = null, versiune = null, antet = {}, linii = null, mod = 'salveaza', descriere = '', gen = uuidNou }) {
   if (!MODURI_SALVARE.includes(mod)) return { eroare: `Mod de salvare necunoscut: ${mod}.` }
   if (comandaId != null && versiune == null) return { eroare: 'Comanda nu are versiunea citită (updated_at) — reîncărcați pagina și reluați.' }
   return {
     pasi: [{ rpc: RPC_SALVARE, args: { p_cheie: gen(), p_comanda_id: comandaId, p_versiune: versiune, p_antet: antet, p_linii: linii, p_mod: mod } }],
-    info: { mod, comanda_id: comandaId },
+    info: { mod, comanda_id: comandaId, descriere: String(descriere || '') },
   }
+}
+
+// ── r4 (review r63 pe #1541, P1 × 3): o cheie de reluare aparține unei SINGURE intenții ─────────────────────────────────────────────────
+// Registrul local ține o intrare pe „loc” (salvarea unei comenzi, generarea din cererea X), dar intrarea poartă intenția COMPLETĂ: acțiunea
+// (modul), comanda, reperele și conținutul (tot ce trimite, mai puțin cheia). Regula:
+//  - aceeași intenție (același conținut) → se retrimite planul VECHI, cu aceeași cheie (L05: răspuns pierdut = necunoscut, nu se dublează);
+//  - alt conținut (alt reper de șters, alt furnizor, alte valori) → NU se trimite nimic: intenția veche se arată omului („ai o salvare
+//    neconfirmată: reia / renunță”); nicio intenție nu pleacă vreodată în numele alteia;
+//  - „reia” retrimite exact planul arătat omului (dacă între timp altă filă l-a scos sau l-a înlocuit, nu se trimite nimic);
+//  - „renunță” scoate doar planul arătat (nu pe al altei file); o intenție nouă care s-ar suprapune peste cea veche comisă primește oricum
+//    „conflict” de la server (versiunea comenzii s-a mișcat).
+//  - ștergerea după rezultat dovedit scoate doar planul trimis (dacă altă filă a scris între timp altul, acela rămâne).
+// Planurile scrise de versiunea anterioară a ecranului (fără câmp de amprentă) se judecă la fel: amprenta se calculează din pași.
+const canonic = v => Array.isArray(v) ? v.map(canonic)
+  : (v && typeof v === 'object') ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonic(v[k])])) : v
+export function amprentaIntentie(pasi) {
+  if (!Array.isArray(pasi) || !pasi.length) return null
+  return JSON.stringify(pasi.map(p => {
+    const { p_cheie, ...rest } = (p && p.args) || {}   // eslint-disable-line no-unused-vars
+    return [p?.rpc ?? null, canonic(JSON.parse(JSON.stringify(rest)))]   // ca după registru (JSON): undefined dispare, la fel în ambele
+  }))
+}
+const acelasiPlan = (a, b) => !!a && !!b && JSON.stringify(a.pasi) === JSON.stringify(b.pasi)
+const MOD_TEXT = { salveaza: 'salvarea formularului comenzii', linii: 'modificarea reperelor', emite: 'emiterea comenzii', emite_aprobare: 'emiterea comenzii aprobate' }
+export function descriereIntentie(plan) {
+  const a = plan?.pasi?.[0]?.args || {}
+  const d = plan?.descriere || plan?.info?.descriere
+  const baza = d || MOD_TEXT[a.p_mod] || 'o salvare a comenzii'
+  const cand = plan?.creat_la ? new Date(plan.creat_la) : null
+  return cand && !Number.isNaN(cand.getTime())
+    ? `${baza} (pornită la ${cand.toLocaleString('ro-RO', { timeZone: 'Europe/Bucharest', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })})`
+    : baza
+}
+export const mesajAltaIntentie = (vechi) => `Există o salvare NECONFIRMATĂ pentru aceeași comandă: ${descriereIntentie(vechi)}. Ce ați cerut acum NU s-a trimis — alegeți întâi: reluați salvarea neconfirmată sau renunțați la ea.`
+export const MESAJ_REIA_DISPARUTA = 'Salvarea neconfirmată nu mai e în acest browser (a fost confirmată sau scoasă din altă filă) — nimic nu s-a trimis. Reîncărcați comanda și verificați-o.'
+
+async function trimite({ registru, rpcFn, id, plan, reluat }) {
+  const rez = await ruleazaPlan(rpcFn, plan)
+  // planul iese doar la rezultat dovedit și doar dacă e tot el în registru (altă filă poate fi scris între timp alt plan)
+  if (rez.stare === 'refuz' || rez.stare === 'ok') { if (acelasiPlan(registru.citeste(id), plan)) registru.sterge(id) }
+  const mesaj = rez.stare === 'ok' ? '' : rez.stare === 'necunoscut' ? MESAJ_NECUNOSCUT : mesajEroareCF(rez.error)
+  return { ...rez, reluat, plan, mesaj }
+}
+
+// intenția de ACUM: construită întâi, comparată cu ce e neconfirmat pe același loc
+export async function executaIntentie({ registru, rpcFn, id, construieste }) {
+  const vechi = registru.citeste(id)
+  if (vechi?.corupt) {
+    registru.sterge(id)
+    return { stare: 'refuz', mesaj: 'Cererea salvată local e deteriorată și a fost scoasă — reîncărcați pagina și verificați ce s-a înregistrat.' }
+  }
+  const c = construieste()
+  if (!c) return { stare: 'gol' }
+  if (c.eroare) return { stare: 'refuz', faza: 'validare', mesaj: c.eroare }
+  if (!Array.isArray(c.pasi) || !c.pasi.length) return { stare: 'gol' }
+  if (vechi) {
+    if (amprentaIntentie(vechi.pasi) !== amprentaIntentie(c.pasi)) return { stare: 'alta_intentie', planVechi: vechi, mesaj: mesajAltaIntentie(vechi) }
+    return trimite({ registru, rpcFn, id, plan: vechi, reluat: true })   // aceeași intenție: planul vechi, cu cheia lui
+  }
+  const plan = planNou(c.pasi, c.info || {})
+  if (!registru.scrie(id, plan)) {
+    return { stare: 'refuz', mesaj: 'Browserul nu permite salvarea locală a cererii (necesară pentru reîncercare sigură) — nu s-a trimis nimic.' }
+  }
+  return trimite({ registru, rpcFn, id, plan, reluat: false })
+}
+// „reia”: exact planul arătat omului; altul sau niciunul în registru = nimic trimis
+export async function reiaIntentie({ registru, rpcFn, id, plan }) {
+  const vechi = registru.citeste(id)
+  if (!vechi) return { stare: 'disparuta', mesaj: MESAJ_REIA_DISPARUTA }
+  if (vechi.corupt) { registru.sterge(id); return { stare: 'refuz', mesaj: 'Cererea salvată local e deteriorată și a fost scoasă — reîncărcați pagina și verificați ce s-a înregistrat.' } }
+  if (!acelasiPlan(vechi, plan)) return { stare: 'alta_intentie', planVechi: vechi, mesaj: mesajAltaIntentie(vechi) }
+  return trimite({ registru, rpcFn, id, plan: vechi, reluat: true })
+}
+// „renunță”: scoate doar planul arătat omului; întoarce true dacă l-a scos
+export function renuntaIntentie({ registru, id, plan }) {
+  const vechi = registru.citeste(id)
+  if (!vechi || vechi.corupt || !acelasiPlan(vechi, plan)) return false
+  registru.sterge(id)
+  return true
+}
+// alegerea omului pentru o intenție veche (din cardul comenzii / din cererea internă), cu două întrebări (confirma = window.confirm):
+// OK la prima = reia; altfel OK la a doua = renunță; altfel nimic. Intenția cerută ACUM nu se trimite în niciun caz (se cere din nou).
+export async function alegeIntentieVeche({ registru, rpcFn, id, planVechi, confirma }) {
+  const d = descriereIntentie(planVechi)
+  if (confirma(`Există o salvare NECONFIRMATĂ: ${d}.\nCe ați cerut acum NU s-a trimis.\n\nOK = reiau salvarea neconfirmată (se retrimite exact ea, fără dublare)\nAnulează = aleg dacă renunț la ea`)) {
+    return { actiune: 'reia', rez: await reiaIntentie({ registru, rpcFn, id, plan: planVechi }) }
+  }
+  if (confirma(`Renunțați la salvarea neconfirmată (${d})?\nNu se mai trimite niciodată; dacă s-a înregistrat totuși, o vedeți după reîncărcare.`)) {
+    return { actiune: 'renunta', scoasa: renuntaIntentie({ registru, id, plan: planVechi }) }
+  }
+  return { actiune: 'nimic' }
+}
+
+// comanda furnizor generată din cererea internă (CereriInterneProiect): antetul + reperele selectate, legate de liniile cererii
+// (snapshot denumire / cantitate / UM / specificații) → argumentele planSalvare. Intenția poartă furnizorul și reperele: două comenzi din
+// aceeași cerere (furnizori diferiți) sunt intenții DIFERITE (r4).
+export function comandaDinCerere({ cerere, lineIds, furnizorId, numeFurnizor = '', faraFormular, termen, livrareTip, moneda, curs = null, azi }) {
+  const antet = {
+    livrare_tip: livrareTip || 'sediu',
+    moneda,
+    curs_ron: curs,
+    proiect_id: cerere.proiect_id,
+    furnizor_id: furnizorId,
+    fara_formular: !!faraFormular,
+    data_emitere: faraFormular ? azi : null,
+    data_livrare_estimata: termen || null,
+  }
+  const cerLinii = (cerere.linii || []).filter(l => (lineIds || []).includes(l.id))
+  const linii = cerLinii.map((l, i) => ({
+    comanda_linie_id: l.id,
+    denumire: l.denumire,
+    cantitate: Number(l.cantitate) || 1,
+    um: l.um || null,
+    observatii: l.observatii || null, // TKT-2026-0282: specificațiile din cerere trec în comanda furnizor
+    display_order: i,
+  }))
+  const fel = faraFormular ? 'comanda telefonică (emisă direct)' : 'comanda draft'
+  return { antet, linii, mod: 'salveaza',
+    descriere: `${fel} către ${numeFurnizor || `furnizorul #${furnizorId}`} din cererea ${cerere.numar_comanda || `CR-${cerere.id}`} (${linii.length} ${linii.length === 1 ? 'reper' : 'repere'}: ${cerLinii.map(l => l.denumire).join(', ')})` }
 }
 
 // mesajul „conflict” al serverului (ok:false, conflict:true): nimic scris, versiunea și reperele curente vin în răspuns
@@ -83,6 +204,9 @@ export const MESAJ_CONFLICT = 'Comanda a fost modificată între timp (de altcin
 export function rezultatSalvare(rez) {
   if (!rez || rez.stare === 'gol') return { stare: 'gol', mesaj: '' }
   if (rez.stare === 'necunoscut') return { stare: 'necunoscut', mesaj: rez.mesaj || MESAJ_NECUNOSCUT }
+  // r4: intenție veche neconfirmată pe același loc (nimic trimis) / „reia” fără plan în registru (nimic trimis)
+  if (rez.stare === 'alta_intentie') return { stare: 'alta_intentie', planVechi: rez.planVechi, mesaj: rez.mesaj || mesajAltaIntentie(rez.planVechi) }
+  if (rez.stare === 'disparuta') return { stare: 'disparuta', mesaj: rez.mesaj || MESAJ_REIA_DISPARUTA }
   if (rez.stare !== 'ok') return { stare: 'refuz', mesaj: rez.mesaj || 'Salvarea a fost refuzată.' }
   const r = rez.rezultate?.[0]
   if (!r || typeof r !== 'object' || Array.isArray(r)) {

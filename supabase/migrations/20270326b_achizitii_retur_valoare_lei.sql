@@ -10,11 +10,12 @@
 --   1. fn_cf_retur_inregistreaza: dupa blocarea pozitiei de stoc (fn_stoc_blocheaza, FOR UPDATE) citeste costul ei mediu in lei (NULL =
 --      necunoscut) si il scrie ca pret_unitar pe miscarea returului (delta negativ: trigger-ul costului nu-l foloseste la iesiri; e evidenta
 --      valorii care pleaca). Restul neschimbat.
---   2. fn_cf_retur_anuleaza: pretul in lei pe bucata al marfii puse la loc = pret_unitar de pe miscarea returului; daca lipseste (retur facut
---      inaintea acestei migrari sau pozitie cu cost necunoscut la retur) -> pretul in lei al liniei comenzii (RON: pretul; valuta cu curs:
---      pret x curs, 4 zecimale, ca fn_cf_intra_stoc din 20270325a); daca nici acela nu se stie -> NULL = necunoscut, costul nu se schimba (ca
---      azi). Miscarea anularii primeste acest pret: trigger-ul costului o trateaza ca intrare cu pret -> media ponderata pe valoarea reala
---      (1 x 50 + 100 x 10 = 1.050 lei pe 101 buc; pozitia cu cost necunoscut ramane necunoscuta - 20270325b). Restul neschimbat.
+--   2. fn_cf_retur_anuleaza: pretul in lei pe bucata al marfii puse la loc = pret_unitar de pe miscarea returului (costul memorat la plecare):
+--      trigger-ul costului o trateaza ca intrare cu pret -> media ponderata pe valoarea reala (1 x 50 + 100 x 10 = 1.050 lei pe 101 buc;
+--      pozitia cu cost necunoscut ramane necunoscuta - 20270325b). Daca lipseste (retur facut INAINTEA acestei migrari sau pozitie cu cost
+--      necunoscut la retur) -> NULL = anularea intra fara pret, EXACT ca azi (costul mediu de acum ramane). Review r63 pe #1541, P1.4: un retur
+--      vechi nu se reevalueaza cu pretul liniei (10 x 20 + 10 x 40 = 600 lei, retur vechi de 5 din prima comanda -> 15 x 30; anularea: azi
+--      20 x 30 = 600 lei, cu pretul liniei ar fi fost 15 x 30 + 5 x 20 = 550 lei). Restul neschimbat.
 --   Oid-uri / ACL (EXECUTE authenticated + proprietar) / atribute / trigger-e neschimbate; niciun obiect nou.
 -- NU face: nicio scriere de date, nicio corectare a istoricului (anularile facute pana acum raman cum sunt; costul il corecteaza omul in Magazie);
 --   nicio schimbare de drepturi / politici / alte functii; stergerea returului / inchiderea fara inlocuire (fn_cf_retur_inchide_fara_inlocuire)
@@ -216,9 +217,9 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$
 DECLARE
   v_uid uuid := auth.uid(); v_payload jsonb; v_rez jsonb; v_p record; v_l public.comenzi_furnizor_linii; v_linie_id bigint;
   v_t public.comenzi_furnizor_retururi; v_id bigint; v_mid bigint; v_numar text;
-  -- 20270326b: valoarea in LEI pe bucata a marfii puse la loc: costul de pe miscarea returului (salvata pe retur), altfel pretul in lei al
-  -- liniei (RON = pretul; valuta cu curs = pret x curs, 4 zecimale, ca la intrarea in stoc); NULL = necunoscut (costul mediu nu se schimba)
-  v_pret_lei numeric; v_cf public.comenzi_furnizor;
+  -- 20270326b: valoarea in LEI pe bucata a marfii puse la loc = costul memorat pe miscarea returului; fara el (retur dinaintea migrarii sau
+  -- din pozitie cu cost necunoscut) NULL = anularea intra fara pret, exact ca azi (costul mediu de acum ramane; r4: retururile vechi nu se reevalueaza)
+  v_pret_lei numeric;
 BEGIN
   IF v_uid IS NULL THEN RAISE EXCEPTION 'CF_DREPT: operatie nepermisa' USING ERRCODE = '42501'; END IF;
   v_payload := jsonb_build_object('retur', p_retur_id, 'motiv', btrim(p_motiv));
@@ -245,16 +246,8 @@ BEGIN
     RAISE EXCEPTION 'CF_RETUR_INLOCUIT: returul are deja inlocuire receptionata (%); nu se mai anuleaza', trim_scale(v_t.cantitate_inlocuita) USING ERRCODE = 'P0001';
   END IF;
   SELECT c.numar_comanda INTO v_numar FROM public.comenzi_furnizor c WHERE c.id = v_t.comanda_furnizor_id;
-  -- 20270326b: retur fara cost pe miscare (facut inaintea migrarii sau din pozitie cu cost necunoscut) -> pretul in lei al liniei
+  -- 20270326b: costul in lei memorat pe miscarea returului; lipsa lui = NULL (comportamentul de azi: intrare fara pret, costul mediu neschimbat)
   SELECT m.pret_unitar INTO v_pret_lei FROM public.stocuri_miscari m WHERE m.id = v_t.stoc_miscare_id;
-  IF v_pret_lei IS NULL THEN
-    SELECT c.* INTO v_cf FROM public.comenzi_furnizor c WHERE c.id = v_t.comanda_furnizor_id;
-    IF upper(btrim(coalesce(v_cf.moneda, ''))) IN ('RON', 'LEI') THEN
-      v_pret_lei := v_l.pret_unitar;
-    ELSIF v_cf.curs_ron IS NOT NULL AND v_l.pret_unitar IS NOT NULL THEN
-      v_pret_lei := round(v_l.pret_unitar * v_cf.curs_ron, 4);
-    END IF;
-  END IF;
   v_id := nextval('public.comenzi_furnizor_retururi_id_seq'::regclass);
   SET LOCAL app.cf_cantitati = '1';
   IF v_t.din_stoc > 0 THEN
@@ -287,7 +280,7 @@ DO $post$
 DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR ale corpurilor de mai sus; scripts/achizitii/20270326a_corpuri.mjs)
   c_retur CONSTANT text := '06542dcc985ecce458e3af3564254a15';
-  c_anuleaza CONSTANT text := '2884d8b4eedd3f3b36dfc052f51cd2ba';
+  c_anuleaza CONSTANT text := '32a3bd0e7a5273707ab6b290a07df431';
   -- C_POST sfarsit
   v_r oid := to_regprocedure('public.fn_cf_retur_inregistreaza(uuid, bigint, numeric, numeric, text, bigint, text, text, boolean)');
   v_a oid := to_regprocedure('public.fn_cf_retur_anuleaza(uuid, bigint, text)');

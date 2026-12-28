@@ -21,8 +21,9 @@ import html2canvas from 'html2canvas'
 import { buildCerereOfertaHtml, renderHtmlToPdfBlob, MONEDE_COMANDA } from './Achizitii.jsx'
 import { esteLei, cursValid } from './achizitiiCurs.js' // 20270325a: cursul comenzii în altă monedă decât leul
 // 20270326a: comanda furnizor din cerere se scrie într-un singur apel pe server (antet + repere legate de cerere), cu cheie de intenție (L05)
-import { registruBrowser, executaPlan, ID_PLAN } from './achizitiiRetur.js'
-import { planSalvare, rezultatSalvare } from './achizitiiSalvare.js'
+import { registruBrowser, ID_PLAN } from './achizitiiRetur.js'
+// r4 (review r63 #1541): o cheie de reluare = O intenție (furnizorul + reperele + antetul); alt furnizor din aceeași cerere nu pleacă în numele ei
+import { planSalvare, rezultatSalvare, executaIntentie, alegeIntentieVeche, descriereIntentie, comandaDinCerere } from './achizitiiSalvare.js'
 import { valideazaRepere, LINII_CERERE } from './achizitiiValidareRepere.js'
 import { stergeLiniiCerere, insereazaLiniiNoi } from './cereriInterneLinii.js'
 // Logo PDF crop (doar imagini + certificari, FARA blocul cu datele firmei) — identic cu Achizitii
@@ -391,9 +392,13 @@ function CerereDetailModal({ cerere, proiect, profilesMap, furnizori, furnizoriM
   const doGenereaza = async () => {
     if (!grupuri.length || !monedaAleasa) return
     if (!cursGata) return
-    // Câte o comandă per furnizor; onGenereaza reîncarcă lista, așa că o apelez secvențial.
+    // Câte o comandă per furnizor; onGenereaza reîncarcă lista, așa că o apelez secvențial. r4: la primul grup care nu s-a confirmat
+    // (refuz, rezultat necunoscut, salvare neconfirmată de ales) restul NU pleacă, iar alegerile din fereastră rămân (se reia de aici).
     for (const gr of grupuri) {
-      await onGenereaza(cerere, gr.linii.map(l => l.id), Number(gr.furnizorId) || null, repFaraForm, repTermen || null, repLivrare, repMoneda, repCurs)
+      const ok = await onGenereaza(cerere, gr.linii.map(l => l.id), Number(gr.furnizorId) || null, repFaraForm, repTermen || null, repLivrare, repMoneda, repCurs)
+      if (ok !== true) return
+      // grupul generat iese din alegeri (o nouă apăsare nu-l mai trimite a doua oară)
+      setFurnizorPerLinie(m => { const n = { ...m }; for (const l of gr.linii) delete n[l.id]; return n })
     }
     setFurnizorPerLinie({}); setRepFaraForm(false); setRepTermen(''); setRepMoneda(''); setRepCurs('')
   }
@@ -865,42 +870,36 @@ export default function CereriInterneProiect({ proiectId, inbox = false }) {
     setBusy(true)
     try {
       // 20270326a: antetul + reperele legate de cerere (comanda_linie_id) într-UN apel; numărul comenzii, statusul (telefonică = emisă) și cine
-      // emite le pune serverul; legătura cu cererea e verificată acolo (același proiect, același material / UM, cantitatea nu sub cea cerută)
-      const today = new Date().toISOString().slice(0,10)
-      const antet = {
-        livrare_tip: livrareTip || 'sediu',
-        moneda,
-        curs_ron: esteLei(moneda) ? null : (cursOk.ok ? cursOk.valoare : null),
-        proiect_id: cerere.proiect_id,
-        furnizor_id: furnizorId,
-        fara_formular: !!faraFormular,
-        data_emitere: faraFormular ? today : null,
-        data_livrare_estimata: termen || null,
+      // emite le pune serverul; legătura cu cererea e verificată acolo (același proiect, același material / UM, cantitatea nu sub cea cerută).
+      // r4: intenția = furnizorul + reperele + antetul (comandaDinCerere); pe cererea asta poate sta neconfirmată O singură intenție — una
+      // pentru alt furnizor / alte repere NU se retrimite în numele celei noi: omul alege întâi „reia” (exact ea) sau „renunță”.
+      const intentie = comandaDinCerere({ cerere, lineIds, furnizorId, numeFurnizor: furnizoriMap[furnizorId], faraFormular, termen, livrareTip, moneda,
+        curs: esteLei(moneda) ? null : (cursOk.ok ? cursOk.valoare : null), azi: new Date().toISOString().slice(0,10) })
+      const id = ID_PLAN.salvare(`cerere-${cerere.id}`), rpcFn = (rpc, args) => supabase.rpc(rpc, args)
+      const u = rezultatSalvare(await executaIntentie({ registru: registruCF, rpcFn, id, construieste: () => planSalvare(intentie) }))
+      if (u.stare === 'alta_intentie') {
+        const al = await alegeIntentieVeche({ registru: registruCF, rpcFn, id, planVechi: u.planVechi, confirma: m => window.confirm(m) })
+        if (al.actiune === 'reia') {
+          const u2 = rezultatSalvare(al.rez)
+          if (u2.stare === 'ok') showToast(`Comanda neconfirmată (${descriereIntentie(u.planVechi)}) s-a înregistrat: ${u2.rezultat.numar_comanda || ''}. Cea cerută acum NU s-a trimis — generați-o din nou.`, 'warn')
+          else showToast('Comanda neconfirmată: ' + u2.mesaj, 'error')
+          await loadAll()
+        } else if (al.actiune === 'renunta') {
+          showToast(al.scoasa ? 'Comanda neconfirmată a fost scoasă. Cea cerută acum NU s-a trimis — generați-o din nou.' : 'Comanda neconfirmată s-a schimbat între timp (altă filă) — nimic nu s-a trimis; reîncercați.', 'warn')
+        }
+        return false
       }
-      // reperele selectate (snapshot denumire/cantitate/um/specificații din cerere)
-      const cerLinii = (cerere.linii || []).filter(l => lineIds.includes(l.id))
-      const rows = cerLinii.map((l, i) => ({
-        comanda_linie_id: l.id,
-        denumire: l.denumire,
-        cantitate: Number(l.cantitate) || 1,
-        um: l.um || null,
-        observatii: l.observatii || null, // TKT-2026-0282: specificațiile din cerere trec în comanda furnizor
-        display_order: i,
-      }))
-      const rez = await executaPlan({
-        registru: registruCF, rpcFn: (rpc, args) => supabase.rpc(rpc, args), id: ID_PLAN.salvare(`cerere-${cerere.id}`),
-        construieste: () => planSalvare({ antet, linii: rows, mod: 'salveaza' }),
-      })
-      const u = rezultatSalvare(rez)
-      if (u.stare === 'gol') return
-      if (u.stare !== 'ok') { showToast('Eroare la generare: ' + u.mesaj, 'error'); return }
+      if (u.stare === 'gol') return false
+      if (u.stare !== 'ok') { showToast('Eroare la generare: ' + u.mesaj, 'error'); return false }
       if (u.reluat) showToast(`Comanda ${u.rezultat.numar_comanda || ''} fusese deja generată la o încercare anterioară (nu s-a dublat).`, 'warn')
-      else showToast(`Comandă ${u.rezultat.numar_comanda || ''} generată (${rows.length} ${rows.length===1?'linie':'linii'}) ✅`)
+      else showToast(`Comandă ${u.rezultat.numar_comanda || ''} generată (${intentie.linii.length} ${intentie.linii.length===1?'linie':'linii'}) ✅`)
       await loadAll()
+      return true
     } catch (e) {
       console.error(e); showToast('Eroare la generare: ' + (e.message || e), 'error')
+      return false
     } finally { setBusy(false) }
-  }, [loadAll, showToast, registruCF])
+  }, [loadAll, showToast, registruCF, furnizoriMap])
   const getSemnaturaDataURL = useCallback(async (name) => {
     const emp = findEmployeeByName(name, employees)
     if (!emp) return null

@@ -39,7 +39,8 @@
 --      (15 x 32,80 + 8) x 5 = exact 2.500 pe numeric; ecranul rotunjeste la bani la fel (src/achizitiiCurs.js).
 --      Ordinea lock-urilor (L06), in comentariu si in cod: 0 cheia intentiei (advisory, in fn_cf_intentie_reia_intern) -> lock_timeout 5 s ->
 --      1 LOCK TABLE comenzi_furnizor ROW EXCLUSIVE -> 2 LOCK TABLE comenzi_furnizor_linii ROW EXCLUSIVE -> 3 randul comenzii FOR UPDATE (fara
---      NOWAIT: a doua salvare ASTEAPTA prima si apoi vede versiunea noua = conflict curat) -> 4 reperele ORDER BY id FOR UPDATE -> 5 cererile
+--      NOWAIT: a doua salvare ASTEAPTA prima si apoi vede versiunea noua = conflict curat) -> 3b aprobarile comenzii ORDER BY id FOR SHARE (r4)
+--      -> 4 reperele ORDER BY id FOR UPDATE -> 5 cererile
 --      interne atinse (comenzi FOR NO KEY UPDATE NOWAIT, apoi comanda_linii FOR SHARE NOWAIT, ambele ORDER BY id; alt modul: ultimele, NOWAIT,
 --      ocupat = 55P03, nimic scris) -> dreptul -> validari -> scrieri. RPC-urile 20270110a iau comanda FOR SHARE apoi linia FOR UPDATE (parinte
 --      -> copil, aceeasi ordine); trigger-ul pragului pe linii (scrieri directe) ia parintele NOWAIT (pica imediat, nu asteapta).
@@ -88,6 +89,17 @@
 --   neanalizate. Reparat la sursa: plafonul de asteptare e SET LOCAL lock_timeout (acelasi efect ca forma veche cu is_local: aceeasi valoare,
 --   pana la finalul tranzactiei; ca in 20270302d); niciun corp nou nu mai contine samanta; poarta nu e schimbata, nicio exceptie.
 --   Proba: scripts/pglite/test_achizitii_comanda_server_local.mjs t7 (poarta reala inainte / dupa fiecare pas, reveniri, reaplicare).
+-- Runda 4 (review r63 pe #1541, 28.12.2026), in functie:
+--   a. lista goala: o salvare care ar lasa fara repere o comanda care are repere = CF_FARA_LINII; singura exceptie = modul linii cu
+--      goleste_confirmat = true (stergerea ULTIMULUI reper, confirmata explicit de om in ecran); formularul nu poate goli comanda.
+--   b. emiterea comenzii aprobate: modul dedicat emite_aprobare (doar din in_aprobare, aprobare completa); dreptul = dreptul general SAU randul
+--      apelantului (auth.uid()) din comenzi_furnizor_aprobari al ACESTEI comenzi, aprobat; aprobarile se blocheaza FOR SHARE dupa randul comenzii
+--      (L06: comanda -> aprobari -> repere -> cereri). Fara drept general intentia se inchide direct in jurnal (fn_cf_intentie_inchide_intern
+--      cere dreptul general), dupa reverificarea randului aprobatorului. Celelalte moduri: neschimbat (dreptul general).
+--   c. confirmarea juridica: identitatea / data = auth.uid() / now() la prima confirmare, la reconfirmarea explicita
+--      (confirmare_juridica_reconfirmata) si la ORICE schimbare de furnizor / contract; furnizorul schimbat fara confirmare = confirmarea cade.
+--   d. regulile legaturii pe reperele care raman legate de ACEEASI linie de cerere judeca doar ce se schimba (material / UM daca se schimba,
+--      cantitatea daca scade, proiectul daca se muta comanda): termenul / observatiile / pretul se schimba pe orice reper existent.
 DO $garda$ BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270326a_achizitii_comanda_salvare_server:' || txid_current() THEN
@@ -233,6 +245,9 @@ BEGIN
              ('comenzi_furnizor_linii', 'denumire'), ('comenzi_furnizor_linii', 'um'), ('comenzi_furnizor_linii', 'cantitate'), ('comenzi_furnizor_linii', 'pret_unitar'),
              ('comenzi_furnizor_linii', 'termen_livrare'), ('comenzi_furnizor_linii', 'observatii'), ('comenzi_furnizor_linii', 'display_order'),
              ('comenzi_furnizor_aprobari', 'comanda_furnizor_id'), ('comenzi_furnizor_aprobari', 'status'),
+             ('comenzi_furnizor_aprobari', 'id'), ('comenzi_furnizor_aprobari', 'profile_id'),
+             ('comenzi_furnizor_intentii', 'cheie'), ('comenzi_furnizor_intentii', 'rpc'), ('comenzi_furnizor_intentii', 'payload_hash'),
+             ('comenzi_furnizor_intentii', 'autor'), ('comenzi_furnizor_intentii', 'rezultat'),
              ('comenzi', 'id'), ('comenzi', 'proiect_id'), ('comenzi', 'status'),
              ('comanda_linii', 'id'), ('comanda_linii', 'comanda_id'), ('comanda_linii', 'denumire'), ('comanda_linii', 'um'), ('comanda_linii', 'cantitate')))
      IS DISTINCT FROM 'comanda_linii.cantitate:numeric(15,3)!,comanda_linii.comanda_id:bigint!,comanda_linii.denumire:text!,comanda_linii.id:bigint!,comanda_linii.um:text,'
@@ -245,7 +260,9 @@ BEGIN
        || 'comenzi_furnizor.pdf_comanda_path:text,comenzi_furnizor.persoana_contact:text,comenzi_furnizor.proiect_id:bigint,'
        || 'comenzi_furnizor.receptie_achizitii_la:timestamp with time zone,comenzi_furnizor.receptie_mp_la:timestamp with time zone,comenzi_furnizor.status:text!,'
        || 'comenzi_furnizor.telefon_contact:text,comenzi_furnizor.updated_at:timestamp with time zone!,'
-       || 'comenzi_furnizor_aprobari.comanda_furnizor_id:bigint!,comenzi_furnizor_aprobari.status:text!,'
+       || 'comenzi_furnizor_aprobari.comanda_furnizor_id:bigint!,comenzi_furnizor_aprobari.id:bigint!,comenzi_furnizor_aprobari.profile_id:uuid!,comenzi_furnizor_aprobari.status:text!,'
+       || 'comenzi_furnizor_intentii.autor:uuid!,comenzi_furnizor_intentii.cheie:uuid!,comenzi_furnizor_intentii.payload_hash:text!,'
+       || 'comenzi_furnizor_intentii.rezultat:jsonb!,comenzi_furnizor_intentii.rpc:text!,'
        || 'comenzi_furnizor_linii.cantitate:numeric!,comenzi_furnizor_linii.comanda_furnizor_id:bigint!,comenzi_furnizor_linii.comanda_linie_id:bigint,'
        || 'comenzi_furnizor_linii.denumire:text!,comenzi_furnizor_linii.display_order:integer!,comenzi_furnizor_linii.id:bigint!,'
        || 'comenzi_furnizor_linii.observatii:text,comenzi_furnizor_linii.pret_unitar:numeric,comenzi_furnizor_linii.termen_livrare:date,comenzi_furnizor_linii.um:text' THEN
@@ -294,11 +311,14 @@ DECLARE
   v_emisa_veche boolean; v_emisa_noua boolean; v_emitere boolean; v_formalizare boolean;
   v_lei_vechi boolean; v_lei_nou boolean; v_suma_veche numeric := 0; v_suma_noua numeric; v_suma_db numeric; v_lei_total numeric; v_lei_total_vechi numeric; v_crestere boolean;
   v_aprobata boolean; v_linii_rez jsonb;
+  -- r4 (review r63 #1541): emiterea comenzii aprobate (modul emite_aprobare) e si a aprobatorului ei; dreptul general se tine minte
+  v_emite boolean := coalesce(p_mod, 'salveaza') IN ('emite', 'emite_aprobare'); v_drept boolean; v_aprobator boolean := false;
+  v_mutata boolean := false; v_furnizor_schimbat boolean := false; v_pastrate_leg bigint[] := ARRAY[]::bigint[]; v_schimba_mat boolean; v_scade boolean;
 BEGIN
   -- identitatea: doar din JWT (L08); modul cerut
   IF v_uid IS NULL THEN RAISE EXCEPTION 'CF_DREPT: operatie nepermisa' USING ERRCODE = '42501'; END IF;
-  IF v_mod NOT IN ('salveaza', 'linii', 'emite') THEN
-    RAISE EXCEPTION 'CF_MOD_INVALID: modul % nu exista (salveaza / linii / emite)', v_mod USING ERRCODE = 'P0001';
+  IF v_mod NOT IN ('salveaza', 'linii', 'emite', 'emite_aprobare') THEN
+    RAISE EXCEPTION 'CF_MOD_INVALID: modul % nu exista (salveaza / linii / emite / emite_aprobare)', v_mod USING ERRCODE = 'P0001';
   END IF;
   -- 0. cheia intentiei: TOTI parametrii in hash; aceeasi cheie = acelasi rezultat (L04 / L05); ia si lock-ul consultativ pe cheie
   v_payload := jsonb_build_object('cheie', p_cheie, 'comanda_id', p_comanda_id, 'versiune', p_versiune, 'antet', p_antet, 'linii', p_linii, 'mod', v_mod);
@@ -310,8 +330,9 @@ BEGIN
   END IF;
   v_permise := CASE v_mod
     WHEN 'salveaza' THEN ARRAY['proiect_id', 'furnizor_id', 'furnizor_contract_id', 'persoana_contact', 'telefon_contact', 'livrare_tip', 'livrare_site_id',
-                               'moneda', 'curs_ron', 'confirmare_juridica', 'este_servicii', 'observatii', 'fara_formular', 'data_livrare_estimata', 'data_emitere']
-    WHEN 'linii' THEN ARRAY['data_livrare_estimata']
+                               'moneda', 'curs_ron', 'confirmare_juridica', 'confirmare_juridica_reconfirmata', 'este_servicii', 'observatii', 'fara_formular',
+                               'data_livrare_estimata', 'data_emitere']
+    WHEN 'linii' THEN ARRAY['data_livrare_estimata', 'goleste_confirmat']
     ELSE ARRAY['data_emitere', 'pdf_comanda_path'] END;
   SELECT array_agg(k ORDER BY k) INTO v_chei_rele FROM jsonb_object_keys(v_antet) k WHERE NOT (k = ANY (v_permise));
   IF v_chei_rele IS NOT NULL THEN
@@ -320,7 +341,7 @@ BEGIN
   IF p_linii IS NOT NULL AND jsonb_typeof(p_linii) IS DISTINCT FROM 'array' THEN
     RAISE EXCEPTION 'CF_LINII_INVALIDE: reperele trebuie sa fie o lista' USING ERRCODE = 'P0001';
   END IF;
-  IF v_mod = 'emite' AND p_linii IS NOT NULL THEN
+  IF v_emite AND p_linii IS NOT NULL THEN
     RAISE EXCEPTION 'CF_LINII_INVALIDE: la emitere reperele nu se schimba' USING ERRCODE = 'P0001';
   END IF;
   IF v_creare AND (v_mod <> 'salveaza' OR p_linii IS NULL OR jsonb_array_length(p_linii) = 0) THEN
@@ -338,21 +359,30 @@ BEGIN
   SET LOCAL lock_timeout = '5000ms';
   LOCK TABLE public.comenzi_furnizor IN ROW EXCLUSIVE MODE;
   LOCK TABLE public.comenzi_furnizor_linii IN ROW EXCLUSIVE MODE;
-  IF NOT coalesce(public.fn_cf_drept_achizitii_intern(v_uid), false) THEN
+  -- dreptul general (creare / procesare comenzi); fara el ramane doar emiterea comenzii aprobate de catre aprobatorul ei (verificata sub lock, mai jos)
+  v_drept := coalesce(public.fn_cf_drept_achizitii_intern(v_uid), false);
+  IF NOT v_drept AND v_mod <> 'emite_aprobare' THEN
     RAISE EXCEPTION 'CF_DREPT: operatie nepermisa' USING ERRCODE = '42501';
   END IF;
-  -- 3-4. randul comenzii (FOR UPDATE, asteapta) si reperele ei (ORDER BY id FOR UPDATE)
+  -- 3-4. randul comenzii (FOR UPDATE, asteapta), aprobarile ei (ORDER BY id FOR SHARE: decizia unui aprobator nu se schimba cat se judeca
+  -- pragul / emiterea) si reperele ei (ORDER BY id FOR UPDATE)
   IF NOT v_creare THEN
     SELECT c.* INTO v_cf FROM public.comenzi_furnizor c WHERE c.id = p_comanda_id FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'CF_COMANDA_INEXISTENTA: comanda nu mai exista; reincarcati pagina' USING ERRCODE = 'P0001'; END IF;
+    PERFORM a.id FROM public.comenzi_furnizor_aprobari a WHERE a.comanda_furnizor_id = v_cf.id ORDER BY a.id FOR SHARE;
+    -- emiterea comenzii aprobate: dreptul = dreptul general SAU randul aprobatorului (el insusi, aprobat) pe ACEASTA comanda (r4, P1)
+    IF v_mod = 'emite_aprobare' AND NOT v_drept THEN
+      v_aprobator := EXISTS (SELECT 1 FROM public.comenzi_furnizor_aprobari a WHERE a.comanda_furnizor_id = v_cf.id AND a.profile_id = v_uid AND a.status = 'aprobat');
+      IF NOT v_aprobator THEN RAISE EXCEPTION 'CF_DREPT: operatie nepermisa' USING ERRCODE = '42501'; END IF;
+    END IF;
     SELECT array_agg(l.id ORDER BY l.id) INTO v_ids_azi FROM (SELECT l.id FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = v_cf.id ORDER BY l.id FOR UPDATE) l;
     v_ids_azi := coalesce(v_ids_azi, ARRAY[]::bigint[]);
     SELECT coalesce(sum(coalesce(l.cantitate, 0) * coalesce(l.pret_unitar, 0)), 0) INTO v_suma_veche FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = v_cf.id;
     -- versiunea antetului sub lock: alta = conflict (raspuns cu starea curenta, nimic scris, intentia ramane deschisa)
     v_conflict := v_cf.updated_at IS DISTINCT FROM p_versiune;
     -- statusul permite operatia
-    IF v_mod = 'emite' THEN
-      IF v_cf.status NOT IN ('draft', 'in_aprobare') THEN
+    IF v_emite THEN
+      IF v_cf.status NOT IN ('draft', 'in_aprobare') OR (v_mod = 'emite_aprobare' AND v_cf.status <> 'in_aprobare') THEN
         RAISE EXCEPTION 'CF_COMANDA_INVALIDA: comanda % nu se poate emite din statusul %', v_cf.numar_comanda, v_cf.status USING ERRCODE = 'P0001';
       END IF;
     ELSIF NOT (v_cf.status = 'draft' OR (v_cf.status IN ('emisa', 'in_tranzit', 'ajunsa') AND v_cf.receptie_mp_la IS NULL AND v_cf.receptie_achizitii_la IS NULL)) THEN
@@ -381,20 +411,30 @@ BEGIN
   IF v_antet ? 'fara_formular' THEN v_n.fara_formular := coalesce((v_antet ->> 'fara_formular')::boolean, false); END IF;
   IF v_antet ? 'data_livrare_estimata' THEN v_n.data_livrare_estimata := (v_antet ->> 'data_livrare_estimata')::date; END IF;
   IF v_antet ? 'data_emitere' THEN v_n.data_emitere := (v_antet ->> 'data_emitere')::date; END IF;
+  -- confirmarea juridica (r4, P1): e a FURNIZORULUI de pe comanda; identitatea si data o pune serverul, din sesiune, la prima confirmare, la
+  -- reconfirmarea explicita (bifa data din nou in formular) si la orice schimbare de furnizor / contract (B schimba furnizorul si confirma =
+  -- confirmarea lui B, nu a lui A); furnizorul schimbat FARA confirmare noua = confirmarea veche cade (era pentru alt furnizor)
+  v_furnizor_schimbat := NOT v_creare AND (v_n.furnizor_id IS DISTINCT FROM v_cf.furnizor_id OR v_n.furnizor_contract_id IS DISTINCT FROM v_cf.furnizor_contract_id);
   IF v_antet ? 'confirmare_juridica' THEN
     IF coalesce((v_antet ->> 'confirmare_juridica')::boolean, false) THEN
-      IF NOT coalesce(v_cf.confirmare_juridica, false) THEN v_n.confirmare_juridica_de := v_uid; v_n.confirmare_juridica_la := now(); END IF;
+      IF v_creare OR NOT coalesce(v_cf.confirmare_juridica, false) OR v_furnizor_schimbat
+         OR coalesce((v_antet ->> 'confirmare_juridica_reconfirmata')::boolean, false) THEN
+        v_n.confirmare_juridica_de := v_uid; v_n.confirmare_juridica_la := now();
+      END IF;
       v_n.confirmare_juridica := true;
     ELSE
       v_n.confirmare_juridica := false; v_n.confirmare_juridica_de := NULL; v_n.confirmare_juridica_la := NULL;
     END IF;
+  ELSIF v_furnizor_schimbat THEN
+    v_n.confirmare_juridica := false; v_n.confirmare_juridica_de := NULL; v_n.confirmare_juridica_la := NULL;
   END IF;
+  v_mutata := NOT v_creare AND v_n.proiect_id IS DISTINCT FROM v_cf.proiect_id;
   IF v_n.livrare_tip <> 'santier' THEN v_n.livrare_site_id := NULL; END IF;
   IF v_creare AND coalesce(v_n.fara_formular, false) THEN
     -- comanda telefonica: se naste emisa, de cine o salveaza (cursul in valuta il cere trigger-ul antetului: CF_CURS_LIPSA)
     v_n.status := 'emisa'; v_n.emisa_de := v_uid; v_n.emisa_la := now(); v_n.data_emitere := coalesce(v_n.data_emitere, current_date);
   END IF;
-  IF v_mod = 'emite' THEN
+  IF v_emite THEN
     v_n.status := 'emisa'; v_n.emisa_de := v_uid; v_n.emisa_la := now(); v_n.data_emitere := coalesce(v_n.data_emitere, current_date);
     v_n.pdf_comanda_path := v_antet ->> 'pdf_comanda_path';
     IF v_n.pdf_comanda_path IS NULL OR v_n.pdf_comanda_path NOT LIKE v_cf.id::text || '/%' OR position('..' IN v_n.pdf_comanda_path) > 0 THEN
@@ -433,7 +473,7 @@ BEGIN
           CONTINUE;
         END IF;
       END IF;
-      IF v_mod = 'emite' THEN RAISE EXCEPTION 'CF_LINII_INVALIDE: la emitere reperele nu se schimba' USING ERRCODE = 'P0001'; END IF;
+      IF v_emite THEN RAISE EXCEPTION 'CF_LINII_INVALIDE: la emitere reperele nu se schimba' USING ERRCODE = 'P0001'; END IF;
       IF v_lid IS NULL AND v_mod = 'linii' THEN RAISE EXCEPTION 'CF_LINII_INVALIDE: in modul linii nu se adauga repere noi' USING ERRCODE = 'P0001'; END IF;
       -- valorile noi ale reperului (pastrat sau nou)
       v_den := nullif(btrim(j ->> 'denumire'), '');
@@ -468,8 +508,16 @@ BEGIN
         IF v_dovada AND (v_den IS DISTINCT FROM v_l.denumire OR v_um IS DISTINCT FROM v_l.um OR v_cant IS DISTINCT FROM v_l.cantitate) THEN
           RAISE EXCEPTION 'CF_MATERIAL_RECEPTIONAT: reperul % a fost receptionat; corectati prin retur sau ajustare de stoc', v_l.denumire USING ERRCODE = 'P0001';
         END IF;
+        -- r4 (P1, termene pe reperele legate): pe un reper care ramane legat de ACEEASI linie de cerere, regulile legaturii judeca doar ce se
+        -- SCHIMBA acum - materialul / UM-ul daca se schimba, cantitatea doar daca SCADE (si ajunge sub cea ceruta), proiectul doar daca se muta
+        -- comanda. Termenul, observatiile, pretul sau ordinea se schimba oricand, chiar daca legatura veche (ex. potrivirea automata 10 m <-> 10 buc)
+        -- nu respecta regulile de azi.
+        v_schimba_mat := v_den IS DISTINCT FROM v_l.denumire OR v_um IS DISTINCT FROM v_l.um;
+        v_scade := coalesce(v_cant < v_l.cantitate, true);
+        IF v_leg IS NOT NULL AND v_leg_noua IS NOT DISTINCT FROM v_leg THEN v_pastrate_leg := v_pastrate_leg || v_lid; END IF;
         v_upd := v_upd || jsonb_build_object('id', v_lid, 'denumire', v_den, 'um', v_um, 'cantitate', v_cant, 'pret_unitar', v_pret, 'termen_livrare', v_termen,
-                                             'observatii', v_obs, 'display_order', v_disp, 'comanda_linie_id', v_leg_noua, 'legatura_veche', v_leg);
+                                             'observatii', v_obs, 'display_order', v_disp, 'comanda_linie_id', v_leg_noua, 'legatura_veche', v_leg,
+                                             'schimba_material', v_schimba_mat, 'scade', v_scade);
       ELSE
         v_ins := v_ins || jsonb_build_object('denumire', v_den, 'um', v_um, 'cantitate', v_cant, 'pret_unitar', v_pret, 'termen_livrare', v_termen,
                                              'observatii', v_obs, 'display_order', v_disp, 'comanda_linie_id', v_leg_noua);
@@ -484,6 +532,13 @@ BEGIN
     -- antetul curent intra in raspuns: ecranul il compara cu ce a citit si NU retrimite peste schimbarea altcuiva (formularul se redeschide)
     RETURN jsonb_build_object('ok', false, 'conflict', true, 'comanda_id', v_cf.id, 'numar_comanda', v_cf.numar_comanda, 'status', v_cf.status,
                               'versiune', v_cf.updated_at, 'antet', to_jsonb(v_cf), 'linii', v_linii_rez, 'reluat', false);
+  END IF;
+  -- r4 (P1, doua file): o salvare care ar lasa FARA repere o comanda care are repere = refuz, cu o singura exceptie: stergerea explicita a
+  -- ultimului reper (modul linii, goleste_confirmat = true, confirmata de om in ecran). O lista goala venita din greseala (un tab care
+  -- retrimite fara sa fi redesenat formularul) nu mai poate sterge toate reperele.
+  IF NOT v_creare AND p_linii IS NOT NULL AND cardinality(v_ids_azi) > 0 AND jsonb_array_length(v_upd) = 0 AND jsonb_array_length(v_ins) = 0
+     AND NOT (v_mod = 'linii' AND coalesce(v_antet -> 'goleste_confirmat' = 'true'::jsonb, false)) THEN
+    RAISE EXCEPTION 'CF_FARA_LINII: comanda % ar ramane fara repere; stergerea ultimului reper se confirma explicit', v_cf.numar_comanda USING ERRCODE = 'P0001';
   END IF;
   -- potrivirea automata (trg_cfl_automatch) a reperelor noi fara legatura se face pe proiectul FINAL (antetul se scrie inaintea lor, mai jos):
   -- liniile de cerere pe care le poate alege intra in lock-urile pasului 5 (NOWAIT), ca cele legate explicit
@@ -503,16 +558,20 @@ BEGIN
   IF v_are_legate AND NOT v_creare AND v_n.este_servicii IS DISTINCT FROM v_cf.este_servicii THEN
     RAISE EXCEPTION 'CF_LEGATURA_SERVICII: comanda are repere legate de cereri interne; felul ei (materiale / servicii) nu se schimba cat sunt legate' USING ERRCODE = 'P0001';
   END IF;
-  FOR v_cl IN SELECT x.den, x.um, x.cant, x.leg, x.nou, cl.id AS cl_id, cl.denumire AS cl_den, cl.um AS cl_um, cl.cantitate AS cl_cant, c.proiect_id AS cl_proiect, c.status AS cl_status
+  -- legatura NOUA (nou): toate regulile. Legatura PASTRATA: doar ce se schimba acum (r4): proiectul daca se muta comanda, materialul / UM-ul
+  -- daca se schimba, cantitatea daca scade
+  FOR v_cl IN SELECT x.den, x.um, x.cant, x.leg, x.nou, x.schimba_mat, x.scade, cl.id AS cl_id, cl.denumire AS cl_den, cl.um AS cl_um, cl.cantitate AS cl_cant,
+                     c.proiect_id AS cl_proiect, c.status AS cl_status
                 FROM (SELECT e ->> 'denumire' AS den, e ->> 'um' AS um, (e ->> 'cantitate')::numeric AS cant, (e ->> 'comanda_linie_id')::bigint AS leg,
-                             (e ->> 'legatura_veche')::bigint IS DISTINCT FROM (e ->> 'comanda_linie_id')::bigint AS nou
+                             (e ->> 'legatura_veche')::bigint IS DISTINCT FROM (e ->> 'comanda_linie_id')::bigint AS nou,
+                             (e ->> 'schimba_material')::boolean AS schimba_mat, (e ->> 'scade')::boolean AS scade
                         FROM jsonb_array_elements(v_upd) e
                       UNION ALL
-                      SELECT e ->> 'denumire', e ->> 'um', (e ->> 'cantitate')::numeric, (e ->> 'comanda_linie_id')::bigint, true FROM jsonb_array_elements(v_ins) e) x
+                      SELECT e ->> 'denumire', e ->> 'um', (e ->> 'cantitate')::numeric, (e ->> 'comanda_linie_id')::bigint, true, true, true FROM jsonb_array_elements(v_ins) e) x
                 LEFT JOIN public.comanda_linii cl ON cl.id = x.leg
                 LEFT JOIN public.comenzi c ON c.id = cl.comanda_id
                WHERE x.leg IS NOT NULL LOOP
-    IF v_cl.cl_id IS NULL OR v_cl.cl_proiect IS NULL OR v_cl.cl_proiect IS DISTINCT FROM v_n.proiect_id THEN
+    IF (v_cl.nou OR v_mutata) AND (v_cl.cl_id IS NULL OR v_cl.cl_proiect IS NULL OR v_cl.cl_proiect IS DISTINCT FROM v_n.proiect_id) THEN
       IF v_cl.nou THEN
         RAISE EXCEPTION 'CF_LEGATURA_INVALIDA: reperul % nu se poate lega de cererea interna % (lipseste sau e pe alt proiect)', v_cl.den, v_cl.leg USING ERRCODE = 'P0001';
       END IF;
@@ -521,18 +580,19 @@ BEGIN
     IF v_cl.nou AND v_cl.cl_status IN ('anulata', 'respinsa') THEN
       RAISE EXCEPTION 'CF_LEGATURA_INVALIDA: cererea interna a reperului % e anulata / respinsa', v_cl.den USING ERRCODE = 'P0001';
     END IF;
-    IF lower(btrim(v_cl.den)) IS DISTINCT FROM lower(btrim(v_cl.cl_den)) OR lower(btrim(coalesce(v_cl.um, ''))) IS DISTINCT FROM lower(btrim(coalesce(v_cl.cl_um, ''))) THEN
+    IF (v_cl.nou OR v_cl.schimba_mat)
+       AND (lower(btrim(v_cl.den)) IS DISTINCT FROM lower(btrim(v_cl.cl_den)) OR lower(btrim(coalesce(v_cl.um, ''))) IS DISTINCT FROM lower(btrim(coalesce(v_cl.cl_um, '')))) THEN
       RAISE EXCEPTION 'CF_LEGATURA_MATERIAL: reperul % e legat de cererea interna (%, %); materialul / UM-ul nu se schimba cat e legat - desprindeti-l explicit', v_cl.den, v_cl.cl_den, coalesce(v_cl.cl_um, '-') USING ERRCODE = 'P0001';
     END IF;
-    IF v_cl.cant < v_cl.cl_cant THEN
+    IF (v_cl.nou OR v_cl.scade) AND v_cl.cant < v_cl.cl_cant THEN
       RAISE EXCEPTION 'CF_LEGATURA_CANTITATE: reperul % e legat de cererea interna care cere %; cantitatea nu scade sub ea cat e legat (restul nu are gestiune) - desprindeti-l explicit', v_cl.den, trim_scale(v_cl.cl_cant) USING ERRCODE = 'P0001';
     END IF;
   END LOOP;
   -- emiterea: din in_aprobare doar cu aprobarea completa; cel putin un reper
   v_aprobata := NOT v_creare AND EXISTS (SELECT 1 FROM public.comenzi_furnizor_aprobari a WHERE a.comanda_furnizor_id = v_cf.id)
                 AND NOT EXISTS (SELECT 1 FROM public.comenzi_furnizor_aprobari a WHERE a.comanda_furnizor_id = v_cf.id AND a.status IS DISTINCT FROM 'aprobat');
-  IF v_mod = 'emite' THEN
-    IF v_cf.status = 'in_aprobare' AND NOT v_aprobata THEN
+  IF v_emite THEN
+    IF (v_cf.status = 'in_aprobare' OR v_mod = 'emite_aprobare') AND NOT v_aprobata THEN
       RAISE EXCEPTION 'CF_APROBARE_INCOMPLETA: comanda % asteapta aprobarile; se emite dupa ce toti aprobatorii au aprobat', v_cf.numar_comanda USING ERRCODE = 'P0001';
     END IF;
     IF cardinality(v_ids_azi) = 0 THEN
@@ -604,11 +664,12 @@ BEGIN
       FROM jsonb_to_recordset(v_ins) AS u(denumire text, um text, cantitate numeric, pret_unitar numeric, termen_livrare date, observatii text, display_order int, comanda_linie_id bigint)
      ORDER BY u.display_order;
   END IF;
-  -- legaturile scrise (inclusiv cele puse de potrivirea automata) sunt toate pe proiectul FINAL al comenzii; cu lista trimisa, cele pastrate
-  -- au fost judecate mai sus, deci aici raspund doar reperele noi (plasa: altfel refuz, nimic ramane scris)
+  -- legaturile scrise (inclusiv cele puse de potrivirea automata) sunt pe proiectul FINAL al comenzii: toate, daca s-a mutat comanda; altfel
+  -- toate in afara celor PASTRATE neschimbate (r4: o legatura veche nu blocheaza schimbarea unui termen); plasa: altfel refuz, nimic scris
   IF p_linii IS NOT NULL AND EXISTS (SELECT 1 FROM public.comenzi_furnizor_linii l JOIN public.comanda_linii cl ON cl.id = l.comanda_linie_id
                                         LEFT JOIN public.comenzi c ON c.id = cl.comanda_id
-                                       WHERE l.comanda_furnizor_id = v_id AND c.proiect_id IS DISTINCT FROM v_n.proiect_id) THEN
+                                       WHERE l.comanda_furnizor_id = v_id AND c.proiect_id IS DISTINCT FROM v_n.proiect_id
+                                         AND (v_mutata OR NOT (l.id = ANY (v_pastrate_leg)))) THEN
     RAISE EXCEPTION 'CF_INTERN: un reper a ramas legat de cererea altui proiect decat al comenzii; nimic salvat' USING ERRCODE = 'P0001';
   END IF;
   -- ce a ramas in baza = exact totalul judecat (altfel judecata n-a fost pe starea scrisa: refuz, nimic ramane scris)
@@ -621,13 +682,23 @@ BEGIN
     INTO v_linii_rez FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = v_id;
   v_rez := jsonb_build_object('ok', true, 'comanda_id', v_id, 'numar_comanda', v_n.numar_comanda, 'status', v_n.status, 'versiune', v_n.updated_at,
                               'total_lei', CASE WHEN v_lei_total IS NULL THEN NULL ELSE trim_scale(round(v_lei_total, 2)) END, 'linii', v_linii_rez, 'reluat', false);
-  PERFORM public.fn_cf_intentie_inchide_intern(p_cheie, 'fn_cf_salveaza', v_payload, v_rez);
+  IF v_drept THEN
+    PERFORM public.fn_cf_intentie_inchide_intern(p_cheie, 'fn_cf_salveaza', v_payload, v_rez);
+  ELSE
+    -- r4: aprobatorul fara drept general (doar modul emite_aprobare ajunge aici): inchiderea comuna (20270110a) ar cere dreptul general, deci
+    -- intentia se inchide aici, la fel (cheia tinuta de la pasul 0, acelasi hash, autorul din sesiune), dupa reverificarea randului aprobatorului
+    IF v_mod <> 'emite_aprobare' OR NOT EXISTS (SELECT 1 FROM public.comenzi_furnizor_aprobari a WHERE a.comanda_furnizor_id = v_id AND a.profile_id = v_uid AND a.status = 'aprobat') THEN
+      RAISE EXCEPTION 'CF_DREPT: operatie nepermisa' USING ERRCODE = '42501';
+    END IF;
+    INSERT INTO public.comenzi_furnizor_intentii (cheie, rpc, payload_hash, autor, rezultat)
+    VALUES (p_cheie, 'fn_cf_salveaza', md5(v_payload::text), v_uid, v_rez);
+  END IF;
   RETURN v_rez;
 END $f$;
 REVOKE ALL ON FUNCTION public.fn_cf_salveaza(uuid, bigint, timestamptz, jsonb, jsonb, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_cf_salveaza(uuid, bigint, timestamptz, jsonb, jsonb, text) TO authenticated;
 COMMENT ON FUNCTION public.fn_cf_salveaza(uuid, bigint, timestamptz, jsonb, jsonb, text) IS
-  '20270326a: salvarea comenzii furnizor (antet + repere + legatura cu cererea interna) intr-o tranzactie, cu versiune (updated_at + valorile citite pe reper) si cheie de intentie; pragul de 2500 lei judecat o data pe totalul final. Moduri: salveaza / linii / emite.';
+  '20270326a: salvarea comenzii furnizor (antet + repere + legatura cu cererea interna) intr-o tranzactie, cu versiune (updated_at + valorile citite pe reper) si cheie de intentie; pragul de 2500 lei judecat o data pe totalul final. Moduri: salveaza / linii / emite / emite_aprobare (si aprobatorul comenzii).';
 
 -- --- 2. Plasa pragului pe linii iese pe calea functiei de salvare (corpul 20270325a + o inlocuire numarata) ------------------------------------
 CREATE OR REPLACE FUNCTION public.fn_cfl_prag_aprobare() RETURNS trigger
@@ -685,7 +756,7 @@ ALTER TABLE public.comenzi_furnizor_intentii ADD CONSTRAINT comenzi_furnizor_int
 DO $post$
 DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR al corpurilor de mai sus; scripts/achizitii/20270326a_corpuri.mjs)
-  c_salveaza CONSTANT text := '93ad27c4031e7e4e56ca7f484bc70771';
+  c_salveaza CONSTANT text := '8890378c4366d16b17be54a1e24ef75a';
   c_prag_nou CONSTANT text := 'a280cfae320f1bc02bd2ba336ccfa050';
   -- C_POST sfarsit
   c_atr_salveaza CONSTANT text := 'p_cheie uuid, p_comanda_id bigint, p_versiune timestamp with time zone, p_antet jsonb, p_linii jsonb, p_mod text DEFAULT ''salveaza''::text|jsonb|f|u|f|100|0';

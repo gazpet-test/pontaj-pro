@@ -84,8 +84,20 @@ describe('20270326a: regulile functiei, citite din corp', () => {
   it('identitatea doar din JWT; antetul pe lista alba per mod, fara identitati din incarcatura', () => {
     expect(SALVEAZA).toContain('v_uid uuid := auth.uid();')
     expect(SALVEAZA).toMatch(/IF v_uid IS NULL[\s\S]*?CF_DREPT: operatie nepermisa' USING ERRCODE = '42501'/)
-    expect(SALVEAZA).toContain('IF NOT coalesce(public.fn_cf_drept_achizitii_intern(v_uid), false) THEN')
-    const liste = SALVEAZA.slice(SALVEAZA.indexOf('v_permise := CASE v_mod'), SALVEAZA.indexOf('END;', SALVEAZA.indexOf('v_permise := CASE v_mod')))
+    // r4: dreptul general (sesiunea); fara el, doar emiterea comenzii aprobate de catre aprobatorul ei (randul lui, sub lock, si la inchidere)
+    expect(SALVEAZA).toContain('v_drept := coalesce(public.fn_cf_drept_achizitii_intern(v_uid), false);')
+    expect(SALVEAZA).toContain("IF NOT v_drept AND v_mod <> 'emite_aprobare' THEN")
+    expect(SALVEAZA.split("a.comanda_furnizor_id = v_cf.id AND a.profile_id = v_uid AND a.status = 'aprobat'").length).toBe(2)
+    expect(SALVEAZA.split("a.comanda_furnizor_id = v_id AND a.profile_id = v_uid AND a.status = 'aprobat'").length).toBe(2)
+    expect(SALVEAZA).toContain('PERFORM a.id FROM public.comenzi_furnizor_aprobari a WHERE a.comanda_furnizor_id = v_cf.id ORDER BY a.id FOR SHARE;')
+    expect(SALVEAZA).toContain("VALUES (p_cheie, 'fn_cf_salveaza', md5(v_payload::text), v_uid, v_rez);")
+    // r4: confirmarea juridica = sesiunea la prima confirmare, la reconfirmare si la schimbarea furnizorului; fara bifa la furnizor nou = cade
+    expect(SALVEAZA).toContain('v_n.confirmare_juridica_de := v_uid; v_n.confirmare_juridica_la := now();')
+    expect(SALVEAZA).toMatch(/IF v_creare OR NOT coalesce\(v_cf\.confirmare_juridica, false\) OR v_furnizor_schimbat\n\s*OR coalesce\(\(v_antet ->> 'confirmare_juridica_reconfirmata'\)::boolean, false\) THEN/)
+    expect(SALVEAZA).toMatch(/ELSIF v_furnizor_schimbat THEN\n\s*v_n\.confirmare_juridica := false; v_n\.confirmare_juridica_de := NULL; v_n\.confirmare_juridica_la := NULL;/)
+    // r4: golirea comenzii doar explicit (linii + goleste_confirmat = true boolean; cheia lipsa nu e NULL in conditie)
+    expect(SALVEAZA).toContain("AND NOT (v_mod = 'linii' AND coalesce(v_antet -> 'goleste_confirmat' = 'true'::jsonb, false)) THEN")
+    const liste =SALVEAZA.slice(SALVEAZA.indexOf('v_permise := CASE v_mod'), SALVEAZA.indexOf('END;', SALVEAZA.indexOf('v_permise := CASE v_mod')))
     for (const c of ['emisa_de', 'emisa_la', 'confirmare_juridica_de', 'confirmare_juridica_la', 'status', 'numar_comanda', 'updated_at', 'created_by']) expect(liste).not.toContain(`'${c}'`)
     expect(SALVEAZA).toContain("v_n.status := 'emisa'; v_n.emisa_de := v_uid; v_n.emisa_la := now();")
     expect(SALVEAZA).not.toContain(GH)   // stiva citita de plasa se inchide la ghilimeaua instructiunii SQL
@@ -144,7 +156,12 @@ describe('20270326a: regulile functiei, citite din corp', () => {
   it('legatura cu cererea interna (r63 pe #1527 r4): alt proiect / fel / material / cantitate sub cerere = refuz; ruperea doar explicita (desprinde)', () => {
     for (const c of ['CF_LEGATURA_PROIECT', 'CF_LEGATURA_SERVICII', 'CF_LEGATURA_MATERIAL', 'CF_LEGATURA_CANTITATE', 'CF_LEGATURA_DESPRINDERE', 'CF_LEGATURA_INVALIDA']) expect(SALVEAZA).toContain(c)
     expect(SALVEAZA).toContain("v_desprinde := coalesce((j ->> 'desprinde')::boolean, false);")
-    expect(SALVEAZA).toContain('IF v_cl.cant < v_cl.cl_cant THEN')
+    // r4: legatura PASTRATA judeca doar ce se schimba acum (material / UM schimbat, cantitate care scade, comanda mutata); cea noua, tot
+    expect(SALVEAZA).toContain('IF (v_cl.nou OR v_cl.scade) AND v_cl.cant < v_cl.cl_cant THEN')
+    expect(SALVEAZA).toContain('IF (v_cl.nou OR v_cl.schimba_mat)\n')
+    expect(SALVEAZA).toContain('IF (v_cl.nou OR v_mutata) AND (v_cl.cl_id IS NULL')
+    expect(SALVEAZA).toContain('v_scade := coalesce(v_cant < v_l.cantitate, true);')
+    expect(SALVEAZA).toContain('AND (v_mutata OR NOT (l.id = ANY (v_pastrate_leg)))) THEN')
     expect(SALVEAZA).toContain('CF_LINIE_RECEPTIONATA')
     expect(SALVEAZA).toContain('CF_MATERIAL_RECEPTIONAT')
   })
@@ -200,11 +217,13 @@ describe('20270326b: anularea returului cu valoarea in lei (P1.4)', () => {
     let s = retur; for (const [a, b] of [...INLOCUIRI_RETUR].reverse()) s = s.replace(b, () => a); expect(s).toBe(corpReturAzi())
     s = anuleaza; for (const [a, b] of [...INLOCUIRI_ANULEAZA].reverse()) s = s.replace(b, () => a); expect(s).toBe(corpAnuleazaAzi())
   })
-  it('regula: miscarea returului poarta costul mediu in lei la plecare; anularea pune la loc acea valoare (altfel pretul in lei al liniei), nu costul de atunci', () => {
+  it('regula: miscarea returului poarta costul mediu in lei la plecare; anularea pune la loc acea valoare (fara ea: fara pret, ca azi), nu costul de atunci', () => {
     const retur = corpReturNou(), anuleaza = corpAnuleazaNou()
     expect(retur).toContain("'comanda_furnizor_retur', v_id, v_uid, v_cost)")
     expect(anuleaza).toContain('SELECT m.pret_unitar INTO v_pret_lei FROM public.stocuri_miscari m WHERE m.id = v_t.stoc_miscare_id;')
-    expect(anuleaza).toMatch(/curs_ron/)
+    // r4 (review r63): fara rezerva "pretul liniei" (un retur dinaintea migrarii ar fi fost reevaluat: 550 in loc de 600)
+    expect(anuleaza).not.toMatch(/curs_ron|v_l\.pret_unitar|v_cf\b/)
+    expect(anuleaza.split('v_pret_lei').length - 1).toBe(3)   // declaratia, citirea de pe miscarea returului, INSERT-ul anularii
     expect(anuleaza).toContain("'retur_furnizor_anulare'")
     expect(MIG_B).toContain("necesita 20270325a si 20270325b aplicate")
     expect(constanta(MIG_B, 'c_aplica_325b')).toEqual([brut('supabase/tests/20270325b_stocuri_cost_necunoscut.test.js').match(/MD5_NOU = '([0-9a-f]{32})'/)[1]])
@@ -247,7 +266,11 @@ describe('20270326a / 20270326b: forma pentru runner, probele pe clona, scriptul
       expect(c).toMatch(/^ROLLBACK;\s*$/m)
       expect(c).toMatch(/^\\set ON_ERROR_STOP 1$/m)
     }
-    for (let n = 1; n <= 9; n++) expect(CLONA).toContain(`'OK S${n}:`)
+    for (let n = 1; n <= 13; n++) expect(CLONA).toContain(`'OK S${n}:`)
+    // r4: S10 golirea, S11 aprobatorul (emite_aprobare), S12 confirmarea juridica, S13 termenul pe legatura veche
+    expect(CLONA).toContain("'emite_aprobare')")
+    expect(CLONA).toContain('{"goleste_confirmat": true}')
+    expect(CLONA).toContain("'confirmare_juridica_reconfirmata', true")
     for (let n = 1; n <= 3; n++) expect(CLONA_B).toContain(`'OK S${n}:`)
     expect(CLONA).toContain("SELECT 'PROBA_20270326a_GATA neacoperite=' || current_setting('proba.neacoperit') AS rezultat;")
     expect(CLONA_B).toContain("SELECT 'PROBA_20270326b_GATA neacoperite=' || current_setting('proba.neacoperit') AS rezultat;")
@@ -279,6 +302,13 @@ describe('20270326a / 20270326b: forma pentru runner, probele pe clona, scriptul
     expect(CONC).toContain('%s \\\\gset')
     expect(CONC).toContain('[ "$S_JUR" = "$JURNAL0" ]')
     expect(CONC).toMatch(/pg_blocking_pids\(w\.pid\)/)
+    // r4 (review r63): C7 = emite_aprobare fata de retragerea aprobarii, in ambele sensuri; comanda de proba -A stearsa in trap si verificat
+    expect(CONC).toMatch(/^#\s+C7:/m)
+    expect(CONC).toContain("'emite_aprobare') AS r;")
+    expect(CONC).toMatch(/pas_h 26 "\$RETRAGE_A"[\s\S]*sesiune_s "\$EMITE_A"/)
+    expect(CONC).toMatch(/pas_h 30 "\$EMITE_A"[\s\S]*sesiune_s "RESET ROLE; \$RETRAGE_A"/)
+    expect(CONC).toMatch(/if \[ -n "\$CF2" \]; then\n\s+"\$\{PSQL\[@\]\}" -c "\$STERGE_A"/)
+    expect(CONC).toContain("numar_comanda IN ('$NR', '$NR-A')")
   })
   it('.gitattributes tine migrarile, revenirile, probele, scripturile si modulul ecranului pe LF', () => {
     const ga = brut('.gitattributes')
@@ -292,7 +322,7 @@ describe('20270326a / 20270326b: forma pentru runner, probele pe clona, scriptul
   it('ecranul: salvarea / emiterea / reperele trec DOAR prin fn_cf_salveaza; nicio scriere directa pe repere din browser; pragul comparat cu rotunjirea serverului', () => {
     const ecran = brut('src/Achizitii.jsx'), modul = brut('src/achizitiiSalvare.js')
     expect(modul).toContain("export const RPC_SALVARE = 'fn_cf_salveaza'")
-    expect(modul).toContain("export const MODURI_SALVARE = ['salveaza', 'linii', 'emite']")
+    expect(modul).toContain("export const MODURI_SALVARE = ['salveaza', 'linii', 'emite', 'emite_aprobare']")
     expect(ecran).not.toMatch(/from\('comenzi_furnizor_linii'\)\s*\.\s*(insert|delete|upsert|update)\(/)
     expect(ecran).not.toMatch(/from\('comenzi_furnizor'\)\s*\.\s*insert\(/)
     expect(ecran).toMatch(/planSalvare\(\{/)

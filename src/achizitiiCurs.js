@@ -36,7 +36,45 @@ export function totalInLei(total, moneda, curs) {
   if (!(Number(curs) > 0)) return null
   return t * Number(curs)
 }
-export const totalComenziiInLei = c => totalInLei((c?.linii || []).reduce((a, l) => a + (Number(l.cantitate) || 0) * (Number(l.pret_unitar) || 0), 0), c?.moneda, cursComenzii(c))
+// r4 (P2, review r63 #1541): totalul în lei se calculează pe ZECIMALE exacte, ca serverul (numeric), nu în virgulă mobilă:
+// 2,5 × 897,81 + 255,47 = 2.499,995 exact → 2.500,00 la bani (serverul refuză emiterea directă), dar în float iese 2.499,9949999999994 → 2.499,99.
+// Fiecare valoare se ia pe cifrele ei zecimale (textul din bază sau forma zecimală cea mai scurtă a numărului — ca rotunjesteLei din
+// productieLot.js), produsele și suma se fac pe întregi (BigInt), iar rotunjirea la ban e o singură dată, la final (jumătatea în sus, ca round()).
+const zecimalExact = v => {
+  if (v == null || v === '') return { m: 0n, s: 0 }
+  let t = typeof v === 'string' ? v.trim() : ''
+  if (!/^-?\d+(\.\d+)?$/.test(t)) {
+    const x = Number(v)
+    if (!Number.isFinite(x)) return { m: 0n, s: 0 }   // ca Number(x) || 0 de până acum (valoare nenumerică = 0)
+    const [mant, exp] = x.toExponential().split('e')
+    const cifre = mant.replace(/[-.]/g, '')
+    const s = cifre.length - 1 - Number(exp)
+    const m = BigInt(cifre) * (s < 0 ? 10n ** BigInt(-s) : 1n)
+    return { m: x < 0 ? -m : m, s: Math.max(s, 0) }
+  }
+  const [i, z = ''] = t.split('.')
+  return { m: BigInt(i + z), s: z.length }
+}
+const laScala = (a, s) => a.m * 10n ** BigInt(s - a.s)
+export function totalLeiExact(linii, moneda, curs) {
+  let suma = { m: 0n, s: 0 }
+  for (const l of linii || []) {
+    const c = zecimalExact(l?.cantitate), p = zecimalExact(l?.pret_unitar)
+    const prod = { m: c.m * p.m, s: c.s + p.s }
+    const s = Math.max(suma.s, prod.s)
+    suma = { m: laScala(suma, s) + laScala(prod, s), s }
+  }
+  if (!esteLei(moneda)) {
+    if (!(Number(curs) > 0)) return null
+    const k = zecimalExact(curs)
+    suma = { m: suma.m * k.m, s: suma.s + k.s }
+  }
+  if (suma.s <= 2) return Number(laScala(suma, 2)) / 100
+  const d = 10n ** BigInt(suma.s - 2), neg = suma.m < 0n, abs = neg ? -suma.m : suma.m
+  const bani = abs / d + ((abs % d) * 2n >= d ? 1n : 0n)
+  return Number(neg ? -bani : bani) / 100
+}
+export const totalComenziiInLei = c => totalLeiExact(c?.linii, c?.moneda, cursComenzii(c))
 
 // prețul în lei al unei intrări în stoc, exact ca pe server: 0 rămâne 0, lipsa rămâne lipsă, lei → prețul, valută → round(preț × curs, 4)
 export function pretInLei(pret, moneda, curs) {
@@ -79,8 +117,7 @@ export function pragLaSchimbareaCursului(c, cursNou) {
   if (aprobataComplet(c)) return null
   const v = Number(cursNou)
   if (!(v > 0)) return null
-  const suma = (c.linii || []).reduce((a, l) => a + (Number(l.cantitate) || 0) * (Number(l.pret_unitar) || 0), 0)
-  const lei = totalInLei(suma, c.moneda, v), leiVechi = totalInLei(suma, c.moneda, cursVechi)
+  const lei = totalLeiExact(c.linii, c.moneda, v), leiVechi = totalLeiExact(c.linii, c.moneda, cursVechi)
   if (lei == null || subPragLei(lei)) return null
   if (leiVechi != null && lei <= leiVechi) return null
   return `Cu cursul ${cursNou} comanda ${c.numar_comanda || ''} ajunge la ${leiRotunjiti(lei).toLocaleString('ro-RO', { maximumFractionDigits: 2 })} lei, la / peste pragul de ${PRAG_APROBARE_LEI} lei, fără aprobare. Retrage comanda în draft sau trimite-o la aprobare; cursul nu se schimbă pe comanda emisă.`

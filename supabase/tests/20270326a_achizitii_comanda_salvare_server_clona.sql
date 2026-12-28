@@ -29,7 +29,17 @@
 --      EUR la curs 5 cu 4 x 100 EUR (2.000 lei), o salvare cu cursul corectat la 4,9 SI cantitatea 5 trece (5 x 100 x 4,9 = 2.450 lei: judecata
 --      pe antetul si reperele FINALE); aceeasi salvare printr-o functie intermediara (pg_temp.p_s, ca restul probei) = CF_PRAG_APROBARE "prin
 --      repere" (plasa pe linii ramane activa cand stiva nu e exact cea a apelului direct: ancora e stricta).
--- Iesirea: NOTICE "OK S1".."OK S9" / "NEACOPERIT S6" si, la final, "PROBA_20270326a_GATA neacoperite=<n>".
+--   Runda 4 (review r63 pe #1541):
+--   S10 lista goala: o salvare care ar lasa fara repere o comanda cu repere = CF_FARA_LINII (formularul, modul linii fara confirmare, confirmarea
+--      ca text, lista [] = conflict), nimic scris; doar modul linii cu goleste_confirmat = true (boolean) sterge ultimul reper.
+--   S11 emiterea comenzii aprobate de catre ultimul aprobator FARA dreptul general: modul emite_aprobare (aprobare incompleta = refuz; alt mod
+--      = 42501; alta comanda, fara randul lui de aprobare = 42501); cu aprobarea completa = emisa, emisa_de = el, intentia inchisa pe el, reluarea
+--      cu aceeasi cheie = acelasi raspuns.
+--   S12 confirmarea juridica: identitatea si data din sesiune la reconfirmarea explicita si la orice schimbare de furnizor; furnizorul schimbat
+--      fara confirmare = confirmarea cade; bifa pastrata fara reconfirmare = confirmarea veche ramane (a altcuiva, alta data).
+--   S13 reper legat de o linie de cerere care azi nu respecta regulile (UM diferit, cantitate sub cea ceruta - legatura veche): termenul si
+--      observatiile se schimba; UM-ul schimbat / cantitatea scazuta = refuz; cantitatea crescuta trece.
+-- Iesirea: NOTICE "OK S1".."OK S13" / "NEACOPERIT S<n>" si, la final, "PROBA_20270326a_GATA neacoperite=<n>".
 \set ON_ERROR_STOP 1
 BEGIN;
 SET LOCAL lock_timeout = '3s';
@@ -38,7 +48,7 @@ SET LOCAL search_path = public, pg_temp;
 
 DO $pre$
 BEGIN
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_cf_salveaza(uuid, bigint, timestamp with time zone, jsonb, jsonb, text)')) IS DISTINCT FROM '93ad27c4031e7e4e56ca7f484bc70771'
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_cf_salveaza(uuid, bigint, timestamp with time zone, jsonb, jsonb, text)')) IS DISTINCT FROM '8890378c4366d16b17be54a1e24ef75a'
      OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_cfl_prag_aprobare()')) IS DISTINCT FROM 'a280cfae320f1bc02bd2ba336ccfa050'
      OR (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = 'public.comenzi_furnizor_intentii'::regclass AND k.conname = 'comenzi_furnizor_intentii_rpc_check') NOT LIKE '%''fn_cf_salveaza''::text%' THEN
     RAISE EXCEPTION 'PROBA: 20270326a nu e aplicata pe clona (corpurile livrate / CHECK-ul jurnalului lipsesc)';
@@ -403,6 +413,179 @@ BEGIN
   END IF;
   RAISE NOTICE 'OK S9: apel direct (ca PostgREST): curs 4.9 + cantitate 5 trece (2450 lei, judecata pe starea finala); printr-o functie intermediara plasa pe linii refuza (ancora stricta)';
 END $s9b$;
+
+-- S10 (r4): lista goala nu sterge reperele; doar stergerea explicita a ultimului reper (modul linii, goleste_confirmat = true)
+DO $s10$
+DECLARE own text := pg_temp.p_g('owner'); s text := pg_temp.p_g('sufix'); r jsonb; cf bigint; st text; v timestamptz; toate jsonb;
+BEGIN
+  r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, jsonb_build_object('livrare_tip', 'sediu', 'moneda', 'RON', 'persoana_contact', 'Proba 20270326a'),
+         jsonb_build_array(jsonb_build_object('denumire', 'PROBA326_R11_' || s, 'um', 'buc', 'cantitate', 2, 'pret_unitar', 10),
+                           jsonb_build_object('denumire', 'PROBA326_R12_' || s, 'um', 'buc', 'cantitate', 3, 'pret_unitar', 10)), 'salveaza');
+  IF (r ->> 'ok')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'PROBA S10: crearea comenzii cu 2 repere a esuat: %', r; END IF;
+  cf := (r ->> 'comanda_id')::bigint; st := pg_temp.p_stare(cf); v := pg_temp.p_ver(cf);
+  SELECT jsonb_agg(e.value || '{"sterge": true}'::jsonb ORDER BY e.ordinality) INTO toate FROM jsonb_array_elements(pg_temp.p_trimise(cf, ARRAY[2, 3]::numeric[])) WITH ORDINALITY e;
+  -- formularul (salveaza) cu toate reperele sterse: refuz
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, v, '{}'::jsonb, toate, 'salveaza');
+  IF r ->> 'cod' IS DISTINCT FROM 'CF_FARA_LINII' OR pg_temp.p_stare(cf) <> st OR pg_temp.p_ver(cf) <> v THEN
+    RAISE EXCEPTION 'PROBA S10: formularul care ar goli comanda trebuia CF_FARA_LINII, nimic scris, a dat %', r;
+  END IF;
+  -- modul linii, fara confirmare / confirmarea ca text: refuz
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, v, '{}'::jsonb, toate, 'linii');
+  IF r ->> 'cod' IS DISTINCT FROM 'CF_FARA_LINII' OR pg_temp.p_stare(cf) <> st THEN RAISE EXCEPTION 'PROBA S10: modul linii fara confirmare trebuia CF_FARA_LINII, a dat %', r; END IF;
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, v, '{"goleste_confirmat": "true"}'::jsonb, toate, 'linii');
+  IF r ->> 'cod' IS DISTINCT FROM 'CF_FARA_LINII' OR pg_temp.p_stare(cf) <> st THEN RAISE EXCEPTION 'PROBA S10: confirmarea ca text trebuia CF_FARA_LINII, a dat %', r; END IF;
+  -- confirmarea nu e un camp al formularului
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, v, '{"goleste_confirmat": true}'::jsonb, toate, 'salveaza');
+  IF r ->> 'cod' IS DISTINCT FROM 'CF_ANTET_INVALID' OR pg_temp.p_stare(cf) <> st THEN RAISE EXCEPTION 'PROBA S10: goleste_confirmat in formular trebuia CF_ANTET_INVALID, a dat %', r; END IF;
+  -- lista goala (tab care nu stie de repere): conflict, nimic scris
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, v, '{}'::jsonb, '[]'::jsonb, 'salveaza');
+  IF (r ->> 'conflict')::boolean IS NOT TRUE OR pg_temp.p_stare(cf) <> st THEN RAISE EXCEPTION 'PROBA S10: lista goala trebuia conflict fara scriere, a dat %', r; END IF;
+  -- stergerea explicita, confirmata: trece, comanda ramane fara repere
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, v, '{"goleste_confirmat": true}'::jsonb, toate, 'linii');
+  IF (r ->> 'ok')::boolean IS NOT TRUE OR EXISTS (SELECT 1 FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = cf) THEN
+    RAISE EXCEPTION 'PROBA S10: stergerea confirmata a ultimelor repere trebuia sa treaca: %', r;
+  END IF;
+  RAISE NOTICE 'OK S10: golirea comenzii fara confirmare (formular / linii / confirmare text / lista goala) = refuz sau conflict, nimic scris; doar linii + goleste_confirmat = true sterge';
+END $s10$;
+
+-- S11 (r4): ultimul aprobator, fara dreptul general, emite comanda aprobata (modul emite_aprobare)
+DO $s11$
+DECLARE own text := pg_temp.p_g('owner'); s text := pg_temp.p_g('sufix'); x text; r jsonb; r2 jsonb; cf bigint; cf_alta bigint; k uuid := gen_random_uuid(); st text; v timestamptz;
+BEGIN
+  SELECT p.id::text INTO x FROM public.profiles p WHERE p.id::text <> own AND NOT coalesce(public.fn_cf_drept_achizitii_intern(p.id), false) ORDER BY p.id LIMIT 1;
+  IF x IS NULL THEN
+    PERFORM set_config('proba.neacoperit', (pg_temp.p_g('neacoperit')::int + 1)::text, true);
+    RAISE NOTICE 'NEACOPERIT S11: pe clona nu exista niciun cont fara dreptul general pe Achizitii';
+    RETURN;
+  END IF;
+  r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, jsonb_build_object('livrare_tip', 'sediu', 'moneda', 'RON', 'persoana_contact', 'Proba 20270326a'),
+         jsonb_build_array(jsonb_build_object('denumire', 'PROBA326_R13_' || s, 'um', 'buc', 'cantitate', 26, 'pret_unitar', 100)), 'salveaza');
+  cf := (r ->> 'comanda_id')::bigint;
+  r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, jsonb_build_object('livrare_tip', 'sediu', 'moneda', 'RON', 'persoana_contact', 'Proba 20270326a'),
+         jsonb_build_array(jsonb_build_object('denumire', 'PROBA326_R14_' || s, 'um', 'buc', 'cantitate', 26, 'pret_unitar', 100)), 'salveaza');
+  cf_alta := (r ->> 'comanda_id')::bigint;
+  IF cf IS NULL OR cf_alta IS NULL THEN RAISE EXCEPTION 'PROBA S11: crearea comenzilor de 2600 lei a esuat: %', r; END IF;
+  -- trimise la aprobare (ca ecranul de azi); aprobatori: x (aprobat) si owner-ul (inca in asteptare); pe cealalta comanda x nu e aprobator
+  UPDATE public.comenzi_furnizor SET status = 'in_aprobare' WHERE id IN (cf, cf_alta);
+  INSERT INTO public.comenzi_furnizor_aprobari (comanda_furnizor_id, profile_id, status, decis_la) VALUES (cf, x::uuid, 'aprobat', now()), (cf, own::uuid, 'in_asteptare', NULL),
+         (cf_alta, own::uuid, 'aprobat', now());
+  st := pg_temp.p_stare(cf); v := pg_temp.p_ver(cf);
+  -- aprobarea incompleta: refuz, nimic scris
+  r := pg_temp.p_s(x, gen_random_uuid(), cf, v, jsonb_build_object('pdf_comanda_path', cf::text || '/comanda.pdf'), NULL, 'emite_aprobare');
+  IF r ->> 'cod' IS DISTINCT FROM 'CF_APROBARE_INCOMPLETA' OR pg_temp.p_stare(cf) <> st THEN RAISE EXCEPTION 'PROBA S11: aprobarea incompleta trebuia CF_APROBARE_INCOMPLETA, a dat %', r; END IF;
+  UPDATE public.comenzi_furnizor_aprobari SET status = 'aprobat', decis_la = now() WHERE comanda_furnizor_id = cf AND profile_id = own::uuid;
+  v := pg_temp.p_ver(cf);
+  -- fara dreptul general: celelalte moduri = 42501; comanda unde nu e aprobator = 42501
+  r := pg_temp.p_s(x, gen_random_uuid(), cf, v, jsonb_build_object('pdf_comanda_path', cf::text || '/comanda.pdf'), NULL, 'emite');
+  IF r ->> 'sqlstate' IS DISTINCT FROM '42501' THEN RAISE EXCEPTION 'PROBA S11: modul emite fara drept trebuia 42501, a dat %', r; END IF;
+  r := pg_temp.p_s(x, gen_random_uuid(), cf, v, '{}'::jsonb, pg_temp.p_trimise(cf, ARRAY[26]::numeric[]), 'salveaza');
+  IF r ->> 'sqlstate' IS DISTINCT FROM '42501' THEN RAISE EXCEPTION 'PROBA S11: salvarea fara drept trebuia 42501, a dat %', r; END IF;
+  r := pg_temp.p_s(x, gen_random_uuid(), cf_alta, pg_temp.p_ver(cf_alta), jsonb_build_object('pdf_comanda_path', cf_alta::text || '/comanda.pdf'), NULL, 'emite_aprobare');
+  IF r ->> 'sqlstate' IS DISTINCT FROM '42501' OR (SELECT c.status FROM public.comenzi_furnizor c WHERE c.id = cf_alta) <> 'in_aprobare' THEN
+    RAISE EXCEPTION 'PROBA S11: emite_aprobare pe o comanda unde nu e aprobator trebuia 42501, a dat %', r;
+  END IF;
+  -- emiterea de catre aprobator
+  r := pg_temp.p_s(x, k, cf, v, jsonb_build_object('pdf_comanda_path', cf::text || '/comanda.pdf'), NULL, 'emite_aprobare');
+  IF (r ->> 'ok')::boolean IS NOT TRUE OR (r ->> 'status') IS DISTINCT FROM 'emisa'
+     OR (SELECT c.status <> 'emisa' OR c.emisa_de::text IS DISTINCT FROM x FROM public.comenzi_furnizor c WHERE c.id = cf)
+     OR NOT EXISTS (SELECT 1 FROM public.comenzi_furnizor_intentii i WHERE i.cheie = k AND i.autor::text = x AND i.rpc = 'fn_cf_salveaza') THEN
+    RAISE EXCEPTION 'PROBA S11: ultimul aprobator trebuia sa emita comanda aprobata (emisa_de = el, intentia lui): %', r;
+  END IF;
+  r2 := pg_temp.p_s(x, k, cf, v, jsonb_build_object('pdf_comanda_path', cf::text || '/comanda.pdf'), NULL, 'emite_aprobare');
+  IF (r2 ->> 'reluat')::boolean IS NOT TRUE OR (r2 ->> 'versiune') IS DISTINCT FROM (r ->> 'versiune') THEN RAISE EXCEPTION 'PROBA S11: reluarea cu aceeasi cheie trebuia acelasi raspuns: %', r2; END IF;
+  -- modul emite_aprobare nu emite din draft (nici pentru cine are dreptul general)
+  r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, jsonb_build_object('livrare_tip', 'sediu', 'moneda', 'RON', 'persoana_contact', 'Proba 20270326a'),
+         jsonb_build_array(jsonb_build_object('denumire', 'PROBA326_R15_' || s, 'um', 'buc', 'cantitate', 1, 'pret_unitar', 1)), 'salveaza');
+  r := pg_temp.p_s(own, gen_random_uuid(), (r ->> 'comanda_id')::bigint, pg_temp.p_ver((r ->> 'comanda_id')::bigint),
+         jsonb_build_object('pdf_comanda_path', (r ->> 'comanda_id') || '/comanda.pdf'), NULL, 'emite_aprobare');
+  IF r ->> 'cod' IS DISTINCT FROM 'CF_COMANDA_INVALIDA' THEN RAISE EXCEPTION 'PROBA S11: emite_aprobare din draft trebuia CF_COMANDA_INVALIDA, a dat %', r; END IF;
+  RAISE NOTICE 'OK S11: ultimul aprobator fara drept general emite comanda aprobata (emite_aprobare, emisa_de = el); incompleta / alt mod / alta comanda / din draft = refuz';
+END $s11$;
+
+-- S12 (r4): confirmarea juridica - identitatea si data din sesiune la reconfirmare si la schimbarea furnizorului
+DO $s12$
+DECLARE own text := pg_temp.p_g('owner'); s text := pg_temp.p_g('sufix'); x text; fa bigint; fb bigint; r jsonb; cf bigint; c record;
+BEGIN
+  SELECT min(f.id), max(f.id) INTO fa, fb FROM public.logistica_furnizori f;
+  SELECT p.id::text INTO x FROM public.profiles p WHERE p.id::text <> own ORDER BY p.id LIMIT 1;
+  IF fa IS NULL OR fa = fb OR x IS NULL THEN
+    PERFORM set_config('proba.neacoperit', (pg_temp.p_g('neacoperit')::int + 1)::text, true);
+    RAISE NOTICE 'NEACOPERIT S12: pe clona trebuie doi furnizori si doua conturi';
+    RETURN;
+  END IF;
+  r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, jsonb_build_object('livrare_tip', 'sediu', 'moneda', 'RON', 'persoana_contact', 'Proba 20270326a', 'furnizor_id', fa, 'confirmare_juridica', true),
+         jsonb_build_array(jsonb_build_object('denumire', 'PROBA326_R16_' || s, 'um', 'buc', 'cantitate', 1, 'pret_unitar', 10)), 'salveaza');
+  cf := (r ->> 'comanda_id')::bigint;
+  IF (SELECT c2.confirmare_juridica_de::text IS DISTINCT FROM own OR c2.confirmare_juridica_la IS NULL FROM public.comenzi_furnizor c2 WHERE c2.id = cf) THEN
+    RAISE EXCEPTION 'PROBA S12: crearea confirmata trebuia confirmare_juridica_de = contul sesiunii: %', r;
+  END IF;
+  -- confirmarea veche a altcuiva (x, acum 10 zile); bifa pastrata fara reconfirmare: ramane a lui x
+  UPDATE public.comenzi_furnizor SET confirmare_juridica_de = x::uuid, confirmare_juridica_la = now() - interval '10 days' WHERE id = cf;
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, pg_temp.p_ver(cf), jsonb_build_object('confirmare_juridica', true, 'observatii', 'S12 a'), pg_temp.p_trimise(cf, ARRAY[1]::numeric[]), 'salveaza');
+  SELECT c2.* INTO c FROM public.comenzi_furnizor c2 WHERE c2.id = cf;
+  IF (r ->> 'ok')::boolean IS NOT TRUE OR c.confirmare_juridica_de::text IS DISTINCT FROM x OR c.confirmare_juridica_la > now() - interval '9 days' THEN
+    RAISE EXCEPTION 'PROBA S12: bifa pastrata fara reconfirmare trebuia sa lase confirmarea veche: % (de %)', r, c.confirmare_juridica_de;
+  END IF;
+  -- reconfirmarea explicita: identitatea si data din sesiune
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, pg_temp.p_ver(cf), jsonb_build_object('confirmare_juridica', true, 'confirmare_juridica_reconfirmata', true), pg_temp.p_trimise(cf, ARRAY[1]::numeric[]), 'salveaza');
+  SELECT c2.* INTO c FROM public.comenzi_furnizor c2 WHERE c2.id = cf;
+  IF (r ->> 'ok')::boolean IS NOT TRUE OR c.confirmare_juridica_de::text IS DISTINCT FROM own OR c.confirmare_juridica_la IS DISTINCT FROM now() THEN
+    RAISE EXCEPTION 'PROBA S12: reconfirmarea trebuia confirmare_juridica_de = contul sesiunii, la = acum: % (de %)', r, c.confirmare_juridica_de;
+  END IF;
+  -- furnizorul schimbat cu bifa (fara reconfirmare explicita): confirmarea e a sesiunii, pentru furnizorul nou
+  UPDATE public.comenzi_furnizor SET confirmare_juridica_de = x::uuid, confirmare_juridica_la = now() - interval '10 days' WHERE id = cf;
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, pg_temp.p_ver(cf), jsonb_build_object('furnizor_id', fb, 'confirmare_juridica', true), pg_temp.p_trimise(cf, ARRAY[1]::numeric[]), 'salveaza');
+  SELECT c2.* INTO c FROM public.comenzi_furnizor c2 WHERE c2.id = cf;
+  IF (r ->> 'ok')::boolean IS NOT TRUE OR c.furnizor_id IS DISTINCT FROM fb OR c.confirmare_juridica_de::text IS DISTINCT FROM own OR c.confirmare_juridica_la IS DISTINCT FROM now() THEN
+    RAISE EXCEPTION 'PROBA S12: furnizorul schimbat + bifa trebuia confirmarea sesiunii: % (de %)', r, c.confirmare_juridica_de;
+  END IF;
+  -- furnizorul schimbat fara bifa in incarcatura: confirmarea cade
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, pg_temp.p_ver(cf), jsonb_build_object('furnizor_id', fa), pg_temp.p_trimise(cf, ARRAY[1]::numeric[]), 'salveaza');
+  SELECT c2.* INTO c FROM public.comenzi_furnizor c2 WHERE c2.id = cf;
+  IF (r ->> 'ok')::boolean IS NOT TRUE OR c.confirmare_juridica OR c.confirmare_juridica_de IS NOT NULL OR c.confirmare_juridica_la IS NOT NULL THEN
+    RAISE EXCEPTION 'PROBA S12: furnizorul schimbat fara confirmare trebuia sa stearga confirmarea: %', r;
+  END IF;
+  RAISE NOTICE 'OK S12: confirmarea juridica = sesiunea, la reconfirmare si la schimbarea furnizorului; fara bifa la furnizor nou confirmarea cade';
+END $s12$;
+
+-- S13 (r4): termenul / observatiile pe un reper legat de o linie de cerere care azi nu mai respecta regulile (UM diferit, cantitate peste)
+DO $s13$
+DECLARE own text := pg_temp.p_g('owner'); s text := pg_temp.p_g('sufix'); p bigint; ci bigint; cl bigint; r jsonb; cf bigint; lin jsonb; st text; den text := 'PROBA326_R17_' || pg_temp.p_g('sufix');
+BEGIN
+  SELECT min(x.id) INTO p FROM public.executie_proiecte x;
+  IF p IS NULL THEN
+    PERFORM set_config('proba.neacoperit', (pg_temp.p_g('neacoperit')::int + 1)::text, true);
+    RAISE NOTICE 'NEACOPERIT S13: pe clona nu exista niciun proiect';
+    RETURN;
+  END IF;
+  INSERT INTO public.comenzi (numar_comanda, status, proiect_id) VALUES ('PROBA326_CI13_' || s, 'in_lucru', p) RETURNING id INTO ci;
+  INSERT INTO public.comanda_linii (comanda_id, denumire, um, cantitate) VALUES (ci, den, 'buc', 10) RETURNING id INTO cl;
+  r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, jsonb_build_object('proiect_id', p, 'livrare_tip', 'santier', 'moneda', 'RON', 'persoana_contact', 'Proba 20270326a'),
+         jsonb_build_array(jsonb_build_object('denumire', den, 'um', 'buc', 'cantitate', 10, 'pret_unitar', 1, 'comanda_linie_id', cl)), 'salveaza');
+  IF (r ->> 'ok')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'PROBA S13: crearea cu reperul legat a esuat: %', r; END IF;
+  cf := (r ->> 'comanda_id')::bigint;
+  -- legatura veche care azi nu respecta regulile (ca potrivirea automata 10 m <-> 10 buc): cererea are alt UM si cere mai mult
+  UPDATE public.comanda_linii SET um = 'm', cantitate = 12 WHERE id = cl;
+  -- termenul si observatiile: trec (formular si modul linii)
+  lin := jsonb_set(jsonb_set(pg_temp.p_trimise(cf, ARRAY[10]::numeric[]), '{0,termen_livrare}', to_jsonb((current_date + 7)::text)), '{0,observatii}', '"S13 termen"'::jsonb);
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, pg_temp.p_ver(cf), '{}'::jsonb, lin, 'linii');
+  IF (r ->> 'ok')::boolean IS NOT TRUE OR (SELECT l.termen_livrare IS DISTINCT FROM current_date + 7 OR l.comanda_linie_id IS DISTINCT FROM cl FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = cf) THEN
+    RAISE EXCEPTION 'PROBA S13: termenul pe reperul legat (UM diferit de cerere) trebuia sa treaca, legatura pastrata: %', r;
+  END IF;
+  lin := jsonb_set(pg_temp.p_trimise(cf, ARRAY[10]::numeric[]), '{0,termen_livrare}', to_jsonb((current_date + 9)::text));
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, pg_temp.p_ver(cf), '{}'::jsonb, lin, 'salveaza');
+  IF (r ->> 'ok')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'PROBA S13: termenul din formular pe reperul legat trebuia sa treaca: %', r; END IF;
+  st := pg_temp.p_stare(cf);
+  -- UM-ul schimbat (inca diferit de cerere) = refuz; cantitatea scazuta sub cerere = refuz; crescuta = trece
+  lin := jsonb_set(pg_temp.p_trimise(cf, ARRAY[10]::numeric[]), '{0,um}', '"kg"'::jsonb);
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, pg_temp.p_ver(cf), '{}'::jsonb, lin, 'salveaza');
+  IF r ->> 'cod' IS DISTINCT FROM 'CF_LEGATURA_MATERIAL' OR pg_temp.p_stare(cf) <> st THEN RAISE EXCEPTION 'PROBA S13: UM-ul schimbat pe reperul legat trebuia CF_LEGATURA_MATERIAL, a dat %', r; END IF;
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, pg_temp.p_ver(cf), '{}'::jsonb, pg_temp.p_trimise(cf, ARRAY[9]::numeric[]), 'linii');
+  IF r ->> 'cod' IS DISTINCT FROM 'CF_LEGATURA_CANTITATE' OR pg_temp.p_stare(cf) <> st THEN RAISE EXCEPTION 'PROBA S13: cantitatea scazuta sub cerere trebuia CF_LEGATURA_CANTITATE, a dat %', r; END IF;
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, pg_temp.p_ver(cf), '{}'::jsonb, pg_temp.p_trimise(cf, ARRAY[11]::numeric[]), 'linii');
+  IF (r ->> 'ok')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'PROBA S13: cantitatea crescuta pe reperul legat trebuia sa treaca: %', r; END IF;
+  RAISE NOTICE 'OK S13: pe reperul legat cu legatura veche (UM / cantitate diferite de cerere) termenul / observatiile / cresterea trec; UM schimbat / cantitate scazuta = refuz';
+END $s13$;
 
 SELECT 'PROBA_20270326a_GATA neacoperite=' || current_setting('proba.neacoperit') AS rezultat;
 ROLLBACK;

@@ -45,8 +45,11 @@ describe('Cerere internă → comandă furnizor: moneda se alege explicit', () =
     expect(src).toMatch(/async \(cerere, lineIds, furnizorId, faraFormular, termen, livrareTip, moneda, curs\) =>/)
     expect(src).toMatch(/if \(!MONEDE_COMANDA\.includes\(moneda\)\) \{ showToast\(/)
     const ins = src.slice(src.indexOf('const generateComandaFurnizor'), src.indexOf('}, [', src.indexOf('const generateComandaFurnizor')))
-    expect(ins).toMatch(/livrare_tip: livrareTip \|\| 'sediu',\n\s+moneda,/)
+    // r4: antetul îl compune comandaDinCerere (achizitiiSalvare.js), cu moneda aleasă
+    expect(ins).toMatch(/const intentie = comandaDinCerere\(\{[^}]*livrareTip, moneda,/)
+    expect(citeste('achizitiiSalvare.js')).toMatch(/livrare_tip: livrareTip \|\| 'sediu',\n\s+moneda,/)
     expect(ins).not.toMatch(/moneda: 'RON'/)
+    expect(citeste('achizitiiSalvare.js')).not.toMatch(/moneda: 'RON'/)
   })
   // r2 (P2): aleg EUR în panou, dar PDF-ul cererii de ofertă cerea prețuri „(RON)”
   it('PDF-ul cererii de ofertă poartă moneda aleasă (sau niciuna), nu RON din oficiu', () => {
@@ -91,7 +94,7 @@ describe('Comanda furnizor: pragul de aprobare și editarea unei comenzi deschis
   it('editarea din formular: un singur apel pe server cu versiunea citită; „conflict” = nimic scris, formularul păstrează valorile omului', () => {
     expect(form).toMatch(/const \[versiune, setVersiune\] = useState\(comanda\?\.updated_at \?\? null\)/)
     // r2 (jak r1): reperele citite se înlocuiesc la conflict (liniiCitite); versiunea nouă se adoptă doar dacă antetul e neschimbat
-    expect(form).toMatch(/executaCF\(idPlan, \(\) => planSalvare\(\{\n\s*comandaId: comanda\?\.id \?\? null, versiune, antet: header, linii: liniiFormularPentruServer\(deSalvat, liniiCitite\), mod: 'salveaza',/)
+    expect(form).toMatch(/salvareCF\.executa\(idPlan, \(\) => planSalvare\(\{\n\s*comandaId: comanda\?\.id \?\? null, versiune, antet: header, linii: liniiFormularPentruServer\(deSalvat, liniiCitite\), mod: 'salveaza',/)
     expect(form).toMatch(/if \(u\.stare === 'conflict'\) \{[\s\S]*?rezolvaConflictFormular\(\{ liniiForm: linii, antetCitit: comanda, rezultat: u\.rezultat, cheieNoua: uniq8 \}\)[\s\S]*?else setVersiune\(rc\.versiune\)/)
     // identitățile (cine confirmă juridic, numărul comenzii, cine emite) le pune serverul din sesiune, nu ecranul
     expect(form).not.toMatch(/confirmare_juridica_de|fn_next_numar_comanda_furnizor|updated_at: new Date\(\)/)

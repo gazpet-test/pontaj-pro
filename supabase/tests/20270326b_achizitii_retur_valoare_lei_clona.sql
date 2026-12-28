@@ -9,10 +9,13 @@
 --      miscarea returului poarta pretul 10); comanda EUR la curs 5, 1 buc x 10 EUR intra (1 buc, cost 50); anularea returului -> 101 buc,
 --      valoare 1.050 lei (50 + 100 x 10), cost mediu 1050 / 101 = 10,3960 (nu 5.050 lei / cost 50); miscarea anularii poarta pretul 10.
 --   S2 (pretul lipseste pe miscarea returului: pozitia avea costul necunoscut): pozitie 100 buc cu cost NECUNOSCUT; comanda EUR curs 5, 2 buc x
---      10 EUR intra (102 buc, costul ramane necunoscut - 20270325b); retur 2 (miscarea returului fara pret, 100 buc); anularea -> pretul in lei
---      al liniei (10 x 5 = 50) pe miscarea anularii, 102 buc, costul ramane necunoscut (20270325b). Acelasi drum de cod ca un retur facut
---      INAINTEA migrarii (miscare fara pret), care pe clona nu se poate fabrica direct (istoricul miscarilor e protejat).
---   S3 (idem, comanda in RON): pozitie 50 buc cost necunoscut; comanda RON, 3 buc x 7 lei; retur 3 fara pret pe miscare; anularea -> pretul 7.
+--      10 EUR intra (102 buc, costul ramane necunoscut - 20270325b); retur 2 (miscarea returului fara pret, 100 buc); anularea intra FARA pret
+--      (r4: fara cost memorat = comportamentul de azi), 102 buc, costul ramane necunoscut.
+--   S3 (review r63 pe #1541, P1.4 - retur facut INAINTEA migrarii, deci fara cost memorat pe miscare): comanda RON 10 buc x 20 lei + comanda RON
+--      10 buc x 40 lei = 20 buc, cost 30, 600 lei; retur 5 buc din prima comanda cu miscarea FARA pret (pe clona istoricul miscarilor e protejat,
+--      deci miscarea "veche" se obtine facand returul cat costul pozitiei e necunoscut - costul il scoate / il pune la loc omul in Magazie,
+--      aici direct pe stocuri, ca owner); costul pus la loc 30 -> 15 x 30 = 450 lei; anularea -> 20 buc x 30 = 600 lei (ca azi / main), nu
+--      15 x 30 + 5 x 20 = 550 lei (pretul liniei); miscarea anularii fara pret.
 -- Iesirea: NOTICE "OK S1".."OK S3" si, la final, "PROBA_20270326b_GATA neacoperite=0".
 \set ON_ERROR_STOP 1
 BEGIN;
@@ -23,7 +26,7 @@ SET LOCAL search_path = public, pg_temp;
 DO $pre$
 BEGIN
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_cf_retur_inregistreaza(uuid, bigint, numeric, numeric, text, bigint, text, text, boolean)')) IS DISTINCT FROM '06542dcc985ecce458e3af3564254a15'
-     OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_cf_retur_anuleaza(uuid, bigint, text)')) IS DISTINCT FROM '2884d8b4eedd3f3b36dfc052f51cd2ba' THEN
+     OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_cf_retur_anuleaza(uuid, bigint, text)')) IS DISTINCT FROM '32a3bd0e7a5273707ab6b290a07df431' THEN
     RAISE EXCEPTION 'PROBA: 20270326b nu e aplicata pe clona (corpurile fn_cf_retur_inregistreaza / fn_cf_retur_anuleaza nu sunt cele livrate)';
   END IF;
   IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_stocuri_aplica_miscare()')) IS DISTINCT FROM '3a3e3e5fc7fb9feefea0b0b50e0a257a' THEN
@@ -112,14 +115,15 @@ BEGIN
   RESET ROLE;
 END $s1$;
 
--- S2 / S3: pozitia cu cost necunoscut -> miscarea returului fara pret -> anularea ia pretul in lei al liniei (EUR x curs; RON direct)
+-- S2: pozitia cu cost necunoscut -> miscarea returului fara pret -> anularea intra fara pret (ca azi), costul ramane necunoscut
+-- S3: retur fara cost memorat (ca unul dinaintea migrarii) pe o pozitie cu cost cunoscut -> anularea nu schimba valoarea fata de azi (600 lei)
 DO $s2$
 DECLARE v_s text := current_setting('proba.sufix'); v_r2 text := 'PROBA326B_S2_' || current_setting('proba.sufix'); v_r3 text := 'PROBA326B_S3_' || current_setting('proba.sufix');
   v_l bigint; v_j jsonb; v_ret bigint; v_anul bigint; v_st record; v_p numeric;
 BEGIN
-  -- pozitiile cu cost necunoscut se seamana ca utilizatorul probei (scrierea directa in stocuri e retrasa de la authenticated din 20270320a)
+  -- pozitia cu cost necunoscut se seamana ca utilizatorul probei (scrierea directa in stocuri e retrasa de la authenticated din 20270320a)
   RESET ROLE;
-  INSERT INTO public.stocuri (locatie_tip, locatie_id, material_denumire, um, cantitate, cost_mediu) VALUES ('sediu', NULL, v_r2, 'buc', 100, NULL), ('sediu', NULL, v_r3, 'buc', 50, NULL);
+  INSERT INTO public.stocuri (locatie_tip, locatie_id, material_denumire, um, cantitate, cost_mediu) VALUES ('sediu', NULL, v_r2, 'buc', 100, NULL);
   SET LOCAL ROLE authenticated;
   -- S2: EUR la curs 5
   v_l := pg_temp.p_intra('PROBA326B_C_' || v_s, 'EUR', 5, v_r2, 2, 10);
@@ -135,28 +139,48 @@ BEGIN
   v_j := public.fn_cf_retur_anuleaza(gen_random_uuid(), v_ret, 'Proba 20270326b: anulare retur');
   v_anul := (v_j ->> 'anulare_id')::bigint;
   v_p := pg_temp.p_pret_miscare(v_anul);
-  IF (round(v_p, 4) = 50) IS NOT TRUE THEN
-    RAISE EXCEPTION 'PROBA S2: miscarea anularii poarta pretul % (asteptat 50 = 10 EUR x curs 5, pretul in lei al liniei)', coalesce(v_p::text, 'NULL');
+  IF v_p IS NOT NULL THEN
+    RAISE EXCEPTION 'PROBA S2: miscarea anularii poarta pretul % (asteptat fara pret: returul n-avea cost memorat)', v_p;
   END IF;
   SELECT * INTO v_st FROM pg_temp.p_stoc(v_r2);
   IF (v_st.cantitate = 102) IS NOT TRUE OR v_st.cost_mediu IS NOT NULL THEN
     RAISE EXCEPTION 'PROBA S2: dupa anulare stocul e % buc / cost % (asteptat 102 / necunoscut: 20270325b)', coalesce(v_st.cantitate::text, 'NULL'), coalesce(v_st.cost_mediu::text, 'NULL');
   END IF;
-  RAISE NOTICE 'OK S2: retur fara pret pe miscare (cost necunoscut) -> anularea poarta pretul liniei in lei 50 (10 EUR x 5); costul ramane necunoscut';
-  -- S3: RON
-  v_l := pg_temp.p_intra('PROBA326B_D_' || v_s, 'RON', NULL, v_r3, 3, 7);
-  v_j := public.fn_cf_retur_inregistreaza(gen_random_uuid(), v_l, 3, 3, 'sediu', NULL, 'Proba 20270326b: retur din pozitie fara cost', NULL, false);
+  RAISE NOTICE 'OK S2: retur fara pret pe miscare (cost necunoscut) -> anularea fara pret (ca azi); costul ramane necunoscut';
+  -- S3: cazul din review r63 #1541 (P1.4): 10 x 20 + 10 x 40 lei, retur 5 fara cost memorat, anulare = 600 lei
+  v_l := pg_temp.p_intra('PROBA326B_D_' || v_s, 'RON', NULL, v_r3, 10, 20);
+  PERFORM pg_temp.p_intra('PROBA326B_E_' || v_s, 'RON', NULL, v_r3, 10, 40);
+  SELECT * INTO v_st FROM pg_temp.p_stoc(v_r3);
+  IF (v_st.cantitate = 20 AND round(v_st.cost_mediu, 4) = 30 AND v_st.valoare = 600.00) IS NOT TRUE THEN
+    RAISE EXCEPTION 'PROBA S3: dupa 10 x 20 + 10 x 40 lei stocul e % buc / cost % / % lei (asteptat 20 / 30 / 600)', coalesce(v_st.cantitate::text, 'NULL'), coalesce(v_st.cost_mediu::text, 'NULL'), coalesce(v_st.valoare::text, 'NULL');
+  END IF;
+  -- returul "de dinaintea migrarii": miscarea lui fara cost memorat (costul pozitiei scos cat se face returul, apoi pus la loc 30, ca in Magazie)
+  RESET ROLE;
+  UPDATE public.stocuri SET cost_mediu = NULL WHERE locatie_tip = 'sediu' AND locatie_id IS NULL AND material_denumire = v_r3;
+  SET LOCAL ROLE authenticated;
+  v_j := public.fn_cf_retur_inregistreaza(gen_random_uuid(), v_l, 5, 5, 'sediu', NULL, 'Proba 20270326b: retur fara cost memorat', NULL, false);
   v_ret := (v_j ->> 'retur_id')::bigint;
   IF pg_temp.p_pret_miscare(v_ret) IS NOT NULL THEN
-    RAISE EXCEPTION 'PROBA S3: miscarea returului dintr-o pozitie cu cost necunoscut are pret scris (%)', pg_temp.p_pret_miscare(v_ret);
+    RAISE EXCEPTION 'PROBA S3: miscarea returului are pret scris (%) - nu simuleaza un retur fara cost memorat', pg_temp.p_pret_miscare(v_ret);
   END IF;
-  v_j := public.fn_cf_retur_anuleaza(gen_random_uuid(), v_ret, 'Proba 20270326b: anulare retur');
+  RESET ROLE;
+  UPDATE public.stocuri SET cost_mediu = 30 WHERE locatie_tip = 'sediu' AND locatie_id IS NULL AND material_denumire = v_r3;
+  SET LOCAL ROLE authenticated;
+  SELECT * INTO v_st FROM pg_temp.p_stoc(v_r3);
+  IF (v_st.cantitate = 15 AND v_st.valoare = 450.00) IS NOT TRUE THEN
+    RAISE EXCEPTION 'PROBA S3: dupa retur stocul e % buc / % lei (asteptat 15 / 450)', coalesce(v_st.cantitate::text, 'NULL'), coalesce(v_st.valoare::text, 'NULL');
+  END IF;
+  v_j := public.fn_cf_retur_anuleaza(gen_random_uuid(), v_ret, 'Proba 20270326b: anulare retur vechi');
   v_anul := (v_j ->> 'anulare_id')::bigint;
   v_p := pg_temp.p_pret_miscare(v_anul);
-  IF (round(v_p, 4) = 7) IS NOT TRUE THEN
-    RAISE EXCEPTION 'PROBA S3: miscarea anularii poarta pretul % (asteptat 7 = pretul in lei al liniei RON)', coalesce(v_p::text, 'NULL');
+  IF v_p IS NOT NULL THEN
+    RAISE EXCEPTION 'PROBA S3: miscarea anularii poarta pretul % (asteptat fara pret, ca azi; cu pretul liniei 20 valoarea ar fi 550 lei)', v_p;
   END IF;
-  RAISE NOTICE 'OK S3: comanda RON, retur fara pret pe miscare -> anularea poarta pretul liniei 7';
+  SELECT * INTO v_st FROM pg_temp.p_stoc(v_r3);
+  IF (v_st.cantitate = 20 AND round(v_st.cost_mediu, 4) = 30 AND v_st.valoare = 600.00) IS NOT TRUE THEN
+    RAISE EXCEPTION 'PROBA S3: dupa anulare stocul e % buc / cost % / % lei (asteptat 20 / 30 / 600, ca azi; 550 = pretul liniei)', coalesce(v_st.cantitate::text, 'NULL'), coalesce(v_st.cost_mediu::text, 'NULL'), coalesce(v_st.valoare::text, 'NULL');
+  END IF;
+  RAISE NOTICE 'OK S3: retur fara cost memorat (5 din 10 x 20 + 10 x 40) -> anularea fara pret, 20 buc x 30 = 600 lei (ca azi, nu 550)';
   RESET ROLE;
   PERFORM set_config('request.jwt.claim.sub', '', true);
 END $s2$;

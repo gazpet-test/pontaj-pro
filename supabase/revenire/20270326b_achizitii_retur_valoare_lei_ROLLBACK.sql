@@ -28,7 +28,7 @@ DO $pre$
 DECLARE
   -- C_REV inceput (md5 pe prosrc fara CR ale corpurilor livrate de 20270326b; scripts/achizitii/20270326a_corpuri.mjs)
   c_retur_nou CONSTANT text := '06542dcc985ecce458e3af3564254a15';
-  c_anuleaza_nou CONSTANT text := '2884d8b4eedd3f3b36dfc052f51cd2ba';
+  c_anuleaza_nou CONSTANT text := '32a3bd0e7a5273707ab6b290a07df431';
   -- C_REV sfarsit
   v_r oid := to_regprocedure('public.fn_cf_retur_inregistreaza(uuid, bigint, numeric, numeric, text, bigint, text, text, boolean)');
   v_a oid := to_regprocedure('public.fn_cf_retur_anuleaza(uuid, bigint, text)');

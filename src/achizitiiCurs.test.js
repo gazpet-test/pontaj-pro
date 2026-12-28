@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { PRAG_APROBARE_LEI, esteLei, cursValid, cursComenzii, lipsesteCursul, totalInLei, totalComenziiInLei, pretInLei, pragAprobare, poateSchimbaCursul,
-  pragLaSchimbareaCursului, aprobataComplet, STATUSURI_EMISE, leiRotunjiti, subPragLei } from './achizitiiCurs.js'
+  pragLaSchimbareaCursului, aprobataComplet, STATUSURI_EMISE, leiRotunjiti, subPragLei, totalLeiExact } from './achizitiiCurs.js'
 
 vi.mock('./lib/supabase.js', () => ({ supabase: {} }))
 vi.mock('./ReceptieBucatiModal.jsx', () => ({ default: () => null }))
@@ -207,7 +207,10 @@ describe('legarea în ecrane (sursă)', () => {
     expect(emite.indexOf("select('id, status, updated_at')")).toBeGreaterThan(0)
     expect(emite.indexOf("select('id, status, updated_at')")).toBeLessThan(emite.indexOf('await uploadPdf(await facePdf(), path, { upsert: false })'))
     // 20270326a: scrierea „emisă” o face serverul, pe versiunea citită; o emitere fără răspuns se retrimite identic (același PDF)
-    expect(emite).toMatch(/executaCF\(idEmitere, \(\) => planSalvare\(\{\n\s*comandaId: c\.id, versiune: c\.updated_at, antet: \{ data_emitere: cFull\.data_emitere, pdf_comanda_path: path \}, linii: null, mod: 'emite',/)
+    // r4: emiterea nouă = o intenție nouă (salvareCF.executa); reluarea = EXACT planul vechi (salvareCF.reia), fără recompunere; comanda
+    // aprobată („în aprobare”) se emite prin modul dedicat emite_aprobare
+    expect(emite).toMatch(/: await salvareCF\.executa\(idEmitere, \(\) => planSalvare\(\{\n\s*comandaId: c\.id, versiune: c\.updated_at, antet: \{ data_emitere: cFull\.data_emitere, pdf_comanda_path: path \}, linii: null,\n\s*mod: c\.status === 'in_aprobare' \? 'emite_aprobare' : 'emite',/)
+    expect(emite).toMatch(/const rez = pdf\.reluare\n\s*\? await salvareCF\.reia\(idEmitere, planVechi\)/)
     // r2 (jak r1 P1): calea PDF-ului la reluare vine din planul vechi (pdfEmitere), fără regenerare / reîncărcare
     expect(emite).toMatch(/const pdf = pdfEmitere\(planVechi, \(\) => /)
     expect(emite).toMatch(/const path = pdf\.cale\n/)
@@ -255,7 +258,30 @@ describe('legarea în ecrane (sursă)', () => {
     expect(src).toMatch(/repFaraForm, repTermen \|\| null, repLivrare, repMoneda, repCurs\)/)
     expect(src).toMatch(/async \(cerere, lineIds, furnizorId, faraFormular, termen, livrareTip, moneda, curs\) =>/)
     expect(src).toMatch(/if \(faraFormular && !esteLei\(moneda\) && !cursOk\.ok\)/)
-    expect(src).toMatch(/curs_ron: esteLei\(moneda\) \? null : \(cursOk\.ok \? cursOk\.valoare : null\),/)
+    expect(src).toMatch(/curs: esteLei\(moneda\) \? null : \(cursOk\.ok \? cursOk\.valoare : null\),/)
+    expect(citeste('achizitiiSalvare.js')).toMatch(/\n    curs_ron: curs,\n/)
     expect(src).toMatch(/disabled=\{busy \|\| !nrLiniiAlese \|\| !monedaAleasa \|\| !cursGata\}/)
+  })
+})
+
+describe('r4 (P2): totalul în lei din ecran = cel al serverului (zecimale exacte, rotunjit la bani o dată, la final)', () => {
+  // 2,5 × 897,81 + 255,47 = 2.499,995 → serverul (numeric, round(…, 2)) = 2.500 = la prag; pe float ecranul vedea 2.499,99 (sub prag)
+  const c = { moneda: 'RON', linii: [{ cantitate: 2.5, pret_unitar: 897.81 }, { cantitate: 1, pret_unitar: 255.47 }] }
+  it('exemplul din review: 2.500 lei, deci NU sub prag (cere aprobare, ca serverul)', () => {
+    expect(totalComenziiInLei(c)).toBe(2500)
+    expect(subPragLei(totalComenziiInLei(c))).toBe(false)
+    expect(totalLeiExact([{ cantitate: '2.500', pret_unitar: '897.81' }, { cantitate: '1', pret_unitar: '255.47' }], 'RON')).toBe(2500)
+  })
+  it('în valută: suma exactă × cursul, rotunjită la bani; fără curs valid = necunoscut', () => {
+    expect(totalLeiExact([{ cantitate: 3, pret_unitar: 0.1 }], 'EUR', 4.9775)).toBe(1.49)
+    expect(totalLeiExact([{ cantitate: 15, pret_unitar: 32.8 }, { cantitate: 1, pret_unitar: 8 }], 'EUR', 5)).toBe(2500)
+    expect(totalLeiExact([{ cantitate: 1, pret_unitar: 1 }], 'EUR', null)).toBe(null)
+    expect(totalComenziiInLei({ moneda: 'EUR', curs_ron: 5, linii: [{ cantitate: 6, pret_unitar: 116.666 }, { cantitate: 18, pret_unitar: 100 }] })).toBe(12499.98)
+  })
+  it('cursul schimbat: pragul se judecă pe totalul exact (același calcul ca serverul)', () => {
+    const e = { moneda: 'EUR', curs_ron: 4.9, status: 'emisa', linii: [{ cantitate: 2.5, pret_unitar: 179.562 }, { cantitate: 1, pret_unitar: 51.094 }] }
+    // 2,5 × 179,562 + 51,094 = 499,999 EUR; × 5 = 2.499,995 → 2.500 lei (la prag) — refuz în ecran, ca pe server
+    expect(totalLeiExact(e.linii, 'EUR', 5)).toBe(2500)
+    expect(pragLaSchimbareaCursului(e, 5)).toEqual(expect.any(String))
   })
 })

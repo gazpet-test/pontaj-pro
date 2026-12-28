@@ -26,14 +26,20 @@
 #       (confirmat in pg_locks: exact o sesiune blocata de pid-ul lui H); H comite -> S primeste {conflict:true} cu antetul de acum (00000), iar
 #       IN tranzactia lui S, dupa apel si inaintea ROLLBACK-ului, amprenta = cea lasata de H si jurnalul neschimbat (S nu a scris nimic).
 #       C1 dovedeste doar asteptarea pana la timeout; C6 dovedeste ce urmeaza dupa COMMIT. Readucerea antetului se comite in H.
+#   C7: (r4, review r63) emiterea de catre aprobator (modul emite_aprobare) si aprobarile: o a doua comanda de proba '<nr>-A' (in_aprobare,
+#       2.400 lei, aprobarea owner-ului 'aprobat', COMISE, sterse la final). (a) H retrage aprobarea (UPDATE pe randul aprobarii) si NU comite;
+#       S emite prin emite_aprobare -> asteapta (55P03 la lock_timeout), nu emite pe o aprobare pe cale sa cada. (b) invers: H emite prin
+#       emite_aprobare si NU comite (aprobarile FOR SHARE); S retrage aprobarea -> asteapta (55P03), fara deadlock. Ambele anulate (ROLLBACK).
 # Toate instructiunile citite cu \gset pleaca FARA ";" (cu ";" inainte, \gset ar retrimite instructiunea: doua apeluri).
 # Iesire: "PROBA_CONCURENTA_GATA" si cod 0; orice abatere = cod 1 (datele de proba se sterg oricum, in trap).
 set -euo pipefail
 [ "${PROBA_326_CLONA_SCRIE:-}" = da ] || { echo 'PROBA_CONCURENTA: lipseste PROBA_326_CLONA_SCRIE=da (scrie date de proba pe clona); nimic facut'; exit 2; }
 PSQL=(psql -X -q -v ON_ERROR_STOP=1)
 TMP=$(mktemp -d)
-HPID=''; CF=''
+HPID=''; CF=''; CF2=''
 NR="PROBA326C-$$"
+# r4: stergerea comenzii de proba a lui C7 (aprobarile, reperele, comanda); doar pe numarul ei
+STERGE_A="DELETE FROM public.comenzi_furnizor_aprobari WHERE comanda_furnizor_id IN (SELECT id FROM public.comenzi_furnizor WHERE numar_comanda = '$NR-A'); DELETE FROM public.comenzi_furnizor_linii WHERE comanda_furnizor_id IN (SELECT id FROM public.comenzi_furnizor WHERE numar_comanda = '$NR-A'); DELETE FROM public.comenzi_furnizor WHERE numar_comanda = '$NR-A'"
 curata() {
   if [ -n "${SPID:-}" ] && kill -0 "$SPID" 2>/dev/null; then kill "$SPID" 2>/dev/null || true; wait "$SPID" 2>/dev/null || true; fi
   if [ -n "$HPID" ] && kill -0 "$HPID" 2>/dev/null; then
@@ -42,6 +48,9 @@ curata() {
   fi
   if [ -n "$CF" ]; then
     "${PSQL[@]}" -c "DELETE FROM public.comenzi_furnizor_receptii WHERE linie_id IN (SELECT id FROM public.comenzi_furnizor_linii WHERE comanda_furnizor_id = $CF); DELETE FROM public.comenzi_furnizor_linii WHERE comanda_furnizor_id = $CF; DELETE FROM public.comenzi_furnizor WHERE id = $CF AND numar_comanda = '$NR'" >/dev/null 2>&1 || echo "PROBA_CONCURENTA: datele de proba (comanda $CF) NU s-au putut sterge - de curatat manual"
+  fi
+  if [ -n "$CF2" ]; then
+    "${PSQL[@]}" -c "$STERGE_A" >/dev/null 2>&1 || echo "PROBA_CONCURENTA: comanda de proba $NR-A NU s-a putut sterge - de curatat manual"
   fi
   rm -rf "$TMP"
 }
@@ -52,9 +61,10 @@ sterge_proba() {
   local n
   "${PSQL[@]}" -c "DELETE FROM public.comenzi_furnizor_receptii WHERE linie_id IN (SELECT id FROM public.comenzi_furnizor_linii WHERE comanda_furnizor_id = $CF); DELETE FROM public.comenzi_furnizor_linii WHERE comanda_furnizor_id = $CF; DELETE FROM public.comenzi_furnizor WHERE id = $CF AND numar_comanda = '$NR'" >/dev/null \
     || esec "stergerea datelor de proba a esuat - de curatat manual comanda $CF ($NR)"
-  n=$("${PSQL[@]}" -At -c "SELECT (SELECT count(*) FROM public.comenzi_furnizor WHERE id = $CF OR numar_comanda = '$NR') + (SELECT count(*) FROM public.comenzi_furnizor_linii WHERE comanda_furnizor_id = $CF)" 2>/dev/null || echo x)
-  [ "$n" = 0 ] || esec "datele de proba NU s-au sters (ramase: $n) - de curatat manual comanda $CF ($NR)"
-  CF=''
+  if [ -n "$CF2" ]; then "${PSQL[@]}" -c "$STERGE_A" >/dev/null || esec "stergerea comenzii de proba $NR-A a esuat - de curatat manual"; fi
+  n=$("${PSQL[@]}" -At -c "SELECT (SELECT count(*) FROM public.comenzi_furnizor WHERE id = $CF OR numar_comanda IN ('$NR', '$NR-A')) + (SELECT count(*) FROM public.comenzi_furnizor_linii WHERE comanda_furnizor_id = $CF)" 2>/dev/null || echo x)
+  [ "$n" = 0 ] || esec "datele de proba NU s-au sters (ramase: $n) - de curatat manual comanda $CF ($NR, $NR-A)"
+  CF=''; CF2=''
 }
 
 # 0. preconditii: migrarea aplicata (functia noua, plasa pe linii), un profil owner pentru claim, fara alta comanda de proba ramasa
@@ -210,6 +220,46 @@ echo "OK C6 a doua salvare asteapta antetul tinut de H; dupa COMMIT primeste con
 pas_h 21 'BEGIN;'; pas_h 22 "$CA_OM"
 pas_h 23 "UPDATE public.comenzi_furnizor SET proiect_id = NULL, observatii = NULL WHERE id = $CF;"; [ "$REZ" = 00000 ] || esec "C6 readucerea antetului in H: $REZ"
 opreste_h 24 'COMMIT;'; [ "$REZ" = 00000 ] || esec "C6 COMMIT-ul readucerii: $REZ"
+
+# C7 (r4, review r63): emite_aprobare tine aprobarile (FOR SHARE) -> retragerea unei aprobari si emiterea nu trec una peste alta
+# comanda de proba '<nr>-A': in_aprobare, 3 x (8 x 100) = 2.400 lei, creata ca utilizator logat; aprobarea owner-ului scrisa ca utilizatorul
+# conexiunii (ca in proba S11 pe clona). CF2 se pune INAINTE de creare, ca trap-ul sa stearga si o creare pe jumatate.
+CF2=pending
+LINIE=$(printf 'BEGIN;\n%s\nWITH c AS (INSERT INTO public.comenzi_furnizor (numar_comanda, livrare_tip, moneda, status) VALUES (%s, %s, %s, %s) RETURNING id),
+  l AS (INSERT INTO public.comenzi_furnizor_linii (comanda_furnizor_id, denumire, um, cantitate, pret_unitar, display_order) SELECT c.id, v.d, %s, 8, 100, v.o FROM c, (VALUES (%s, 0), (%s, 1), (%s, 2)) v(d, o) RETURNING id)
+  SELECT (SELECT id FROM c), (SELECT count(*) FROM l);\nRESET ROLE;\nINSERT INTO public.comenzi_furnizor_aprobari (comanda_furnizor_id, profile_id, status, decis_la) SELECT id, %s::uuid, %s, now() FROM public.comenzi_furnizor WHERE numar_comanda = %s;\nCOMMIT;\n' \
+  "$CA_OM" "'$NR-A'" "'sediu'" "'RON'" "'in_aprobare'" "'buc'" "'PROBA326C-A1'" "'PROBA326C-A2'" "'PROBA326C-A3'" "'$UID_'" "'aprobat'" "'$NR-A'" \
+  | "${PSQL[@]}" -At -F ' ' -f - | grep -E '^[0-9]+ [0-9]+$' | tail -n 1) || esec "C7: crearea comenzii de proba $NR-A a esuat (psql / fara randul id + numar de repere)"
+read -r CF2 NL2 <<<"$LINIE"
+[[ "$CF2" =~ ^[0-9]+$ && "$NL2" = 3 ]] || { CF2=pending; esec "C7: comanda de proba $NR-A nu s-a creat: $LINIE"; }
+AMPRENTA2="SELECT (SELECT status || ':' || coalesce(emisa_de::text, '-') FROM public.comenzi_furnizor WHERE id = $CF2)
+  || '/' || (SELECT string_agg(profile_id::text || '=' || status, ',' ORDER BY profile_id) FROM public.comenzi_furnizor_aprobari WHERE comanda_furnizor_id = $CF2)"
+INAINTE2=$("${PSQL[@]}" -At -c "$AMPRENTA2")
+[ "$INAINTE2" = "in_aprobare:-/$UID_=aprobat" ] || esec "C7: amprenta de pornire neasteptata: $INAINTE2"
+VER2=$("${PSQL[@]}" -At -c "SELECT updated_at FROM public.comenzi_furnizor WHERE id = $CF2")
+EMITE_A="SELECT public.fn_cf_salveaza(gen_random_uuid(), $CF2, '$VER2'::timestamptz, jsonb_build_object('pdf_comanda_path', '$CF2/comanda.pdf'), NULL, 'emite_aprobare') AS r;"
+RETRAGE_A="UPDATE public.comenzi_furnizor_aprobari SET status = 'in_asteptare', decis_la = NULL WHERE comanda_furnizor_id = $CF2;"
+# (a) retragerea necomisa in H (ca utilizatorul conexiunii) -> emiterea aprobatorului in S asteapta
+porneste_h
+pas_h 25 'BEGIN;'; pas_h 26 "$RETRAGE_A"; [ "$REZ" = 00000 ] || esec "C7a retragerea aprobarii in H (necomisa): $REZ"
+S=$(sesiune_s "$EMITE_A")
+[ "$(cod "$S")" = 55P03 ] || esec "C7a: emiterea in timpul retragerii necomise a aprobarii trebuia sa astepte (55P03), a dat $S"
+case "$(msg "$S")" in *"lock timeout"*) ;; *) esec "C7a: asteptarea trebuia sa se termine prin lock_timeout (nu deadlock), a fost: $(msg "$S")" ;; esac
+opreste_h 27 'ROLLBACK;'
+echo "OK C7a retragerea necomisa a aprobarii -> emiterea aprobatorului asteapta (55P03 la lock_timeout), nimic emis"
+# (b) emiterea necomisa in H (aprobarile FOR SHARE) -> retragerea aprobarii in S asteapta, fara deadlock
+porneste_h
+pas_h 28 'BEGIN;'; pas_h 29 "$CA_OM"
+pas_h 30 "$EMITE_A"; [ "$REZ" = 00000 ] || esec "C7b emiterea prin emite_aprobare in H (necomisa): $REZ"
+pas_h 30p "SELECT status AS st_h FROM public.comenzi_furnizor WHERE id = $CF2 \\gset"; pas_h 30q "\\warn ST_H :st_h"
+[ "$(sed -n 's/^ST_H //p' "$TMP/h.err" | tail -n 1)" = emisa ] || esec "C7b: in H, emite_aprobare trebuia sa emita comanda (necomis), statusul e altul"
+S=$(sesiune_s "RESET ROLE; $RETRAGE_A")
+[ "$(cod "$S")" = 55P03 ] || esec "C7b: retragerea aprobarii in timpul emiterii necomise trebuia sa astepte (55P03), a dat $S"
+case "$(msg "$S")" in *"lock timeout"*) ;; *) esec "C7b: asteptarea trebuia sa se termine prin lock_timeout (nu deadlock), a fost: $(msg "$S")" ;; esac
+opreste_h 31 'ROLLBACK;'
+echo "OK C7b emiterea necomisa a aprobatorului -> retragerea aprobarii asteapta (55P03 la lock_timeout), fara deadlock"
+DUPA2=$("${PSQL[@]}" -At -c "$AMPRENTA2")
+[ "$INAINTE2" = "$DUPA2" ] || esec "C7: comanda / aprobarile de proba s-au schimbat (ceva s-a comis): $DUPA2"
 
 DUPA=$("${PSQL[@]}" -At -c "$AMPRENTA")
 [ "$INAINTE" = "$DUPA" ] || esec "comanda / reperele de proba s-au schimbat (ceva s-a comis): $DUPA"

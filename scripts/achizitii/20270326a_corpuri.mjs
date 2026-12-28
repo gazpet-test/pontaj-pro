@@ -153,21 +153,13 @@ export const INLOCUIRI_RETUR = [
 export const INLOCUIRI_ANULEAZA = [
   ['  v_t public.comenzi_furnizor_retururi; v_id bigint; v_mid bigint; v_numar text;\n',
    '  v_t public.comenzi_furnizor_retururi; v_id bigint; v_mid bigint; v_numar text;\n' +
-   '  -- 20270326b: valoarea in LEI pe bucata a marfii puse la loc: costul de pe miscarea returului (salvata pe retur), altfel pretul in lei al\n' +
-   '  -- liniei (RON = pretul; valuta cu curs = pret x curs, 4 zecimale, ca la intrarea in stoc); NULL = necunoscut (costul mediu nu se schimba)\n' +
-   '  v_pret_lei numeric; v_cf public.comenzi_furnizor;\n'],
+   '  -- 20270326b: valoarea in LEI pe bucata a marfii puse la loc = costul memorat pe miscarea returului; fara el (retur dinaintea migrarii sau\n' +
+   '  -- din pozitie cu cost necunoscut) NULL = anularea intra fara pret, exact ca azi (costul mediu de acum ramane; r4: retururile vechi nu se reevalueaza)\n' +
+   '  v_pret_lei numeric;\n'],
   ['  SELECT c.numar_comanda INTO v_numar FROM public.comenzi_furnizor c WHERE c.id = v_t.comanda_furnizor_id;\n',
    '  SELECT c.numar_comanda INTO v_numar FROM public.comenzi_furnizor c WHERE c.id = v_t.comanda_furnizor_id;\n' +
-   '  -- 20270326b: retur fara cost pe miscare (facut inaintea migrarii sau din pozitie cu cost necunoscut) -> pretul in lei al liniei\n' +
-   '  SELECT m.pret_unitar INTO v_pret_lei FROM public.stocuri_miscari m WHERE m.id = v_t.stoc_miscare_id;\n' +
-   '  IF v_pret_lei IS NULL THEN\n' +
-   '    SELECT c.* INTO v_cf FROM public.comenzi_furnizor c WHERE c.id = v_t.comanda_furnizor_id;\n' +
-   "    IF upper(btrim(coalesce(v_cf.moneda, ''))) IN ('RON', 'LEI') THEN\n" +
-   '      v_pret_lei := v_l.pret_unitar;\n' +
-   '    ELSIF v_cf.curs_ron IS NOT NULL AND v_l.pret_unitar IS NOT NULL THEN\n' +
-   '      v_pret_lei := round(v_l.pret_unitar * v_cf.curs_ron, 4);\n' +
-   '    END IF;\n' +
-   '  END IF;\n'],
+   '  -- 20270326b: costul in lei memorat pe miscarea returului; lipsa lui = NULL (comportamentul de azi: intrare fara pret, costul mediu neschimbat)\n' +
+   '  SELECT m.pret_unitar INTO v_pret_lei FROM public.stocuri_miscari m WHERE m.id = v_t.stoc_miscare_id;\n'],
   ["    INSERT INTO public.stocuri_miscari (locatie_tip, locatie_id, material_denumire, um, delta, tip, motiv, ref_tip, ref_id, created_by)\n" +
    "    VALUES (v_t.locatie_tip, v_t.locatie_id, v_t.denumire, v_t.um, v_t.din_stoc, 'retur_furnizor_anulare',\n" +
    "            'Anulare retur la furnizor, comanda ' || v_numar || ': ' || btrim(p_motiv), 'comanda_furnizor_retur', v_id, v_uid)\n",
