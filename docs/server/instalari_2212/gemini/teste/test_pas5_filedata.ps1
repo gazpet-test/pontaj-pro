@@ -26,7 +26,7 @@ foreach ($n in @('Get-Stare', 'Assert-Camp', 'Get-MotivFiledata', 'Assert-StareC
   if ($f.Count -ne 1) { Write-Host "EROARE test_pas5_filedata: functia $n apare de $($f.Count) ori in pas5"; exit 1 }
   . ([ScriptBlock]::Create($f[0].Extent.Text))
 }
-foreach ($n in @('LinieRefuz5c', 'LiniePazaFiledata', 'LinieRefuz5cFiledata', 'LinieGazdaFiledata', 'TiparZonaFiledata', 'LinieNecunoscutInaltime', 'LinieSursaInaltime')) {
+foreach ($n in @('LinieRefuz5c', 'LiniePazaFiledata', 'LinieRefuz5cFiledata', 'LinieGazdaFiledata', 'TiparZonaFiledata', 'TiparZonaFiledata2', 'LinieNecunoscutInaltime', 'LinieSursaInaltime')) {
   $a = @($ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -ceq ('$' + $n) })
   # doar un sir constant (nimic executat din pas5 in afara definitiilor)
   if ($a.Count -ne 1 -or $a[0].Right -isnot [Management.Automation.Language.CommandExpressionAst] -or
@@ -126,9 +126,74 @@ Caz 'constante: tiparul zonei = linia reala 5b (pozitiv) si nimic din jur (negat
     if ($x -cmatch $TiparZonaFiledata) { throw "tiparul accepta: '$x'" }
   }
 }
-Caz 'pas5: -PermiteFiledata doar la 5b si 5c-stare, nu la 5d' {
+Caz 'pas5: -PermiteFiledata la 5b, 5c-stare si 5d (decizia A extinsa 28.12)' {
   $c = @($ast.FindAll({ param($x) $x -is [Management.Automation.Language.CommandAst] -and $x.GetCommandName() -ceq 'Assert-StareCuFisiere' }, $true) | ForEach-Object { $_.Extent.Text } | Sort-Object)
-  Egal ("Assert-StareCuFisiere (Invoke-Gem @('stare') '5b') 1 -PermiteFiledata|Assert-StareCuFisiere (Invoke-Gem @('stare') '5c-stare') 1 -PermiteFiledata|Assert-StareCuFisiere (Invoke-Gem @('stare') '5d') 2") ($c -join '|') 'apelurile'
+  Egal ("Assert-StareCuFisiere (Invoke-Gem @('stare') '5b') 1 -PermiteFiledata|Assert-StareCuFisiere (Invoke-Gem @('stare') '5c-stare') 1 -PermiteFiledata|Assert-StareCuFisiere (Invoke-Gem @('stare') '5d') 2 -PermiteFiledata") ($c -join '|') 'apelurile'
+}
+
+# ---- 5d: doua fisiere (jurnalul real pas5_5d din 28.12.2026, URL anonimizat, fara avertismentele de decor in plus) ----
+$Gen2 = 'genereaza: False | editor: 1 | raspunsuri: 4 | atasamente in ciorna: 2'
+$Zone2 = 'zone compunere: 1 | semne atasament: zona 6 / locator 8 | detalii: div.mat-mdc-tooltip-trigger x2, div.text-input-field x1, uploader-file-preview-container.uploader-file-preview-contai x1, uploader-file-preview.file-preview-chip x2'
+$Baza2 = @(Cu (Cu $Baza $Gen1 @($Gen2)) $Zone1 @($Zone2))
+Caz 'pozitiv 5d: doua fisiere, Filedata singura cauza -> filedata' {
+  Egal '' (Get-MotivFiledata $Baza2 2) 'motiv'
+  Egal 'filedata' (Assert-StareCuFisiere (Iesire $Baza2) 2 -PermiteFiledata) 'varianta'
+}
+Caz 'pozitiv 5d: ciorna_cu_atasamente ramane acceptat' {
+  $l = @(Cu (Cu (Cu $Baza2 $CdpZ1 @($CdpZ0)) $G @()) $PazaF @('paza ciorna: REFUZ ciorna_cu_atasamente stare: 2 atasament(e) in ciorna - nu trimit'))
+  Egal 'cu_atasamente' (Assert-StareCuFisiere (Iesire $l) 2 -PermiteFiledata) 'varianta'
+}
+# iesirea 5d reala, INTREAGA (28.12.2026, cele 7 avertismente cu sursele lor; doar URL-ul anonimizat)
+$Real5d = @(
+  'URL: https://gemini.google.com/app/0123456789abcdef'
+  'model: Automat'
+  'genereaza: False | editor: 1 | raspunsuri: 4 | atasamente in ciorna: 2'
+  'zone compunere: 1 | semne atasament: zona 6 / locator 8 | detalii: div.mat-mdc-tooltip-trigger x2, div.text-input-field x1, uploader-file-preview-container.uploader-file-preview-contai x1, uploader-file-preview.file-preview-chip x2'
+  'shadow root: pagina 0 / zona 0 | custom inregistrate: pagina 0 / zona 0'
+  'shadow root CDP: deschise 0 / inchise 0 / alt tip 0 | user-agent: pagina 5 / zona 1 | documente iframe: 3'
+  'incarcator ascuns in zona: 1 | user-agent pe campurile lui de fisier: 3 | campuri de fisier cu fisiere selectate: 0'
+  'user-agent in cardul de atasament: 0'
+  '  user-agent zona pe input[type=file][name=filedata][tabindex]{aria-hidden multiple style}'
+  'contenteditable in pagina in afara zonei: 0'
+  'necunoscute in zona: 1'
+  '  necunoscut token_upload:input-area-v2{ui-improvements-phase-1 with-toolbox-drawer input-box-shadow discovery-feed-theme single-line-input lm-input-redesign style trace}'
+  '    sursa valoare_atribut:style=--uploader-height: 112px;'
+  'avertismente in zona (stare, nu blocheaza): 7'
+  '  avertisment necunoscut atribut_valoare:input-container{class}'
+  '    sursa atribut_valoare:class=hide-on-print input-gradient-overlay edge-to-edge lm-input-redesign grow-input-downwards ng-tns-c994061088-2 input-gradient'
+  '  avertisment necunoscut atribut_valoare:button[aria-label=deruleaza in jos][type=button][tabindex]{class}'
+  '    sursa atribut_valoare:class=back-to-bottom-fab visible'
+  '  avertisment necunoscut atribut_valoare:prompt-flow-bar{class}'
+  '    sursa atribut_valoare:class=in-conv-flow-bar ng-tns-c994061088-2 in-conversation ng-star-inserted'
+  '  avertisment necunoscut atribut_valoare:div{style}'
+  '    sursa atribut_valoare:style=--initial-input-half-height: 32px;'
+  '  avertisment necunoscut atribut_valoare:auto-suggest{class}'
+  '    sursa atribut_valoare:class=ng-tns-c2774663599-5 ng-tns-c2862290310-4 ng-star-inserted open-upward'
+  '  avertisment necunoscut atribut_necunoscut:a[data-test-id=footer-privacy-notice-link][href]{target}'
+  '    sursa atribut_necunoscut:target=_blank'
+  '  avertisment necunoscut atribut_valoare:span[data-test-id=content]{class}'
+  '    sursa atribut_valoare:class=link-content ng-star-inserted'
+  'paza ciorna: REFUZ ciorna_necunoscuta stare: shadow DOM in pagina (CDP: deschise 0, inchise 0, alt tip 0; user-agent in zona 1) - nu trimit'
+)
+Caz 'pozitiv 5d: iesirea reala intreaga din 28.12 -> filedata' {
+  Egal '' (Get-MotivFiledata $Real5d 2) 'motiv'
+  Egal 'filedata' (Assert-StareCuFisiere (Iesire $Real5d) 2 -PermiteFiledata) 'varianta'
+}
+Caz 'negativ 5d: numar gresit, zona de la alt numar, alta gazda, alta cauza, linie in plus / lipsa, fara switch, N = 3' {
+  Arunca { Assert-StareCuFisiere (Iesire $Baza) 2 -PermiteFiledata } "atasamente = '1'"
+  Arunca { Assert-StareCuFisiere (Iesire $Baza2) 1 -PermiteFiledata } "atasamente = '2'"
+  $nd = 'nici refuz DOAR din campul Filedata'
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza2 $Zone2 @($Zone1))) 2 -PermiteFiledata } $nd
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza $Zone1 @($Zone2))) 1 -PermiteFiledata } $nd
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza2 $Zone2 @($Zone2.Replace('chip x2', 'chip x3')))) 2 -PermiteFiledata } $nd
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza2 $Zone2 @($Zone2 + ', video x1'))) 2 -PermiteFiledata } $nd
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza2 $G @($G, $G))) 2 -PermiteFiledata } $nd
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza2 $G @('  user-agent zona pe video{}'))) 2 -PermiteFiledata } $nd
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza2 $Card0 @('user-agent in cardul de atasament: 1'))) 2 -PermiteFiledata } $nd
+  Arunca { Assert-StareCuFisiere (Iesire @(Cu $Baza2 $Nec1 @('necunoscute in zona: 2'))) 2 -PermiteFiledata } $nd
+  Arunca { Assert-StareCuFisiere (Iesire @($Baza2 | Select-Object -SkipLast 1)) 2 -PermiteFiledata } $nd
+  Arunca { Assert-StareCuFisiere (Iesire $Baza2) 2 } 'asteptat REFUZ ciorna_cu_atasamente'
+  Egal 'decizia A acopera doar 1 sau 2 fisiere in ciorna (N = 3)' (Get-MotivFiledata $Baza2 3) 'N = 3'
 }
 
 # ---- POZITIV: Filedata singur ----

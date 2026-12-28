@@ -59,6 +59,9 @@ $LiniePazaFiledata = 'paza ciorna: REFUZ ciorna_necunoscuta stare: shadow DOM in
 $LinieRefuz5cFiledata = 'GEM_EROARE ciorna_necunoscuta inainte_de_chat_nou: shadow DOM in pagina (CDP: deschise 0, inchise 0, alt tip 0; user-agent in zona 1) - nu trimit'
 $LinieGazdaFiledata = '  user-agent zona pe input[type=file][name=filedata][tabindex]{aria-hidden multiple style}'
 $TiparZonaFiledata = '^zone compunere: 1 \| semne atasament: zona 4 / locator [1-9][0-9]{0,2} \| detalii: div\.mat-mdc-tooltip-trigger x1, div\.text-input-field x1, uploader-file-preview-container\.uploader-file-preview-contai x1, uploader-file-preview\.file-preview-chip x1$'
+# Decizia A, extinsa la 5d (Razvan, 28.12.2026): acelasi refuz si cu DOUA fisiere in ciorna, cu aceeasi dovada linie cu linie; difera
+# doar numarul de atasamente (2) si linia zonei (jurnalul real 5d din 28.12: cardul si tooltip-ul de doua ori, semne in zona 6).
+$TiparZonaFiledata2 = '^zone compunere: 1 \| semne atasament: zona 6 / locator [1-9][0-9]{0,2} \| detalii: div\.mat-mdc-tooltip-trigger x2, div\.text-input-field x1, uploader-file-preview-container\.uploader-file-preview-contai x1, uploader-file-preview\.file-preview-chip x2$'
 $LinieNecunoscutInaltime = '  necunoscut token_upload:input-area-v2{ui-improvements-phase-1 with-toolbox-drawer input-box-shadow discovery-feed-theme single-line-input lm-input-redesign style trace}'
 $LinieSursaInaltime = '    sursa valoare_atribut:style=--uploader-height: 112px;'
 
@@ -129,15 +132,16 @@ function Assert-StareGoala($r) {
 # r2: TOATA iesirea, linie cu linie, in ordinea din stare() (gemini_pw.py v4.6.7b r2): nicio linie lipsa, in plus, dublata sau taiata;
 # fiecare linie egala exact (eq:) sau potrivita pe un tipar ancorat ^...$ (re:), sensibil la majuscule, doar cifre ASCII [0-9].
 function Get-MotivFiledata($out, [int]$N) {
-  if ($N -ne 1) { return "decizia A acopera doar un fisier in ciorna (N = $N)" }
+  if ($N -ne 1 -and $N -ne 2) { return "decizia A acopera doar 1 sau 2 fisiere in ciorna (N = $N)" }
+  $zonaN = if ($N -eq 2) { $TiparZonaFiledata2 } else { $TiparZonaFiledata }
   $o = @($out | ForEach-Object { [string]$_ })
   if (@($o | Where-Object { $_ -clike 'user-agent in cardul de atasament:*' }).Count -eq 0) { return "lipseste linia 'user-agent in cardul de atasament' (paza instalata nu e v4.6.7b r2)" }
   for ($k = 0; $k -lt $o.Count; $k++) { if ($o[$k] -cmatch '[^\x20-\x7E]') { return "linia $($k + 1) are caractere in afara ASCII tiparibil" } }
   $fix = @(
     're:^URL: https://gemini\.google\.com/app(/[0-9a-fA-F]+)?$',
     'eq:model: Automat',
-    're:^genereaza: False \| editor: 1 \| raspunsuri: [0-9]{1,4} \| atasamente in ciorna: 1$',
-    ('re:' + $TiparZonaFiledata),
+    ('re:^genereaza: False \| editor: 1 \| raspunsuri: [0-9]{1,4} \| atasamente in ciorna: ' + $N + '$'),
+    ('re:' + $zonaN),
     'eq:shadow root: pagina 0 / zona 0 | custom inregistrate: pagina 0 / zona 0',
     're:^shadow root CDP: deschise 0 / inchise 0 / alt tip 0 \| user-agent: pagina [1-9][0-9]{0,2} / zona 1 \| documente iframe: [0-9]{1,3}$',
     'eq:incarcator ascuns in zona: 1 | user-agent pe campurile lui de fisier: 3 | campuri de fisier cu fisiere selectate: 0',
@@ -171,7 +175,7 @@ function Get-MotivFiledata($out, [int]$N) {
   if ($i -ne ($o.Count - 1) -or $o[$i] -cne $LiniePazaFiledata) { return "dupa avertismente asteptat doar linia de paza Filedata: '$(@($o | Select-Object -Skip $i) -join ' / ')'" }
   return ''
 }
-# ciorna cu N fisiere puse de mana: exact N atasamente si refuz ciorna_cu_atasamente. -PermiteFiledata (DOAR 5b / 5c, decizia A): si
+# ciorna cu N fisiere puse de mana: exact N atasamente si refuz ciorna_cu_atasamente. -PermiteFiledata (DOAR 5b / 5c / 5d, decizia A): si
 # refuzul ciorna_necunoscuta, cand Get-MotivFiledata dovedeste ca singura cauza e campul Filedata. Intoarce 'cu_atasamente' / 'filedata'.
 function Assert-StareCuFisiere($r, [int]$N, [switch]$PermiteFiledata) {
   if ($r.cod -ne 0) { throw "stare a iesit cu codul $($r.cod)" }
@@ -244,8 +248,8 @@ try {
         J 'RAZVAN (pe ecran): NU s-a deschis chat nou, nu a plecat niciun mesaj, fisierul e tot in ciorna. Apoi pune AL DOILEA fisier in ciorna si: -Pas 5d'
       }
       '5d' {
-        # fara -PermiteFiledata (decizia A nu acopera 5d); $null = doar varianta intoarsa ('cu_atasamente'), nefolosita aici
-        $null = Assert-StareCuFisiere (Invoke-Gem @('stare') '5d') 2
+        $v = Assert-StareCuFisiere (Invoke-Gem @('stare') '5d') 2 -PermiteFiledata
+        J "5d: refuz $v, 2 atasamente"
         J 'RAZVAN: scoate AMBELE fisiere de mana, apoi F5 (reincarca pagina). Apoi: -Pas 5e -Repetare 1 (F5 de 3 ori in total, cate un 5e dupa fiecare)'
       }
       '5e' {
