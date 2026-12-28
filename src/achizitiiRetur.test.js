@@ -8,7 +8,8 @@ import {
   instantaneuReceptie, valoriInitialeReceptie, instantaneuDepasit, rezultatSalvareReceptie, poateDeschideRetur, ID_PLAN,
 } from './achizitiiRetur.js'
 
-const cmd = (extra = {}) => ({ id: 7, numar_comanda: 'CMD_T_001', status: 'emisa', proiect_id: 3, livrare_tip: 'santier',
+// moneda e NOT NULL în BD; comanda de probă e în lei (fără curs) — cazurile în valută își pun moneda și cursul explicit (20270325a)
+const cmd = (extra = {}) => ({ id: 7, numar_comanda: 'CMD_T_001', status: 'emisa', proiect_id: 3, livrare_tip: 'santier', moneda: 'RON', curs_ron: null,
   receptie_mp_la: null, receptie_achizitii_la: null, linii: [], ...extra })
 const lin = (extra = {}) => ({ id: 11, denumire: 'MAT_A', um: 'buc', cantitate: 100, cantitate_primita: null, cantitate_intrata_stoc: 0,
   intrare_reconciliata: true, display_order: 0, ...extra })
@@ -294,7 +295,22 @@ describe('mesajEroareCF — ui_eroare_client_vechi', () => {
     expect(mesajEroareCF({ code: '42501', message: 'permission denied for table comenzi_furnizor_linii' })).toBe('Nu aveți drept pentru această operație.')
     expect(mesajEroareCF({ code: 'P0001', message: 'CF_ISTORIC_PROTEJAT: pozitie cu istoric de achizitie / retur; corectati prin ajustare' })).toMatch(/nu se șterge/)
     expect(mesajEroareCF({ code: '23503', message: 'violates foreign key' })).toMatch(/nu se poate șterge/)
+    // r5 runda 2: comanda blocata de alta scriere (NOWAIT pe comanda la schimbarea reperelor) = ocupat, nimic scris
+    expect(mesajEroareCF({ code: '55P03', message: 'could not obtain lock on row in relation "comenzi_furnizor"' })).toBe('Comanda e salvată chiar acum de altcineva — nimic nu s-a scris; reîncercați în câteva secunde.')
     expect(mesajEroareCF({ message: 'altceva' })).toBe('altceva')
+  })
+  it('20270325a: refuzurile cursului (lipsă la emitere / intrare în stoc, înghețat după recepție, inutil pe lei) au mesaj propriu; dreptul rămâne 42501', () => {
+    expect(mesajEroareCF({ code: 'P0001', message: 'CF_CURS_LIPSA: comanda in EUR se emite doar cu cursul in lei completat' })).toMatch(/completați cursul/)
+    expect(mesajEroareCF({ code: 'P0001', message: 'CF_CURS_LIPSA: comanda CMD_1 in EUR nu are cursul in lei; completati cursul pe comanda inainte de intrarea in stoc' })).toMatch(/nu intră în stoc/)
+    expect(mesajEroareCF({ code: 'P0001', message: 'CF_CURS_INGHETAT: cursul si moneda comenzii nu se mai schimba dupa prima receptie' })).toBe('Cursul și moneda comenzii nu se mai schimbă după prima recepție.')
+    expect(mesajEroareCF({ code: 'P0001', message: 'CF_CURS_INUTIL: o comanda in lei nu are curs' })).toBe('O comandă în lei nu are curs — lăsați câmpul gol.')
+    // review r5 (P1.1): pragul de aprobare impus de server la emitere / la schimbarea cursului
+    // 20270326a: totalul la care ajunge comanda (judecat pe server o dată, pe totalul final) deschide mesajul
+    expect(mesajEroareCF({ code: 'P0001', message: 'CF_PRAG_APROBARE: comanda CMD_1 ajunge la 2505 lei, peste pragul de 2500 lei, fara aprobare' })).toMatch(/^Comanda ajunge la 2505 lei\. Comanda trece de pragul de 2\.500 lei fără aprobare — retrageți-o în draft sau trimiteți-o la aprobare/)
+    expect(mesajEroareCF({ code: 'P0001', message: 'CF_PRAG_APROBARE: cursul nou trece comanda peste prag' })).toMatch(/^Comanda trece de pragul de 2\.500 lei/)
+    expect(mesajEroareCF({ code: '42501', message: 'CF_DREPT: cursul comenzii il scrie doar cine are dreptul Achizitii' })).toBe('Nu aveți drept pentru această operație.')
+    // protectia liniilor receptionate (trg_cfl_receptionata_protejata): mesaj propriu la stergerea unui reper cu receptie
+    expect(mesajEroareCF({ code: 'P0001', message: 'CF_LINIE_RECEPTIONATA: reperul 7 al comenzii 3 are receptie / intrare in stoc si nu se sterge' })).toMatch(/^Reperul are recepție sau intrare în stoc — nu se șterge/)
   })
 })
 
@@ -411,6 +427,22 @@ describe('planurile fluxurilor', () => {
     const cs = cmd({ status: 'ajunsa', receptie_mp_la: '2026-11-20T10:00:00Z', linii: [lin({ id: 11, cantitate: 30 })] })
     expect(planTransportDirect(cs, genSecv()).pasi.map(x => x.rpc)).toEqual(['fn_cf_intra_stoc'])
     expect(planTransportDirect(cmd({ status: 'ajunsa', linii: [lin({ denumire: 'MAT_A ' })] })).eroare).toMatch(/spații/)
+  })
+  // 20270325a, review r5 (P1.2): comanda EUR veche, ajunsă, fără curs, cu două repere nerecepționate — „Recepție + transport” înregistra prima
+  // recepție și abia apoi primea CF_CURS_LIPSA; acum planul refuză înainte de orice pas (deci înainte de PDF și de primul RPC)
+  it('planTransportDirect / planPredare: comanda în valută FĂRĂ curs = eroare, fără niciun pas; cu curs sau în lei = pașii obișnuiți', () => {
+    const linii = [lin({ id: 11, cantitate: 30 }), lin({ id: 12, denumire: 'MAT_B', cantitate: 10 })]
+    const faraCurs = cmd({ status: 'ajunsa', moneda: 'EUR', curs_ron: null, linii })
+    const t = planTransportDirect(faraCurs, genSecv())
+    expect(t.eroare).toMatch(/EUR/); expect(t.eroare).toMatch(/curs/i); expect(t.pasi).toBeUndefined()
+    const p = planPredare(cmd({ status: 'receptionata', moneda: 'EUR', curs_ron: null, linii }), {}, genSecv())
+    expect(p.eroare).toMatch(/curs/i); expect(p.pasi).toBeUndefined()
+    expect(planPredare(cmd({ status: 'receptionata', moneda: 'EUR', curs_ron: null, linii: [lin({ cantitate_primita: 30 })] }), { partial: true }, genSecv()).eroare).toMatch(/curs/i)
+    // cu cursul completat (text din PostgREST) sau în lei: planul obișnuit
+    expect(planTransportDirect(cmd({ status: 'ajunsa', moneda: 'EUR', curs_ron: '4.9700', linii }), genSecv()).pasi.map(x => x.rpc))
+      .toEqual(['fn_cf_receptie_adauga', 'fn_cf_intra_stoc', 'fn_cf_receptie_adauga', 'fn_cf_intra_stoc'])
+    expect(planTransportDirect(cmd({ status: 'ajunsa', moneda: 'RON', linii }), genSecv()).pasi).toHaveLength(4)
+    expect(planPredare(cmd({ status: 'receptionata', moneda: 'EUR', curs_ron: '5', linii }), {}, genSecv()).pasi).toHaveLength(2)
   })
   it('planRetur: limite, locație, motiv, stoc cunoscut; implicit = maximul din stoc', () => {
     const l = lin({ cantitate_primita: 100, cantitate_intrata_stoc: 40 })

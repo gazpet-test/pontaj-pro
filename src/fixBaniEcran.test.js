@@ -39,13 +39,17 @@ describe('Cerere internă → comandă furnizor: moneda se alege explicit', () =
     expect(src).toMatch(/const monedaAleasa = MONEDE_COMANDA\.includes\(repMoneda\)/)
     expect(src).toMatch(/<option value="" disabled>— alege —<\/option>/)
     expect(src).toMatch(/if \(!grupuri\.length \|\| !monedaAleasa\) return/)
-    expect(src).toMatch(/repFaraForm, repTermen \|\| null, repLivrare, repMoneda\)/)
-    expect(src).toMatch(/disabled=\{busy \|\| !nrLiniiAlese \|\| !monedaAleasa\}/)
-    expect(src).toMatch(/async \(cerere, lineIds, furnizorId, faraFormular, termen, livrareTip, moneda\) =>/)
+    // 20270325a: cursul comenzii merge pe lângă monedă (obligatoriu la emiterea directă în valută)
+    expect(src).toMatch(/repFaraForm, repTermen \|\| null, repLivrare, repMoneda, repCurs\)/)
+    expect(src).toMatch(/disabled=\{busy \|\| !nrLiniiAlese \|\| !monedaAleasa \|\| !cursGata\}/)
+    expect(src).toMatch(/async \(cerere, lineIds, furnizorId, faraFormular, termen, livrareTip, moneda, curs\) =>/)
     expect(src).toMatch(/if \(!MONEDE_COMANDA\.includes\(moneda\)\) \{ showToast\(/)
     const ins = src.slice(src.indexOf('const generateComandaFurnizor'), src.indexOf('}, [', src.indexOf('const generateComandaFurnizor')))
-    expect(ins).toMatch(/livrare_tip: livrareTip \|\| 'sediu',\n\s+moneda,/)
+    // r4: antetul îl compune comandaDinCerere (achizitiiSalvare.js), cu moneda aleasă
+    expect(ins).toMatch(/const intentie = comandaDinCerere\(\{[^}]*livrareTip, moneda,/)
+    expect(citeste('achizitiiSalvare.js')).toMatch(/livrare_tip: livrareTip \|\| 'sediu',\n\s+moneda,/)
     expect(ins).not.toMatch(/moneda: 'RON'/)
+    expect(citeste('achizitiiSalvare.js')).not.toMatch(/moneda: 'RON'/)
   })
   // r2 (P2): aleg EUR în panou, dar PDF-ul cererii de ofertă cerea prețuri „(RON)”
   it('PDF-ul cererii de ofertă poartă moneda aleasă (sau niciuna), nu RON din oficiu', () => {
@@ -77,15 +81,27 @@ describe('Comanda furnizor: pragul de aprobare și editarea unei comenzi deschis
   const form = src.slice(src.indexOf('function ComandaFormModal'), src.indexOf('\nfunction ', src.indexOf('function ComandaFormModal') + 30))
   it('banda „sub / peste prag” apare doar după alegerea monedei; fără monedă butonul nu promite emitere directă', () => {
     expect(form).toMatch(/const monedaAleasa = MONEDE_COMANDA\.includes\(form\.moneda\)/)
-    expect(form).toMatch(/const vaSariAprobarea = monedaAleasa && total > 0 && totalLei < PRAG_APROBARE_LEI/)
+    // 20270325a: pe valută pragul se judecă doar cu cursul scris (cursCunoscut = monedă aleasă și, pe valută, curs valid)
+    expect(form).toMatch(/const cursCunoscut = monedaAleasa && \(!cereCurs \|\| cursForm\.ok\)/)
+    // 20270326a: comparat pe lei rotunjiți la ban, ca pe server
+    expect(form).toMatch(/const vaSariAprobarea = cursCunoscut && total > 0 && subPragLei\(totalLei\)/)
     expect(form).toMatch(/\{total > 0 && !monedaAleasa && \(/)
-    expect(form).toMatch(/\{total > 0 && monedaAleasa && \(/)
-    expect(form).toMatch(/!monedaAleasa \? '🚀 Trimite' : vaSariAprobarea \?/)
+    expect(form).toMatch(/\{total > 0 && cursCunoscut && \(/)
+    expect(form).toMatch(/!cursCunoscut \? '🚀 Trimite' : vaSariAprobarea \?/)
   })
-  // salvarea comenzii (antet + linii + legătura cu cererea + versiune) rămâne ca pe main: propunerea pe server e în docs/achizitii/SALVARE_COMANDA_SERVER.md
-  it('salvarea comenzii nu a fost atinsă (fără CAS pe antet / legătură în client): ecranul scrie antetul și liniile ca înainte', () => {
-    expect(form).toMatch(/\.update\(header\)\.eq\('id', comandaId\)\n/)
-    expect(form).not.toMatch(/\.eq\('status', comanda\.status\)/)
-    expect(form).not.toMatch(/comanda_linie_id/)
+  // 20270326a: salvarea comenzii (antet + repere + legătura cu cererea internă) e pe SERVER, într-un singur apel (fn_cf_salveaza), cu versiunea
+  // comenzii (updated_at) verificată sub lock și cheie de intenție; formularul nu mai scrie direct nici antetul, nici reperele
+  it('editarea din formular: un singur apel pe server cu versiunea citită; „conflict” = nimic scris, formularul păstrează valorile omului', () => {
+    expect(form).toMatch(/const \[versiune, setVersiune\] = useState\(comanda\?\.updated_at \?\? null\)/)
+    // r2 (jak r1): reperele citite se înlocuiesc la conflict (liniiCitite); versiunea nouă se adoptă doar dacă antetul e neschimbat
+    // r7: antetul poartă starea citită la deschidere (cuStareCitita)
+    expect(form).toMatch(/salvareCF\.executa\(idPlan, \(\) => planSalvare\(\{\n\s*comandaId: comanda\?\.id \?\? null, versiune, antet: cuStareCitita\(header, comanda\), linii: liniiFormularPentruServer\(deSalvat, liniiCitite\), mod: 'salveaza',/)
+    expect(form).toMatch(/if \(u\.stare === 'conflict'\) \{[\s\S]*?rezolvaConflictFormular\(\{ liniiForm: linii, antetCitit: comanda, rezultat: u\.rezultat, cheieNoua: uniq8 \}\)[\s\S]*?else setVersiune\(rc\.versiune\)/)
+    // identitățile (cine confirmă juridic, numărul comenzii, cine emite) le pune serverul din sesiune, nu ecranul
+    expect(form).not.toMatch(/confirmare_juridica_de|fn_next_numar_comanda_furnizor|updated_at: new Date\(\)/)
+    expect(form).not.toMatch(/\.from\('comenzi_furnizor_linii'\)|\.from\('comenzi_furnizor'\)\.(insert|update)/)
+    // reperele existente păstrează identitatea și valorile citite (CAS pe rând, pe server)
+    expect(form).toMatch(/\.map\(l => linieFormularDinComanda\(l, uniq8\(\)\)\)/)
+    expect(Date.parse('2026-12-28T10:00:00.123Z')).toBe(Date.parse('2026-12-28T10:00:00.123+00:00'))
   })
 })

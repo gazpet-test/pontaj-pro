@@ -146,6 +146,8 @@ function MaterialeTab() {
   const totalLocatii = new Set(stocuri.map(s => s.locatie_tip === 'sediu' ? 'sediu' : `p${s.locatie_id}`)).size
   const ultimaMiscar = stocuri.reduce((acc, s) => (!acc || new Date(s.updated_at) > new Date(acc)) ? s.updated_at : acc, null)
   const valoareTotala = stocuri.reduce((acc, s) => acc + (s.cost_mediu != null ? Number(s.cantitate) * Number(s.cost_mediu) : 0), 0)
+  // valoarea e INCOMPLETĂ când există poziții fără cost cunoscut (cost_mediu gol): se spune cu „*”, ca la grupe
+  const valoarePartiala = valoareTotala > 0 && stocuri.some(s => s.cost_mediu == null)
   const fmtLei = (n) => fmtNr(Math.round(n)) + ' lei'
 
   return (
@@ -154,7 +156,7 @@ function MaterialeTab() {
         {[
           ['📋', 'Poziții în stoc', totalPozitii, G.magazie],
           ['📍', 'Locații cu stoc', totalLocatii, G.blue],
-          ['💰', 'Valoare stoc', valoareTotala > 0 ? fmtLei(valoareTotala) : '—', G.green],
+          ['💰', 'Valoare stoc', valoareTotala > 0 ? fmtLei(valoareTotala) + (valoarePartiala ? ' *' : '') : '—', G.green],
           ['🕐', 'Ultima mișcare', ultimaMiscar ? fmtDataOra(ultimaMiscar) : '—', G.dim],
         ].map(([e, l, v, c], i) => (
           <div key={i} style={{ ...S.card, padding:'14px 16px', flex:1, minWidth:150 }}>
@@ -2098,7 +2100,9 @@ function MagaziiTab() {
     const pozitii = items.length
     const subPrag = items.filter(s => s.prag_minim != null && Number(s.cantitate) < Number(s.prag_minim)).length
     const valoare = items.reduce((acc, s) => acc + (s.cost_mediu != null ? Number(s.cantitate) * Number(s.cost_mediu) : 0), 0)
-    return { pozitii, subPrag, valoare }
+    // valoarea e incompletă când locația are poziții fără cost cunoscut (se arată cu „*”)
+    const partial = valoare > 0 && items.some(s => s.cost_mediu == null)
+    return { pozitii, subPrag, valoare, partial }
   }, [stocuri])
 
   const toggleStatus = async (m) => {
@@ -2153,7 +2157,7 @@ function MagaziiTab() {
             </div>
             <div style={{ textAlign:'right', minWidth:90 }}>
               <div style={{ fontSize:10.5, color:G.muted }}>💰 Valoare</div>
-              <div style={{ fontSize:14, fontWeight:800, color: st.valoare > 0 ? G.green : G.dim }}>{st.valoare > 0 ? fmtNr(Math.round(st.valoare)) + ' lei' : '—'}</div>
+              <div style={{ fontSize:14, fontWeight:800, color: st.valoare > 0 ? G.green : G.dim }}>{st.valoare > 0 ? fmtNr(Math.round(st.valoare)) + ' lei' + (st.partial ? ' *' : '') : '—'}</div>
             </div>
             <span style={{ fontSize:10.5, fontWeight:800, padding:'3px 9px', borderRadius:12, whiteSpace:'nowrap',
               background:(inchisa ? G.muted : G.green) + '22', color: inchisa ? G.muted : G.green }}>
