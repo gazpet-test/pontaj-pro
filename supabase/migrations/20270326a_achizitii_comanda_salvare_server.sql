@@ -111,6 +111,7 @@
 --      reper (dovada doar pe comanda) = CF_MATERIAL_RECEPTIONAT, ca azi. Citeste comenzi_furnizor_retururi (coloanele in preflight).
 --   f. o legatura NOUA cu o linie de cerere deja repartizata altei comenzi active (sau de doua ori in aceeasi comanda) = CF_LEGATURA_REPARTIZATA,
 --      cu numarul comenzii care o tine (comanda telefonica reluata dupa ce un coleg a repartizat reperul); sub lock-ul cererii de la pasul 5.
+--      La EMITERE (emite / emite_aprobare) se judeca toate legaturile comenzii, nu doar cele noi (review Jakarinos r1).
 --   g. conditia de instalare, verificata de preflight sub lock: 0 randuri in comenzi_furnizor_retururi si 0 comenzi draft in valuta; altfel
 --      migrarea refuza (nimic schimbat); retururile istorice si ciornele in valuta ale ecranului vechi se rezolva procedural inainte.
 DO $garda$ BEGIN
@@ -346,7 +347,7 @@ DECLARE
   v_emite boolean := coalesce(p_mod, 'salveaza') IN ('emite', 'emite_aprobare'); v_drept boolean; v_aprobator boolean := false;
   v_mutata boolean := false; v_furnizor_schimbat boolean := false; v_pastrate_leg bigint[] := ARRAY[]::bigint[]; v_schimba_mat boolean; v_scade boolean;
   -- r5 (review r63 pe #1541 r4): minimul cantitatii pe un reper primit partial; legaturile noi ale acestei salvari si comanda care tine deja linia cererii
-  v_minim numeric; v_leg_noi bigint[] := ARRAY[]::bigint[]; v_alta text;
+  v_minim numeric; v_leg_noi bigint[] := ARRAY[]::bigint[]; v_alta text; v_leg_emise bigint[] := ARRAY[]::bigint[]; v_den_alta text;
 BEGIN
   -- identitatea: doar din JWT (L08); modul cerut
   IF v_uid IS NULL THEN RAISE EXCEPTION 'CF_DREPT: operatie nepermisa' USING ERRCODE = '42501'; END IF;
@@ -597,6 +598,14 @@ BEGIN
       JOIN public.comenzi c ON c.id = cl.comanda_id AND c.proiect_id = v_n.proiect_id AND c.status NOT IN ('anulata', 'respinsa')
      WHERE (e ->> 'comanda_linie_id') IS NULL;
   END IF;
+  -- r5 (jak r1): la EMITERE (emite / emite_aprobare) se judeca TOATE legaturile comenzii, nu doar cele noi (o ciorna legata inainte, iar
+  -- intre timp aceeasi linie de cerere a ajuns pe alta comanda, de ex. prin potrivirea automata): reperele sunt tinute FOR UPDATE (pasul 4),
+  -- cererile lor intra in lock-urile pasului 5
+  IF v_emite THEN
+    SELECT coalesce(array_agg(l.comanda_linie_id ORDER BY l.id), ARRAY[]::bigint[]) INTO v_leg_emise FROM public.comenzi_furnizor_linii l
+     WHERE l.id = ANY (v_ids_azi) AND l.comanda_linie_id IS NOT NULL;
+    v_leg_atinse := v_leg_atinse || v_leg_emise;
+  END IF;
   -- 5. cererile interne atinse (alt modul: ultimele, NOWAIT): intai cererile (parintii), apoi liniile lor; apoi regulile legaturii
   IF cardinality(v_leg_atinse) > 0 THEN
     SELECT array_agg(DISTINCT cl.comanda_id) INTO v_cereri FROM public.comanda_linii cl WHERE cl.id = ANY (v_leg_atinse);
@@ -653,6 +662,19 @@ BEGIN
       RAISE EXCEPTION 'CF_LEGATURA_CANTITATE: reperul % e legat de cererea interna care cere %; cantitatea nu scade sub ea cat e legat (restul nu are gestiune) - desprindeti-l explicit', v_cl.den, trim_scale(v_cl.cl_cant) USING ERRCODE = 'P0001';
     END IF;
   END LOOP;
+  -- r5 (jak r1): emiterea, sub lock-ul cererilor: nicio linie de cerere a comenzii nu e pe alta comanda activa si nici de doua ori pe aceasta
+  IF v_emite AND cardinality(v_leg_emise) > 0 THEN
+    IF cardinality(v_leg_emise) <> (SELECT count(DISTINCT x) FROM unnest(v_leg_emise) x) THEN
+      RAISE EXCEPTION 'CF_LEGATURA_REPARTIZATA: comanda % are doua repere legate de aceeasi linie a cererii interne; desprindeti unul (nimic emis)', v_cf.numar_comanda
+        USING ERRCODE = 'P0001';
+    END IF;
+    SELECT l.denumire, c.numar_comanda INTO v_den_alta, v_alta FROM public.comenzi_furnizor_linii l JOIN public.comenzi_furnizor c ON c.id = l.comanda_furnizor_id
+     WHERE l.comanda_linie_id = ANY (v_leg_emise) AND c.id <> v_cf.id AND c.status NOT IN ('anulata', 'respinsa') ORDER BY c.id, l.id LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'CF_LEGATURA_REPARTIZATA: reperul % al cererii interne e deja pe comanda %; reincarcati cererea (nimic emis)', v_den_alta, coalesce(v_alta, '?')
+        USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
   -- emiterea: din in_aprobare doar cu aprobarea completa; cel putin un reper
   v_aprobata := NOT v_creare AND EXISTS (SELECT 1 FROM public.comenzi_furnizor_aprobari a WHERE a.comanda_furnizor_id = v_cf.id)
                 AND NOT EXISTS (SELECT 1 FROM public.comenzi_furnizor_aprobari a WHERE a.comanda_furnizor_id = v_cf.id AND a.status IS DISTINCT FROM 'aprobat');
@@ -829,7 +851,7 @@ ALTER TABLE public.comenzi_furnizor_intentii ADD CONSTRAINT comenzi_furnizor_int
 DO $post$
 DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR al corpurilor de mai sus; scripts/achizitii/20270326a_corpuri.mjs)
-  c_salveaza CONSTANT text := '43d17a7b5bef4f9c735e92977ad679e1';
+  c_salveaza CONSTANT text := '23b447d55115775057066b6a24e1b717';
   c_prag_nou CONSTANT text := '58db3d231962c50b4b4823df355bf839';
   -- C_POST sfarsit
   c_atr_salveaza CONSTANT text := 'p_cheie uuid, p_comanda_id bigint, p_versiune timestamp with time zone, p_antet jsonb, p_linii jsonb, p_mod text DEFAULT ''salveaza''::text|jsonb|f|u|f|100|0';

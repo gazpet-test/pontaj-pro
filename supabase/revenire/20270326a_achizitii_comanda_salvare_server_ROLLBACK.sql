@@ -29,7 +29,7 @@ LOCK TABLE public.comenzi_furnizor_intentii IN ACCESS EXCLUSIVE MODE;
 DO $pre$
 DECLARE
   -- C_REV inceput (md5 pe prosrc fara CR al corpurilor livrate de 20270326a; scripts/achizitii/20270326a_corpuri.mjs)
-  c_salveaza CONSTANT text := '43d17a7b5bef4f9c735e92977ad679e1';
+  c_salveaza CONSTANT text := '23b447d55115775057066b6a24e1b717';
   c_prag_nou CONSTANT text := '58db3d231962c50b4b4823df355bf839';
   -- C_REV sfarsit
   c_atr_salveaza CONSTANT text := 'p_cheie uuid, p_comanda_id bigint, p_versiune timestamp with time zone, p_antet jsonb, p_linii jsonb, p_mod text DEFAULT ''salveaza''::text|jsonb|f|u|f|100|0';

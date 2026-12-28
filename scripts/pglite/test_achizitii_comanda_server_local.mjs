@@ -728,6 +728,30 @@ if (ruleaza('t2')) {
     const k = await comandaNoua(db, ACH, { ...RON, proiect_id: PROIECT, livrare_tip: 'santier' }, [L('MAT_DUBLA3', 1, 1, { comanda_linie_id: cl3 })])
     const kk = await salv(db, ACH, { id: k.id, ver: k.ver, antet: {}, linii: [...trimise(k.linii), L('MAT_DUBLA3', 1, 1, { comanda_linie_id: cl3 })] })
     ok(refuz(dd, 'CF_LEGATURA_REPARTIZATA') && !k.err && refuz(kk, 'CF_LEGATURA_REPARTIZATA'), `r5: aceeasi linie de cerere de doua ori in aceeasi comanda = CF_LEGATURA_REPARTIZATA (${dd.cod} / ${k.err || 'ok'} / ${kk.cod})`)
+    // jak r1: la EMITERE se judeca toate legaturile ciornei, nu doar cele noi. Ciorna D1 legata de cl4; aceeasi linie ajunge pe ciorna D2 pe o
+    // cale directa (potrivirea automata / fila veche); emiterea D1 = refuz cu numarul D2, nimic scris; dupa anularea D2, D1 se emite
+    { const { cl: cl4 } = await cerere(db, { den: 'MAT_EMITERE', c: 2 })
+      const ant = { ...RON, proiect_id: PROIECT, livrare_tip: 'santier' }
+      const d1 = await comandaNoua(db, ACH, ant, [L('MAT_EMITERE', 2, 10, { comanda_linie_id: cl4 })])
+      const d2 = await comandaNoua(db, ACH, ant, [L('MAT_EMITERE', 2, 10)])
+      await db.exec(`UPDATE public.comenzi_furnizor_linii SET comanda_linie_id = ${cl4} WHERE comanda_furnizor_id = ${d2.id}`)
+      const nr2 = (await db.query(`SELECT numar_comanda FROM public.comenzi_furnizor WHERE id = ${d2.id}`)).rows[0].numar_comanda
+      const emite = async id => salv(db, ACH, { id, ver: await ver(db, id), antet: { pdf_comanda_path: `${id}/comanda.pdf` }, linii: null, mod: 'emite' })
+      const p1 = await poza(db, d1.id)
+      const e1 = await emite(d1.id)
+      ok(refuz(e1, 'CF_LEGATURA_REPARTIZATA', 'P0001') && e1.err.includes(nr2) && (await poza(db, d1.id)) === p1,
+        `jak r1: emiterea unei ciorne legate de o linie de cerere ajunsa intre timp pe alta comanda activa = CF_LEGATURA_REPARTIZATA cu ${nr2}, nimic scris (${scurt(e1.err, 80)})`)
+      // doua repere ale aceleiasi comenzi pe aceeasi linie de cerere (scriere directa) = refuz la emitere
+      const { cl: cl5 } = await cerere(db, { den: 'MAT_EMITERE2', c: 1 })
+      const d3 = await comandaNoua(db, ACH, ant, [L('MAT_EMITERE2', 1, 1, { comanda_linie_id: cl5 }), L('MAT_EMITERE2', 1, 1)])
+      await db.exec(`UPDATE public.comenzi_furnizor_linii SET comanda_linie_id = ${cl5} WHERE comanda_furnizor_id = ${d3.id}`)
+      const p3 = await poza(db, d3.id)
+      const e3 = await emite(d3.id)
+      ok(refuz(e3, 'CF_LEGATURA_REPARTIZATA') && /doua repere legate de aceeasi linie/.test(e3.err) && (await poza(db, d3.id)) === p3,
+        `jak r1: doua repere ale aceleiasi comenzi pe aceeasi linie de cerere = refuz la emitere, nimic scris (${scurt(e3.err, 70)})`)
+      await db.exec(`UPDATE public.comenzi_furnizor SET status = 'anulata' WHERE id = ${d2.id}`)
+      const e1b = await emite(d1.id)
+      ok(!e1b.err && e1b.r.status === 'emisa', `jak r1: dupa anularea celeilalte comenzi, ciorna legata se emite (${e1b.err || 'ok'})`) }
     // comanda anulata elibereaza linia: o comanda noua pe ea trece
     await db.exec(`UPDATE public.comenzi_furnizor SET status = 'anulata' WHERE id = ${a.r.comanda_id}`)
     const y = await salv(db, ACH, { antet: { ...tel, furnizor_id: 2 }, linii: [L('MAT_DUBLA', 5, 10, { comanda_linie_id: cl })] })
@@ -963,6 +987,8 @@ if (ruleaza('t5')) {
     ['reducerea dupa receptie partiala refuzata (forma e620e1f4)', '          IF v_l.cantitate_primita IS NULL THEN\n', '          IF true THEN\n', /^PROBA S14: 10 comandate, 4 primite -> 8 trebuia sa treaca/],
     ['cantitatea sub cea primita permisa', '          IF v_cant < v_minim THEN\n', '          IF false THEN\n', /^PROBA S14: 3 sub cele 4 primite/],
     ['repartizarea altei comenzi nejudecata', "      IF FOUND THEN\n        RAISE EXCEPTION 'CF_LEGATURA_REPARTIZATA: reperul % al cererii interne e deja pe comanda", "      IF false THEN\n        RAISE EXCEPTION 'CF_LEGATURA_REPARTIZATA: reperul % al cererii interne e deja pe comanda", /^PROBA S15: a doua comanda telefonica pe linia repartizata/],
+    // jak r1: emiterea judeca toate legaturile ciornei
+    ['emiterea fara judecata legaturilor existente (forma 21f8a8a2)', '  IF v_emite AND cardinality(v_leg_emise) > 0 THEN\n', '  IF false AND cardinality(v_leg_emise) > 0 THEN\n', /^PROBA S15: emiterea ciornei legate/],
   ]) {
     const tm = mutant(de, la), cm = CLONA.split(MD5_SALVEAZA).join(md5(corpDinText(tm, ANTET_SALVEAZA))).split(MD5_PRAG_NOU).join(md5(corpDinText(tm, ANTET_PRAG_OR)))
     const d = await bazaAzi(); const a = await aplica(d, tm); const x = a.ok ? await ruleazaClona(d, cm) : { err: 'aplicare refuzata: ' + a.err }
