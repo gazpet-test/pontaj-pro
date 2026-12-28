@@ -94,7 +94,8 @@ describe('Comanda furnizor: pragul de aprobare și editarea unei comenzi deschis
   it('editarea din formular: un singur apel pe server cu versiunea citită; „conflict” = nimic scris, formularul păstrează valorile omului', () => {
     expect(form).toMatch(/const \[versiune, setVersiune\] = useState\(comanda\?\.updated_at \?\? null\)/)
     // r2 (jak r1): reperele citite se înlocuiesc la conflict (liniiCitite); versiunea nouă se adoptă doar dacă antetul e neschimbat
-    expect(form).toMatch(/salvareCF\.executa\(idPlan, \(\) => planSalvare\(\{\n\s*comandaId: comanda\?\.id \?\? null, versiune, antet: header, linii: liniiFormularPentruServer\(deSalvat, liniiCitite\), mod: 'salveaza',/)
+    // r7: antetul poartă starea citită la deschidere (cuStareCitita)
+    expect(form).toMatch(/salvareCF\.executa\(idPlan, \(\) => planSalvare\(\{\n\s*comandaId: comanda\?\.id \?\? null, versiune, antet: cuStareCitita\(header, comanda\), linii: liniiFormularPentruServer\(deSalvat, liniiCitite\), mod: 'salveaza',/)
     expect(form).toMatch(/if \(u\.stare === 'conflict'\) \{[\s\S]*?rezolvaConflictFormular\(\{ liniiForm: linii, antetCitit: comanda, rezultat: u\.rezultat, cheieNoua: uniq8 \}\)[\s\S]*?else setVersiune\(rc\.versiune\)/)
     // identitățile (cine confirmă juridic, numărul comenzii, cine emite) le pune serverul din sesiune, nu ecranul
     expect(form).not.toMatch(/confirmare_juridica_de|fn_next_numar_comanda_furnizor|updated_at: new Date\(\)/)

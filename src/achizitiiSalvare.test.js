@@ -6,6 +6,7 @@ import {
   reconciliazaFormularDupaConflict, MESAJ_CONFLICT, diferenteAntet, rezolvaConflictFormular, pdfEmitere,
   pdfInListare, eDuplicatStorage, decizieReluareEmitere, utilizatorEmitere,
   executaIntentie, reiaIntentie, renuntaIntentie, alegeIntentieVeche, descriereIntentie, comandaDinCerere, amprentaIntentie,
+  cuStareCitita, COD_EMISA_INTRE_TIMP, MESAJ_EMISA_INTRE_TIMP,
 } from './achizitiiSalvare.js'
 import { registruPlanuri, executaPlan, ID_PLAN, mesajEroareCF } from './achizitiiRetur.js'
 
@@ -640,5 +641,51 @@ describe('r4: o cheie = o intenție (registrul local al salvărilor)', () => {
     const r = await executaIntentie({ registru, rpcFn, id: ID, construieste: stergere(1) })
     expect(r.stare).toBe('ok')
     expect(registru.citeste(ID).pasi[0].args.p_linii.find(l => l.sterge).id).toBe(2)
+  })
+})
+
+// r7 (review r63 pe #1541 r6, P1 × 2): formularul deschis pe ciornă nu mai scrie peste comanda emisă între timp
+describe('r7: starea citită la deschiderea formularului', () => {
+  const ciorna = { id: 5, status: 'draft', updated_at: 'v1', linii: [L(1)] }
+  it('antetul formularului poartă starea citită pe comanda existentă; la creare nu', () => {
+    expect(cuStareCitita({ moneda: 'RON' }, ciorna)).toEqual({ moneda: 'RON', status_citit: 'draft' })
+    expect(cuStareCitita({ moneda: 'RON' }, null)).toEqual({ moneda: 'RON' })
+    expect(cuStareCitita({ moneda: 'RON' }, undefined)).toEqual({ moneda: 'RON' })
+    // starea necunoscută pleacă null: serverul refuză (CF_STATUS_CITIT_LIPSA), nu ghicește
+    expect(cuStareCitita({}, { id: 5 })).toEqual({ status_citit: null })
+  })
+  it('refuzul CF_EMISA_INTRE_TIMP = stare proprie (formularul se închide), și la reluarea unei salvări neconfirmate', () => {
+    const err = { code: 'P0001', message: 'CF_EMISA_INTRE_TIMP: comanda CMD_5 a fost emisa intre timp (formularul a fost deschis pe starea draft, acum e emisa); reincarcati - nimic salvat' }
+    expect(COD_EMISA_INTRE_TIMP).toBe('CF_EMISA_INTRE_TIMP')
+    expect(rezultatSalvare({ stare: 'refuz', error: err, mesaj: mesajEroareCF(err) })).toEqual({ stare: 'emisa_intre_timp', mesaj: MESAJ_EMISA_INTRE_TIMP })
+    expect(rezultatSalvare({ stare: 'refuz', reluat: true, error: err })).toMatchObject({ stare: 'emisa_intre_timp' })
+    // alt refuz rămâne refuz; „necunoscut” rămâne necunoscut (fără clasificare din text)
+    expect(rezultatSalvare({ stare: 'refuz', error: { message: 'CF_PRAG_APROBARE: x' }, mesaj: 'm' })).toMatchObject({ stare: 'refuz' })
+    expect(rezultatSalvare({ stare: 'necunoscut', error: err, mesaj: 'n' })).toMatchObject({ stare: 'necunoscut' })
+    expect(mesajEroareCF(err)).toMatch(/emisă între timp/)
+    expect(mesajEroareCF({ code: 'P0001', message: 'CF_STATUS_CITIT_LIPSA: x' })).toMatch(/starea comenzii citită/)
+  })
+  it('conflict cu altă stare decât cea citită = formular închis, fără reconciliere și fără versiunea nouă (nu se mai salvează)', () => {
+    const form = [{ ...linieFormularDinComanda(L(1), 'a'), cantitate: '8', desprinde: true }]
+    const rezultat = { ok: false, conflict: true, status: 'emisa', versiune: 'v2', antet: { ...ciorna, status: 'emisa' }, linii: [L(1, { cantitate: '10.000' })] }
+    const r = rezolvaConflictFormular({ liniiForm: form, antetCitit: ciorna, rezultat, cheieNoua: () => 'k' })
+    expect(r).toMatchObject({ stareSchimbata: true, antetSchimbat: true, versiune: null, note: [MESAJ_EMISA_INTRE_TIMP] })
+    // răspuns fără stare = necunoscut ≠ neschimbat
+    expect(rezolvaConflictFormular({ liniiForm: form, antetCitit: ciorna, rezultat: { ...rezultat, status: undefined } })).toMatchObject({ stareSchimbata: true, versiune: null })
+    // aceeași stare (ciorna rămasă ciornă): conflictul obișnuit, versiunea nouă se adoptă
+    const r2 = rezolvaConflictFormular({ liniiForm: form, antetCitit: ciorna, rezultat: { ...rezultat, status: 'draft', antet: ciorna } })
+    expect(r2).toMatchObject({ stareSchimbata: false, antetSchimbat: false, versiune: 'v2' })
+  })
+  it('ecranul: antetul formularului cu starea citită; refuzul și conflictul cu altă stare închid formularul (reîncărcare)', () => {
+    const ach = citeste('Achizitii.jsx')
+    const form = ach.slice(ach.indexOf('function ComandaFormModal'), ach.indexOf('\nfunction ', ach.indexOf('function ComandaFormModal') + 30))
+    expect(form).toMatch(/comandaId: comanda\?\.id \?\? null, versiune, antet: cuStareCitita\(header, comanda\), linii: liniiFormularPentruServer\(deSalvat, liniiCitite\), mod: 'salveaza',/)
+    expect(form).toMatch(/if \(u\.stare === 'emisa_intre_timp'\) \{ showToast\(u\.mesaj, 'error'\); onClose\(true\); return \}\n\s*if \(u\.stare === 'conflict'\) \{/)
+    expect(form).toMatch(/const rc = rezolvaConflictFormular\([^\n]*\n\s*\/\/[^\n]*\n\s*if \(rc\.stareSchimbata\) \{ showToast\(rc\.note\[0\], 'error'\); onClose\(true\); return \}\n\s*setLinii\(/)
+    // „reia” trece prin același dupaTrimitere (refuzul închide formularul și acolo)
+    expect(form).toMatch(/try \{ await dupaTrimitere\(await salvareCF\.reia\(idPlan, plan\), false, true\) \}/)
+    // starea citită pleacă DOAR din formular (cardul / emiterea / cererea internă nu o trimit)
+    expect(ach.split('cuStareCitita(').length - 1).toBe(1)
+    expect(citeste('CereriInterneProiect.jsx')).not.toMatch(/status_citit|cuStareCitita/)
   })
 })

@@ -4,7 +4,7 @@
 // intenție (L04 / L05: generată înaintea primului apel, refolosită IDENTIC la reîncercare după un răspuns pierdut).
 // Serverul scrie totul într-o tranzacție sau nimic; pragul de 2.500 lei îl judecă o singură dată, pe totalul FINAL (nu pe reper).
 // Aici stau doar funcțiile pure (încărcătura, citirea răspunsului, reconcilierea formularului după conflict) — testabile fără DOM.
-import { uuidNou, MESAJ_NECUNOSCUT, planNou, ruleazaPlan, mesajEroareCF } from './achizitiiRetur.js'
+import { uuidNou, MESAJ_NECUNOSCUT, planNou, ruleazaPlan, mesajEroareCF, codCF } from './achizitiiRetur.js'
 
 export const RPC_SALVARE = 'fn_cf_salveaza'
 // r4: 'emite_aprobare' = emiterea comenzii aprobate complet (din „în aprobare”), permisă și aprobatorului ei (dreptul lui = rândul lui aprobat)
@@ -223,7 +223,16 @@ export function comandaDinCerere({ cerere, lineIds, furnizorId, numeFurnizor = '
 // mesajul „conflict” al serverului (ok:false, conflict:true): nimic scris, versiunea și reperele curente vin în răspuns
 export const MESAJ_CONFLICT = 'Comanda a fost modificată între timp (de altcineva sau din alt tab) — nimic nu s-a salvat. Valorile scrise rămân în formular; verificați reperele marcate și antetul față de starea curentă, apoi salvați din nou.'
 
-// rezultatul executaPlan → ce face ecranul: { stare: 'ok' | 'conflict' | 'refuz' | 'necunoscut' | 'gol', mesaj, rezultat, reluat }
+// ── r7 (review r63 pe #1541 r6, P1 × 2): formularul ține de STAREA în care a fost deschis ─────────────────────────────────────────────
+// Formularul (deschis doar pe ciornă) trimite starea citită la deschidere (`status_citit`); dacă între timp comanda a fost emisă (și poate
+// recepționată), serverul refuză MEREU salvarea (CF_EMISA_INTRE_TIMP), și după reconcilierea unui conflict. Ecranul închide atunci formularul
+// (nu-l lasă să salveze din nou): o desprindere sau un preț schimbat pe ciorna veche nu mai ajung pe comanda emisă.
+export const COD_EMISA_INTRE_TIMP = 'CF_EMISA_INTRE_TIMP'
+export const MESAJ_EMISA_INTRE_TIMP = 'Comanda nu mai e ciornă (a fost emisă sau trimisă în aprobare între timp) — nimic nu s-a salvat, iar formularul s-a închis. Reîncărcați comanda; modificările pe comanda emisă se fac din cardul ei (repere, termene, datele comenzii).'
+// antetul formularului pentru o comandă EXISTENTĂ poartă starea citită la deschidere; la creare nu (serverul o refuză acolo)
+export const cuStareCitita = (antet, comandaCitita) => (comandaCitita?.id != null ? { ...antet, status_citit: comandaCitita.status ?? null } : antet)
+
+// rezultatul executaPlan → ce face ecranul: { stare: 'ok' | 'conflict' | 'emisa_intre_timp' | 'refuz' | 'necunoscut' | 'gol', mesaj, rezultat, reluat }
 export function rezultatSalvare(rez) {
   if (!rez || rez.stare === 'gol') return { stare: 'gol', mesaj: '' }
   if (rez.stare === 'necunoscut') return { stare: 'necunoscut', mesaj: rez.mesaj || MESAJ_NECUNOSCUT }
@@ -232,6 +241,7 @@ export function rezultatSalvare(rez) {
   if (rez.stare === 'disparuta') return { stare: 'disparuta', mesaj: rez.mesaj || MESAJ_REIA_DISPARUTA }
   // r6: plan cu confirmarea juridică a altui cont / sesiunea schimbată înaintea emiterii (nimic trimis)
   if (rez.stare === 'alt_cont') return { stare: 'alt_cont', planVechi: rez.planVechi, mesaj: rez.mesaj || MESAJ_ALT_CONT }
+  if (rez.stare === 'refuz' && codCF(rez.error) === COD_EMISA_INTRE_TIMP) return { stare: 'emisa_intre_timp', mesaj: MESAJ_EMISA_INTRE_TIMP }
   if (rez.stare !== 'ok') return { stare: 'refuz', mesaj: rez.mesaj || 'Salvarea a fost refuzată.' }
   const r = rez.rezultate?.[0]
   if (!r || typeof r !== 'object' || Array.isArray(r)) {
@@ -334,7 +344,12 @@ export function diferenteAntet(citit, acum) {
 //    serverul ar răspunde iar „conflict”, la nesfârșit);
 //  - antetul: dacă e altul decât cel citit (sau nu se știe), versiunea NU se adoptă și formularul se blochează până la redeschidere;
 //    altfel versiunea nouă se adoptă și retrimiterea pleacă drept intenție nouă.
+//  - r7: starea comenzii din răspuns e alta decât cea citită la deschidere (ciorna a fost emisă între timp) → formularul se închide
+//    (`stareSchimbata`), fără nicio reconciliere: serverul ar refuza oricum retrimiterea (CF_EMISA_INTRE_TIMP).
 export function rezolvaConflictFormular({ liniiForm, antetCitit, rezultat, cheieNoua }) {
+  if (antetCitit?.status != null && rezultat?.status !== antetCitit.status) {
+    return { linii: liniiForm || [], note: [MESAJ_EMISA_INTRE_TIMP], antetSchimbat: true, stareSchimbata: true, versiune: null, liniiCitite: rezultat?.linii || [] }
+  }
   const rc = reconciliazaFormularDupaConflict(liniiForm, rezultat?.linii, cheieNoua)
   const dif = diferenteAntet(antetCitit, rezultat?.antet)
   const antetSchimbat = dif === null || dif.length > 0
@@ -344,7 +359,7 @@ export function rezolvaConflictFormular({ liniiForm, antetCitit, rezultat, cheie
         : `Antetul comenzii a fost schimbat între timp de altcineva: ${dif.join('; ')}. Nimic nu s-a salvat. Închideți formularul și redeschideți comanda, ca să lucrați pe antetul de acum — formularul acesta nu mai trimite antetul vechi peste schimbare.`,
       ...rc.note]
     : rc.note
-  return { linii: rc.linii, note, antetSchimbat, versiune: antetSchimbat ? null : (rezultat?.versiune ?? null), liniiCitite: rezultat?.linii || [] }
+  return { linii: rc.linii, note, antetSchimbat, stareSchimbata: false, versiune: antetSchimbat ? null : (rezultat?.versiune ?? null), liniiCitite: rezultat?.linii || [] }
 }
 
 // ── r2 (review jak r1, P1): PDF-ul la reluarea emiterii ──────────────────────────────────────────────────────────────────────────────

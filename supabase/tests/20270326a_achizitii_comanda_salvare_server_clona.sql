@@ -43,12 +43,17 @@
 --   S14 reper primit partial (10 comandate, 4 primite prin fn_cf_receptie_adauga): 8 trece; exact 4 trece; 3 = CF_CANTITATE_SUB_PRIMIT;
 --      materialul = CF_MATERIAL_RECEPTIONAT.
 --   S15 comanda telefonica dubla: linia cererii deja pe o comanda activa = CF_LEGATURA_REPARTIZATA cu numarul ei (telefonica si draft), nicio
---      comanda noua; dupa anularea comenzii care o tinea, linia se comanda din nou. Emiterea unei ciorne legate, cand aceeasi linie a ajuns pe
---      alta comanda activa pe o cale directa = acelasi refuz, ciorna ramane ciorna (jak r1).
+--      comanda noua; dupa anularea comenzii care o tinea, linia se comanda din nou. r7: la EMITERE nimic refuzat - doua ciorne legitime pe
+--      aceeasi linie de cerere (DN50 / DN80 in specificatii, a doua legata pe o cale directa) se emit amandoua.
 --   Runda 6 (review r63 pe #1541 r5):
 --   S16 pe comanda EMISA legata, reducerea sub cererea interna (10 -> 8 dupa 4 primite) pastreaza legatura, iar o noua telefonica pe aceeasi linie
---      = CF_LEGATURA_REPARTIZATA; cererea 10 m cu doua comenzi (10 m si 10 buc) legate de potrivirea automata: ambele se emit.
--- Iesirea: NOTICE "OK S1".."OK S16" / "NEACOPERIT S<n>" si, la final, "PROBA_20270326a_GATA neacoperite=<n>".
+--      = CF_LEGATURA_REPARTIZATA; r7: o ciorna din formular legata automat de aceeasi linie se emite; cererea 10 m cu doua comenzi (10 m si
+--      10 buc) legate de potrivirea automata: ambele se emit.
+--   Runda 7 (review r63 pe #1541 r6):
+--   S17 formularul deschis pe ciorna, comanda emisa si receptionata intre timp: salvarea veche (pret 100 -> 150; desprindere + 8) =
+--      CF_EMISA_INTRE_TIMP si dupa reluarea cu versiunea noua, nimic scris; fara starea citita = CF_STATUS_CITIT_LIPSA; la creare = CF_ANTET_INVALID.
+--   (Formularul trimite starea citita la deschidere; pg_temp.p_s o pune pe cea de ACUM cand apelul nu o da explicit.)
+-- Iesirea: NOTICE "OK S1".."OK S17" / "NEACOPERIT S<n>" si, la final, "PROBA_20270326a_GATA neacoperite=<n>".
 \set ON_ERROR_STOP 1
 BEGIN;
 SET LOCAL lock_timeout = '3s';
@@ -57,7 +62,7 @@ SET LOCAL search_path = public, pg_temp;
 
 DO $pre$
 BEGIN
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_cf_salveaza(uuid, bigint, timestamp with time zone, jsonb, jsonb, text)')) IS DISTINCT FROM 'efcca0929c605f4e9d4a2fe82618ec85'
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_cf_salveaza(uuid, bigint, timestamp with time zone, jsonb, jsonb, text)')) IS DISTINCT FROM '55e50b70fb567fe1827eab88fd075e2c'
      OR (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_cfl_prag_aprobare()')) IS DISTINCT FROM '58db3d231962c50b4b4823df355bf839'
      OR (SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k WHERE k.conrelid = 'public.comenzi_furnizor_intentii'::regclass AND k.conname = 'comenzi_furnizor_intentii_rpc_check') NOT LIKE '%''fn_cf_salveaza''::text%' THEN
     RAISE EXCEPTION 'PROBA: 20270326a nu e aplicata pe clona (corpurile livrate / CHECK-ul jurnalului lipsesc)';
@@ -85,12 +90,21 @@ BEGIN
   EXECUTE 'SET LOCAL ROLE authenticated';
 END $h$;
 -- apelul functiei ca un cont; intoarce jsonb-ul ei sau {"sqlstate", "cod", "mesaj"} la refuz (codul CF_* din mesaj)
+-- r7: formularul (modul salveaza, comanda existenta) trimite starea citita la deschidere; daca apelul nu o da explicit, proba pune starea de
+-- ACUM (ca un ecran deschis chiar inainte); cheia _fara_status = apel fara stare (refuzul CF_STATUS_CITIT_LIPSA, S17)
 CREATE FUNCTION pg_temp.p_s(p_sub text, p_cheie uuid, p_id bigint, p_ver timestamptz, p_antet jsonb, p_linii jsonb, p_mod text) RETURNS jsonb LANGUAGE plpgsql AS $h$
-DECLARE r jsonb;
+DECLARE r jsonb; a jsonb := p_antet;
 BEGIN
+  IF p_mod = 'salveaza' AND p_id IS NOT NULL AND jsonb_typeof(a) = 'object' THEN
+    IF a ? '_fara_status' THEN
+      a := a - '_fara_status';
+    ELSIF NOT (a ? 'status_citit') THEN
+      a := a || jsonb_build_object('status_citit', coalesce((SELECT c.status FROM public.comenzi_furnizor c WHERE c.id = p_id), 'draft'));
+    END IF;
+  END IF;
   PERFORM pg_temp.p_ca(p_sub);
   BEGIN
-    r := public.fn_cf_salveaza(p_cheie, p_id, p_ver, p_antet, p_linii, p_mod);
+    r := public.fn_cf_salveaza(p_cheie, p_id, p_ver, a, p_linii, p_mod);
   EXCEPTION WHEN OTHERS THEN
     PERFORM pg_temp.p_ca('postgres');
     RETURN jsonb_build_object('sqlstate', SQLSTATE, 'cod', substring(SQLERRM FROM '^(CF_[A-Z_]+):'), 'mesaj', left(SQLERRM, 300));
@@ -398,7 +412,7 @@ END $s9a$;
 -- apelul DIRECT (nicio functie intermediara in stiva, ca o cerere PostgREST): ca owner-ul, cursul 4.9 si cantitatea 5 -> 2450 lei
 SELECT pg_temp.p_ca(pg_temp.p_g('owner'));
 SELECT set_config('proba.r9', public.fn_cf_salveaza(gen_random_uuid(), pg_temp.p_g('cf9')::bigint, pg_temp.p_g('v9')::timestamptz,
-                                                    '{"curs_ron": 4.9}'::jsonb, pg_temp.p_g('l9')::jsonb, 'salveaza')::text, true);
+                                                    '{"curs_ron": 4.9, "status_citit": "emisa"}'::jsonb, pg_temp.p_g('l9')::jsonb, 'salveaza')::text, true);
 SELECT pg_temp.p_ca('postgres');
 DO $s9b$
 DECLARE own text := pg_temp.p_g('owner'); s text := pg_temp.p_g('sufix'); cf bigint := pg_temp.p_g('cf9')::bigint; r jsonb := pg_temp.p_g('r9')::jsonb; cf2 bigint; st text;
@@ -643,7 +657,7 @@ END $s14$;
 -- S15 (r5): comanda telefonica dubla - linia cererii deja repartizata altei comenzi active = CF_LEGATURA_REPARTIZATA cu numarul ei
 DO $s15$
 DECLARE own text := pg_temp.p_g('owner'); s text := pg_temp.p_g('sufix'); p bigint; ci bigint; cl bigint; r jsonb; r1 jsonb; n bigint; den text := 'PROBA326_R19_' || pg_temp.p_g('sufix'); tel jsonb;
-  cl2 bigint; d1 bigint; d2 bigint; st text;
+  cl2 bigint; d1 bigint; d2 bigint;
 BEGIN
   SELECT min(x.id) INTO p FROM public.executie_proiecte x;
   IF p IS NULL THEN
@@ -670,26 +684,26 @@ BEGIN
   UPDATE public.comenzi_furnizor SET status = 'anulata' WHERE id = (r1 ->> 'comanda_id')::bigint;
   r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, tel, jsonb_build_array(jsonb_build_object('denumire', den, 'um', 'buc', 'cantitate', 5, 'pret_unitar', 1, 'comanda_linie_id', cl)), 'salveaza');
   IF (r ->> 'ok')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'PROBA S15: dupa anulare linia cererii trebuia sa se poata comanda din nou: %', r; END IF;
-  -- jak r1: la EMITERE se judeca toate legaturile ciornei. Ciorna d1 legata de cl2; aceeasi linie ajunge pe ciorna d2 pe o cale directa
-  -- (potrivirea automata / fila veche); emiterea d1 = refuz cu numarul d2, d1 ramane ciorna; dupa anularea d2, d1 se emite
+  -- r7 (review r63 #1541 r6, P1): EMITEREA nu mai judeca legaturile existente. Doua ciorne legitime de 2 buc pe aceeasi linie de cerere, cu
+  -- specificatii diferite (DN50 / DN80; potrivirea automata ignora specificatiile): d1 legata explicit, d2 legata pe o cale directa
+  -- (potrivirea automata / fila veche) -> ambele se emit, nimic refuzat
   INSERT INTO public.comanda_linii (comanda_id, denumire, um, cantitate) VALUES (ci, den || '_E', 'buc', 2) RETURNING id INTO cl2;
-  r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, tel || '{"fara_formular": false}'::jsonb, jsonb_build_array(jsonb_build_object('denumire', den || '_E', 'um', 'buc', 'cantitate', 2, 'pret_unitar', 1, 'comanda_linie_id', cl2)), 'salveaza');
+  r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, tel || '{"fara_formular": false}'::jsonb, jsonb_build_array(jsonb_build_object('denumire', den || '_E', 'um', 'buc', 'cantitate', 2, 'pret_unitar', 1, 'observatii', 'DN50', 'comanda_linie_id', cl2)), 'salveaza');
   IF (r ->> 'ok')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'PROBA S15: ciorna d1 legata a esuat: %', r; END IF;
   d1 := (r ->> 'comanda_id')::bigint;
-  r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, tel || '{"fara_formular": false}'::jsonb, jsonb_build_array(jsonb_build_object('denumire', den || '_E', 'um', 'buc', 'cantitate', 2, 'pret_unitar', 1)), 'salveaza');
+  r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, tel || '{"fara_formular": false}'::jsonb, jsonb_build_array(jsonb_build_object('denumire', den || '_E', 'um', 'buc', 'cantitate', 2, 'pret_unitar', 1, 'observatii', 'DN80')), 'salveaza');
   IF (r ->> 'ok')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'PROBA S15: ciorna d2 a esuat: %', r; END IF;
   d2 := (r ->> 'comanda_id')::bigint;
   UPDATE public.comenzi_furnizor_linii SET comanda_linie_id = cl2 WHERE comanda_furnizor_id = d2;
-  st := pg_temp.p_stare(d1);
   r := pg_temp.p_s(own, gen_random_uuid(), d1, pg_temp.p_ver(d1), jsonb_build_object('pdf_comanda_path', d1::text || '/comanda.pdf'), NULL, 'emite');
-  IF r ->> 'cod' IS DISTINCT FROM 'CF_LEGATURA_REPARTIZATA' OR position((SELECT c.numar_comanda FROM public.comenzi_furnizor c WHERE c.id = d2) IN (r ->> 'mesaj')) = 0
-     OR pg_temp.p_stare(d1) <> st THEN
-    RAISE EXCEPTION 'PROBA S15: emiterea ciornei legate de o linie ajunsa pe alta comanda activa trebuia CF_LEGATURA_REPARTIZATA cu numarul ei, nimic scris, a dat %', r;
+  IF (r ->> 'ok')::boolean IS NOT TRUE OR (r ->> 'status') IS DISTINCT FROM 'emisa' THEN
+    RAISE EXCEPTION 'PROBA S15: ciorna d1 (DN50) trebuia sa se emita, desi aceeasi linie de cerere e si pe d2 (DN80): %', r;
   END IF;
-  UPDATE public.comenzi_furnizor SET status = 'anulata' WHERE id = d2;
-  r := pg_temp.p_s(own, gen_random_uuid(), d1, pg_temp.p_ver(d1), jsonb_build_object('pdf_comanda_path', d1::text || '/comanda.pdf'), NULL, 'emite');
-  IF (r ->> 'ok')::boolean IS NOT TRUE OR (r ->> 'status') IS DISTINCT FROM 'emisa' THEN RAISE EXCEPTION 'PROBA S15: dupa anularea d2, d1 trebuia sa se emita: %', r; END IF;
-  RAISE NOTICE 'OK S15: linia cererii deja pe o comanda activa = CF_LEGATURA_REPARTIZATA cu numarul ei (telefonica, draft si la emiterea unei ciorne legate), nimic scris; dupa anulare se comanda / emite';
+  r := pg_temp.p_s(own, gen_random_uuid(), d2, pg_temp.p_ver(d2), jsonb_build_object('pdf_comanda_path', d2::text || '/comanda.pdf'), NULL, 'emite');
+  IF (r ->> 'ok')::boolean IS NOT TRUE OR (r ->> 'status') IS DISTINCT FROM 'emisa' THEN
+    RAISE EXCEPTION 'PROBA S15: ciorna d2 (DN80) trebuia sa se emita langa d1 emisa: %', r;
+  END IF;
+  RAISE NOTICE 'OK S15: legatura NOUA pe o linie deja pe o comanda activa = CF_LEGATURA_REPARTIZATA cu numarul ei (telefonica, draft), nimic scris; dupa anulare se comanda; la emitere nimic refuzat (DN50 / DN80 se emit amandoua)';
 END $s15$;
 
 -- S16 (r6): (a) supracomandare - pe comanda EMISA legata, reducerea sub cererea interna (10 -> 8 dupa 4 primite) pastreaza legatura; o noua
@@ -723,6 +737,17 @@ BEGIN
   r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, ant || '{"fara_formular": true}'::jsonb,
          jsonb_build_array(jsonb_build_object('denumire', den, 'um', 'buc', 'cantitate', 10, 'pret_unitar', 10, 'comanda_linie_id', cl)), 'salveaza');
   IF r ->> 'cod' IS DISTINCT FROM 'CF_LEGATURA_REPARTIZATA' THEN RAISE EXCEPTION 'PROBA S16: telefonica pe linia pastrata trebuia CF_LEGATURA_REPARTIZATA, a dat %', r; END IF;
+  -- r7: o ciorna de 10 buc din formular (fara legatura explicita: alt diametru in specificatii), legata de potrivirea automata de aceeasi
+  -- linie de cerere (acelasi material si UM), se EMITE: emiterea nu mai refuza pe legaturile existente
+  r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, ant, jsonb_build_array(jsonb_build_object('denumire', den, 'um', 'buc', 'cantitate', 10, 'pret_unitar', 10, 'observatii', 'DN80')), 'salveaza');
+  cm := (r ->> 'comanda_id')::bigint;
+  IF (r ->> 'ok')::boolean IS NOT TRUE OR (SELECT l2.comanda_linie_id IS DISTINCT FROM cl FROM public.comenzi_furnizor_linii l2 WHERE l2.comanda_furnizor_id = cm) THEN
+    RAISE EXCEPTION 'PROBA S16: ciorna DN80 trebuia creata si legata de potrivirea automata de aceeasi linie: %', r;
+  END IF;
+  r := pg_temp.p_s(own, gen_random_uuid(), cm, pg_temp.p_ver(cm), jsonb_build_object('pdf_comanda_path', cm::text || '/comanda.pdf'), NULL, 'emite');
+  IF (r ->> 'ok')::boolean IS NOT TRUE OR (r ->> 'status') IS DISTINCT FROM 'emisa' THEN
+    RAISE EXCEPTION 'PROBA S16: ciorna legata automat de linia tinuta de comanda emisa trebuia sa se emita (fara refuz la emitere): %', r;
+  END IF;
   -- (b) aceeasi denumire, 10 m si 10 buc, legate amandoua de potrivirea automata de cererea de 10 m
   INSERT INTO public.comanda_linii (comanda_id, denumire, um, cantitate) VALUES (ci, den || '_UM', 'm', 10) RETURNING id INTO cl;
   r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, ant, jsonb_build_array(jsonb_build_object('denumire', den || '_UM', 'um', 'm', 'cantitate', 10, 'pret_unitar', 1)), 'salveaza');
@@ -736,8 +761,84 @@ BEGIN
   IF (r ->> 'ok')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'PROBA S16: comanda de 10 buc (alt UM decat cererea) trebuia sa se emita: %', r; END IF;
   r := pg_temp.p_s(own, gen_random_uuid(), cm, pg_temp.p_ver(cm), jsonb_build_object('pdf_comanda_path', cm::text || '/comanda.pdf'), NULL, 'emite');
   IF (r ->> 'ok')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'PROBA S16: comanda de 10 m (acelasi UM) trebuia sa se emita langa cea de 10 buc: %', r; END IF;
-  RAISE NOTICE 'OK S16: comanda emisa redusa sub cerere pastreaza legatura (telefonica noua = refuz); 10 m si 10 buc legate automat de aceeasi cerere se emit amandoua';
+  RAISE NOTICE 'OK S16: comanda emisa redusa sub cerere pastreaza legatura (telefonica noua = refuz; ciorna legata automat se emite); 10 m si 10 buc legate automat de aceeasi cerere se emit amandoua';
 END $s16$;
+
+-- S17 (r7): formularul deschis pe CIORNA, comanda emisa si receptionata intre timp -> salvarea veche e refuzata MEREU (CF_EMISA_INTRE_TIMP),
+-- si cu versiunea veche si dupa reluarea cu versiunea noua (reconcilierea conflictului): (a) pretul schimbat 100 -> 150; (b) desprinderea
+-- reperului legat + 8 (supracomandare). Nimic scris. Fara starea citita = CF_STATUS_CITIT_LIPSA; la creare starea citita = CF_ANTET_INVALID.
+-- (In tranzactia probei now() e constant, deci versiunea "veche" si cea "noua" coincid aici; mutarea reala, cu conflictul si reluarea pe
+-- versiunea noua, o dovedeste proba locala PGlite, t10.)
+DO $s17$
+DECLARE own text := pg_temp.p_g('owner'); s text := pg_temp.p_g('sufix'); p bigint; ci bigint; cl bigint; r jsonb; cf bigint; l bigint; v0 timestamptz; lin0 jsonb; lin jsonb; st text;
+  den text := 'PROBA326_R21_' || pg_temp.p_g('sufix');
+BEGIN
+  -- la creare: campul nu se trimite
+  r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, jsonb_build_object('livrare_tip', 'sediu', 'moneda', 'RON', 'persoana_contact', 'Proba 20270326a', 'status_citit', 'draft'),
+         jsonb_build_array(jsonb_build_object('denumire', 'PROBA326_R21X_' || s, 'um', 'buc', 'cantitate', 1, 'pret_unitar', 1)), 'salveaza');
+  IF r ->> 'cod' IS DISTINCT FROM 'CF_ANTET_INVALID' THEN RAISE EXCEPTION 'PROBA S17: starea citita la creare trebuia CF_ANTET_INVALID, a dat %', r; END IF;
+  -- (a) ciorna 10 x 100 = 1.000 lei (fara proiect); A deschide formularul (versiunea v0, reperele citite, starea draft)
+  r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, jsonb_build_object('livrare_tip', 'sediu', 'moneda', 'RON', 'persoana_contact', 'Proba 20270326a'),
+         jsonb_build_array(jsonb_build_object('denumire', 'PROBA326_R21A_' || s, 'um', 'buc', 'cantitate', 10, 'pret_unitar', 100)), 'salveaza');
+  IF (r ->> 'ok')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'PROBA S17: ciorna (a) a esuat: %', r; END IF;
+  cf := (r ->> 'comanda_id')::bigint;
+  v0 := pg_temp.p_ver(cf); lin0 := jsonb_set(pg_temp.p_trimise(cf, ARRAY[10]::numeric[]), '{0,pret_unitar}', '150'::jsonb);
+  -- fara starea citita = refuz inainte de orice
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, v0, '{"_fara_status": true}'::jsonb, lin0, 'salveaza');
+  IF r ->> 'cod' IS DISTINCT FROM 'CF_STATUS_CITIT_LIPSA' THEN RAISE EXCEPTION 'PROBA S17: formularul fara starea citita trebuia CF_STATUS_CITIT_LIPSA, a dat %', r; END IF;
+  -- B emite si receptioneaza 4
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, v0, jsonb_build_object('pdf_comanda_path', cf::text || '/comanda.pdf'), NULL, 'emite');
+  IF (r ->> 'ok')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'PROBA S17: emiterea (a) a esuat: %', r; END IF;
+  SELECT l2.id INTO l FROM public.comenzi_furnizor_linii l2 WHERE l2.comanda_furnizor_id = cf;
+  PERFORM pg_temp.p_ca(own);
+  PERFORM public.fn_cf_receptie_adauga(gen_random_uuid(), l, 4, NULL);
+  PERFORM pg_temp.p_ca('postgres');
+  st := pg_temp.p_stare(cf);
+  -- A salveaza pretul 150 cu versiunea veche, apoi (dupa conflict) cu versiunea si reperele de acum: refuz de fiecare data, nimic scris
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, v0, '{"status_citit": "draft"}'::jsonb, lin0, 'salveaza');
+  IF r ->> 'cod' IS DISTINCT FROM 'CF_EMISA_INTRE_TIMP' OR pg_temp.p_stare(cf) <> st THEN
+    RAISE EXCEPTION 'PROBA S17: formularul ciornei, cu versiunea veche, pe comanda emisa trebuia CF_EMISA_INTRE_TIMP (nu conflict), nimic scris, a dat %', r;
+  END IF;
+  lin := jsonb_set(pg_temp.p_trimise(cf, ARRAY[10]::numeric[]), '{0,pret_unitar}', '150'::jsonb);
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, pg_temp.p_ver(cf), '{"status_citit": "draft"}'::jsonb, lin, 'salveaza');
+  IF r ->> 'cod' IS DISTINCT FROM 'CF_EMISA_INTRE_TIMP' OR pg_temp.p_stare(cf) <> st
+     OR (SELECT l2.pret_unitar <> 100 FROM public.comenzi_furnizor_linii l2 WHERE l2.id = l) THEN
+    RAISE EXCEPTION 'PROBA S17: formularul ciornei reluat cu versiunea noua (pretul 150 pe marfa receptionata) trebuia CF_EMISA_INTRE_TIMP, pretul 100, a dat %', r;
+  END IF;
+  -- (b) supracomandare: ciorna legata de cererea de 10 (pe proiect)
+  SELECT min(x.id) INTO p FROM public.executie_proiecte x;
+  IF p IS NULL THEN
+    PERFORM set_config('proba.neacoperit', (pg_temp.p_g('neacoperit')::int + 1)::text, true);
+    RAISE NOTICE 'NEACOPERIT S17: pe clona nu exista niciun proiect - partea (b) neacoperita, partea (a) trecuta';
+    RETURN;
+  END IF;
+  INSERT INTO public.comenzi (numar_comanda, status, proiect_id) VALUES ('PROBA326_CI17_' || s, 'in_lucru', p) RETURNING id INTO ci;
+  INSERT INTO public.comanda_linii (comanda_id, denumire, um, cantitate) VALUES (ci, den, 'buc', 10) RETURNING id INTO cl;
+  r := pg_temp.p_s(own, gen_random_uuid(), NULL, NULL, jsonb_build_object('proiect_id', p, 'livrare_tip', 'santier', 'moneda', 'RON', 'persoana_contact', 'Proba 20270326a'),
+         jsonb_build_array(jsonb_build_object('denumire', den, 'um', 'buc', 'cantitate', 10, 'pret_unitar', 10, 'comanda_linie_id', cl)), 'salveaza');
+  IF (r ->> 'ok')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'PROBA S17: ciorna legata (b) a esuat: %', r; END IF;
+  cf := (r ->> 'comanda_id')::bigint;
+  v0 := pg_temp.p_ver(cf);
+  lin0 := jsonb_set(pg_temp.p_trimise(cf, ARRAY[8]::numeric[]), '{0,desprinde}', 'true'::jsonb);
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, v0, jsonb_build_object('pdf_comanda_path', cf::text || '/comanda.pdf'), NULL, 'emite');
+  IF (r ->> 'ok')::boolean IS NOT TRUE THEN RAISE EXCEPTION 'PROBA S17: emiterea (b) a esuat: %', r; END IF;
+  SELECT l2.id INTO l FROM public.comenzi_furnizor_linii l2 WHERE l2.comanda_furnizor_id = cf;
+  PERFORM pg_temp.p_ca(own);
+  PERFORM public.fn_cf_receptie_adauga(gen_random_uuid(), l, 4, NULL);
+  PERFORM pg_temp.p_ca('postgres');
+  st := pg_temp.p_stare(cf);
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, v0, '{"status_citit": "draft"}'::jsonb, lin0, 'salveaza');
+  IF r ->> 'cod' IS DISTINCT FROM 'CF_EMISA_INTRE_TIMP' OR pg_temp.p_stare(cf) <> st THEN
+    RAISE EXCEPTION 'PROBA S17: desprinderea + 8 din formularul ciornei, cu versiunea veche, trebuia CF_EMISA_INTRE_TIMP, nimic scris, a dat %', r;
+  END IF;
+  lin := jsonb_set(pg_temp.p_trimise(cf, ARRAY[8]::numeric[]), '{0,desprinde}', 'true'::jsonb);
+  r := pg_temp.p_s(own, gen_random_uuid(), cf, pg_temp.p_ver(cf), '{"status_citit": "draft"}'::jsonb, lin, 'salveaza');
+  IF r ->> 'cod' IS DISTINCT FROM 'CF_EMISA_INTRE_TIMP' OR pg_temp.p_stare(cf) <> st
+     OR (SELECT l2.comanda_linie_id IS DISTINCT FROM cl OR l2.cantitate <> 10 FROM public.comenzi_furnizor_linii l2 WHERE l2.id = l) THEN
+    RAISE EXCEPTION 'PROBA S17: desprinderea + 8 reluata cu versiunea noua trebuia CF_EMISA_INTRE_TIMP, legatura si 10 pastrate, a dat %', r;
+  END IF;
+  RAISE NOTICE 'OK S17: formularul ciornei pe comanda emisa + receptionata intre timp = CF_EMISA_INTRE_TIMP (versiunea veche si dupa reluare; pret si desprindere), nimic scris; fara stare = CF_STATUS_CITIT_LIPSA; la creare = CF_ANTET_INVALID';
+END $s17$;
 
 SELECT 'PROBA_20270326a_GATA neacoperite=' || current_setting('proba.neacoperit') AS rezultat;
 ROLLBACK;

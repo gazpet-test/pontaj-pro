@@ -180,6 +180,9 @@ const MESAJE_CF = {
   CF_LEGATURA_SERVICII: 'Comanda are repere legate de cereri interne — felul ei (materiale / servicii) nu se schimbă cât sunt legate.',
   CF_APROBARE_INCOMPLETA: 'Comanda așteaptă aprobările — se emite după ce toți aprobatorii au aprobat.',
   CF_PDF_INVALID: 'PDF-ul comenzii lipsește sau aparține altei comenzi — reluați emiterea.',
+  // r7: formularul deschis pe ciornă, comanda emisă între timp / formular fără starea citită
+  CF_EMISA_INTRE_TIMP: 'Comanda a fost emisă între timp — nimic nu s-a salvat. Reîncărcați comanda.',
+  CF_STATUS_CITIT_LIPSA: 'Formularul nu are starea comenzii citită la deschidere — reîncărcați pagina și redeschideți comanda.',
 }
 // codurile cu cifre în mesajul serverului: eticheta noastră + detaliul (ex. „în stoc sunt doar 5”)
 const MESAJE_CF_CU_DETALIU = {

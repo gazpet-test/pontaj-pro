@@ -27,7 +27,7 @@ import {
 } from './achizitiiRetur.js'
 // 20270326a: salvarea comenzii (antet + repere + legătura cu cererea internă) într-un singur apel pe server, cu versiune și cheie de intenție
 import { linieFormularDinComanda, liniiFormularPentruServer, liniiExistentePentruServer, planSalvare, rezultatSalvare, rezolvaConflictFormular, pdfEmitere, pdfInListare, eDuplicatStorage, decizieReluareEmitere, utilizatorEmitere,
-  executaIntentie, reiaIntentie, renuntaIntentie, alegeIntentieVeche, descriereIntentie } from './achizitiiSalvare.js'
+  executaIntentie, reiaIntentie, renuntaIntentie, alegeIntentieVeche, descriereIntentie, cuStareCitita } from './achizitiiSalvare.js'
 import ReturModal, { ReconciliereModal, BandaNeconfirmata } from './achizitii/ReturModal.jsx'
 import ReturIstoric from './achizitii/ReturIstoric.jsx'
 // 20270325a: cursul comenzilor în altă monedă decât leul — îl scrie cine emite comanda; pragul de aprobare se judecă pe lei
@@ -685,10 +685,14 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
   const dupaTrimitere = async (rez, apoiTrimite, reluare) => {
     const u = rezultatSalvare(rez)
     if (u.stare === 'alta_intentie' || u.stare === 'disparuta' || u.stare === 'alt_cont') { setRegVer(v => v + 1); showToast(u.mesaj, 'error'); return }
+    // r7 (review r63 #1541 r6): ciorna a fost emisă între timp — serverul refuză mereu formularul vechi; se închide și lista se reîncarcă
+    if (u.stare === 'emisa_intre_timp') { showToast(u.mesaj, 'error'); onClose(true); return }
     if (u.stare === 'conflict') {
       // nimic scris: formularul păstrează ce a scris omul și arată diferența pe identitatea reperelor; retrimiterea = intenție nouă.
       // Antetul schimbat de altcineva (față de cel citit la deschidere) = versiunea NU se adoptă, formularul se redeschide (jak r1, P1)
       const rc = rezolvaConflictFormular({ liniiForm: linii, antetCitit: comanda, rezultat: u.rezultat, cheieNoua: uniq8 })
+      // r7: comanda nu mai e în starea în care s-a deschis formularul (emisă între timp) = închis, fără reconciliere și fără o nouă salvare
+      if (rc.stareSchimbata) { showToast(rc.note[0], 'error'); onClose(true); return }
       setLinii(rc.linii.length ? rc.linii : [LINIE_GOALA()])
       setLiniiCitite(rc.liniiCitite)
       setNoteConflict(reluare ? ['Salvarea neconfirmată NU s-a aplicat: comanda se schimbase între timp.', ...rc.note] : rc.note)
@@ -750,8 +754,9 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
         observatii: form.observatii.trim() || null,
       }
       // aceeași intenție (același conținut) rămasă neconfirmată se retrimite cu cheia ei; alt conținut nu pleacă în numele ei (r4)
+      // r7: pe comanda existentă antetul poartă starea citită la deschiderea formularului (serverul refuză dacă între timp s-a schimbat)
       const rez = await salvareCF.executa(idPlan, () => planSalvare({
-        comandaId: comanda?.id ?? null, versiune, antet: header, linii: liniiFormularPentruServer(deSalvat, liniiCitite), mod: 'salveaza',
+        comandaId: comanda?.id ?? null, versiune, antet: cuStareCitita(header, comanda), linii: liniiFormularPentruServer(deSalvat, liniiCitite), mod: 'salveaza',
         descriere: editMode ? `salvarea formularului comenzii ${comanda.numar_comanda || ''}` : `crearea unei comenzi noi (${deSalvat.length} repere)`,
       }))
       await dupaTrimitere(rez, apoiTrimite, false)
