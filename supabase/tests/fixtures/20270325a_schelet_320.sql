@@ -362,7 +362,7 @@ CREATE TABLE public.stocuri (
   locatie_id bigint,
   material_denumire text NOT NULL,
   um text,
-  cantitate numeric DEFAULT 0 NOT NULL,
+  cantitate numeric(15,3) DEFAULT 0 NOT NULL,
   observatii text,
   updated_at timestamp with time zone DEFAULT now() NOT NULL,
   prag_minim numeric,

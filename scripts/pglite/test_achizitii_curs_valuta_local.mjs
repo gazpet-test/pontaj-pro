@@ -426,7 +426,7 @@ if (ruleaza('t2')) {
   const n1 = await comandaNoua(db, ACH, { nr: 'E_FARA_PRET', moneda: 'EUR', status: 'emisa', curs: 5, cant: 2, pret: null, reper: 'MAT_ROT' })
   await upd(db, ACH, n1.id, "status = 'receptionata'")
   const n2r = await intraStoc(db, ACH, n1.linie, 2)
-  ok(!n2r.err && n2r.pret === null && n2r.motiv === 'Predare în stoc E_FARA_PRET' && n2r.cost_mediu === '16.6235' && n2r.cantitate === '5', `linie fara pret in EUR cu curs: pret NULL, motiv simplu, costul mediu ramane (${n2r.err || n2r.pret + ' / ' + n2r.cost_mediu})`)
+  ok(!n2r.err && n2r.pret === null && n2r.motiv === 'Predare în stoc E_FARA_PRET' && n2r.cost_mediu === '16.6235' && Number(n2r.cantitate) === 5, `linie fara pret in EUR cu curs: pret NULL, motiv simplu, costul mediu ramane (${n2r.err || n2r.pret + ' / ' + n2r.cost_mediu})`)
   // transportul direct la santier (fn_transfer_executa_intern, 20270320a) merge cu pretul convertit
   const t1 = await comandaNoua(db, ACH, { nr: 'E_TRANSPORT', moneda: 'EUR', status: 'emisa', curs: 5, livrare: 'santier', proiect: PROIECT, cant: 4, pret: 10, reper: 'MAT_TR' })
   await upd(db, ACH, t1.id, "status = 'receptionata'")
@@ -835,7 +835,7 @@ if (ruleaza('t5')) {
     ok(!!rx.err && /PROBA B EUR: miscarea .* nu exista/.test(rx.err), `clona B: miscarea absenta = esec, nu OK (${(rx.err || 'TRECE').slice(0, 70)})`) }
   { const x = await bazaAzi(); await aplica(x)
     const rx = await ruleazaClona(x, text.replace("SELECT s.cantitate, s.cost_mediu, round(s.cantitate * s.cost_mediu, 2) AS valoare INTO v_st", "SELECT s.cantitate, NULL::numeric AS cost_mediu, round(s.cantitate * s.cost_mediu, 2) AS valoare INTO v_st"))
-    ok(!!rx.err && /PROBA B EUR: stoc 100 buc, cost NULL/.test(rx.err), `clona B: cost NULL = esec, nu OK (${(rx.err || 'TRECE').slice(0, 70)})`) }
+    ok(!!rx.err && /PROBA B EUR: stoc 100(\.0+)? buc, cost NULL/.test(rx.err), `clona B: cost NULL = esec, nu OK (${(rx.err || 'TRECE').slice(0, 70)})`) }
 }
 
 if (ruleaza('t6')) {

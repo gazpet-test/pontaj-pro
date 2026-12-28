@@ -87,7 +87,7 @@ BEGIN
              ('stocuri', 'cantitate'), ('stocuri', 'cost_mediu'), ('stocuri', 'material_denumire'), ('stocuri', 'locatie_tip'), ('stocuri', 'locatie_id'),
              ('stocuri_miscari', 'delta'), ('stocuri_miscari', 'pret_unitar'), ('stocuri_miscari', 'material_denumire'), ('stocuri_miscari', 'locatie_tip'), ('stocuri_miscari', 'locatie_id'),
              ('stocuri_miscari', 'tip')))
-     IS DISTINCT FROM 'stocuri.cantitate:numeric!,stocuri.cost_mediu:numeric,stocuri.locatie_id:bigint,stocuri.locatie_tip:text!,stocuri.material_denumire:text!,'
+     IS DISTINCT FROM 'stocuri.cantitate:numeric(15,3)!,stocuri.cost_mediu:numeric,stocuri.locatie_id:bigint,stocuri.locatie_tip:text!,stocuri.material_denumire:text!,'
        || 'stocuri_miscari.delta:numeric!,stocuri_miscari.locatie_id:bigint,stocuri_miscari.locatie_tip:text!,stocuri_miscari.material_denumire:text!,stocuri_miscari.pret_unitar:numeric,stocuri_miscari.tip:text!' THEN
     RAISE EXCEPTION '20270325b: coloanele stocuri / stocuri_miscari nu sunt cele asteptate - nimic schimbat';
   END IF;
