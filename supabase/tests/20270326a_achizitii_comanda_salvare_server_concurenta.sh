@@ -105,7 +105,7 @@ pas_h() {
 opreste_h() { pas_h "$1" "$2"; printf '\\q\n' >&"$HIN"; wait "$HPID" 2>/dev/null || true; HPID=''; }
 # instructiunea de proba pentru S: FARA ";" final, ca \gset (pus pe aceeasi linie) sa o trimita O SINGURA data. r3 (jak r2): cu ";" inainte,
 # \gset gaseste bufferul gol si RETRIMITE ultima instructiune (doua apeluri; al doilea ar da 25P02 dupa un 55P03).
-stmt_s() { local q=${1/ AS r;/ AS REZ_R;}; printf '%s' "${q%;}"; }
+stmt_s() { local q=${1/ AS r;/ AS \"REZ_R\";}; printf '%s' "${q%;}"; }
 # sesiunea S: o tranzactie scurta, anulata; intoarce "SQLSTATE|mesaj|ultimul rand" ale instructiunii de proba
 sesiune_s() {
   printf 'BEGIN;\nSET LOCAL lock_timeout = %s;\n%s\n\\set REZ_R -\n%s \\gset\n\\echo REZ :SQLSTATE|:LAST_ERROR_MESSAGE|:REZ_R\nROLLBACK;\n' "'1500ms'" "$CA_OM" "$(stmt_s "$1")" \
@@ -116,7 +116,7 @@ sesiune_s() {
 # Termenul efectiv al asteptarii lui S e lock_timeout-ul pus de functie (5 s, il inlocuieste pe cel de aici) si curge abia de cand S e blocata.
 sesiune_s_fundal() {
   rm -f "$TMP/s.rez"
-  ( printf 'BEGIN;\nSET LOCAL lock_timeout = %s;\n%s\n\\set REZ_R -\n\\set REZ_A -\n\\set REZ_J -\n%s \\gset\n\\set S_COD :SQLSTATE\nRESET ROLE;\n%s AS REZ_A \\gset\nSELECT count(*) AS REZ_J FROM public.comenzi_furnizor_intentii \\gset\n\\echo REZ :S_COD|:REZ_A|:REZ_J|:REZ_R\nROLLBACK;\n' "'20s'" "$CA_OM" "$(stmt_s "$1")" "$AMPRENTA" \
+  ( printf 'BEGIN;\nSET LOCAL lock_timeout = %s;\n%s\n\\set REZ_R -\n\\set REZ_A -\n\\set REZ_J -\n%s \\gset\n\\set S_COD :SQLSTATE\nRESET ROLE;\n%s AS "REZ_A" \\gset\nSELECT count(*) AS "REZ_J" FROM public.comenzi_furnizor_intentii \\gset\n\\echo REZ :S_COD|:REZ_A|:REZ_J|:REZ_R\nROLLBACK;\n' "'20s'" "$CA_OM" "$(stmt_s "$1")" "$AMPRENTA" \
       | "${PSQL[@]}" -v ON_ERROR_STOP=0 -At -f - 2>/dev/null | sed -n 's/^REZ //p' | tail -n 1 > "$TMP/s.rez" ) &
   SPID=$!
 }
