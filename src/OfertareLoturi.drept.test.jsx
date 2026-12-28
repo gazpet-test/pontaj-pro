@@ -6,12 +6,14 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
-const st = vi.hoisted(() => ({ cereri: [], drept: null, amanaDrept: null, stare: 'neinitializat', rpcRaspuns: {} }))
+const st = vi.hoisted(() => ({ cereri: [], drept: null, amanaDrept: null, stare: 'neinitializat', rpcRaspuns: {}, nDocs: 1 }))
 vi.mock('./lib/supabase.js', () => ({ supabase: clientFals(st) }))
 import OfertareLoturi, { stareDrept, textFaraDreptLoturi, textFaraDreptTriere } from './OfertareLoturi.jsx'
 
 const LIC = 103
-const DOCS = [{ id: 11, licitatie_id: LIC, nume_original: 'Caiet de sarcini.pdf', tip: 'caiet', status_procesare: 'procesat', lot_stare: 'necunoscut', lot_nota: null, lot_setat_la: null }]
+const doc = (id, nume) => ({ id, licitatie_id: LIC, nume_original: nume, tip: 'caiet', status_procesare: 'procesat', lot_stare: 'necunoscut', lot_nota: null, lot_setat_la: null })
+// primul document e „Caiet de sarcini”; restul (pentru trierea pe mai multe bucăți de 500) au nume generice
+const docsAll = () => [doc(11, 'Caiet de sarcini.pdf'), ...Array.from({ length: st.nDocs - 1 }, (_, i) => doc(1000 + i, `Anexa ${i + 1}.pdf`))]
 const LOTURI = [{ licitatie_id: LIC, nr: 1, denumire: 'Lot 1', valoare: null, participam: true }]
 
 function clientFals(s) {
@@ -25,13 +27,13 @@ function clientFals(s) {
   const tabel = t => () => {
     if (t === 'v_ofertare_loturi_triere') return { data: { licitatie_id: LIC, stare_loturi: s.stare, documente: 1, procesabile: 0, in_afara_loturilor: 0, de_triat: 1, blocate_alt_motiv: 0 }, error: null }
     if (t === 'ofertare_licitatie_loturi') return { data: s.stare === 'are_loturi' ? LOTURI : [], error: null }
-    if (t === 'ofertare_documente_atribuire') return { data: DOCS, error: null }
+    if (t === 'ofertare_documente_atribuire') return { data: docsAll(), error: null }
     return { data: [], error: null }
   }
   return {
     from: t => cerere(`from:${t}`, tabel(t)),
     rpc: (fn, args) => cerere(`rpc:${fn}`, () => {
-      if (fn === 'fn_ofertare_eligibilitate') return { data: DOCS.map(d => ({ document_id: d.id, eligibil: false, motiv: s.stare === 'neinitializat' ? 'loturi_neinitializate' : 'de_triat' })), error: null }
+      if (fn === 'fn_ofertare_eligibilitate') return { data: docsAll().map(d => ({ document_id: d.id, eligibil: false, motiv: s.stare === 'neinitializat' ? 'loturi_neinitializate' : 'de_triat' })), error: null }
       if (fn === 'fn_ofertare_source_pack_poate_decide') {
         expect(args).toEqual({ p_licitatie_id: LIC })
         const r = () => (s.drept?.eroare ? { data: null, error: { message: s.drept.eroare } } : { data: s.drept, error: null })
@@ -51,7 +53,7 @@ if (!JSDOM) console.warn('[OfertareLoturi.drept.test] SĂRIT: lipsește jsdom (n
 const dom = JSDOM ? describe : describe.skip
 
 let curata = []
-afterEach(() => { [...curata].reverse().forEach(f => f()); curata = []; Object.assign(st, { cereri: [], drept: null, amanaDrept: null, stare: 'neinitializat', rpcRaspuns: {} }) })
+afterEach(() => { [...curata].reverse().forEach(f => f()); curata = []; Object.assign(st, { cereri: [], drept: null, amanaDrept: null, stare: 'neinitializat', rpcRaspuns: {}, nDocs: 1 }) })
 
 async function monteaza(props = {}) {
   const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true })
@@ -65,14 +67,17 @@ async function monteaza(props = {}) {
   const asteapta = async () => { await act(async () => { for (let i = 0; i < 200; i++) await Promise.resolve() }) }
   const randeaza = async p => { await act(async () => { root.render(<OfertareLoturi licitatieId={LIC} profileId="u1" responsabilNume="POPESCU ION" {...p} />) }); await asteapta() }
   await randeaza(props)
-  curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
+  let montat = true
+  const demonteaza = () => { if (montat) { montat = false; act(() => root.unmount()) } }
+  curata.push(() => { demonteaza(); Object.assign(globalThis, vechi) })
   const d = j.window.document
   const apasa = async b => { await act(async () => { b.dispatchEvent(new j.window.MouseEvent('click', { bubbles: true })) }); await asteapta() }
   const btn = sel => d.querySelector(sel)
   const scrieri = () => st.cereri.filter(c => c === 'rpc:fn_ofertare_licitatie_loturi_seteaza' || c === 'rpc:fn_ofertare_documente_lot_seteaza')
   const citiriDrept = () => st.cereri.filter(c => c === 'rpc:fn_ofertare_source_pack_poate_decide').length
   const bifeazaPrimul = async () => apasa([...d.querySelectorAll('label')].find(l => l.textContent.includes('Caiet de sarcini')).querySelector('input[type=checkbox]'))
-  return { d, act, asteapta, apasa, btn, scrieri, citiriDrept, randeaza, bifeazaPrimul, text: () => d.body.textContent }
+  const selecteazaToate = async () => apasa([...d.querySelectorAll('button')].find(b => b.textContent.includes('selectează toate cele')))
+  return { d, act, asteapta, apasa, btn, scrieri, citiriDrept, randeaza, bifeazaPrimul, selecteazaToate, demonteaza, text: () => d.body.textContent }
 }
 
 describe('Loturi — starea dreptului (funcții pure)', () => {
@@ -135,6 +140,16 @@ dom('Loturi — butoanele de setare după drept', () => {
     expect(citiriDrept()).toBe(n + 1)
     expect(btn('[data-lot-buton=fara]').disabled).toBe(false)
   })
+  it('răspuns fără eroare dar ne-boolean (null): NECUNOSCUT → eroare afișată, nu „n-ai drept” (review jak r1 P2)', async () => {
+    for (const v of [null, 'true', 1]) {
+      st.drept = v
+      const { d, btn } = await monteaza()
+      expect(d.querySelector('[data-lot-drept=eroare]')?.textContent, String(v)).toContain('răspuns neașteptat de la server')
+      expect(d.querySelector('[data-lot-drept=refuz]')).toBe(null)
+      expect(btn('[data-lot-buton=fara]').disabled).toBe(true)
+      ;[...curata].reverse().forEach(f => f()); curata = []
+    }
+  })
   it('alt cont pe același ecran: dreptul vechi nu se folosește cât cel nou nu e citit', async () => {
     st.drept = true
     const { btn, randeaza, asteapta, act } = await monteaza()
@@ -175,6 +190,7 @@ dom('Loturi — trierea documentelor după drept (aceeași regulă pe fn_ofertar
     await bifeazaPrimul()
     expect(d.querySelector('[data-triere-drept=refuz]').textContent).toContain('Trierea documentelor pe loturi o face responsabilul licitației (POPESCU ION) sau un administrator Ofertare')
     for (const k of ['comun', 'lot', 'reseteaza']) expect(btn(`[data-triere-buton=${k}]`).disabled).toBe(true)
+    expect(btn('[data-triere-lot="1"]').disabled).toBe(true)   // review jak r1 P2: și bifele de alegere a lotului
     await apasa(btn('[data-triere-buton=comun]')); await apasa(btn('[data-triere-buton=reseteaza]'))
     expect(scrieri()).toEqual([])
   })
@@ -184,8 +200,41 @@ dom('Loturi — trierea documentelor după drept (aceeași regulă pe fn_ofertar
     await bifeazaPrimul()
     expect(d.querySelector('[data-triere-drept]')).toBe(null)
     expect(btn('[data-triere-buton=comun]').disabled).toBe(false)
+    expect(btn('[data-triere-lot="1"]').disabled).toBe(false)
     await apasa(btn('[data-triere-buton=comun]'))
     expect(scrieri()).toEqual(['rpc:fn_ofertare_documente_lot_seteaza'])
+  })
+
+  // review jak r1 P1 (L24): trierea pe bucăți (500 / apel) se oprește dacă ecranul se schimbă între bucăți
+  const trierePeBucati = async (schimba) => {
+    st.drept = true; st.stare = 'are_loturi'; st.nDocs = 600
+    const h = {}; let apeluri = 0
+    st.rpcRaspuns.fn_ofertare_documente_lot_seteaza = a => { apeluri++
+      return apeluri === 1 ? new Promise(res => { h.elibereaza = () => res({ data: { ok: true, documente: a.p_document_ids.length }, error: null }) })
+        : { data: { ok: true, documente: a.p_document_ids.length }, error: null } }
+    const m = await monteaza()
+    await m.selecteazaToate()
+    expect(m.text()).toContain('600 selectate')
+    await m.apasa(m.btn('[data-triere-buton=comun]'))   // prima bucată rămâne în zbor
+    expect(apeluri).toBe(1)
+    await schimba(m)
+    await m.act(async () => { h.elibereaza() }); await m.asteapta()
+    return { m, apeluri: () => apeluri }
+  }
+  it('fără schimbare: ambele bucăți pleacă (controlul pozitiv al testelor de mai jos)', async () => {
+    const { m, apeluri } = await trierePeBucati(async () => {})
+    expect(apeluri()).toBe(2)
+    expect(m.text()).toContain('✅ 600 documente comune')
+  })
+  it('alt cont în timpul primei bucăți: a doua NU mai pleacă, nimic din rezultatul vechi nu se afișează', async () => {
+    const { m, apeluri } = await trierePeBucati(async (m) => { st.amanaDrept = {}; await m.randeaza({ profileId: 'u2' }) })
+    expect(apeluri()).toBe(1)
+    expect(m.text()).not.toContain('documente comune')
+    expect(m.text()).not.toContain('aplic ')   // „ocupat” eliberat
+  })
+  it('ecranul închis în timpul primei bucăți: a doua NU mai pleacă', async () => {
+    const { apeluri } = await trierePeBucati(async (m) => { m.demonteaza() })
+    expect(apeluri()).toBe(1)
   })
   it('dreptul necitit: trierea așteaptă („se verifică”), nu arată refuz', async () => {
     st.drept = true; st.stare = 'are_loturi'; st.amanaDrept = {}
