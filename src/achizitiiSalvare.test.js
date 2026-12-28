@@ -1,0 +1,192 @@
+// Salvarea comenzii pe server (20270326a): încărcătura din ecran, planul cu cheie de intenție, citirea răspunsului, reconcilierea după conflict
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import {
+  RPC_SALVARE, cititLinie, linieFormularDinComanda, liniiFormularPentruServer, liniiExistentePentruServer, planSalvare, rezultatSalvare,
+  reconciliazaFormularDupaConflict, MESAJ_CONFLICT,
+} from './achizitiiSalvare.js'
+import { registruPlanuri, executaPlan, ID_PLAN, mesajEroareCF } from './achizitiiRetur.js'
+
+const citeste = f => readFileSync(new URL('./' + f, import.meta.url), 'utf8').replace(/\r/g, '')
+const L = (id, extra = {}) => ({ id, denumire: 'Teava ' + id, um: 'm', cantitate: '8.000', pret_unitar: '100.00', termen_livrare: null, observatii: null, comanda_linie_id: null, display_order: id, ...extra })
+const memorie = () => { const m = new Map(); return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) } }
+
+describe('valorile citite și rândurile formularului', () => {
+  it('cititLinie păstrează EXACT ce a venit din bază (text numeric, null-uri), pe cele 7 coloane comparate de server', () => {
+    expect(cititLinie(L(1, { comanda_linie_id: 44, termen_livrare: '2027-01-10' }))).toEqual({
+      denumire: 'Teava 1', um: 'm', cantitate: '8.000', pret_unitar: '100.00', termen_livrare: '2027-01-10', observatii: null, comanda_linie_id: 44,
+    })
+    expect(cititLinie({ id: 2 })).toEqual({ denumire: null, um: null, cantitate: null, pret_unitar: null, termen_livrare: null, observatii: null, comanda_linie_id: null })
+  })
+  it('rândul formularului pentru un reper existent poartă id, legătura, valorile citite și desprinde = false', () => {
+    const r = linieFormularDinComanda(L(3, { comanda_linie_id: 9, observatii: 'STAS' }), 'k3')
+    expect(r).toMatchObject({ _k: 'k3', id: 3, comanda_linie_id: 9, desprinde: false, denumire: 'Teava 3', um: 'm', cantitate: '8.000', pret_unitar: '100.00', termen_livrare: '', observatii: 'STAS' })
+    expect(r.citit).toEqual(cititLinie(L(3, { comanda_linie_id: 9, observatii: 'STAS' })))
+  })
+})
+
+describe('încărcătura pentru server', () => {
+  const comanda = { id: 7, linii: [L(1), L(2, { comanda_linie_id: 40 }), L(3)] }
+  it('formular: reperele păstrate cu id + citit (fără comanda_linie_id, păstrat implicit), cele noi fără id, cele dispărute cu sterge; desprinde doar bifat', () => {
+    const form = [
+      { ...linieFormularDinComanda(comanda.linii[0], 'a'), cantitate: '7' },
+      { ...linieFormularDinComanda(comanda.linii[1], 'b'), cantitate: '11', desprinde: true },
+      { _k: 'c', denumire: ' Reper nou ', um: ' buc ', cantitate: '6', pret_unitar: '', termen_livrare: '', observatii: ' ' },
+    ]
+    const linii = liniiFormularPentruServer(form, comanda.linii)
+    expect(linii).toEqual([
+      { id: 1, citit: cititLinie(L(1)), denumire: 'Teava 1', um: 'm', cantitate: 7, pret_unitar: 100, termen_livrare: null, observatii: null, display_order: 0 },
+      { id: 2, citit: cititLinie(L(2, { comanda_linie_id: 40 })), denumire: 'Teava 2', um: 'm', cantitate: 11, pret_unitar: 100, termen_livrare: null, observatii: null, display_order: 1, desprinde: true },
+      { denumire: 'Reper nou', um: 'buc', cantitate: 6, pret_unitar: null, termen_livrare: null, observatii: null, display_order: 2 },
+      { id: 3, citit: cititLinie(L(3)), sterge: true },
+    ])
+    expect(linii[0]).not.toHaveProperty('comanda_linie_id')
+    expect(linii[0]).not.toHaveProperty('desprinde')
+  })
+  it('reper nou cu legătură explicită (din cererea internă) trimite comanda_linie_id', () => {
+    expect(liniiFormularPentruServer([{ denumire: 'X', um: 'm', cantitate: 10, comanda_linie_id: 55 }], [])).toEqual([
+      { denumire: 'X', um: 'm', cantitate: 10, pret_unitar: null, termen_livrare: null, observatii: null, display_order: 0, comanda_linie_id: 55 },
+    ])
+  })
+  it('modul linii: TOATE reperele comenzii, cu valorile citite; schimbarea doar unde spune panoul (cantitate / observații / termen / ștergere)', () => {
+    const linii = liniiExistentePentruServer(comanda, l => l.id === 1 ? { cantitate: 7, observatii: 'motiv' } : l.id === 3 ? { sterge: true } : null)
+    expect(linii).toEqual([
+      { id: 1, citit: cititLinie(L(1)), denumire: 'Teava 1', um: 'm', cantitate: 7, pret_unitar: 100, termen_livrare: null, observatii: 'motiv', display_order: 1 },
+      { id: 2, citit: cititLinie(L(2, { comanda_linie_id: 40 })), denumire: 'Teava 2', um: 'm', cantitate: 8, pret_unitar: 100, termen_livrare: null, observatii: null, display_order: 2 },
+      { id: 3, citit: cititLinie(L(3)), sterge: true },
+    ])
+    // termenele: schimbat pe un reper, gol = null, neschimbat = cel citit
+    const t = liniiExistentePentruServer({ linii: [L(1, { termen_livrare: '2027-01-10' }), L(2)] }, l => l.id === 1 ? { termen_livrare: '' } : null)
+    expect(t[0].termen_livrare).toBe(null); expect(t[1].termen_livrare).toBe(null)
+    expect(liniiExistentePentruServer({ linii: [L(5, { termen_livrare: '2027-02-01' })] })[0].termen_livrare).toBe('2027-02-01')
+  })
+})
+
+describe('planul și cheia de intenție (L04 / L05)', () => {
+  it('un singur pas fn_cf_salveaza cu cheia generată ÎNAINTE de apel; comanda existentă cere versiunea; modul necunoscut = eroare', () => {
+    const p = planSalvare({ comandaId: 7, versiune: '2026-12-28T10:00:00.123456+00:00', antet: { observatii: 'x' }, linii: [], mod: 'linii', gen: () => 'cheie-1' })
+    expect(p).toEqual({
+      pasi: [{ rpc: RPC_SALVARE, args: { p_cheie: 'cheie-1', p_comanda_id: 7, p_versiune: '2026-12-28T10:00:00.123456+00:00', p_antet: { observatii: 'x' }, p_linii: [], p_mod: 'linii' } }],
+      info: { mod: 'linii', comanda_id: 7 },
+    })
+    expect(planSalvare({ comandaId: 7, versiune: null, antet: {} })).toEqual({ eroare: expect.stringMatching(/versiunea citită/) })
+    expect(planSalvare({ antet: {}, linii: [{ denumire: 'a', cantitate: 1 }], gen: () => 'k' }).pasi[0].args).toMatchObject({ p_comanda_id: null, p_versiune: null, p_mod: 'salveaza' })
+    expect(planSalvare({ mod: 'altceva' })).toEqual({ eroare: expect.stringMatching(/Mod de salvare/) })
+  })
+  it('executaPlan: planul intră în registru înaintea apelului; la rezultat necunoscut rămâne și se retrimite IDENTIC; la răspuns iese', async () => {
+    const registru = registruPlanuri(memorie())
+    const apeluri = []
+    let cade = true
+    const rpcFn = async (rpc, args) => { apeluri.push({ rpc, args, inRegistru: !!registru.citeste(ID_PLAN.salvare(7)) }); return cade ? { error: new Error('rețea'), status: 0 } : { data: { ok: true, comanda_id: 7, versiune: 'v2', linii: [] } } }
+    const construieste = () => planSalvare({ comandaId: 7, versiune: 'v1', antet: {}, linii: [], mod: 'linii' })
+    const r1 = await executaPlan({ registru, rpcFn, id: ID_PLAN.salvare(7), construieste })
+    expect(r1.stare).toBe('necunoscut'); expect(registru.citeste(ID_PLAN.salvare(7))).not.toBeNull()
+    cade = false
+    const r2 = await executaPlan({ registru, rpcFn, id: ID_PLAN.salvare(7), construieste: () => { throw new Error('nu se recompune') } })
+    expect(r2.stare).toBe('ok'); expect(r2.reluat).toBe(true)
+    expect(apeluri).toHaveLength(2)
+    expect(apeluri[1].args).toEqual(apeluri[0].args)   // aceeași cheie, aceeași încărcătură
+    expect(apeluri[0].inRegistru).toBe(true)
+    expect(registru.citeste(ID_PLAN.salvare(7))).toBeNull()
+    expect(ID_PLAN.salvare(null)).toBe('salvare:noua'); expect(ID_PLAN.salvare(7)).toBe('salvare:7'); expect(ID_PLAN.emitere(7)).toBe('emitere:7')
+  })
+})
+
+describe('citirea răspunsului', () => {
+  it('ok / conflict / refuz / necunoscut / răspuns fără corp', () => {
+    expect(rezultatSalvare({ stare: 'ok', rezultate: [{ ok: true, comanda_id: 7, numar_comanda: 'CMD_1', versiune: 'v2', total_lei: 2400, linii: [], reluat: false }] }))
+      .toMatchObject({ stare: 'ok', reluat: false, rezultat: { comanda_id: 7, total_lei: 2400 } })
+    expect(rezultatSalvare({ stare: 'ok', reluat: true, rezultate: [{ ok: true, comanda_id: 7 }] })).toMatchObject({ stare: 'ok', reluat: true })
+    expect(rezultatSalvare({ stare: 'ok', rezultate: [{ ok: false, conflict: true, comanda_id: 7, versiune: 'v3', linii: [L(1)] }] }))
+      .toMatchObject({ stare: 'conflict', mesaj: MESAJ_CONFLICT, rezultat: { versiune: 'v3' } })
+    expect(rezultatSalvare({ stare: 'refuz', mesaj: mesajEroareCF({ code: 'P0001', message: 'CF_LEGATURA_CANTITATE: reperul Teava e legat de cererea interna care cere 100; cantitatea nu scade sub ea' }) }))
+      .toMatchObject({ stare: 'refuz', mesaj: expect.stringMatching(/^Cantitatea unui reper legat de cererea internă nu scade sub cea cerută .*: reperul Teava e legat de cererea interna care cere 100/) })
+    expect(rezultatSalvare({ stare: 'necunoscut', mesaj: 'Rezultat necunoscut' })).toMatchObject({ stare: 'necunoscut', mesaj: 'Rezultat necunoscut' })
+    expect(rezultatSalvare({ stare: 'ok', rezultate: [null] })).toMatchObject({ stare: 'necunoscut' })
+    expect(rezultatSalvare({ stare: 'ok', rezultate: [{ ok: false }] })).toMatchObject({ stare: 'refuz' })
+    expect(rezultatSalvare({ stare: 'gol' })).toMatchObject({ stare: 'gol' })
+  })
+  it('mesajele noilor coduri CF_* ale salvării sunt traduse (fixe sau cu detaliul serverului); pragul spune totalul', () => {
+    const m = (msg, code = 'P0001') => mesajEroareCF({ code, message: msg })
+    expect(m('CF_LEGATURA_DESPRINDERE: reperul X e legat de o cerere interna; ruperea legaturii se confirma explicit (desprinde)')).toMatch(/desprinde de cerere/)
+    expect(m('CF_LEGATURA_MATERIAL: reperul X e legat de cererea interna (Y, m); materialul / UM-ul nu se schimba')).toMatch(/^Materialul \/ UM-ul unui reper legat .*: reperul X/)
+    expect(m('CF_LEGATURA_PROIECT: comanda are repere legate de cererile proiectului ei (X)')).toMatch(/^Comanda are repere legate de cererile proiectului ei/)
+    expect(m('CF_LEGATURA_INVALIDA: reperul X nu se poate lega de cererea interna 5 (lipseste sau e pe alt proiect)')).toMatch(/^Legătura cu cererea internă nu se poate face: reperul X/)
+    expect(m('CF_LEGATURA_SERVICII: comanda are repere legate')).toMatch(/materiale \/ servicii/)
+    expect(m('CF_PRAG_APROBARE: comanda CMD_2 ajunge la 2600 lei, la / peste pragul de 2500 lei, fara aprobare completa')).toMatch(/^Comanda ajunge la 2600 lei\. Comanda trece de pragul/)
+    expect(m('CF_COMANDA_INVALIDA: comanda CMD_1 nu se poate emite din statusul emisa')).toMatch(/deja emisă/)
+    for (const cod of ['CF_MOD_INVALID', 'CF_FARA_LINII', 'CF_VERSIUNE_LIPSA', 'CF_COMANDA_INEXISTENTA', 'CF_LINIE_CITIT_LIPSA', 'CF_APROBARE_INCOMPLETA', 'CF_PDF_INVALID']) {
+      expect(m(cod + ': detaliu')).not.toMatch(/detaliu|^CF_/)
+    }
+    for (const cod of ['CF_ANTET_INVALID', 'CF_LINII_INVALIDE', 'CF_LINIE_INVALIDA']) expect(m(cod + ': reperul 2 ...')).toMatch(/: reperul 2 \.\.\.$/)
+  })
+})
+
+describe('reconcilierea formularului după conflict (pe identitatea reperelor, nu pe poziție)', () => {
+  it('reperul șters de altcineva iese cu notă; cel schimbat păstrează valorile omului și ia valorile citite noi; cel adăugat intră; cele noi rămân', () => {
+    const form = [
+      { ...linieFormularDinComanda(L(1), 'a'), cantitate: '8' },
+      { ...linieFormularDinComanda(L(2), 'b'), cantitate: '7' },
+      { ...linieFormularDinComanda(L(3), 'c'), cantitate: '6' },
+      { _k: 'd', denumire: 'Nou', um: 'buc', cantitate: '1', pret_unitar: '', termen_livrare: '', observatii: '' },
+    ]
+    const server = [L(1), L(3, { pret_unitar: '120.00', comanda_linie_id: 77 }), L(4, { denumire: 'Adaugat' })]
+    const { linii, note } = reconciliazaFormularDupaConflict(form, server, () => 'kn')
+    expect(linii.map(l => l._k)).toEqual(['a', 'c', 'd', 'kn'])
+    expect(linii[0]).toMatchObject({ id: 1, cantitate: '8', citit: cititLinie(L(1)) })
+    expect(linii[1]).toMatchObject({ id: 3, cantitate: '6', pret_unitar: '100.00', comanda_linie_id: 77, citit: cititLinie(L(3, { pret_unitar: '120.00', comanda_linie_id: 77 })) })
+    expect(linii[2]).toMatchObject({ _k: 'd', denumire: 'Nou' })
+    expect(linii[3]).toMatchObject({ id: 4, denumire: 'Adaugat', cantitate: '8.000', citit: cititLinie(L(4, { denumire: 'Adaugat' })) })
+    expect(note).toEqual([
+      expect.stringMatching(/„Teava 2” a fost șters între timp/),
+      expect.stringMatching(/„Teava 3” a fost schimbat între timp \(acum: 8\.000 m × 120\.00\)/),
+      expect.stringMatching(/„Adaugat” a fost adăugat între timp/),
+    ])
+  })
+  it('fără diferențe pe repere (conflict doar pe antet): nicio notă, reperele neatinse', () => {
+    const form = [{ ...linieFormularDinComanda(L(1), 'a'), cantitate: '9' }]
+    const r = reconciliazaFormularDupaConflict(form, [L(1)])
+    expect(r.note).toEqual([]); expect(r.linii).toEqual(form)
+  })
+})
+
+describe('legarea în ecrane (sursă, fără DOM)', () => {
+  const ach = citeste('Achizitii.jsx')
+  const form = ach.slice(ach.indexOf('function ComandaFormModal'), ach.indexOf('\nfunction ', ach.indexOf('function ComandaFormModal') + 30))
+  const actiuni = ach.slice(ach.indexOf('  const actions = {'), ach.indexOf('    deschideReceptie: (c) =>'))
+  it('formularul: un singur apel pe server; nicio scriere directă pe comenzi_furnizor / comenzi_furnizor_linii; retrimiterea identică și bifa „desprinde”', () => {
+    expect(form).toMatch(/const idPlan = ID_PLAN\.salvare\(comanda\?\.id\)/)
+    expect(form).toMatch(/const salvareNeconfirmata = planNeconfirmat \? planNeconfirmat\(idPlan\) : null/)
+    expect(form).toMatch(/const reluare = !!salvareNeconfirmata\n\s*const deSalvat = reluare \? \[\] : valid\(apoiTrimite\)/)
+    expect(form).not.toMatch(/supabase\.from\('comenzi_furnizor/)
+    expect(form).not.toMatch(/supabase\.rpc\(/)
+    expect(form).toMatch(/onChange=\{e => setLinie\(l\._k, 'desprinde', e\.target\.checked\)\}/)
+    expect(form).toMatch(/<BandaNeconfirmata G=\{G\} plan=\{salvareNeconfirmata\}/)
+    expect(form).toMatch(/\{noteConflict\.map\(\(n, i\) => <li key=\{i\}>\{n\}<\/li>\)\}/)
+    expect(form).toMatch(/if \(u\.reluat && !reluare\) \{/)
+  })
+  it('„Modifică repere”, ștergerea reperului și termenele trec prin fn_cf_salveaza în modul linii, cu TOATE reperele și versiunea comenzii', () => {
+    for (const nume of ['salveazaTermene', 'salveazaModificariRepere', 'stergeLinie']) {
+      const i = actiuni.indexOf(`    ${nume}: async`)
+      const f = actiuni.slice(i, actiuni.indexOf('\n    },', i))
+      expect(f.length).toBeGreaterThan(100)
+      expect(f).toMatch(/executaCF\(ID_PLAN\.salvare\(c\.id\), \(\) => planSalvare\(\{/)
+      expect(f).toMatch(/comandaId: c\.id, versiune: c\.updated_at/)
+      expect(f).toMatch(/mod: 'linii'/)
+      expect(f).toMatch(/liniiExistentePentruServer\(c, /)
+      expect(f).not.toMatch(/supabase\.from\(/)
+      expect(f).toMatch(/if \(u\.stare === 'conflict'\) await loadAll\(\)/)
+    }
+    expect(ach).not.toMatch(/\.from\('comenzi_furnizor_linii'\)\.(insert|update|delete|upsert)\(/)
+    expect(ach).not.toMatch(/fn_next_numar_comanda_furnizor/)
+  })
+  it('generarea comenzii din cererea internă: un apel cu antet + repere legate (comanda_linie_id), fără INSERT-uri directe și fără numerotare în ecran', () => {
+    const src = citeste('CereriInterneProiect.jsx')
+    const g = src.slice(src.indexOf('const generateComandaFurnizor'), src.indexOf('}, [', src.indexOf('const generateComandaFurnizor')))
+    expect(g).toMatch(/id: ID_PLAN\.salvare\(`cerere-\$\{cerere\.id\}`\)/)
+    expect(g).toMatch(/construieste: \(\) => planSalvare\(\{ antet, linii: rows, mod: 'salveaza' \}\)/)
+    expect(g).toMatch(/comanda_linie_id: l\.id,/)
+    expect(g).not.toMatch(/\.from\('comenzi_furnizor|fn_next_numar_comanda_furnizor|numar_comanda:|status: faraFormular/)
+    expect(src).not.toMatch(/\.from\('comenzi_furnizor_linii'\)\.insert/)
+  })
+})

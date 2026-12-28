@@ -144,7 +144,7 @@ const MESAJE_CF = {
   CF_CHEIE_ALT_AUTOR: MESAJ_SCHIMBAT,
   CF_NERECONCILIATA: 'Recepție veche nereconciliată — cereți reconcilierea.',
   CF_DREPT: 'Nu aveți drept pentru această operație.',
-  CF_COMANDA_INVALIDA: 'Comanda nu permite recepție sau retur (anulată, respinsă sau de servicii).',
+  CF_COMANDA_INVALIDA: 'Comanda nu permite această operație în starea ei (anulată, respinsă, recepționată, de servicii sau deja emisă) — reîncărcați pagina.',
   CF_FARA_RECEPTIE: 'Faceți întâi recepția reperului.',
   CF_MATERIAL_RECEPTIONAT: 'Materialul a fost recepționat — corectați prin retur sau ajustare de stoc.',
   CF_ISTORIC_PROTEJAT: 'Poziție cu istoric de achiziție / retur — nu se șterge; corectați prin ajustare.',
@@ -170,6 +170,16 @@ const MESAJE_CF = {
   CF_CURS_INUTIL: 'O comandă în lei nu are curs — lăsați câmpul gol.',
   CF_PRAG_APROBARE: 'Comanda trece de pragul de 2.500 lei fără aprobare — retrageți-o în draft sau trimiteți-o la aprobare; cursul nu se schimbă pe comanda emisă.',
   CF_LINIE_RECEPTIONATA: 'Reperul are recepție sau intrare în stoc — nu se șterge; corectați prin retur sau ajustare de stoc.',
+  // 20270326a: salvarea comenzii pe server (fn_cf_salveaza)
+  CF_MOD_INVALID: 'Cerere de salvare invalidă (mod necunoscut) — reîncărcați pagina.',
+  CF_FARA_LINII: 'Comanda are nevoie de cel puțin un reper.',
+  CF_VERSIUNE_LIPSA: 'Comanda nu are versiunea citită — reîncărcați pagina și reluați.',
+  CF_COMANDA_INEXISTENTA: 'Comanda nu mai există — reîncărcați pagina.',
+  CF_LINIE_CITIT_LIPSA: 'Reperele nu au valorile citite — reîncărcați pagina și reluați.',
+  CF_LEGATURA_DESPRINDERE: 'Reperul e legat de o cerere internă: ruperea legăturii se confirmă explicit (bifa „desprinde de cerere”).',
+  CF_LEGATURA_SERVICII: 'Comanda are repere legate de cereri interne — felul ei (materiale / servicii) nu se schimbă cât sunt legate.',
+  CF_APROBARE_INCOMPLETA: 'Comanda așteaptă aprobările — se emite după ce toți aprobatorii au aprobat.',
+  CF_PDF_INVALID: 'PDF-ul comenzii lipsește sau aparține altei comenzi — reluați emiterea.',
 }
 // codurile cu cifre în mesajul serverului: eticheta noastră + detaliul (ex. „în stoc sunt doar 5”)
 const MESAJE_CF_CU_DETALIU = {
@@ -179,6 +189,14 @@ const MESAJE_CF_CU_DETALIU = {
   CF_DIN_STOC_INVALID: 'Partea din stoc e în afara limitelor',
   CF_CANTITATE_INVALIDA: 'Cantitate invalidă',
   CF_RETUR_INLOCUIT: 'Returul are deja înlocuire recepționată și nu se mai anulează',
+  // 20270326a: detaliul serverului spune reperul / cererea / cantitatea
+  CF_ANTET_INVALID: 'Antetul comenzii are câmpuri nepermise',
+  CF_LINII_INVALIDE: 'Lista reperelor e invalidă',
+  CF_LINIE_INVALIDA: 'Reper invalid',
+  CF_LEGATURA_INVALIDA: 'Legătura cu cererea internă nu se poate face',
+  CF_LEGATURA_PROIECT: 'Comanda are repere legate de cererile proiectului ei — mutarea pe alt proiect cere desprinderea lor explicită',
+  CF_LEGATURA_MATERIAL: 'Materialul / UM-ul unui reper legat de cererea internă nu se schimbă — desprindeți-l explicit',
+  CF_LEGATURA_CANTITATE: 'Cantitatea unui reper legat de cererea internă nu scade sub cea cerută (restul nu are gestiune) — desprindeți-l explicit',
 }
 export const MESAJ_NECUNOSCUT = 'Rezultat necunoscut (conexiunea s-a întrerupt). Apăsați din nou: se retrimite exact aceeași cerere, fără dublare.'
 export function codCF(error) {
@@ -188,6 +206,11 @@ export function codCF(error) {
 export function mesajEroareCF(error) {
   if (!error) return ''
   const cod = codCF(error)
+  if (cod === 'CF_PRAG_APROBARE') {
+    // 20270326a: serverul spune totalul în lei la care ajunge comanda (judecat o dată, pe totalul final)
+    const m = /ajunge la ([0-9.,]+) lei/.exec(String(error.message))
+    return (m ? `Comanda ajunge la ${m[1]} lei. ` : '') + MESAJE_CF.CF_PRAG_APROBARE
+  }
   if (cod && MESAJE_CF[cod]) return MESAJE_CF[cod]
   if (cod && MESAJE_CF_CU_DETALIU[cod]) {
     const detaliu = String(error.message).slice(cod.length + 1).trim()
@@ -244,6 +267,12 @@ export function registruPlanuri(storage) {
   }
 }
 export const planNou = (pasi, info = {}) => ({ v: 1, creat_la: new Date().toISOString(), ...info, pasi })
+// registrul pe stocarea locală a browserului; fără stocare, scrierea pică și nu se trimite nimic (executaPlan refuză)
+export function registruBrowser() {
+  let st = null
+  try { st = globalThis.localStorage } catch { st = null }
+  return registruPlanuri(st || { getItem: () => null, setItem: () => { throw new Error('fără stocare locală') }, removeItem: () => {} })
+}
 
 // rulează pașii în ordine; se oprește la primul refuz cert sau rezultat necunoscut
 export async function ruleazaPlan(rpcFn, plan) {
@@ -411,6 +440,9 @@ export const ID_PLAN = {
   inchidere: (returId) => `inchidere:${returId}`,
   predare: (comandaId, partial) => `${partial ? 'predare_partiala' : 'predare_pv2'}:${comandaId}`,
   transport: (comandaId) => `transport:${comandaId}`,
+  // 20270326a: salvarea comenzii pe server (formular / repere / termene: o intenție pe comandă; comanda nouă = pe fereastra care o creează)
+  salvare: (comandaId) => `salvare:${comandaId ?? 'noua'}`,
+  emitere: (comandaId) => `emitere:${comandaId}`,
 }
 // O cerere neconfirmată rămâne accesibilă indiferent dacă operația ar mai fi permisă ACUM: un retur integral comis cu răspunsul pierdut
 // lasă primit efectiv 0, deci butonul „↩️ Retur” ar dispărea și planul n-ar mai putea fi retrimis / confirmat. Cât există planul în

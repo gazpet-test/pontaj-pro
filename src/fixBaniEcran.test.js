@@ -80,32 +80,23 @@ describe('Comanda furnizor: pragul de aprobare și editarea unei comenzi deschis
     expect(form).toMatch(/const monedaAleasa = MONEDE_COMANDA\.includes\(form\.moneda\)/)
     // 20270325a: pe valută pragul se judecă doar cu cursul scris (cursCunoscut = monedă aleasă și, pe valută, curs valid)
     expect(form).toMatch(/const cursCunoscut = monedaAleasa && \(!cereCurs \|\| cursForm\.ok\)/)
-    expect(form).toMatch(/const vaSariAprobarea = cursCunoscut && total > 0 && totalLei < PRAG_APROBARE_LEI/)
+    // 20270326a: comparat pe lei rotunjiți la ban, ca pe server
+    expect(form).toMatch(/const vaSariAprobarea = cursCunoscut && total > 0 && subPragLei\(totalLei\)/)
     expect(form).toMatch(/\{total > 0 && !monedaAleasa && \(/)
     expect(form).toMatch(/\{total > 0 && cursCunoscut && \(/)
     expect(form).toMatch(/!cursCunoscut \? '🚀 Trimite' : vaSariAprobarea \?/)
   })
-  // salvarea comenzii (antet + linii + legătura cu cererea + versiune pe server) rămâne în docs/achizitii/SALVARE_COMANDA_SERVER.md;
-  // 20270325a (review r1): antetul din formular (care acum poartă și curs_ron) se scrie cu CAS pe updated_at, ca celelalte scrieri de antet (L01)
-  it('editarea din formular: antetul se scrie cu CAS pe updated_at al comenzii deschise; 0 rânduri = eroare, reperele nu se ating', () => {
-    expect(form).toMatch(/let qUpd = supabase\.from\('comenzi_furnizor'\)\.update\(header\)\.eq\('id', comandaId\)\n/)
-    expect(form).toMatch(/qUpd = comanda\.updated_at \? qUpd\.eq\('updated_at', comanda\.updated_at\) : qUpd\.is\('updated_at', null\)/)
-    expect(form).toMatch(/const \{ data: upd, error: eUpd \} = await qUpd\.select\('id, updated_at'\)\.maybeSingle\(\)/)
-    expect(form).toMatch(/if \(!upd\) throw new Error\('Comanda a fost modificată între timp/)
-    // refuzul vine ÎNAINTE de citirea / ștergerea reperelor vechi
-    expect(form.indexOf("if (!upd) throw new Error(")).toBeLessThan(form.indexOf(".from('comenzi_furnizor_linii').delete()"))
-    expect(form).not.toMatch(/\.eq\('status', comanda\.status\)/)
-    expect(form).not.toMatch(/comanda_linie_id/)
-    // review r2: antetul și reperele nu sunt o tranzacție (server-side în SALVARE_COMANDA_SERVER.md); după repere se recitește updated_at și
-    // o salvare străină intercalată se spune explicit (nu se raportează „Comandă actualizată.”)
-    const dupaRepere = form.slice(form.indexOf(".insert(rows)"), form.indexOf("showToast(editMode ? 'Comandă actualizată.'"))
-    expect(dupaRepere).toMatch(/\.select\('updated_at'\)\.eq\('id', comandaId\)\.maybeSingle\(\)/)
-    // review r3: comparatia ca TIMP, pe valoarea intoarsa de server (PostgREST da „+00:00”, clientul a trimis „Z”): fara conflict fals
-    expect(dupaRepere).toMatch(/if \(Date\.parse\(dupa\.updated_at\) !== Date\.parse\(antetScris\)\) throw new Error\('Comanda a fost salvată și de altcineva în același timp/)
-    expect(dupaRepere).not.toMatch(/dupa\.updated_at !== header\.updated_at/)
-    // r4: `upd` trăiește doar în ramura de editare; afară se folosește variabila comună (altfel ReferenceError după ce s-a scris tot)
-    expect(dupaRepere).not.toMatch(/\bupd\b/)
-    expect(form).toMatch(/let antetScris = null/); expect(form).toMatch(/antetScris = upd\.updated_at/)
+  // 20270326a: salvarea comenzii (antet + repere + legătura cu cererea internă) e pe SERVER, într-un singur apel (fn_cf_salveaza), cu versiunea
+  // comenzii (updated_at) verificată sub lock și cheie de intenție; formularul nu mai scrie direct nici antetul, nici reperele
+  it('editarea din formular: un singur apel pe server cu versiunea citită; „conflict” = nimic scris, formularul păstrează valorile omului', () => {
+    expect(form).toMatch(/const \[versiune, setVersiune\] = useState\(comanda\?\.updated_at \?\? null\)/)
+    expect(form).toMatch(/executaCF\(idPlan, \(\) => planSalvare\(\{\n\s*comandaId: comanda\?\.id \?\? null, versiune, antet: header, linii: liniiFormularPentruServer\(deSalvat, comanda\?\.linii\), mod: 'salveaza',/)
+    expect(form).toMatch(/if \(u\.stare === 'conflict'\) \{[\s\S]*?reconciliazaFormularDupaConflict\(linii, u\.rezultat\.linii, uniq8\)[\s\S]*?setVersiune\(u\.rezultat\.versiune \?\? null\)/)
+    // identitățile (cine confirmă juridic, numărul comenzii, cine emite) le pune serverul din sesiune, nu ecranul
+    expect(form).not.toMatch(/confirmare_juridica_de|fn_next_numar_comanda_furnizor|updated_at: new Date\(\)/)
+    expect(form).not.toMatch(/\.from\('comenzi_furnizor_linii'\)|\.from\('comenzi_furnizor'\)\.(insert|update)/)
+    // reperele existente păstrează identitatea și valorile citite (CAS pe rând, pe server)
+    expect(form).toMatch(/\.map\(l => linieFormularDinComanda\(l, uniq8\(\)\)\)/)
     expect(Date.parse('2026-12-28T10:00:00.123Z')).toBe(Date.parse('2026-12-28T10:00:00.123+00:00'))
   })
 })

@@ -20,6 +20,9 @@ import html2canvas from 'html2canvas'
 // module-level, safe la ciclul de import: se apelează doar la click, nu la încărcare)
 import { buildCerereOfertaHtml, renderHtmlToPdfBlob, MONEDE_COMANDA } from './Achizitii.jsx'
 import { esteLei, cursValid } from './achizitiiCurs.js' // 20270325a: cursul comenzii în altă monedă decât leul
+// 20270326a: comanda furnizor din cerere se scrie într-un singur apel pe server (antet + repere legate de cerere), cu cheie de intenție (L05)
+import { registruBrowser, executaPlan, ID_PLAN } from './achizitiiRetur.js'
+import { planSalvare, rezultatSalvare } from './achizitiiSalvare.js'
 import { valideazaRepere, LINII_CERERE } from './achizitiiValidareRepere.js'
 import { stergeLiniiCerere, insereazaLiniiNoi } from './cereriInterneLinii.js'
 // Logo PDF crop (doar imagini + certificari, FARA blocul cu datele firmei) — identic cu Achizitii
@@ -722,6 +725,8 @@ export default function CereriInterneProiect({ proiectId, inbox = false }) {
   const profilesMap = useMemo(() => Object.fromEntries(profilesList.map(p => [p.id, p.name])), [profilesList])
   const proiecteMap = useMemo(() => Object.fromEntries(proiecteList.map(p => [p.id, p])), [proiecteList])
   const furnizoriMap = useMemo(() => Object.fromEntries(furnizori.map(f => [f.id, f.nume])), [furnizori])
+  // 20270326a: registrul local al cererilor de salvare neconfirmate (L05), comun cu Achiziții
+  const registruCF = useMemo(() => registruBrowser(), [])
   // lineId → [{ id, numar, status, furnizor_id, fara_formular }]
   const linkMap = useMemo(() => {
     const m = {}
@@ -859,14 +864,10 @@ export default function CereriInterneProiect({ proiectId, inbox = false }) {
     if (!esteLei(moneda) && !cursOk.gol && !cursOk.ok) { showToast(cursOk.eroare, 'error'); return }
     setBusy(true)
     try {
-      // 1) număr comandă
-      const { data: numar, error: eN } = await supabase.rpc('fn_next_numar_comanda_furnizor', { p_proiect_id: cerere.proiect_id })
-      if (eN) throw eN
-      // 2) header comandă furnizor
+      // 20270326a: antetul + reperele legate de cerere (comanda_linie_id) într-UN apel; numărul comenzii, statusul (telefonică = emisă) și cine
+      // emite le pune serverul; legătura cu cererea e verificată acolo (același proiect, același material / UM, cantitatea nu sub cea cerută)
       const today = new Date().toISOString().slice(0,10)
-      const { data: cf, error: eH } = await supabase.from('comenzi_furnizor').insert({
-        numar_comanda: numar,
-        status: faraFormular ? 'emisa' : 'draft',
+      const antet = {
         livrare_tip: livrareTip || 'sediu',
         moneda,
         curs_ron: esteLei(moneda) ? null : (cursOk.ok ? cursOk.valoare : null),
@@ -875,12 +876,10 @@ export default function CereriInterneProiect({ proiectId, inbox = false }) {
         fara_formular: !!faraFormular,
         data_emitere: faraFormular ? today : null,
         data_livrare_estimata: termen || null,
-      }).select('id').single()
-      if (eH) throw eH
-      // 3) liniile selectate (snapshot denumire/cantitate/um/specificații din cerere)
+      }
+      // reperele selectate (snapshot denumire/cantitate/um/specificații din cerere)
       const cerLinii = (cerere.linii || []).filter(l => lineIds.includes(l.id))
       const rows = cerLinii.map((l, i) => ({
-        comanda_furnizor_id: cf.id,
         comanda_linie_id: l.id,
         denumire: l.denumire,
         cantitate: Number(l.cantitate) || 1,
@@ -888,14 +887,20 @@ export default function CereriInterneProiect({ proiectId, inbox = false }) {
         observatii: l.observatii || null, // TKT-2026-0282: specificațiile din cerere trec în comanda furnizor
         display_order: i,
       }))
-      const { error: eL } = await supabase.from('comenzi_furnizor_linii').insert(rows)
-      if (eL) throw eL
-      showToast(`Comandă ${numar} generată (${rows.length} ${rows.length===1?'linie':'linii'}) ✅`)
+      const rez = await executaPlan({
+        registru: registruCF, rpcFn: (rpc, args) => supabase.rpc(rpc, args), id: ID_PLAN.salvare(`cerere-${cerere.id}`),
+        construieste: () => planSalvare({ antet, linii: rows, mod: 'salveaza' }),
+      })
+      const u = rezultatSalvare(rez)
+      if (u.stare === 'gol') return
+      if (u.stare !== 'ok') { showToast('Eroare la generare: ' + u.mesaj, 'error'); return }
+      if (u.reluat) showToast(`Comanda ${u.rezultat.numar_comanda || ''} fusese deja generată la o încercare anterioară (nu s-a dublat).`, 'warn')
+      else showToast(`Comandă ${u.rezultat.numar_comanda || ''} generată (${rows.length} ${rows.length===1?'linie':'linii'}) ✅`)
       await loadAll()
     } catch (e) {
       console.error(e); showToast('Eroare la generare: ' + (e.message || e), 'error')
     } finally { setBusy(false) }
-  }, [loadAll, showToast])
+  }, [loadAll, showToast, registruCF])
   const getSemnaturaDataURL = useCallback(async (name) => {
     const emp = findEmployeeByName(name, employees)
     if (!emp) return null

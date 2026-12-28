@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { PRAG_APROBARE_LEI, esteLei, cursValid, cursComenzii, lipsesteCursul, totalInLei, totalComenziiInLei, pretInLei, pragAprobare, poateSchimbaCursul,
-  pragLaSchimbareaCursului, aprobataComplet, STATUSURI_EMISE } from './achizitiiCurs.js'
+  pragLaSchimbareaCursului, aprobataComplet, STATUSURI_EMISE, leiRotunjiti, subPragLei } from './achizitiiCurs.js'
 
 vi.mock('./lib/supabase.js', () => ({ supabase: {} }))
 vi.mock('./ReceptieBucatiModal.jsx', () => ({ default: () => null }))
@@ -68,6 +68,13 @@ describe('pragul de aprobare de 2.500 lei se judecă pe valoarea în LEI', () =>
     expect(judeca(500, 'EUR', 5)).toBe('aprobare')
     expect(judeca(510, 'EUR', 4.8)).toBe('direct')
     expect(judeca(510, 'EUR', 5)).toBe('aprobare')
+  })
+  it('20270326a: aceeași rotunjire ca serverul (round(total, 2) >= 2500): (15 × 32,80 + 8) × 5 = 2.500,00 → aprobare; 2.499,996 lei → aprobare; 2.499,994 → direct', () => {
+    expect(judeca(15 * 32.80 + 8, 'EUR', 5)).toBe('aprobare')
+    expect(judeca(499.9992, 'EUR', 5)).toBe('aprobare')      // 2499,996 → 2500,00
+    expect(judeca(499.9988, 'EUR', 5)).toBe('direct')        // 2499,994 → 2499,99
+    expect(leiRotunjiti(2499.996)).toBe(2500); expect(leiRotunjiti(null)).toBe(null)
+    expect(subPragLei(2499.996)).toBe(false); expect(subPragLei(2499.99)).toBe(true); expect(subPragLei(null)).toBe(false)
   })
   it('lei: 2.499 direct, 2.500 aprobare; fără curs în valută nu se decide (fara_curs); fără monedă / fără preț la fel', () => {
     expect(judeca(2499, 'RON', null)).toBe('direct')
@@ -158,7 +165,8 @@ describe('legarea în ecrane (sursă)', () => {
   it('Achizitii.jsx: fără curs fix de 5 lei; totalul în lei și „sub prag” vin din cursul comenzii', () => {
     expect(ach).not.toMatch(/CURS_EUR_APROX/)
     expect(ach).toMatch(/const totalInLei = \(c\) => totalComenziiInLei\(c\)/)
-    expect(ach).toMatch(/const subPrag = \(c\) => \{ const lei = totalInLei\(c\); return lei != null && lei < PRAG_APROBARE_LEI && totalComanda\(c\) > 0 \}/)
+    // 20270326a: comparat pe lei rotunjiți la ban, ca pe server
+    expect(ach).toMatch(/const subPrag = \(c\) => subPragLei\(totalInLei\(c\)\) && totalComanda\(c\) > 0/)
   })
   it('formularul: câmpul de curs lângă monedă, obligatoriu la „Trimite” în valută; cursul intră în antet (null pe lei); banda de prag cere cursul', () => {
     expect(form).toMatch(/curs_ron: comanda\.curs_ron ?\?\? ''/)
@@ -166,7 +174,7 @@ describe('legarea în ecrane (sursă)', () => {
     expect(form).toMatch(/curs_ron: esteLei\(form\.moneda\) \? null : \(cursForm\.ok \? cursForm\.valoare : null\),/)
     expect(form).toMatch(/if \(apoiTrimite && cereCurs && !cursForm\.ok\)/)
     expect(form).toMatch(/if \(cereCurs && !cursForm\.gol && !cursForm\.ok\)/)
-    expect(form).toMatch(/const vaSariAprobarea = cursCunoscut && total > 0 && totalLei < PRAG_APROBARE_LEI/)
+    expect(form).toMatch(/const vaSariAprobarea = cursCunoscut && total > 0 && subPragLei\(totalLei\)/)
     expect(form).toMatch(/\{total > 0 && monedaAleasa && !cursCunoscut && \(/)
     expect(form).toMatch(/!cursCunoscut \? '🚀 Trimite' : vaSariAprobarea \?/)
   })
@@ -190,17 +198,18 @@ describe('legarea în ecrane (sursă)', () => {
     expect(salv).toMatch(/const prag = pragLaSchimbareaCursului\(c, v\.valoare\)\n\s*if \(prag\) \{ showToast\(prag, 'error'\); return false \}/)
     expect(salv.indexOf('pragLaSchimbareaCursului(c, v.valoare)')).toBeLessThan(salv.indexOf('setBusy(true)'))
   })
-  it('r5 (P1.1): emiterea recitește versiunea comenzii ÎNAINTE de PDF și scrie „emisă” cu CAS pe updated_at + status (0 rânduri = eroare, nu emis); trecerea în aprobare la fel', () => {
+  it('r5 (P1.1) + 20270326a: emiterea recitește versiunea comenzii ÎNAINTE de PDF și scrie „emisă” prin fn_cf_salveaza (mod emite, versiunea citită; conflict = nu emis); trecerea în aprobare cu CAS', () => {
     const emite = ach.slice(ach.indexOf('  const emiteComanda = async (c) => {'), ach.indexOf('\n  }\n', ach.indexOf('  const emiteComanda = async (c) => {')) + 4)
     expect(emite.length).toBeGreaterThan(200)
     expect(emite).toMatch(/\.select\('id, status, updated_at'\)\.eq\('id', c\.id\)\.maybeSingle\(\)/)
     expect(emite).toMatch(/if \(!acum \|\| !\['draft', 'in_aprobare'\]\.includes\(acum\.status\) \|\| Date\.parse\(acum\.updated_at\) !== Date\.parse\(c\.updated_at\)\)/)
     expect(emite.indexOf("select('id, status, updated_at')")).toBeLessThan(emite.indexOf('renderHtmlToPdfBlob(html)'))
-    expect(emite).toMatch(/\.eq\('id', c\.id\)\.in\('status', \['draft', 'in_aprobare'\]\)/)
-    expect(emite).toMatch(/qEmite = c\.updated_at \? qEmite\.eq\('updated_at', c\.updated_at\) : qEmite\.is\('updated_at', null\)/)
-    expect(emite).toMatch(/const \{ data: emis, error \} = await qEmite\.select\('id'\)\.maybeSingle\(\)/)
-    expect(emite).toMatch(/if \(!emis\) throw new Error\(/)
-    expect(emite).not.toMatch(/\.update\(\{\s*\n?\s*status: 'emisa'[\s\S]*?\}\)\.eq\('id', c\.id\)\s*\n\s*if \(error\) throw error/)
+    // 20270326a: scrierea „emisă” o face serverul, pe versiunea citită; o emitere fără răspuns se retrimite identic (același PDF)
+    expect(emite).toMatch(/executaCF\(idEmitere, \(\) => planSalvare\(\{\n\s*comandaId: c\.id, versiune: c\.updated_at, antet: \{ data_emitere: cFull\.data_emitere, pdf_comanda_path: path \}, linii: null, mod: 'emite',/)
+    expect(emite).toMatch(/const path = planVechi\?\.pasi\?\.\[0\]\?\.args\?\.p_antet\?\.pdf_comanda_path \|\| /)
+    expect(emite).toMatch(/if \(u\.stare === 'conflict'\) throw new Error\(/)
+    expect(emite).toMatch(/if \(u\.stare !== 'ok'\) throw new Error\(u\.mesaj\)/)
+    expect(emite).not.toMatch(/status: 'emisa'|emisa_de: profile\.id|\.from\('comenzi_furnizor'\)\.update/)
     const trimite = ach.slice(ach.indexOf('    trimite: async (c) => {'), ach.indexOf('    decideAprobare:'))
     expect(trimite).toMatch(/\.update\(\{ status: 'in_aprobare', updated_at: new Date\(\)\.toISOString\(\) \}\)\.eq\('id', c\.id\)\.eq\('status', 'draft'\)/)
     expect(trimite).toMatch(/q2 = c\.updated_at \? q2\.eq\('updated_at', c\.updated_at\) : q2\.is\('updated_at', null\)/)

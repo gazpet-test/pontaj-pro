@@ -305,7 +305,9 @@ describe('mesajEroareCF — ui_eroare_client_vechi', () => {
     expect(mesajEroareCF({ code: 'P0001', message: 'CF_CURS_INGHETAT: cursul si moneda comenzii nu se mai schimba dupa prima receptie' })).toBe('Cursul și moneda comenzii nu se mai schimbă după prima recepție.')
     expect(mesajEroareCF({ code: 'P0001', message: 'CF_CURS_INUTIL: o comanda in lei nu are curs' })).toBe('O comandă în lei nu are curs — lăsați câmpul gol.')
     // review r5 (P1.1): pragul de aprobare impus de server la emitere / la schimbarea cursului
-    expect(mesajEroareCF({ code: 'P0001', message: 'CF_PRAG_APROBARE: comanda CMD_1 ajunge la 2505 lei, peste pragul de 2500 lei, fara aprobare' })).toMatch(/^Comanda trece de pragul de 2\.500 lei fără aprobare — retrageți-o în draft sau trimiteți-o la aprobare/)
+    // 20270326a: totalul la care ajunge comanda (judecat pe server o dată, pe totalul final) deschide mesajul
+    expect(mesajEroareCF({ code: 'P0001', message: 'CF_PRAG_APROBARE: comanda CMD_1 ajunge la 2505 lei, peste pragul de 2500 lei, fara aprobare' })).toMatch(/^Comanda ajunge la 2505 lei\. Comanda trece de pragul de 2\.500 lei fără aprobare — retrageți-o în draft sau trimiteți-o la aprobare/)
+    expect(mesajEroareCF({ code: 'P0001', message: 'CF_PRAG_APROBARE: cursul nou trece comanda peste prag' })).toMatch(/^Comanda trece de pragul de 2\.500 lei/)
     expect(mesajEroareCF({ code: '42501', message: 'CF_DREPT: cursul comenzii il scrie doar cine are dreptul Achizitii' })).toBe('Nu aveți drept pentru această operație.')
     // protectia liniilor receptionate (trg_cfl_receptionata_protejata): mesaj propriu la stergerea unui reper cu receptie
     expect(mesajEroareCF({ code: 'P0001', message: 'CF_LINIE_RECEPTIONATA: reperul 7 al comenzii 3 are receptie / intrare in stoc si nu se sterge' })).toMatch(/^Reperul are recepție sau intrare în stoc — nu se șterge/)

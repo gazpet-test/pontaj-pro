@@ -48,6 +48,11 @@ export function pretInLei(pret, moneda, curs) {
   return Math.round(p * Number(curs) * 10000) / 10000
 }
 
+// 20270326a: pragul se compară pe totalul în lei ROTUNJIT la ban, exact ca pe server (round(total, 2) >= 2500): (15 × 32,80 + 8) × 5 = 2.500,00
+// → aprobare, iar 2.499,996 lei e tot 2.500 (nu „sub prag” în ecran și refuzat pe server)
+export const leiRotunjiti = lei => (lei == null ? null : Math.round(Number(lei) * 100) / 100)
+export const subPragLei = lei => lei != null && leiRotunjiti(lei) < PRAG_APROBARE_LEI
+
 // ce se întâmplă la „Trimite”: 'gol' (fără repere cu preț), 'fara_moneda', 'fara_curs', 'direct' (sub prag), 'aprobare'
 export function pragAprobare({ total, moneda, curs, monedeAcceptate }) {
   const t = Number(total) || 0
@@ -55,7 +60,7 @@ export function pragAprobare({ total, moneda, curs, monedeAcceptate }) {
   if (!monedeAcceptate.includes(moneda)) return 'fara_moneda'
   const lei = totalInLei(t, moneda, curs)
   if (lei == null) return 'fara_curs'
-  return lei < PRAG_APROBARE_LEI ? 'direct' : 'aprobare'
+  return subPragLei(lei) ? 'direct' : 'aprobare'
 }
 
 // statusurile în care comanda e EMISĂ (aceeași listă cu regula serverului, fn_cf_curs_regula_intern)
@@ -76,9 +81,9 @@ export function pragLaSchimbareaCursului(c, cursNou) {
   if (!(v > 0)) return null
   const suma = (c.linii || []).reduce((a, l) => a + (Number(l.cantitate) || 0) * (Number(l.pret_unitar) || 0), 0)
   const lei = totalInLei(suma, c.moneda, v), leiVechi = totalInLei(suma, c.moneda, cursVechi)
-  if (lei == null || lei < PRAG_APROBARE_LEI) return null
+  if (lei == null || subPragLei(lei)) return null
   if (leiVechi != null && lei <= leiVechi) return null
-  return `Cu cursul ${cursNou} comanda ${c.numar_comanda || ''} ajunge la ${lei.toLocaleString('ro-RO', { maximumFractionDigits: 2 })} lei, peste pragul de ${PRAG_APROBARE_LEI} lei, fără aprobare. Retrage comanda în draft sau trimite-o la aprobare; cursul nu se schimbă pe comanda emisă.`
+  return `Cu cursul ${cursNou} comanda ${c.numar_comanda || ''} ajunge la ${leiRotunjiti(lei).toLocaleString('ro-RO', { maximumFractionDigits: 2 })} lei, la / peste pragul de ${PRAG_APROBARE_LEI} lei, fără aprobare. Retrage comanda în draft sau trimite-o la aprobare; cursul nu se schimbă pe comanda emisă.`
 }
 
 // aproximația din ecran a „primei recepții” de pe server (fn_cf_dovada_receptie_intern + statusul + jurnalul, care nu e în ecran):
