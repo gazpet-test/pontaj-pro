@@ -82,6 +82,12 @@
 --   scripts/pglite/test_achizitii_comanda_server_local.mjs.
 -- IZO_PORTI: neatins - doar Achizitii (comenzi_furnizor, comenzi_furnizor_linii, jurnalul intentiilor; citiri pe comenzi / comanda_linii);
 --   fara izo / executie_*, fara SQL dinamic, fara storage
+-- Poarta Izometriei (clona 28.12.2026, varful a4e661a2: PORTI_ROSII_NOI la 326a): corpul fn_cf_salveaza avea set_config pentru lock_timeout =
+--   samanta "mutator de cale" a lui fn_izo_porti_lipsa (corp cu set_config / search_path), propagata la fn_cfl_prag_aprobare (o numeste, pentru
+--   stiva) si, prin fn_cf_curs_regula_intern (comentariul ei o numeste), la fn_cf_curs_valuta -> cele doua trigger-e = invocari implicite
+--   neanalizate. Reparat la sursa: plafonul de asteptare e SET LOCAL lock_timeout (acelasi efect ca forma veche cu is_local: aceeasi valoare,
+--   pana la finalul tranzactiei; ca in 20270302d); niciun corp nou nu mai contine samanta; poarta nu e schimbata, nicio exceptie.
+--   Proba: scripts/pglite/test_achizitii_comanda_server_local.mjs t7 (poarta reala inainte / dupa fiecare pas, reveniri, reaplicare).
 DO $garda$ BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270326a_achizitii_comanda_salvare_server:' || txid_current() THEN
@@ -327,8 +333,9 @@ BEGIN
   IF NOT v_creare AND p_versiune IS NULL THEN
     RAISE EXCEPTION 'CF_VERSIUNE_LIPSA: versiunea citita a comenzii lipseste; reincarcati pagina' USING ERRCODE = 'P0001';
   END IF;
-  -- 1-2. lock-urile pe tabele (L06; inaintea randurilor, ca migrarile sa nu se intercaleze), apoi dreptul pe modul (acelasi predicat ca politicile)
-  PERFORM set_config('lock_timeout', '5000ms', true);
+  -- 1-2. lock-urile pe tabele (L06; inaintea randurilor, ca migrarile sa nu se intercaleze), apoi dreptul pe modul (acelasi predicat ca politicile).
+  -- Plafonul de asteptare: SET LOCAL pe numele fix al parametrului, pana la finalul tranzactiei; calea de cautare a functiei nu se schimba
+  SET LOCAL lock_timeout = '5000ms';
   LOCK TABLE public.comenzi_furnizor IN ROW EXCLUSIVE MODE;
   LOCK TABLE public.comenzi_furnizor_linii IN ROW EXCLUSIVE MODE;
   IF NOT coalesce(public.fn_cf_drept_achizitii_intern(v_uid), false) THEN
@@ -678,7 +685,7 @@ ALTER TABLE public.comenzi_furnizor_intentii ADD CONSTRAINT comenzi_furnizor_int
 DO $post$
 DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR al corpurilor de mai sus; scripts/achizitii/20270326a_corpuri.mjs)
-  c_salveaza CONSTANT text := '37ee706966658496d92fa86f8d0e75c2';
+  c_salveaza CONSTANT text := '93ad27c4031e7e4e56ca7f484bc70771';
   c_prag_nou CONSTANT text := 'a280cfae320f1bc02bd2ba336ccfa050';
   -- C_POST sfarsit
   c_atr_salveaza CONSTANT text := 'p_cheie uuid, p_comanda_id bigint, p_versiune timestamp with time zone, p_antet jsonb, p_linii jsonb, p_mod text DEFAULT ''salveaza''::text|jsonb|f|u|f|100|0';

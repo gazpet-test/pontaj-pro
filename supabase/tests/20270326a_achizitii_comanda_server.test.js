@@ -100,7 +100,7 @@ describe('20270326a: regulile functiei, citite din corp', () => {
   })
   it('ordinea lock-urilor (L06): tabelele ROW EXCLUSIVE (parinte, copil), randul FOR UPDATE fara NOWAIT, reperele FOR UPDATE, cererile altui modul ultimele si NOWAIT', () => {
     const i = s => { const k = SALVEAZA.indexOf(s); expect(k, s).toBeGreaterThan(-1); return k }
-    expect(i("PERFORM set_config('lock_timeout', '5000ms', true);")).toBeLessThan(i('LOCK TABLE public.comenzi_furnizor IN ROW EXCLUSIVE MODE;'))
+    expect(i("SET LOCAL lock_timeout = '5000ms';")).toBeLessThan(i('LOCK TABLE public.comenzi_furnizor IN ROW EXCLUSIVE MODE;'))
     expect(i('LOCK TABLE public.comenzi_furnizor IN ROW EXCLUSIVE MODE;')).toBeLessThan(i('LOCK TABLE public.comenzi_furnizor_linii IN ROW EXCLUSIVE MODE;'))
     expect(i('LOCK TABLE public.comenzi_furnizor_linii IN ROW EXCLUSIVE MODE;')).toBeLessThan(i('WHERE c.id = p_comanda_id FOR UPDATE;'))
     expect(i('WHERE c.id = p_comanda_id FOR UPDATE;')).toBeLessThan(i('ORDER BY l.id FOR UPDATE'))
@@ -162,6 +162,21 @@ describe('20270326a: regulile functiei, citite din corp', () => {
     expect(MIG).toContain(`GRANT EXECUTE ON FUNCTION public.fn_cf_salveaza(uuid, bigint, timestamptz, jsonb, jsonb, text) TO authenticated;`)
     expect(MIG).toContain("IS DISTINCT FROM ARRAY['authenticated|postgres|EXECUTE|false', 'postgres|postgres|EXECUTE|false']")
     expect(MIG).toMatch(new RegExp(ANTET_SALVEAZA.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\nLANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS \\$f\\$'))
+  })
+  it('poarta Izometriei (clona 28.12.2026, a4e661a2: PORTI_ROSII_NOI): niciun corp nou nu e „mutator de cale” (samanta portii = set_config / search_path in prosrc, si in comentarii)', () => {
+    // samanta din fn_izo_porti_lipsa (20270229b): k.corp ~* '(set_config|search_path)'; fn_cfl_prag_aprobare numeste fn_cf_salveaza (stiva), deci
+    // un mutator in fn_cf_salveaza inroseste trigger-ele trg_cfl_prag_aprobare si (prin fn_cf_curs_regula_intern) trg_cf_curs_valuta
+    const SAMANTA = /(set_config|search_path)/i
+    for (const [nume, corp] of [['fn_cf_salveaza', SALVEAZA], ['fn_cfl_prag_aprobare (nou)', corpPragNou()], ['fn_cf_retur_inregistreaza (nou)', corpReturNou()],
+      ['fn_cf_retur_anuleaza (nou)', corpAnuleazaNou()]]) expect(corp, nume).not.toMatch(SAMANTA)
+    // plafonul de asteptare ramane, pe numele fix al parametrului, o singura data, inaintea primului LOCK TABLE
+    expect(SALVEAZA.split("SET LOCAL lock_timeout = '5000ms';").length).toBe(2)
+    expect(faraComentarii(SALVEAZA).match(/\bSET\s+(LOCAL|SESSION)\b/gi)).toEqual(['SET LOCAL'])
+    // proba locala cu poarta reala (t7) exista si cere exact cele doua lipsuri pe forma a4e661a2
+    const P = brut(F_PGLITE)
+    expect(P).toContain("if (ruleaza('t7'))")
+    expect(P).toContain('trigger trg_cf_curs_valuta on table comenzi_furnizor → fn_cf_curs_valuta() (obiect din catalog care cheamă un mutator de cale)')
+    expect(P).toContain('trigger trg_cfl_prag_aprobare on table comenzi_furnizor_linii → fn_cfl_prag_aprobare() (obiect din catalog care cheamă un mutator de cale)')
   })
 })
 

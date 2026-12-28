@@ -11,10 +11,13 @@
 //   2.499,996 rotunjit la bani = 2.500 = refuz; versiunea veche = conflict fara scriere; reperul legat nu scade sub cerere / nu-si schimba
 //   materialul fara desprindere explicita; telefonica -> formala = judecata ca o emitere.
 // Sectiuni: t0 preflight (refuzuri fara nicio schimbare), t1 aplicarea, t2 comportamentul (P1 + identitate + legatura + versiune), t3 revenirea,
-// t4 mutanti de cod (prinsi comportamental), t5 proba pe clona (supabase/tests) rulata aici + mutantii prinsi de ea, t6 migrarea 20270326b.
-// Rulare (din radacina): npm install --prefix .tmp/pglite @electric-sql/pglite@0.4.6 && node scripts/pglite/test_achizitii_comanda_server_local.mjs [t0..t6]
+// t4 mutanti de cod (prinsi comportamental), t5 proba pe clona (supabase/tests) rulata aici + mutantii prinsi de ea, t6 migrarea 20270326b,
+// t7 poarta Izometriei REALA (fn_izo_porti_lipsa din 20270229b, scripts/pglite/fixturi/porti_reale_in_baza.mjs) inainte / dupa fiecare pas al
+// lantului 325a -> 325b -> 326a -> 326b, al revenirilor si al reaplicarii; forma a4e661a2 = exact cele 2 lipsuri de pe clona (28.12.2026).
+// Rulare (din radacina): npm install --prefix .tmp/pglite @electric-sql/pglite@0.4.6 && node scripts/pglite/test_achizitii_comanda_server_local.mjs [t0..t7]
 import { randomUUID } from 'node:crypto'
-import { citeste, bazaChat, caRunner } from '../../supabase/tests/pglite/20270312a_chat_web_baza.mjs'
+import { citeste, bazaChat, caRunner, ROOT } from '../../supabase/tests/pglite/20270312a_chat_web_baza.mjs'
+import { sqlPortiReale, lipsurePorti, lipsuriNoi } from './fixturi/porti_reale_in_baza.mjs'
 import { NUME as NUME_325A, F_MIG as F_MIG_325A, F_REV as F_REV_325A, NUME_B as NUME_325B, F_MIG_B as F_MIG_325B, F_REV_B as F_REV_325B,
   F_SCHELET_320, F_MIG_320, F_APLICA_AZI, SIG_APLICA } from '../achizitii/20270325a_corpuri.mjs'
 import { md5, NUME, F_MIG, F_REV, F_CLONA, F_CONC, F_MIG_110, F_SCHELET_110, SIG_SALVEAZA, ANTET_SALVEAZA, ATR_SALVEAZA, corpSalveaza,
@@ -51,6 +54,10 @@ const corpDinText = (txt, antet, delim = '$f$') => {
   return txt.slice(a, b)
 }
 const MD5_SALVEAZA = md5(corpSalveaza()), MD5_PRAG_NOU = md5(corpPragNou())
+// plafonul de asteptare al functiei de salvare: forma livrata (SET LOCAL, fara set_config in corp) si forma de pe a4e661a2 (samanta „mutator de
+// cale” a portii Izometriei, refuzata pe clona 28.12.2026) - t7
+const LOCK_SALVEAZA = "  SET LOCAL lock_timeout = '5000ms';\n"
+const LOCK_SALVEAZA_A4E = "  PERFORM set_config('lock_timeout', '5000ms', true);\n"
 const MD5_RETUR_NOU = md5(corpReturNou()), MD5_ANULEAZA_NOU = md5(corpAnuleazaNou()), MD5_RETUR_AZI = md5(corpReturAzi()), MD5_ANULEAZA_AZI = md5(corpAnuleazaAzi())
 const AMPRENTE_110 = { reia: md5(corpReia()), inchide: md5(corpInchide()), drept: md5(corpDrept()), dovada: md5(corpDovadaReceptie()), protectie: md5(corpProtectie()),
   touch: md5(corpTouch()), automatch: md5(corpAutomatch()), cfl_sync: md5(corpCflSync()), cf_sync: md5(corpCfSync()), rollup: md5(corpRollup()) }
@@ -924,6 +931,49 @@ if (ruleaza('t6')) {
     const d = await bazaAzi(); await d.exec(sql); const s = await stare(d); const r = await aplicaB(d)
     ok(!r.ok && re.test(r.err) && egal(await stare(d), s), `326b preflight (${nume}): refuz, nimic schimbat (${scurt(r.err, 80)})`)
   }
+}
+
+// =============================================================================================================================================
+if (ruleaza('t7')) {
+  console.log('t7 poarta Izometriei REALA (fn_izo_porti_lipsa, corpul 20270229b) inainte / dupa fiecare migrare din lant (325a, 325b, 326a, 326b) si dupa fiecare revenire')
+  // Clona (28.12.2026, varful a4e661a2): 326a refuzata de garda runner-ului cu PORTI_ROSII_NOI - fn_cf_salveaza avea set_config('lock_timeout')
+  // in corp (samanta „mutator de cale”), fn_cfl_prag_aprobare o numeste (calea functiei de salvare, PG_CONTEXT), fn_cf_curs_regula_intern
+  // numeste fn_cfl_prag_aprobare (comentariu), fn_cf_curs_valuta numeste regula -> cele doua trigger-e = invocari implicite neanalizate.
+  // Aici: aceeasi semantica a gardei (lipsa NOUA dupa fata de inainte = refuz), cu poarta reala, pe baza locala a probei.
+  const ASTEPTAT_A4E = [
+    'invocare implicită neanalizată: trigger trg_cf_curs_valuta on table comenzi_furnizor → fn_cf_curs_valuta() (obiect din catalog care cheamă un mutator de cale) (citire nerevizuită)',
+    'invocare implicită neanalizată: trigger trg_cfl_prag_aprobare on table comenzi_furnizor_linii → fn_cfl_prag_aprobare() (obiect din catalog care cheamă un mutator de cale) (citire nerevizuită)']
+  const cuPoarta = async (baza) => { const d = await baza(); await d.exec(sqlPortiReale(ROOT)); await d.exec('RESET ROLE'); return d }
+  const db = await cuPoarta(bazaFara325)
+  const L0 = await lipsurePorti(db)
+  ok(egal(L0, []), `poarta verde pe baza de azi, inaintea lantului (${JSON.stringify(L0).slice(0, 200)})`)
+  const pas = async (eticheta, f) => {
+    const ina = await lipsurePorti(db), r = await f(), dupa = await lipsurePorti(db), noi = lipsuriNoi(ina, dupa)
+    ok(r.ok, `${eticheta}: trece (${r.err ? scurt(r.err, 120) : 'ok'})`)
+    ok(egal(ina, []) && egal(dupa, []) && noi.length === 0, `${eticheta}: poarta verde inainte si dupa, nicio lipsa noua (${noi.length ? noi.join(' | ').slice(0, 400) : 'ok'})`)
+  }
+  await pas('325a', () => runner(db, NUME_325A, MIG_325A))
+  await pas('325b', () => runner(db, NUME_325B, MIG_325B))
+  await pas('326a', () => aplica(db))
+  await pas('326b', () => aplicaB(db))
+  await pas('revenirea 326b', () => revinoB(db))
+  await pas('revenirea 326a', () => revino(db))
+  await pas('revenirea 325b', () => runner(db, NUME_325B + '_ROLLBACK', REV_325B))
+  await pas('revenirea 325a', () => runner(db, NUME_325A + '_ROLLBACK', REV_325A))
+  await pas('reaplicarea 325a', () => runner(db, NUME_325A, MIG_325A))
+  await pas('reaplicarea 325b', () => runner(db, NUME_325B, MIG_325B))
+  await pas('reaplicarea 326a', () => aplica(db))
+  await pas('reaplicarea 326b', () => aplicaB(db))
+  // regresia: corpul de pe a4e661a2 (set_config in fn_cf_salveaza) da EXACT cele doua lipsuri de pe clona, doar la 326a
+  { const d = await cuPoarta(bazaAzi); const ina = await lipsurePorti(d)
+    const t = mutant(LOCK_SALVEAZA, LOCK_SALVEAZA_A4E)
+    const r = await aplica(d, t), dupa = await lipsurePorti(d), noi = lipsuriNoi(ina, dupa)
+    ok(egal(ina, []) && r.ok && egal(noi, ASTEPTAT_A4E), `corpul a4e661a2 (set_config('lock_timeout') in fn_cf_salveaza) = exact cele 2 lipsuri noi de pe clona (${noi.join(' | ').slice(0, 300) || 'niciuna'})`) }
+  // mutant: un mutator de cale real (set_config('search_path')) in corpul trigger-ului = poarta il vede, cu numele obiectului
+  { const d = await cuPoarta(bazaAzi); const ina = await lipsurePorti(d)
+    const t = mutant(LOCK_SALVEAZA, `${LOCK_SALVEAZA}  PERFORM set_config('search_path', 'public, pg_temp', true);\n`)
+    const r = await aplica(d, t), noi = lipsuriNoi(ina, await lipsurePorti(d))
+    ok(r.ok && egal(noi, ASTEPTAT_A4E), `mutant: set_config('search_path') in fn_cf_salveaza = aceleasi 2 lipsuri (${noi.join(' | ').slice(0, 200) || 'niciuna'})`) }
 }
 
 console.log(`\n${nrOk} OK, ${esec} NU`)
