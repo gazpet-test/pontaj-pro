@@ -302,6 +302,43 @@
 #       ua_atasament), locul si semnatura gazdei ("  user-agent zona|atasament pe <semnatura>"), ca un refuz viitor sa arate UNDE e.
 #   Nimic nu se relaxeaza: inainte si dupa, orice user-agent in zona (in card sau nu) = refuz; se schimba doar codul refuzului pentru
 #   cardul recunoscut. Incarcatorul ascuns (v4.6.7) neatins.
+# v4.6.7b r2 (Jakarinos r1 NO-GO P2: "motivul refuzului poate fi falsificat"): la (a), o eticheta EXACTA pe gazda sau pe un stramos
+#   ajungea: <uploader-file-preview><input type="file"></uploader-file-preview> (fara fisier) muta user-agent-ul campului in "card" si
+#   refuzul devenea ciorna_cu_atasamente "1 atasament(e)" in loc de ciorna_necunoscuta. Acum cardul se recunoaste pe forma EXACTA din
+#   captura reala doar-citire paw-data\out\gemini_card_real_2212.html (un .txt pus de mana, netrimis): sablonul CARD_* nod cu nod
+#   (eticheta, clasele proprii, atributele permise cu valoare exacta sau forma ancorata, copiii in ordine, textul doar in cele doua
+#   etichete ale fisierului), parintele div.attachment-preview-wrapper, 1..CARD_MAX_FISIERE chip-uri (_e_card_recunoscut). Gazda e
+#   ua_atasament doar daca urcand pana la zona gaseste EXACT un container de card, iar acel card e recunoscut INTREG; orice abatere
+#   (element / atribut / clasa / text / ordine in plus sau lipsa, alt parinte, card in card, card gol) = ua_zona = ciorna_necunoscuta.
+#   Captura a mai aratat ca (1) cardul real NU contine niciun element pe care Chromium pune shadow root user-agent si (2) dupa
+#   "Incarca fisiere" apare in images-files-uploader un al 4-lea camp de fisier, <input type="file" name="Filedata" ...> (al incarcatorului
+#   Google), care se potriveste cu numaratorile de la 5b (user-agent pagina 4 -> 5, zona 0 -> 1, campurile incarcatorului 3). El nu e
+#   camp permis al incarcatorului (_intrare_fisier_permisa), deci 5b ramane ciorna_necunoscuta (refuz, ca pe v4.6.7). Nimic relaxat.
+# v4.6.7c (22.12.2026, testul de canal A4 pasul 5a pe v4.6.7b r2 instalat: chat nou, ciorna goala, Automat, dupa F5): Gemini randeaza
+#   acum cele trei butoane ale meniului de incarcare ("Incarca fisiere", "Adauga din Drive", "Alte optiuni de incarcare") cu o clasa in
+#   plus, `_mat-animation-noopable` (Angular Material, animatiile oprite; apare si pe butoanele zonei, ca avertisment de clasa). Restul
+#   formei e cel din 20.12: aceeasi eticheta, aceleasi alte clase, aceleasi atribute (stare, paw-data\out\gemini_stare_5a_2212_1543.txt:
+#   `necunoscute in zona: 3`, exact cele trei, copiii lor recunoscuti) -> `ciorna_necunoscuta` pe o ciorna goala. Acum:
+#   (a) INCARCATOR_ELEMENTE_V467C = EXACT cele trei semnaturi noi (forma din 20.12 + clasa `_mat-animation-noopable`, scrise intreg, ca
+#       perechi semnatura noua -> semnatura veche a aceluiasi buton); nicio regula pe prefix / subsir / clasa ignorata;
+#   (b) o semnatura V467C trece DOAR (_variante_v467c): cand in zona nu e niciun chip si niciun semn de atasament (analizeaza_arbore ->
+#       _necunoscute -> _motive_incarcator, `fara_fisier`; implicit False = refuz), cand apare EXACT o data (r2: in toata zona) si cand forma
+#       veche a aceluiasi buton lipseste (un buton in plus / dublat = refuz). Campurile de fisier cu fisiere selectate sunt refuzate
+#       inaintea oricarei alte verificari (verifica_fara_umbre, primul pas in _paza_ciorna, _ultima_paza, stare), deci nici acolo nu trec;
+#   (c) orice alta varianta (alt aria-label / data-test-id / jslog / clasa / atribut, buton in plus) ramane `incarcator_element:` (refuz).
+#   Avertismentele de clasa (mat-badge, lm-enabled pe butoanele zonei) raman avertismente, neschimbate. Formatul lui `stare` neschimbat.
+# v4.6.7c r2 (Jakarinos r1 NO-GO, 2 probleme):
+#   (1) clasele incarcatorului erau comparate dupa _clase_proprii, care scoate ORICE clasa `ng-*` / `_ng*` (_generat): o clasa arbitrara
+#       (ng-arbitrary-new-class, _ngarbitrary, ng-file-present) pe un buton ajungea la Enter. Acum incarcatorul (semnaturile listei inchise
+#       si V467C, radacina si parintele lui la recunoastere, campurile de fisier permise) compara clasele STRICT (_clase_incarcator): iese
+#       din comparatie DOAR INCARCATOR_CLASE_GENERATE = ng-star-inserted, cel mult o data pe element - singura clasa generata din cele 196
+#       de elemente ale celor 5 capturi 20.12 (paw_v467_calibrare, numarate pe fiecare semnatura); orice alta clasa = refuz. _clase_proprii
+#       ramane doar la cardul de atasament (acolo schimba codul refuzului, nu admite nimic);
+#   (2) unicitatea se numara doar in incarcatorul curent: un al doilea div.hidden-uploader sub acelasi parinte, cu o copie a unui buton
+#       (forma noua sau veche), dadea 2 incarcatoare, 0 blocante. Acum (_variante_v467c, din analizeaza_arbore) semnaturile V467C trec doar
+#       daca in TOATA zona de compunere (toate zonele, toate elementele) e EXACT un incarcator ascuns, fiecare semnatura noua apare EXACT o
+#       data si forma ei veche niciodata; in plus, mai mult de un incarcator in zone = `incarcator_multiplu:` (blocant, pe orice pagina -
+#       capturile 20.12 au exact 1).
 # Lansatorul (run_paw.ps1) tine lock-ul global gem, verifica CDP pe loopback si scrie markerul PAW_GATA / PAW_EROARE.
 # ASCII only.
 import sys, time, os, re, unicodedata, base64, json
@@ -364,6 +401,10 @@ RE_URL_LOCAL = re.compile(r"(?<![a-z0-9+.-])(?:blob|filesystem|data):")
 # `oferta.pdf` (fara punct la inceput) sau `x/oferta.pdf` nu se potriveste. Valorile reale (captura 20.12): `image/*,video/*` si lista de
 # 200 de extensii (.txt,.pdf,...,.c++,.clang-format,...,.zip).
 INCARCATOR_CLASE = ["hidden-uploader"]
+# v4.6.7c r2: singura clasa generata Angular vazuta in incarcator (radacina, toti descendentii) si pe parintele lui in cele 5 capturi 20.12
+# (196 de elemente: 72 de aparitii, cel mult una pe element; parintele simplified-input-menu-container fara nicio clasa generata).
+# Doar ea iese din comparatia claselor (_clase_incarcator), cel mult o data; orice alta `ng-*` / `_ng*` = clasa in plus = refuz.
+INCARCATOR_CLASE_GENERATE = ("ng-star-inserted",)
 INCARCATOR_PARINTE = ("div", ["simplified-input-menu-container"])
 INCARCATOR_BUNIC = "simplified-input-menu"
 INTRARE_FISIER_CLASE = ["hidden-file-input"]
@@ -411,6 +452,16 @@ INCARCATOR_ELEMENTE = frozenset((
     ('span', ('mat-mdc-list-item-unscoped-content',), ()),
 ))
 INCARCATOR_TEXTE = ('\xcencarc\u0103 fi\u0219iere', 'Adaug\u0103 din Drive', 'Alte op\u021biuni de \xeenc\u0103rcare')
+# v4.6.7c: cele trei butoane ale meniului cu clasa `_mat-animation-noopable` (pagina reala 22.12, vezi antetul): semnatura noua EXACTA ->
+# semnatura veche a aceluiasi buton (din INCARCATOR_ELEMENTE). Trec doar prin _variante_v467c (fara fisier, o data, fara forma veche).
+INCARCATOR_ELEMENTE_V467C = {
+    ('button', ('_mat-animation-noopable', 'lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mdc-list-item', 'mdc-list-item--with-leading-icon', 'mdc-list-item--with-one-line'), (('aria-disabled', 'false'), ('aria-haspopup', 'dialog'), ('aria-label', '\xcencarc\u0103 fi\u0219iere. Documente, date, fi\u0219iere cu cod'), ('data-test-id', 'local-images-files-uploader-button'), ('jslog', '255324;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLFtdXQ=='), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('role', 'menuitem'), ('type', 'button'))):
+        ('button', ('lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mdc-list-item', 'mdc-list-item--with-leading-icon', 'mdc-list-item--with-one-line'), (('aria-disabled', 'false'), ('aria-haspopup', 'dialog'), ('aria-label', '\xcencarc\u0103 fi\u0219iere. Documente, date, fi\u0219iere cu cod'), ('data-test-id', 'local-images-files-uploader-button'), ('jslog', '255324;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLFtdXQ=='), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('role', 'menuitem'), ('type', 'button'))),
+    ('button', ('_mat-animation-noopable', 'lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mat-mdc-tooltip-disabled', 'mat-mdc-tooltip-trigger', 'mdc-list-item', 'mdc-list-item--with-leading-icon', 'mdc-list-item--with-one-line'), (('aria-disabled', 'false'), ('aria-haspopup', 'dialog'), ('aria-label', 'Adaug\u0103 din Drive. Foi de calcul, Documente, Prezent\u0103ri'), ('data-test-id', 'uploader-drive-button'), ('gemtooltipposition', 'right'), ('jslog', '214149;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLFtdXQ=='), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('role', 'menuitem'), ('type', 'button'))):
+        ('button', ('lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mat-mdc-tooltip-disabled', 'mat-mdc-tooltip-trigger', 'mdc-list-item', 'mdc-list-item--with-leading-icon', 'mdc-list-item--with-one-line'), (('aria-disabled', 'false'), ('aria-haspopup', 'dialog'), ('aria-label', 'Adaug\u0103 din Drive. Foi de calcul, Documente, Prezent\u0103ri'), ('data-test-id', 'uploader-drive-button'), ('gemtooltipposition', 'right'), ('jslog', '214149;track:generic_click,impression;BardVeMetadataKey:W251bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLG51bGwsbnVsbCxudWxsLFtdXQ=='), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('role', 'menuitem'), ('type', 'button'))),
+    ('button', ('_mat-animation-noopable', 'lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mdc-list-item', 'mdc-list-item--with-leading-icon', 'mdc-list-item--with-one-line', 'more-upload-button'), (('aria-disabled', 'false'), ('aria-expanded', 'false'), ('aria-haspopup', 'menu'), ('cdkoverlayorigin', ''), ('jslog', '308515;track:generic_click,impression'), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('type', 'button'))):
+        ('button', ('lm-menu-item-theme', 'mat-mdc-list-item', 'mat-mdc-list-item-interactive', 'mat-mdc-list-item-single-line', 'mdc-list-item', 'mdc-list-item--with-leading-icon', 'mdc-list-item--with-one-line', 'more-upload-button'), (('aria-disabled', 'false'), ('aria-expanded', 'false'), ('aria-haspopup', 'menu'), ('cdkoverlayorigin', ''), ('jslog', '308515;track:generic_click,impression'), ('lmmenuitemtheme', ''), ('mat-list-item', ''), ('type', 'button'))),
+}
 # r18: in editor intra DOAR ce produce Quill pentru textul brief-ului: <p> pe linie, <br> singur intr-un <p> (linia goala), FARA niciun
 # atribut (_motiv_element) si in forma de mai jos (_text_editor); orice alta eticheta (span, div, b, code, a, style...) = element_in_editor:
 EDITOR_TAGURI = ("p", "br")
@@ -1085,8 +1136,20 @@ def _sub(n, stramos):
 # --- v4.6.7: incarcatorul ascuns al meniului "+" (vezi antetul) ---
 
 def _clase_proprii(n):
-    # clasele fara cele generate de Angular (`ng-*`), sortate (comparate EXACT cu listele INCARCATOR_*)
+    # clasele fara cele generate de Angular (`ng-*`), sortate; v4.6.7c r2: NU mai e folosita de incarcator (vezi _clase_incarcator),
+    # ramane doar pentru cardul de atasament (_nod_card_propriu / _e_card_recunoscut: schimba doar codul refuzului, nu admite nimic)
     return sorted(c for c in _clase(n) if not _generat(c))
+
+
+def _clase_incarcator(n):
+    # v4.6.7c r2 (Jakarinos r1 NO-GO, problema 1): clasele STRICTE ale unui element din incarcator, sortate: TOATE clasele, mai putin cel
+    # mult O aparitie din fiecare clasa din INCARCATOR_CLASE_GENERATE (singura clasa generata vazuta in incarcator in capturile 20.12).
+    # Orice alta clasa (si orice alta `ng-*` / `_ng*`, si o a doua aparitie a lui ng-star-inserted) ramane in lista -> nu se potriveste.
+    c = _clase(n)
+    for g in INCARCATOR_CLASE_GENERATE:
+        if g in c:
+            c.remove(g)
+    return sorted(c)
 
 
 def _doar_generate_goale(n, nume_ok):
@@ -1100,12 +1163,12 @@ def _e_incarcator_ascuns(n):
     <simplified-input-menu>; in el nu sta niciun element cu atributul contenteditable (oricare valoare: editorul, clipboard-ul, alt camp)
     si niciun rich-textarea - altfel nu e incarcator, iar subarborele se analizeaza normal. Orice abatere = False (regulile obisnuite ->
     refuz pe cuvintele de atasament / editabil:)."""
-    if n.tag != "div" or _clase_proprii(n) != INCARCATOR_CLASE or n.attrs.get("aria-hidden") != "true":
+    if n.tag != "div" or _clase_incarcator(n) != INCARCATOR_CLASE or n.attrs.get("aria-hidden") != "true":
         return False
     if not _doar_generate_goale(n, ("class", "aria-hidden")):
         return False
     p = n.parinte
-    if p is None or p.tag != INCARCATOR_PARINTE[0] or _clase_proprii(p) != INCARCATOR_PARINTE[1]:
+    if p is None or p.tag != INCARCATOR_PARINTE[0] or _clase_incarcator(p) != INCARCATOR_PARINTE[1]:
         return False
     if p.parinte is None or p.parinte.tag != INCARCATOR_BUNIC:
         return False
@@ -1126,7 +1189,7 @@ def _intrare_fisier_permisa(n):
     # v4.6.7: campul de fisier EXACT din incarcator: <input type="file" class="hidden-file-input [generate]" accept="<ACCEPT_FORMA>"
     # [multiple=""] [style=""] [_ngcontent-* gol]> - niciun alt atribut (value, name, capture, webkitdirectory...), fara copii
     a = n.attrs
-    if n.tag != "input" or a.get("type") != "file" or _clase_proprii(n) != INTRARE_FISIER_CLASE or n.copii:
+    if n.tag != "input" or a.get("type") != "file" or _clase_incarcator(n) != INTRARE_FISIER_CLASE or n.copii:
         return False
     if not ACCEPT_FORMA.fullmatch(a.get("accept", "")):
         return False
@@ -1139,6 +1202,7 @@ def _semnatura_incarcator(d):
     # r2: (tag, clasele proprii sortate, atributele sortate) - fara `class`, fara atributele generate Angular GOALE, fara style="";
     # `accept` pe un <input> cu valoarea de forma ACCEPT_FORMA devine VALOARE_ACCEPT (lista de extensii variaza; orice alta forma ramane
     # bruta, deci nu se potriveste). Comparata EXACT (egalitate de tuple) cu INCARCATOR_ELEMENTE.
+    # v4.6.7c r2: clasele = _clase_incarcator (STRICTE: doar ng-star-inserted, cel mult o data, iese din comparatie; orice alta ng-* ramane)
     atr = []
     for k, v in d.attrs.items():
         if k == "class" or (ATR_GENERAT.fullmatch(k) and v == "") or _style_gol(k, v):
@@ -1146,22 +1210,41 @@ def _semnatura_incarcator(d):
         if k == "accept" and d.tag == "input" and ACCEPT_FORMA.fullmatch(v):
             v = VALOARE_ACCEPT
         atr.append((k, v))
-    return (d.tag, tuple(_clase_proprii(d)), tuple(sorted(atr)))
+    return (d.tag, tuple(_clase_incarcator(d)), tuple(sorted(atr)))
 
 
-def _motiv_incarcator_element(d):
+def _motiv_incarcator_element(d, permise_v467c):
     # r2: chip / semn de atasament -> "atasament"; altfel elementul trebuie sa fie EXACT unul din INCARCATOR_ELEMENTE -> altfel "element"
+    # v4.6.7c: sau EXACT una din semnaturile V467C permise in acest incarcator (_variante_v467c)
     if d.tag == CHIP or _e_semn(d):
         return "atasament", "tag:" + _ascii(d.tag)[:SURSA_AFISATA]
     sem = _semnatura_incarcator(d)
-    if sem not in INCARCATOR_ELEMENTE:
+    if sem not in INCARCATOR_ELEMENTE and sem not in permise_v467c:
         return "element", "semnatura:" + _ascii(repr(sem))[:SURSA_AFISATA]
     return None
 
 
-def _motive_incarcator(rad):
+def _incarcatoare(zone):
+    # v4.6.7c r2: TOATE incarcatoarele ascunse recunoscute din zonele de compunere (oriunde in ele: si sub semne, si unul in altul)
+    return [n for z in zone for n in _cu_descendenti(z) if n.tag != "#text" and _e_incarcator_ascuns(n)]
+
+
+def _variante_v467c(zone, fara_fisier):
+    # v4.6.7c: semnaturile din INCARCATOR_ELEMENTE_V467C care trec: DOAR fara fisier in ciorna (fara_fisier = niciun chip si niciun semn
+    # de atasament in zone, din analizeaza_arbore) si fara forma veche a aceluiasi buton (buton dublat / in plus = refuz). Orice altceva =
+    # multimea goala -> elementele raman incarcator_element: (refuz).
+    # r2 (Jakarinos r1 NO-GO, problema 2): numaratoarea se face pe TOATA zona de compunere (toate zonele, toate elementele, nu doar
+    # incarcatorul): EXACT un incarcator ascuns in zone, fiecare semnatura noua EXACT o data si forma ei veche de zero ori.
+    if fara_fisier is not True or len(_incarcatoare(zone)) != 1:
+        return frozenset()
+    sem = [_semnatura_incarcator(d) for z in zone for d in _cu_descendenti(z) if d.tag != "#text"]
+    return frozenset(s for s, vechi in INCARCATOR_ELEMENTE_V467C.items() if sem.count(s) == 1 and sem.count(vechi) == 0)
+
+
+def _motive_incarcator(rad, permise_v467c=frozenset()):
     # v4.6.7: TOATE motivele din incarcatorul ascuns rad (radacina inclusa), ca perechi (motiv, sursa); toate BLOCANTE (prefixul
     # `incarcator_` nu e in MOTIVE_AVERTISMENT). r2: textele = gol pe textul BRUT (doar spatii albe HTML) sau EXACT INCARCATOR_TEXTE.
+    # v4.6.7c r2: permise_v467c (implicit gol = semnaturile V467C refuzate) = _variante_v467c pe toate zonele, din analizeaza_arbore
     out = []
     for d in _cu_descendenti(rad):
         if d.tag == "#text":
@@ -1169,7 +1252,7 @@ def _motive_incarcator(rad):
             if b != "" and b not in INCARCATOR_TEXTE:
                 out.append(("incarcator_text:" + (_ascii(b) or _vizibil(b))[:TEXT_AFISAT], ""))
             continue
-        m = _motiv_incarcator_element(d)
+        m = _motiv_incarcator_element(d, permise_v467c)
         if m:
             out.append(("incarcator_%s:%s" % (m[0], _semnatura_token(d)), m[1]))
     return out
@@ -1608,7 +1691,7 @@ def _motiv_element(n, ctrl, in_editor=False):
     return "element:" + sem, ctrl, ""
 
 
-def _necunoscute(zona, editoare, ids=None):
+def _necunoscute(zona, editoare, ids=None, permise_v467c=frozenset()):
     """Elementele / textele din zona (r6: SI ELEMENTUL ZONEI INSESI, primul verificat) care NU fac parte din structura recunoscuta
     a ciornei goale (lista de motive). Se sar DOAR chip-urile si semnele (numarate separat, si pe zona: orice chip / semn = refuz in
     verifica_fara_atasamente). r18 (Jakarinos NO-GO r7): script / style / template / noscript NU se mai sar (nici in zona, nici in
@@ -1616,6 +1699,7 @@ def _necunoscute(zona, editoare, ids=None):
     r7: UN SINGUR traseu pentru toate elementele - fiecare (zona, invelisuri, editor, descendenti) trece prin
     _motiv_element (deci prin _semnal); editorul si descendentii lui poarta doar contextul in_editor, nu o alta functie.
     r8: lista de perechi (motiv, sursa); sursa e "" pentru motivele fara semnal (element: / text...)."""
+    # v4.6.7c r2: permise_v467c (din analizeaza_arbore, _variante_v467c pe toate zonele) merge doar la incarcatorul ascuns
     out = []
     st = [(zona, None, False)]              # r6 (Jakarinos r5 P1): zona insasi, cu aceleasi reguli ca orice element; apoi continutul ei
     while st:
@@ -1629,7 +1713,7 @@ def _necunoscute(zona, editoare, ids=None):
         if n.tag == CHIP or _e_semn(n):
             continue                        # numarate separat (atasamente / semne): refuz acolo
         if not in_editor and _e_incarcator_ascuns(n):
-            out.extend(_motive_incarcator(n))   # v4.6.7: incarcatorul ascuns, cu regulile lui (toate blocante); copiii nu mai trec pe aici
+            out.extend(_motive_incarcator(n, permise_v467c))   # v4.6.7: incarcatorul ascuns, cu regulile lui (toate blocante); copiii nu mai trec pe aici
             continue
         if any(n is e for e in editoare):
             in_editor = True                # r7: editorul = acelasi traseu, cu context (nu o cale separata)
@@ -1722,8 +1806,13 @@ def analizeaza_arbore(radacina, trunchiate=()):
         if n.attrs.get("id"):
             ids.setdefault(n.attrs["id"], []).append(n)
     necunoscute = []                        # r2: verificarea pozitiva (tot ce nu e structura recunoscuta a ciornei goale)
+    fara_fisier = atas == 0 and semne == 0  # v4.6.7c: semnaturile V467C ale incarcatorului trec doar fara niciun chip / semn in zone
+    permise_v467c = _variante_v467c(zone, fara_fisier)  # v4.6.7c r2: numarate pe TOATE zonele (un incarcator, fiecare buton o data)
     for z in zone:
-        necunoscute.extend(_necunoscute(z, editoare, ids))
+        necunoscute.extend(_necunoscute(z, editoare, ids, permise_v467c))
+    incarcatoare = len(_incarcatoare(zone))
+    if incarcatoare > 1:                    # v4.6.7c r2: in zona de compunere cel mult UN incarcator ascuns (capturile: exact 1) -> refuz
+        necunoscute.append(("incarcator_multiplu:%d incarcatoare ascunse in zona" % incarcatoare, ""))
     for x in trunchiate:                    # r20: text taiat de CDP in zona (si in editor) = nu stiu ce scrie -> refuz
         if any(_sub(x, z) for z in zone):
             necunoscute.append(("text_trunchiat_cdp:%d unitati UTF-16 citite" % _u16(x.date), ""))
@@ -1747,7 +1836,6 @@ def analizeaza_arbore(radacina, trunchiate=()):
     # doar pe `blocante` (motivele din afara MOTIVE_AVERTISMENT - si orice motiv nou); decorul (MOTIVE_AVERTISMENT) = `avertismente`
     blocante = [x for x in necunoscute if not _e_avertisment(x[0])]
     avertismente = [x for x in necunoscute if _e_avertisment(x[0])]
-    incarcatoare = sum(1 for z in zone for n in _cu_descendenti(z) if n.tag != "#text" and _e_incarcator_ascuns(n))   # v4.6.7: afisare
     return {"editoare": len(editoare), "zone": len(zone), "atasamente": atas, "semne": semne, "text_editor": text_editor,
             "incarcatoare": incarcatoare,
             "detalii": ["%s x%d" % (k, v) for k, v in sorted(detalii.items())][:12], "editabile_pagina": editabile_pagina,
@@ -1954,6 +2042,67 @@ def _taiat_cdp(s):
 CHEI_UMBRE_CDP = ("deschise", "inchise", "alt_tip", "ua_pagina", "ua_zona", "documente_iframe", "ua_incarcator",   # v4.6.7: + ua_incarcator
                   "ua_atasament")                                                                                  # v4.6.7b: + ua_atasament
 GAZDE_UA_AFISATE = 10                          # v4.6.7b: cate gazde user-agent din zona arata `stare` (diagnostic, nu decide)
+# v4.6.7b r2 (Jakarinos r1 NO-GO P2): cardul fisierului atasat = forma EXACTA din captura reala doar-citire
+# paw-data\out\gemini_card_real_2212.html (ciorna cu UN .txt pus de mana, netrimis; valorile atributelor TAIATE la 120 de caractere de
+# captura, textele marcate [T:...]). Sablon nod cu nod (_nod_card): eticheta, clasele proprii (fara ng-*), atributele permise (nume EXACT
+# -> valoare EXACTA sau forma ancorata), copiii elemente IN ORDINE, textul (numele / tipul fisierului) doar unde l-a avut captura.
+# `deschise` = clasa taiata de captura: se cer clasele INTREGI vazute (ultima, posibil taiata, nu), altele sunt permise. Un atribut lipsa
+# e permis (mat-ripple-loader-* dispar dupa primul hover), unul in plus / alta valoare = cardul NU e recunoscut.
+CARD_RADACINA = "uploader-file-preview-container"
+CARD_PARINTE = ("div", ["attachment-preview-wrapper"])         # parintele direct: <div class="attachment-preview-wrapper [ng-*]" style="">
+CARD_MAX_FISIERE = 10                                          # chip-uri (uploader-file-preview) in card; captura: 1
+
+
+def _nod_card(tag, clase, atr=(), copii=(), text=False, deschise=False):
+    return (tag, tuple(sorted(clase)), dict(atr), tuple(copii), text, deschise)
+
+
+_R = lambda tipar: re.compile(tipar)                         # forma ancorata (comparata cu fullmatch)
+# de jos in sus, ca in captura: butonul de eliminare (gem-icon-button > button > ripple, gem-icon > mat-icon "close", focus, touch)
+CARD_MAT_ICON = _nod_card("mat-icon", ["mat-icon", "notranslate", "lm-icon-s", "lumi-symbols", "mat-ligature-font", "mat-icon-no-color"],
+                          atr=(("aria-hidden", "true"), ("data-mat-icon-name", "close"), ("data-mat-icon-namespace", "lumi-symbols"),
+                               ("data-mat-icon-type", "font"), ("fonticon", "close"), ("role", "img")))
+CARD_BUTON = _nod_card("button", ["mdc-icon-button", "mat-mdc-icon-button", "mat-mdc-button-base", "mat-badge", "mat-unthemed",
+                                  "_mat-animation-noopable"], deschise=True,
+                       atr=(("aria-disabled", "false"), ("aria-label", _R(r"close [^\x00-\x1f\x7f]{1,255}")),
+                            ("jslog", "305702;track:generic_click,impression"), ("mat-ripple-loader-centered", ""),
+                            ("mat-ripple-loader-class-name", "mat-mdc-button-ripple"), ("mat-ripple-loader-uninitialized", ""),
+                            ("matbadgeposition", "after"), ("maticonbutton", "")),
+                       copii=(_nod_card("span", ["mat-mdc-button-persistent-ripple", "mdc-icon-button__ripple"]),
+                              _nod_card("gem-icon", [], copii=(CARD_MAT_ICON,)),
+                              _nod_card("span", ["mat-focus-indicator"]),
+                              _nod_card("span", ["mat-mdc-button-touch-target"])))
+CARD_BUTON_INCHIDE = _nod_card("gem-icon-button", ["gem-attachment-close-button", "gem-button", "gem-button-badge-size-small",
+                                                   "gem-button-size-xsmall", "gem-button-type-tonal"], deschise=True,
+                               atr=(("fonticonname", "close"), ("size", "xsmall"), ("theme", "lm"), ("type", "tonal")),
+                               copii=(CARD_BUTON,))
+# continutul chip-ului: tipul (TXT) + numele (test) - singurele texte - si butonul de eliminare
+CARD_CONTINUT = _nod_card("span", ["gem-attachment-content"],
+                          copii=(_nod_card("span", ["gem-attachment-extension-label", "gds-body-s"], text=True),
+                                 _nod_card("span", ["gem-attachment-text", "gds-body-s"], text=True),
+                                 CARD_BUTON_INCHIDE))
+CARD_ACTIUNE = _nod_card("span", ["mat-mdc-chip-action", "mdc-evolution-chip__action", "mdc-evolution-chip__action--presentational"],
+                         deschise=True, atr=(("aria-disabled", "false"), ("matchipcontent", "")),
+                         copii=(_nod_card("span", ["mdc-evolution-chip__text-label", "mat-mdc-chip-action-label"], copii=(
+                                    CARD_CONTINUT, _nod_card("span", ["mat-mdc-chip-primary-focus-indicator", "mat-focus-indicator"]))),
+                                _nod_card("span", ["mat-mdc-chip-touch-target"])))
+CARD_MAT_CHIP = _nod_card("mat-basic-chip", ["mat-mdc-chip", "mat-ripple", "mat-primary", "mat-mdc-basic-chip", "_mat-animation-noopable"],
+                          atr=(("id", _R(r"mat-mdc-chip-[0-9]{1,6}")),
+                               ("jslog", _R(r"214057;track:impression;BardVeMetadataKey:[A-Za-z0-9+/_-]{1,20000}={0,2}")),
+                               ("mat-ripple-loader-class-name", "mat-mdc-chip-ripple"), ("mat-ripple-loader-disabled", ""),
+                               ("mat-ripple-loader-uninitialized", ""), ("matripple", "")),
+                          copii=(_nod_card("span", ["mat-mdc-chip-focus-overlay"]),
+                                 _nod_card("span", ["mdc-evolution-chip__cell", "mdc-evolution-chip__cell--primary"],
+                                           copii=(CARD_ACTIUNE,))))
+# chip-ul unui fisier: uploader-file-preview > div (tooltip) > gem-attachment > mat-basic-chip
+CARD_CHIP = _nod_card("uploader-file-preview", ["file-preview-chip"], copii=(
+    _nod_card("div", ["mat-mdc-tooltip-trigger", "file-preview-container", "lm-enabled"],
+              atr=(("aria-describedby", _R(r"cdk-describedby-message-ng-[0-9]{1,6}-[0-9]{1,6}")), ("aria-live", "off"),
+                   ("cdk-describedby-host", _R(r"ng-[0-9]{1,6}"))),
+              copii=(_nod_card("gem-attachment", ["gem-attachment", "gds-label-l", "gem-attachment-tile", "lm-enabled"],
+                               atr=(("tabindex", "0"),), copii=(CARD_MAT_CHIP,)),)),))
+# radacina: 1..CARD_MAX_FISIERE chip-uri, nimic altceva (_e_card_recunoscut)
+CARD_RADACINA_NOD = _nod_card(CARD_RADACINA, ["uploader-file-preview-container"])
 TIPURI_UMBRE = {"open": "deschise", "closed": "inchise"}     # orice alt tip in afara de "user-agent" = "alt_tip" (refuz, ca open / closed)
 
 
@@ -2064,18 +2213,87 @@ def _arbore_cdp(doc):
     return rad, umbre, trunchiate
 
 
+def _atribut_neutru(k, v):
+    # v4.6.7b r2: nu face parte din forma comparata a cardului (ca la _semnatura_incarcator): class (comparata separat), atributele
+    # generate Angular GOALE (_ngcontent-* / _nghost-*), style=""
+    return k == "class" or (ATR_GENERAT.fullmatch(k) is not None and v == "") or _style_gol(k, v)
+
+
+def _nod_card_propriu(n, sablon):
+    # v4.6.7b r2: elementul n insusi (fara copii) are forma nodului `sablon` (_nod_card): eticheta EXACTA; clasele proprii (fara ng-*)
+    # EXACT cele din sablon (`deschise`: cel putin ele); fiecare atribut - in afara de class, de cele generate Angular GOALE si de
+    # style="" - e permis de sablon, cu valoarea EXACTA (sir) sau de forma ancorata (re, fullmatch)
+    tag, clase, atr, _copii, _text, deschise = sablon
+    if n.tag != tag:
+        return False
+    proprii = tuple(_clase_proprii(n))
+    if not (set(clase) <= set(proprii) if deschise else proprii == clase):
+        return False
+    for k, v in n.attrs.items():
+        if _atribut_neutru(k, v):
+            continue
+        if k not in atr:
+            return False
+        r = atr[k]
+        if not (v == r if isinstance(r, str) else r.fullmatch(v) is not None):
+            return False
+    return True
+
+
+def _potriveste_card(n, sablon):
+    # v4.6.7b r2: n si TOT subarborele lui au forma `sablon`: elementul (_nod_card_propriu), copiii elemente EXACT copiii sablonului, in
+    # ordine (niciunul in plus / lipsa); textul cu continut doar unde sablonul are text=True (numele / tipul fisierului, variabile), in rest
+    # doar spatii albe HTML. Adancimea e cea a sablonului (fixa), nu a paginii.
+    if not _nod_card_propriu(n, sablon):
+        return False
+    elemente = []
+    for c in n.copii:
+        if c.tag == "#text":
+            if not sablon[4] and c.date.strip(" \t\n\r\f"):
+                return False
+            continue
+        elemente.append(c)
+    return len(elemente) == len(sablon[3]) and all(_potriveste_card(c, s) for c, s in zip(elemente, sablon[3]))
+
+
+def _e_card_recunoscut(r):
+    """v4.6.7b r2 (Jakarinos r1 NO-GO P2: "eticheta gazdei nu dovedeste cardul"): r e cardul fisierelor atasate in forma EXACTA din pagina
+    reala (captura gemini_card_real_2212, vezi CARD_*): radacina CARD_RADACINA_NOD, copil direct al lui CARD_PARINTE (doar clasa lui
+    proprie si style=""), cu 1..CARD_MAX_FISIERE copii elemente, fiecare un chip intreg CARD_CHIP (_potriveste_card), si fara text.
+    Orice abatere (alt element, atribut, clasa, text, ordine, card in card) = False -> user-agent-ul ramane ua_zona = ciorna_necunoscuta."""
+    if not _nod_card_propriu(r, CARD_RADACINA_NOD):
+        return False
+    p = r.parinte
+    if (p is None or p.tag != CARD_PARINTE[0] or _clase_proprii(p) != CARD_PARINTE[1]
+            or not all(_atribut_neutru(k, v) for k, v in p.attrs.items())):
+        return False
+    elemente = []
+    for c in r.copii:
+        if c.tag == "#text":
+            if c.date.strip(" \t\n\r\f"):
+                return False
+            continue
+        elemente.append(c)
+    return 1 <= len(elemente) <= CARD_MAX_FISIERE and all(_potriveste_card(c, CARD_CHIP) for c in elemente)
+
+
 def _in_card_atasament(n):
-    # v4.6.7b: gazda n e IN cardul unui fisier atasat: n sau un stramos al lui, urcand pana la prima zona (ZONA, exclusiv), are eticheta
-    # EXACT din SEMN_TAGURI (uploader-file-preview, uploader-file-preview-container, file-preview). Doar etichetele, nu si clasele /
-    # data-test-id din _e_semn: la 5b, div.text-input-field (zona de drop, care contine si editorul) e numarat ca semn, deci clasele ar
-    # muta in "card" tot user-agent-ul din jurul editorului. Rezultatul nu poate
-    # lasa nimic sa treaca: ua_atasament e refuz, ca ua_zona; schimba doar codul refuzului (cu_atasamente in loc de necunoscuta).
-    q = n
+    # v4.6.7b: gazda n a unui shadow root user-agent din zona e IN cardul fisierelor atasate -> ua_atasament (refuz ciorna_cu_atasamente);
+    # altfel ua_zona (refuz ciorna_necunoscuta). Rezultatul nu poate lasa nimic sa treaca (ambele sunt refuz), schimba doar codul.
+    # r2 (Jakarinos r1 NO-GO P2): in r1 ajungea ca n sau un stramos sa aiba o eticheta din SEMN_TAGURI, deci
+    # <uploader-file-preview><input type="file"></uploader-file-preview> muta user-agent-ul campului in "card". Acum: urcand de la n pana
+    # la prima zona (exclusiv) se gaseste EXACT un CARD_RADACINA (n insusi sau un stramos), iar acel card e recunoscut INTREG
+    # (_e_card_recunoscut) - deci n e un nod al sablonului cardului real. Clasele largi *file-preview* (_e_semn) nu decid nimic aici.
+    if n.tag == "#text":
+        return False
+    q, card = n, None
     while q is not None and not _e_zona(q):
-        if q.tag in SEMN_TAGURI:
-            return True
+        if q.tag == CARD_RADACINA:
+            if card is not None:
+                return False                # card in card: nu e forma reala
+            card = q
         q = q.parinte
-    return False
+    return card is not None and _e_card_recunoscut(card)
 
 
 def _instantaneu(pg):

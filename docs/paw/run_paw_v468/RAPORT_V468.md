@@ -1,5 +1,12 @@
 # Paw v4.6.8 - jak pe Codex 0.179.0 + gpt-6.3-astra (NEINSTALAT) - raport
 
+## Rebazare r7 (28.12.2026): baza = Gemini v4.6.7c, instalat azi
+
+v4.6.7c (PR #1493 head `c637bdcb`: `gemini_pw.py` `6208C95C...`, `SHA256.json` `3DC39330...`) s-a instalat pe 28.12 si testul ei de
+canal a trecut (marker `Razvan-v467c`). Fata de r6 se schimba DOAR baza: `run_paw_v464` = pachetul v4.6.7c (merge),
+`run_paw_v468/gemini_pw.py` = copia lui octet cu octet, linia `gemini_pw.py` din `SHA256.json`. `jak.ps1`, `jak_config_probe.py`,
+`install.ps1`, `run_paw.ps1` si fisierele cdx: NEATINSE (aceleasi hash-uri ca la r5 / r6).
+
 ## Rebazare r6 (22.12.2026): baza = Gemini v4.6.7b, nu v4.6.6
 
 Pe 22.12 s-a instalat v4.6.7 (PR #1467: `gemini_pw.py` `095A8556...`, `cgpt_pw.py` `F2356E7C...`, `SHA256.json` `5457CA74...`),
