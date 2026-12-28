@@ -182,6 +182,19 @@ describe('r6 (review r63 pe #1541 r5): planul ține de contul logat', () => {
     const ra = await reiaIntentie({ registru, rpcFn: s.rpcFn, id: ID, plan, utilizator: 'A' })
     expect(ra.stare).toBe('ok'); expect(s.apeluri).toHaveLength(2); expect(s.apeluri[1]).toEqual(s.apeluri[0])
   })
+  it('(3) jak r1: în card sesiunea se citește DUPĂ dialog — A deschide „Reia”, sesiunea devine B cât e deschis, OK = nimic trimis', async () => {
+    const registru = registruPlanuri(memorie()); const s = server()
+    s.cade = true
+    await executaIntentie({ registru, rpcFn: s.rpcFn, id: ID, construieste: formular(), utilizator: 'A' })
+    s.cade = false
+    let sesiune = 'A'
+    const al = await alegeIntentieVeche({ registru, rpcFn: s.rpcFn, id: ID, planVechi: registru.citeste(ID), utilizator: async () => sesiune,
+      confirma: () => { sesiune = 'B'; return true } })
+    expect(al.rez.stare).toBe('alt_cont'); expect(s.apeluri).toHaveLength(1)
+    sesiune = 'A'
+    const al2 = await alegeIntentieVeche({ registru, rpcFn: s.rpcFn, id: ID, planVechi: registru.citeste(ID), utilizator: async () => sesiune, confirma: () => true })
+    expect(al2.rez.stare).toBe('ok'); expect(s.apeluri).toHaveLength(2)
+  })
   it('(3) planul scris înainte de r6 (fără cont) cu confirmarea juridică nu se reia; B renunță și salvează cu bifa lui', async () => {
     const registru = registruPlanuri(memorie()); const s = server()
     const vechi = { v: 1, creat_la: '2026-12-28T08:00:00Z', ...formular()() }
@@ -225,7 +238,7 @@ describe('r6 (review r63 pe #1541 r5): planul ține de contul logat', () => {
     expect(cf).toMatch(/const uidSesiune = async \(\) => \{ const \{ data \} = await supabase\.auth\.getSession\(\); return data\?\.session\?\.user\?\.id \?\? null \}/)
     expect(cf).toMatch(/executa: async \(id, construieste, uidCerut\) => executaIntentie\(\{[^\n]*utilizator: await uidSesiune\(\), \.\.\.cerut\(uidCerut\) \}\)/)
     expect(cf).toMatch(/reia: async \(id, plan, uidCerut\) => reiaIntentie\(\{[^\n]*utilizator: await uidSesiune\(\), \.\.\.cerut\(uidCerut\) \}\)/)
-    expect(cf).toMatch(/alege: async \(id, planVechi\) => alegeIntentieVeche\(\{[^\n]*utilizator: await uidSesiune\(\) \}\)/)
+    expect(cf).toMatch(/alege: \(id, planVechi\) => alegeIntentieVeche\(\{[^\n]*utilizator: uidSesiune \}\)/)
     const emite = src.slice(src.indexOf('  const emiteComanda = async (c) => {'), src.indexOf('  // ── TKT-2026-0347: cererile către RPC-urile 20270110a'))
     expect(emite).toMatch(/\? await salvareCF\.reia\(idEmitere, planVechi, cine\.uid\)/)
     expect(emite).toMatch(/\}\), cine\.uid\)\n/)

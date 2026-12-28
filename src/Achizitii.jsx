@@ -2126,7 +2126,8 @@ export default function AchizitiiPage() {
       executa: async (id, construieste, uidCerut) => executaIntentie({ registru: registruCF, rpcFn, id, construieste, utilizator: await uidSesiune(), ...cerut(uidCerut) }),
       reia: async (id, plan, uidCerut) => reiaIntentie({ registru: registruCF, rpcFn, id, plan, utilizator: await uidSesiune(), ...cerut(uidCerut) }),
       renunta: (id, plan) => renuntaIntentie({ registru: registruCF, id, plan }),
-      alege: async (id, planVechi) => alegeIntentieVeche({ registru: registruCF, rpcFn, id, planVechi, confirma: m => window.confirm(m), utilizator: await uidSesiune() }),
+      // jak r1: sesiunea se citește DUPĂ dialogul de alegere (funcția, nu valoarea)
+      alege: (id, planVechi) => alegeIntentieVeche({ registru: registruCF, rpcFn, id, planVechi, confirma: m => window.confirm(m), utilizator: uidSesiune }),
     }
   }, [registruCF])
   // acțiunile din cardul comenzii: intenția de acum; dacă pe comandă e o salvare neconfirmată ALTA, omul alege întâi (reia / renunță) și

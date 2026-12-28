@@ -178,10 +178,13 @@ export function renuntaIntentie({ registru, id, plan }) {
 }
 // alegerea omului pentru o intenție veche (din cardul comenzii / din cererea internă), cu două întrebări (confirma = window.confirm):
 // OK la prima = reia; altfel OK la a doua = renunță; altfel nimic. Intenția cerută ACUM nu se trimite în niciun caz (se cere din nou).
+// r6 (jak r1, P1): `utilizator` poate fi o funcție (citirea sesiunii); se cheamă DUPĂ dialog — cât stă deschis, sesiunea se poate schimba
+// (altă filă), iar planul cu confirmarea lui A nu trebuie să plece cu sesiunea lui B
 export async function alegeIntentieVeche({ registru, rpcFn, id, planVechi, confirma, utilizator }) {
   const d = descriereIntentie(planVechi)
   if (confirma(`Există o salvare NECONFIRMATĂ: ${d}.\nCe ați cerut acum NU s-a trimis.\n\nOK = reiau salvarea neconfirmată (se retrimite exact ea, fără dublare)\nAnulează = aleg dacă renunț la ea`)) {
-    return { actiune: 'reia', rez: await reiaIntentie({ registru, rpcFn, id, plan: planVechi, utilizator }) }
+    const cont = typeof utilizator === 'function' ? await utilizator() : utilizator
+    return { actiune: 'reia', rez: await reiaIntentie({ registru, rpcFn, id, plan: planVechi, utilizator: cont }) }
   }
   if (confirma(`Renunțați la salvarea neconfirmată (${d})?\nNu se mai trimite niciodată; dacă s-a înregistrat totuși, o vedeți după reîncărcare.`)) {
     return { actiune: 'renunta', scoasa: renuntaIntentie({ registru, id, plan: planVechi }) }
