@@ -11,6 +11,9 @@
 //   scriere: fn_ofertare_licitatie_loturi_seteaza(p_licitatie_id, p_stare, p_loturi jsonb)
 //            fn_ofertare_documente_lot_seteaza(p_document_ids bigint[], p_stare, p_loturi int[], p_nota)
 //   drept:   owner / responsabilul licitației / admin Ofertare — altfel RPC-ul dă 42501 și mesajul se AFIȘEAZĂ.
+//            Același drept, pe ambele RPC-uri: fn_ofertare_source_pack_poate_decide(p_licitatie_id). Ecranul îl citește la deschidere
+//            (legat de licitație + cont, ca în OfertareOcrLocal.jsx): fără drept, butoanele de setare și de triere sunt dezactivate cu
+//            motivul scris; cât dreptul nu e citit, ele AȘTEAPTĂ („se verifică…”); eroarea de citire se afișează, cu reîncercare.
 // Conservator: nimic automat, nicio sugestie AI, nicio regulă pe nume. Eticheta „nume: LOT n” e doar informativă.
 // Serverul e poarta reală (fail-closed); UI-ul doar explică și nu pornește ce știe că va fi refuzat.
 // ════════════════════════════════════════════════════════════════
@@ -173,8 +176,22 @@ export function BannerLoturi({ elig, onDeschide }) {
 const PE_PAG = 100
 const LOT_GOL = { nr:'', denumire:'', valoare:'', participam:false }
 
-export default function OfertareLoturi({ licitatieId, onSchimbare = null }) {
+// Dreptul de setare / triere (fn_ofertare_source_pack_poate_decide), legat de licitație + cont.
+// drept = null | { licId, uid, permis } | { licId, uid, eroare }. Doar `permis === true` pe aceeași licitație și același cont deschide.
+export function stareDrept(drept, licitatieId, uid) {
+  if (!drept || drept.licId !== licitatieId || drept.uid !== uid) return 'verific'
+  if (drept.eroare) return 'eroare'
+  return drept.permis === true ? 'permis' : 'refuz'
+}
+// Responsabilul care contează pe server e DOAR responsabil_id (responsabilul 2 nu are dreptul acesta) → doar numele lui.
+const cuNume = nume => { const n = String(nume || '').trim(); return n ? ` (${n})` : '' }
+export const textFaraDreptLoturi = nume => `Loturile le setează responsabilul licitației${cuNume(nume)} sau un administrator Ofertare`
+export const textFaraDreptTriere = nume => `Trierea documentelor pe loturi o face responsabilul licitației${cuNume(nume)} sau un administrator Ofertare`
+
+export default function OfertareLoturi({ licitatieId, profileId = null, responsabilNume = null, onSchimbare = null }) {
   const elig = useEligibilitateLoturi(licitatieId)
+  const [drept, setDrept] = useState(null)
+  const [dreptTry, setDreptTry] = useState(0)
   const [loturi, setLoturi] = useState(null)        // din BD
   const [draft, setDraft] = useState([])            // editorul
   const [editeaza, setEditeaza] = useState(false)
@@ -213,6 +230,23 @@ export default function OfertareLoturi({ licitatieId, onSchimbare = null }) {
   useEffect(() => { load() }, [load])
   const reincarcaTot = async () => { elig.reincarca(); await load(); onSchimbare?.() }
 
+  // Dreptul: citit la deschidere și la schimbarea licitației / contului / reîncercare. Fail-closed: doar true deschide;
+  // eroarea tehnică e afișată distinct (nu se confundă cu „n-ai drept”), cu reîncercare.
+  useEffect(() => {
+    if (!licitatieId) return
+    let viu = true; setDrept(null)
+    const cheie = { licId: licitatieId, uid: profileId }
+    Promise.resolve().then(() => supabase.rpc('fn_ofertare_source_pack_poate_decide', { p_licitatie_id: licitatieId }))
+      .then(({ data, error }) => { if (viu) setDrept(error ? { ...cheie, eroare: error.message || 'eroare' } : { ...cheie, permis: data === true }) })
+      .catch(e => { if (viu) setDrept({ ...cheie, eroare: e?.message || 'eroare de rețea' }) })
+    return () => { viu = false }
+  }, [licitatieId, profileId, dreptTry])
+  const drSt = stareDrept(drept, licitatieId, profileId)
+  const poateDecide = drSt === 'permis'
+  // refuz de drept venit de la server (dreptul s-a schimbat între timp) → se recitește, ca butoanele să arate starea reală
+  const laRefuz = error => { if (error?.code === '42501') setDreptTry(k => k + 1) }
+  const motivBlocare = drSt === 'verific' ? 'Se verifică dreptul de setare…' : drSt === 'eroare' ? 'Dreptul de setare nu s-a putut verifica' : null
+
   const stare = elig.stare
   const t = elig.triere || {}
   const areLoturi = stare === 'are_loturi'
@@ -221,14 +255,16 @@ export default function OfertareLoturi({ licitatieId, onSchimbare = null }) {
 
   // ── setarea stării pe licitație ──
   const seteazaFara = async () => {
+    if (!poateDecide || busy) return
     if (!window.confirm('Licitația NU are loturi: toate documentele devin procesabile (citirea AI plătită se deblochează). Continui?')) return
     setBusy('salvez…'); setMsg(null)
     const { error } = await supabase.rpc('fn_ofertare_licitatie_loturi_seteaza', { p_licitatie_id: licitatieId, p_stare: 'fara_loturi', p_loturi: [] })
     setBusy(null)
-    if (error) return setMsg({ t: mesajEroareLoturi(error), err: true })
+    if (error) { laRefuz(error); return setMsg({ t: mesajEroareLoturi(error), err: true }) }
     setEditeaza(false); setMsg({ t: '✅ Licitația e marcată „fără loturi”.' }); await reincarcaTot()
   }
   const salveazaLoturi = async () => {
+    if (!poateDecide || busy) return
     const out = [], vazute = new Set()
     for (const r of draft) {
       const nr = Number(String(r.nr).trim())
@@ -244,7 +280,7 @@ export default function OfertareLoturi({ licitatieId, onSchimbare = null }) {
     setBusy('salvez loturile…'); setMsg(null)
     const { error } = await supabase.rpc('fn_ofertare_licitatie_loturi_seteaza', { p_licitatie_id: licitatieId, p_stare: 'are_loturi', p_loturi: out })
     setBusy(null)
-    if (error) return setMsg({ t: mesajEroareLoturi(error), err: true })
+    if (error) { laRefuz(error); return setMsg({ t: mesajEroareLoturi(error), err: true }) }
     setEditeaza(false)
     setMsg({ t: `✅ ${out.length} loturi salvate${out.some(x => x.participam) ? '' : ' — ⚠️ niciun lot bifat la „participăm”: nimic nu e procesabil'}.` })
     if (!filtru) setFiltru('de_triat')
@@ -300,7 +336,7 @@ export default function OfertareLoturi({ licitatieId, onSchimbare = null }) {
 
   const aplica = async (st, loturiArr = []) => {
     const ids = [...sel]
-    if (!ids.length) return
+    if (!ids.length || !poateDecide || busy) return
     if (st === 'alocat' && !loturiArr.length) return setMsg({ t: '⚠️ Alege cel puțin un lot (bifele de lângă „Lot …”).', err: true })
     if (st === 'necunoscut' && !window.confirm(`Resetez ${ids.length} documente la „de triat”? (alocarea și nota se șterg; istoricul rămâne în jurnal)`)) return
     setMsg(null)
@@ -310,6 +346,7 @@ export default function OfertareLoturi({ licitatieId, onSchimbare = null }) {
       const { data, error } = await supabase.rpc('fn_ofertare_documente_lot_seteaza',
         { p_document_ids: b, p_stare: st, p_loturi: st === 'alocat' ? loturiArr : [], p_nota: st === 'necunoscut' ? null : (nota.trim() || null) })
       if (error) {
+        laRefuz(error)
         setMsg({ t: mesajEroareLoturi(error) + (gata ? ` (s-au aplicat ${gata} din ${ids.length} înainte de eroare)` : ''), err: true })
         break
       }
@@ -336,12 +373,22 @@ export default function OfertareLoturi({ licitatieId, onSchimbare = null }) {
           <div style={{ fontSize:14, fontWeight:800 }}>🧩 Loturile licitației</div>
           {elig.activ && <span style={S.badge(stCol)}>{stEt}</span>}
           <div style={{ marginLeft:'auto', display:'flex', gap:8, flexWrap:'wrap' }}>
-            <button style={{ ...S.btn, ...(stare === 'fara_loturi' ? { color:G.green, borderColor:G.green + '88' } : {}) }} disabled={!!busy || !elig.activ}
-              onClick={seteazaFara} title="Licitația nu e împărțită pe loturi — toate documentele devin procesabile">Fără loturi</button>
-            <button style={{ ...S.btn, ...(areLoturi ? { color:G.ofertare, borderColor:G.ofertare + '88' } : {}) }} disabled={!!busy || !elig.activ}
-              onClick={() => { setEditeaza(true); setMsg(null) }} title="Definește loturile și bifează la care participăm">Are loturi</button>
+            <button data-lot-buton="fara" style={{ ...S.btn, ...(stare === 'fara_loturi' ? { color:G.green, borderColor:G.green + '88' } : {}), ...(poateDecide ? {} : { opacity:.55, cursor:'not-allowed' }) }}
+              disabled={!!busy || !elig.activ || !poateDecide} onClick={seteazaFara}
+              title={poateDecide ? 'Licitația nu e împărțită pe loturi — toate documentele devin procesabile' : (motivBlocare || textFaraDreptLoturi(responsabilNume))}>Fără loturi</button>
+            <button data-lot-buton="are" style={{ ...S.btn, ...(areLoturi ? { color:G.ofertare, borderColor:G.ofertare + '88' } : {}), ...(poateDecide ? {} : { opacity:.55, cursor:'not-allowed' }) }}
+              disabled={!!busy || !elig.activ || !poateDecide} onClick={() => { if (poateDecide) { setEditeaza(true); setMsg(null) } }}
+              title={poateDecide ? 'Definește loturile și bifează la care participăm' : (motivBlocare || textFaraDreptLoturi(responsabilNume))}>Are loturi</button>
           </div>
         </div>
+        {elig.activ && drSt === 'verific' && <div data-lot-drept="verific" style={{ fontSize:12, color:G.muted, marginTop:8 }}>⏳ Se verifică dreptul de setare a loturilor…</div>}
+        {elig.activ && drSt === 'refuz' && <div data-lot-drept="refuz" style={{ fontSize:12, color:G.muted, marginTop:8 }}>🔒 {textFaraDreptLoturi(responsabilNume)}.</div>}
+        {drSt === 'eroare' && (
+          <div data-lot-drept="eroare" style={{ fontSize:12, color:G.red, marginTop:8 }}>
+            ⚠️ Dreptul de setare a loturilor nu s-a putut verifica: {drept.eroare} — butoanele rămân blocate.
+            <button style={{ ...S.btn, padding:'3px 9px', fontSize:11.5, marginLeft:8 }} onClick={() => setDreptTry(k => k + 1)}>↻ Reîncearcă</button>
+          </div>
+        )}
         {elig.lipsa && <div style={{ fontSize:12, color:G.dim, marginTop:8 }}>Loturile nu există încă în baza de date (migrarea 20261024b neaplicată) — nimic de setat aici deocamdată.</div>}
         {elig.eroare && <div style={{ fontSize:12, color:G.red, marginTop:8 }}>⚠️ Nu pot citi poarta pe loturi: {elig.eroare}</div>}
         {elig.activ && stare === 'neinitializat' && (
@@ -375,8 +422,8 @@ export default function OfertareLoturi({ licitatieId, onSchimbare = null }) {
             <span style={{ fontSize:11.5, color:G.dim }}>(din fișa de date / anunț — doar ce bifezi la „participăm” se procesează)</span>
             <div style={{ marginLeft:'auto', display:'flex', gap:6, alignItems:'center' }}>
               <span style={{ fontSize:12, color:G.muted }}>Loturi 1…</span>
-              <input style={inp(56)} value={nGen} onChange={e => setNGen(e.target.value.replace(/\D/g, ''))} onKeyDown={e => e.key === 'Enter' && genereaza()} placeholder="N" />
-              <button style={S.btn} onClick={genereaza} disabled={!!busy}>Generează</button>
+              <input style={inp(56)} value={nGen} disabled={!poateDecide} onChange={e => setNGen(e.target.value.replace(/\D/g, ''))} onKeyDown={e => e.key === 'Enter' && poateDecide && genereaza()} placeholder="N" />
+              <button style={S.btn} onClick={genereaza} disabled={!!busy || !poateDecide}>Generează</button>
             </div>
           </div>
           <div style={{ display:'grid', gridTemplateColumns:'70px 1fr 150px 90px 30px', gap:6, alignItems:'center', fontSize:11, color:G.muted, fontWeight:700, textTransform:'uppercase', marginBottom:4 }}>
@@ -386,22 +433,24 @@ export default function OfertareLoturi({ licitatieId, onSchimbare = null }) {
             const upd = p => setDraft(d => d.map((x, j) => j === i ? { ...x, ...p } : x))
             return (
               <div key={i} style={{ display:'grid', gridTemplateColumns:'70px 1fr 150px 90px 30px', gap:6, alignItems:'center', marginBottom:4 }}>
-                <input style={inp('100%')} value={r.nr} onChange={e => upd({ nr: e.target.value.replace(/\D/g, '') })} />
-                <input style={inp('100%')} value={r.denumire} onChange={e => upd({ denumire: e.target.value })} placeholder="ex. Extindere rețea gaze — localitatea X" />
-                <input style={inp('100%', { textAlign:'right' })} value={r.valoare} onChange={e => upd({ valoare: e.target.value })} placeholder="—" />
-                <label style={{ display:'flex', alignItems:'center', gap:6, fontSize:12.5, cursor:'pointer', color: r.participam ? G.green : G.muted }}>
-                  <input type="checkbox" checked={r.participam} onChange={e => upd({ participam: e.target.checked })} /> {r.participam ? 'da' : 'nu'}
+                <input style={inp('100%')} value={r.nr} disabled={!poateDecide} onChange={e => upd({ nr: e.target.value.replace(/\D/g, '') })} />
+                <input style={inp('100%')} value={r.denumire} disabled={!poateDecide} onChange={e => upd({ denumire: e.target.value })} placeholder="ex. Extindere rețea gaze — localitatea X" />
+                <input style={inp('100%', { textAlign:'right' })} value={r.valoare} disabled={!poateDecide} onChange={e => upd({ valoare: e.target.value })} placeholder="—" />
+                <label style={{ display:'flex', alignItems:'center', gap:6, fontSize:12.5, cursor: poateDecide ? 'pointer' : 'default', color: r.participam ? G.green : G.muted }}>
+                  <input type="checkbox" checked={r.participam} disabled={!poateDecide} onChange={e => upd({ participam: e.target.checked })} /> {r.participam ? 'da' : 'nu'}
                 </label>
-                <button style={{ ...S.btn, padding:'3px 7px', color:G.red }} title="Scoate lotul din listă (refuzat dacă are documente alocate)"
+                <button style={{ ...S.btn, padding:'3px 7px', color:G.red }} disabled={!poateDecide} title="Scoate lotul din listă (refuzat dacă are documente alocate)"
                   onClick={() => setDraft(d => d.filter((_, j) => j !== i))}>✕</button>
               </div>
             )
           })}
           {!draft.length && <div style={{ fontSize:12, color:G.dim, margin:'6px 0' }}>Niciun lot încă — scrie câte loturi are licitația și apasă „Generează”, sau „+ Lot”.</div>}
           <div style={{ display:'flex', gap:8, marginTop:8, flexWrap:'wrap' }}>
-            <button style={S.btn} disabled={!!busy} onClick={() => setDraft(d => [...d, { ...LOT_GOL, nr: String(Math.max(0, ...d.map(x => Number(x.nr) || 0)) + 1) }])}>+ Lot</button>
-            <button style={{ ...S.btnP, opacity: draftModificat || !areLoturi ? 1 : .5 }} disabled={!!busy || (!draftModificat && areLoturi)} onClick={salveazaLoturi}>💾 Salvează loturile</button>
+            <button style={S.btn} disabled={!!busy || !poateDecide} onClick={() => setDraft(d => [...d, { ...LOT_GOL, nr: String(Math.max(0, ...d.map(x => Number(x.nr) || 0)) + 1) }])}>+ Lot</button>
+            <button data-lot-buton="salveaza" style={{ ...S.btnP, opacity: poateDecide && (draftModificat || !areLoturi) ? 1 : .5 }} disabled={!!busy || !poateDecide || (!draftModificat && areLoturi)} onClick={salveazaLoturi}
+              title={poateDecide ? undefined : (motivBlocare || textFaraDreptLoturi(responsabilNume))}>💾 Salvează loturile</button>
             {(draftModificat || (editeaza && !areLoturi)) && <button style={S.btn} disabled={!!busy} onClick={anuleazaEditor}>Anulează</button>}
+            {!poateDecide && <span style={{ fontSize:11.5, color:G.dim, alignSelf:'center' }}>{drSt === 'refuz' ? `🔒 ${textFaraDreptLoturi(responsabilNume)} — lista e doar de citit.` : `${drSt === 'eroare' ? '⚠️' : '⏳'} ${motivBlocare}`}</span>}
           </div>
         </div>
       )}
@@ -423,8 +472,11 @@ export default function OfertareLoturi({ licitatieId, onSchimbare = null }) {
           {sel.size > 0 && (
             <div style={{ display:'flex', alignItems:'center', gap:8, flexWrap:'wrap', padding:'8px 10px', borderRadius:8, background:G.ofertare + '12', border:`1px solid ${G.ofertare}44`, marginBottom:8 }}>
               <b style={{ fontSize:12.5 }}>{sel.size} selectate</b>
-              <button style={{ ...S.btn, color:G.green, borderColor:G.green + '77' }} disabled={!!busy || !areLoturi} onClick={() => aplica('comun')}
-                title={areLoturi ? 'Documentul privește toate loturile' : 'Doar când licitația „are loturi”'}>Comun</button>
+              {!poateDecide && <span data-triere-drept={drSt} style={{ fontSize:12, color: drSt === 'eroare' ? G.red : G.muted, flexBasis:'100%' }}>
+                {drSt === 'refuz' ? `🔒 ${textFaraDreptTriere(responsabilNume)}.` : drSt === 'eroare' ? '⚠️ Dreptul de triere nu s-a putut verifica — butoanele rămân blocate (vezi sus, „↻ Reîncearcă”).' : '⏳ Se verifică dreptul de triere…'}
+              </span>}
+              <button data-triere-buton="comun" style={{ ...S.btn, color:G.green, borderColor:G.green + '77' }} disabled={!!busy || !areLoturi || !poateDecide} onClick={() => aplica('comun')}
+                title={!poateDecide ? (motivBlocare || textFaraDreptTriere(responsabilNume)) : areLoturi ? 'Documentul privește toate loturile' : 'Doar când licitația „are loturi”'}>Comun</button>
               <span style={{ display:'inline-flex', gap:4, alignItems:'center', flexWrap:'wrap' }}>
                 {(loturi || []).map(x => (
                   <label key={x.nr} style={{ ...S.chip(lotSel.has(x.nr), x.participam ? G.ofertare : G.dim), display:'inline-flex', alignItems:'center', gap:4 }}
@@ -433,11 +485,13 @@ export default function OfertareLoturi({ licitatieId, onSchimbare = null }) {
                       onChange={() => setLotSel(s => { const n = new Set(s); n.has(x.nr) ? n.delete(x.nr) : n.add(x.nr); return n })} />{x.nr}
                   </label>
                 ))}
-                <button style={{ ...S.btn, color:G.ofertare, borderColor:G.ofertare + '77' }} disabled={!!busy || !areLoturi || !lotSel.size}
+                <button data-triere-buton="lot" style={{ ...S.btn, color:G.ofertare, borderColor:G.ofertare + '77' }} disabled={!!busy || !areLoturi || !lotSel.size || !poateDecide}
+                  title={poateDecide ? undefined : (motivBlocare || textFaraDreptTriere(responsabilNume))}
                   onClick={() => aplica('alocat', [...lotSel].sort((a, b) => a - b))}>Lot {lotSel.size ? [...lotSel].sort((a, b) => a - b).join(', ') : '…'}</button>
               </span>
-              <button style={{ ...S.btn, color:G.orange, borderColor:G.orange + '77' }} disabled={!!busy} onClick={() => aplica('necunoscut')}>Resetează</button>
-              <input style={inp(220)} value={nota} onChange={e => setNota(e.target.value)} placeholder="notă (opțional) — ex. „F3 lot 2, cf. fișa de date”" />
+              <button data-triere-buton="reseteaza" style={{ ...S.btn, color:G.orange, borderColor:G.orange + '77' }} disabled={!!busy || !poateDecide} onClick={() => aplica('necunoscut')}
+                title={poateDecide ? undefined : (motivBlocare || textFaraDreptTriere(responsabilNume))}>Resetează</button>
+              <input style={inp(220)} value={nota} disabled={!poateDecide} onChange={e => setNota(e.target.value)} placeholder="notă (opțional) — ex. „F3 lot 2, cf. fișa de date”" />
               <button style={{ ...S.btn, marginLeft:'auto' }} onClick={() => setSel(new Set())}>✕ deselectează</button>
             </div>
           )}
