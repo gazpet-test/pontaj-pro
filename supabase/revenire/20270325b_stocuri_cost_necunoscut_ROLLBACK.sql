@@ -28,7 +28,7 @@ LOCK TABLE public.stocuri_miscari IN SHARE ROW EXCLUSIVE MODE;
 DO $pre$
 DECLARE
   -- C_REV inceput (md5 pe prosrc fara CR; scripts/achizitii/20270325a_corpuri.mjs)
-  c_aplica_nou CONSTANT text := '3380b6b68722938f1538bd4b3199f5aa';
+  c_aplica_nou CONSTANT text := '3a3e3e5fc7fb9feefea0b0b50e0a257a';
   -- C_REV sfarsit
   c_trg_aplica CONSTANT text := 'CREATE TRIGGER trg_stocuri_aplica_miscare AFTER INSERT ON stocuri_miscari FOR EACH ROW EXECUTE FUNCTION fn_stocuri_aplica_miscare()';
   v_fn oid := to_regprocedure('public.fn_stocuri_aplica_miscare()');

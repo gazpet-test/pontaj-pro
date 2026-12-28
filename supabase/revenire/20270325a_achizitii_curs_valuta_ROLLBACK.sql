@@ -34,7 +34,7 @@ DECLARE
   -- C_REV inceput (md5 pe prosrc fara CR al corpurilor livrate de 20270325a; scripts/achizitii/20270325a_corpuri.mjs)
   c_stoc_nou CONSTANT text := '6f873b96f17e15219ea2171a9ed81621';
   c_dovada_nou CONSTANT text := '2668a484927efa08f716180701317422';
-  c_regula CONSTANT text := 'aefb4805b2855bf573d924699b5b7641';
+  c_regula CONSTANT text := 'b462aa23431f9694df6e8a73a05ba62c';
   c_trigger CONSTANT text := '90665117ef929c062df26142c7596f9a';
   c_protejata CONSTANT text := 'ce11d70238bb442f9b183954700fdc92';
   c_prag CONSTANT text := '08d6c52eff15a1e659bf248ad9cf63ba';

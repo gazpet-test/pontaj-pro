@@ -106,6 +106,15 @@ describe('review r5 (P1.1): după emitere, cursul nu poate trece comanda peste p
     expect(pragLaSchimbareaCursului(emisa, 4.98)).toBe(null)
     expect(pragLaSchimbareaCursului(emisa, 5)).not.toBe(null)
   })
+  it('ca pe server (runda 2 / 3): doar creșterea valorii în lei e oprită — pe o comandă veche de 1.000 EUR la 5 (5.000 lei, fără aprobare) scăderea la 4,9 și cursul egal trec, 5,1 e oprit', () => {
+    const mare = { ...emisa, curs_ron: '5', linii: [{ cantitate: 1000, pret_unitar: 1 }] }
+    expect(pragLaSchimbareaCursului(mare, 4.9)).toBe(null)
+    expect(pragLaSchimbareaCursului(mare, 5)).toBe(null)
+    expect(pragLaSchimbareaCursului(mare, 5.1)).toMatch(/5\.100/)
+    // cursul vechi ca număr / text cu virgulă: aceeași judecată
+    expect(pragLaSchimbareaCursului({ ...mare, curs_ron: 5 }, 4.9)).toBe(null)
+    expect(pragLaSchimbareaCursului({ ...mare, curs_ron: 5 }, 5.1)).not.toBe(null)
+  })
   it('nu se aplică: comandă în draft / în aprobare, telefonică (fără formular), în lei, cu aprobarea completă, fără curs (completarea unui curs LIPSĂ) sau cu un curs nou invalid', () => {
     expect(pragLaSchimbareaCursului({ ...emisa, status: 'draft' }, 5.01)).toBe(null)
     expect(pragLaSchimbareaCursului({ ...emisa, status: 'in_aprobare' }, 5.01)).toBe(null)

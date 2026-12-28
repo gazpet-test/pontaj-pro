@@ -2,7 +2,8 @@
 // (1) corpul de azi al fn_stocuri_aplica_miscare = fixtura verbatim din productie (md5 cerut si de preflight-ul 20270325a); corpul nou = azi +
 //     DOUA inlocuiri numarate; constantele md5 din migrare / revenire / proba pe clona vin din surse; revenirea pune corpul de azi VERBATIM.
 // (2) Regula: pozitia goala ia pretul nou (ca azi); cost vechi NULL cu cantitate > 0 ramane NULL; altfel media ponderata, neschimbata;
-//     (review runda 2) transfer_in FARA pret (sursa cu cost necunoscut) face necunoscut costul destinatiei; intrarea obisnuita fara pret, ca azi.
+//     (review runda 2 + 3) transfer_in / intrare_achizitie FARA pret (sursa / marfa cu cost necunoscut) fac necunoscut costul destinatiei;
+//     ajustarea fara pret, ca azi.
 // (3) Forma pentru runner: fara CR / BOM, fara BEGIN / COMMIT, garda cu marcajul exact, fara SQL dinamic, lock-ul tabelului inaintea preflight-ului;
 //     ordinea fata de 20270325a (preflight-ul 325b cere 325a aplicata; corpul fn_cf_intra_stoc = cel livrat de 325a).
 // Comportamentul pe BD: scripts/pglite/test_achizitii_curs_valuta_local.mjs t7 (PGlite, local) si supabase/tests/20270325b_*_clona.sql (clona).
@@ -22,7 +23,7 @@ const constanta = (t, nume) => {
 }
 // valorile scrise de mana (L25): daca se schimba un corp, se recalculeaza CONSTIENT cu scripts/achizitii/20270325a_corpuri.mjs
 const MD5_AZI = 'b56c13c686ad49f4c641eb461be371b5'
-const MD5_NOU = '3380b6b68722938f1538bd4b3199f5aa'
+const MD5_NOU = '3a3e3e5fc7fb9feefea0b0b50e0a257a'
 
 describe('20270325b: amprentele corpurilor, derivate din surse', () => {
   it('corpul de azi = fixtura din productie (acelasi md5 cu c_aplica din preflight-ul 20270325a); revenirea il pune VERBATIM', () => {
@@ -68,10 +69,15 @@ describe('20270325b: regula costului mediu', () => {
     expect(nou).toContain('CASE WHEN NEW.delta > 0 AND NEW.pret_unitar IS NOT NULL THEN NEW.pret_unitar ELSE NULL END);')
     expect(nou).toContain('SET cantitate = cantitate + NEW.delta, um = COALESCE(um, NEW.um), updated_at = now()')
     // (runda 2) transfer_in fara pret = sursa cu cost necunoscut -> destinatia devine necunoscuta; ramura e INAINTEA celei generale "fara pret"
-    expect(nou).toContain("    ELSIF NEW.delta > 0 AND NEW.tip = 'transfer_in' THEN\n")
+    // (runda 3) si intrare_achizitie fara pret: altfel transportul direct (intrare la sediu fara pret, apoi transfer cu pretul = costul sediului)
+    // ducea costul vechi al sediului spre proiect ca pret cunoscut; ajustarea fara pret ramane in ramura generala
+    expect(nou).toContain("    ELSIF NEW.delta > 0 AND NEW.tip IN ('transfer_in', 'intrare_achizitie') THEN\n")
+    expect(nou).not.toContain("NEW.tip = 'transfer_in'")
     expect(nou).toContain('SET cantitate = cantitate + NEW.delta, cost_mediu = NULL, um = COALESCE(um, NEW.um), updated_at = now()')
-    expect(nou.indexOf("NEW.tip = 'transfer_in'")).toBeLessThan(nou.indexOf('-- ieșire sau intrare fără preț → cost_mediu neschimbat'))
-    expect(nou.indexOf("NEW.tip = 'transfer_in'")).toBeGreaterThan(nou.indexOf('ELSIF v_cost_vechi IS NULL THEN'))
+    expect(nou.indexOf("NEW.tip IN ('transfer_in', 'intrare_achizitie')")).toBeLessThan(nou.indexOf('-- ieșire sau intrare fără preț → cost_mediu neschimbat'))
+    expect(nou.indexOf("NEW.tip IN ('transfer_in', 'intrare_achizitie')")).toBeGreaterThan(nou.indexOf('ELSIF v_cost_vechi IS NULL THEN'))
+    // tipul scris de predarea in stoc (fn_cf_intra_stoc) e exact 'intrare_achizitie' (fixtura din productie)
+    expect(brut('supabase/tests/fixtures/20270325a_schelet_320.sql')).toContain("p_cantitate, 'intrare_achizitie', 'Predare în stoc ' || v_cf.numar_comanda,")
     // preflight-ul cere si coloana tip (citita de ramura noua)
     expect(MIG).toContain("('stocuri_miscari', 'tip')")
     expect(MIG).toContain('stocuri_miscari.pret_unitar:numeric,stocuri_miscari.tip:text!')
@@ -130,6 +136,12 @@ describe('20270325b: forma pentru runner', () => {
     expect(CLONA).toContain("v_tr := public.fn_transfer_executa('sediu', NULL, 'proiect', v_p, 'Proba 20270325b S9',")
     expect(CLONA).toMatch(/PROBA S9: costul destinatiei a ramas % dupa un transfer din sursa cu cost necunoscut/)
     expect(CLONA).toMatch(/NEACOPERIT S9: pe clona nu exista niciun proiect/)
+    // runda 3: S10 transportul direct real (fn_cf_intra_stoc cu transfer) al unei linii fara pret: sediul si proiectul raman cu cost necunoscut
+    expect(CLONA).toContain('v_j := public.fn_cf_intra_stoc(gen_random_uuid(), v_lid, 1, true);')
+    expect(CLONA).toContain("VALUES (v_cf, v_r2, 'buc', 1, NULL) RETURNING id INTO v_lid;")
+    expect(CLONA).toMatch(/PROBA S10: sediul are % buc \/ cost % dupa transportul direct fara pret \(asteptat 10 \/ necunoscut\)/)
+    expect(CLONA).toMatch(/PROBA S10: proiectul are % buc \/ cost % dupa transportul direct fara pret \(asteptat 11 \/ necunoscut\)/)
+    expect(CLONA).toMatch(/PROBA S10: o miscare a transportului direct fara pret are pret scris/)
     expect(CLONA).toContain("RAISE EXCEPTION 'PROBA %: costul mediu a devenit % (asteptat: ramane necunoscut / NULL)'")
     expect(CLONA).toContain("SELECT 'PROBA_20270325b_GATA neacoperite=' || current_setting('proba.neacoperit') AS rezultat;")
   })

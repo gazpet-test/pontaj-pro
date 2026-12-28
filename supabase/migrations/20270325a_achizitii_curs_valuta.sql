@@ -242,7 +242,7 @@ DECLARE
   v_update boolean := p_op = 'UPDATE';
   v_lei boolean := upper(btrim(coalesce(p_new.moneda, ''))) IN ('RON', 'LEI');
   v_emisa boolean := p_new.status IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc');
-  v_curs_schimbat boolean; v_moneda_schimbata boolean; v_mostenire boolean; v_dovada boolean; v_emitere boolean;
+  v_curs_schimbat boolean; v_moneda_schimbata boolean; v_mostenire boolean; v_dovada boolean; v_emitere boolean; v_formalizare boolean;
   v_suma numeric; v_lei_total numeric; v_lei_vechi numeric;
 BEGIN
   IF p_op NOT IN ('INSERT', 'UPDATE') THEN
@@ -285,12 +285,15 @@ BEGIN
   --    fara curs (altfel n-ar mai intra niciodata in stoc; se spune in raport). La INSERT liniile nu exista inca (comanda se naste draft).
   --    Pe o comanda deja emisa se refuza doar CRESTEREA valorii in lei (cursul / moneda noua fata de cele vechi): coborarea nu cere aprobare.
   --    Liniile comenzii emise (cantitate / pret / linie noua) au aceeasi regula in trigger-ul lor (fn_cfl_prag_aprobare, 2c).
+  --    Trecerea unei comenzi emise din telefonica (fara_formular) in formala (review r5, runda 3) se judeca ca o emitere: cat e telefonica,
+  --    liniile ei cresc liber (ca azi), deci la intoarcerea in formala totalul intreg se compara cu pragul (fara "valoare veche").
   v_emitere := v_update AND p_old.status NOT IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc');
+  v_formalizare := v_update AND coalesce(p_old.fara_formular, false) AND NOT coalesce(p_new.fara_formular, false);
   IF v_update AND v_emisa AND NOT coalesce(p_new.fara_formular, false)
-     AND (v_emitere OR v_moneda_schimbata OR (p_old.curs_ron IS NOT NULL AND v_curs_schimbat)) THEN
+     AND (v_emitere OR v_formalizare OR v_moneda_schimbata OR (p_old.curs_ron IS NOT NULL AND v_curs_schimbat)) THEN
     v_suma := (SELECT sum(coalesce(l.cantitate, 0) * coalesce(l.pret_unitar, 0)) FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = p_new.id);
     v_lei_total := v_suma * (CASE WHEN v_lei THEN 1 ELSE p_new.curs_ron END);
-    v_lei_vechi := CASE WHEN v_emitere THEN NULL
+    v_lei_vechi := CASE WHEN v_emitere OR v_formalizare THEN NULL
                         ELSE v_suma * (CASE WHEN upper(btrim(coalesce(p_old.moneda, ''))) IN ('RON', 'LEI') THEN 1 ELSE p_old.curs_ron END) END;
     IF v_lei_total >= 2500 AND (v_lei_vechi IS NULL OR v_lei_total > v_lei_vechi)
        AND NOT (EXISTS (SELECT 1 FROM public.comenzi_furnizor_aprobari a WHERE a.comanda_furnizor_id = p_new.id)
@@ -492,7 +495,7 @@ DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR al corpurilor de mai sus; scripts/achizitii/20270325a_corpuri.mjs)
   c_stoc_nou CONSTANT text := '6f873b96f17e15219ea2171a9ed81621';
   c_dovada_nou CONSTANT text := '2668a484927efa08f716180701317422';
-  c_regula CONSTANT text := 'aefb4805b2855bf573d924699b5b7641';
+  c_regula CONSTANT text := 'b462aa23431f9694df6e8a73a05ba62c';
   c_trigger CONSTANT text := '90665117ef929c062df26142c7596f9a';
   c_protejata CONSTANT text := 'ce11d70238bb442f9b183954700fdc92';
   c_prag CONSTANT text := '08d6c52eff15a1e659bf248ad9cf63ba';

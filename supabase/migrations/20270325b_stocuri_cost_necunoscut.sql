@@ -8,9 +8,11 @@
 --   public.fn_stocuri_aplica_miscare() (trigger AFTER INSERT pe stocuri_miscari, DEFINER): CREATE OR REPLACE cu corpul de AZI (productie,
 --   verificat pe md5) + DOUA inlocuiri numarate (scripts/achizitii/20270325a_corpuri.mjs, INLOCUIRI_APLICA): (1) ramura "cost vechi NULL sau
 --   cantitate <= 0 -> pretul nou" devine: cantitate <= 0 -> pretul nou (pozitia goala, ca azi); cost vechi NULL cu cantitate > 0 -> ramane NULL;
---   altfel media ponderata, ca azi; (2) (review r5 runda 2) transfer_in FARA pret - fn_transfer_executa trimite pretul = costul sursei, deci NULL
---   inseamna "costul sursei necunoscut" - face necunoscut si costul destinatiei (10 buc la 20 + 1 buc fara cost nu sunt 220 lei cunoscuti; azi
---   destinatia ramanea la 20). Pozitia noua, iesirile si intrarile obisnuite fara pret (ajustarea fara pret pastreaza costul, ca azi): neschimbate.
+--   altfel media ponderata, ca azi; (2) (review r5 runda 2 + 3) transfer_in FARA pret - fn_transfer_executa trimite pretul = costul sursei, deci
+--   NULL inseamna "costul sursei necunoscut" - si intrare_achizitie FARA pret (linia comenzii fara pret: valoarea marfii necunoscuta) fac
+--   necunoscut costul destinatiei (10 buc la 20 + 1 buc fara cost nu sunt 220 lei cunoscuti; azi destinatia ramanea la 20, iar transportul direct
+--   ducea apoi costul vechi al sediului spre proiect ca pret "cunoscut"). Pozitia noua, iesirile si ajustarea fara pret (pastreaza costul, ca azi):
+--   neschimbate.
 --   Oid / ACL / atribute neschimbate.
 -- Efecte in lant (aceeasi regula peste tot, fara exceptii): intrarile din comenzi (fn_cf_intra_stoc, in lei), transferurile (transfer_in cu
 --   pret = costul sursei: destinatie cu cost necunoscut ramane necunoscuta; sursa cu cost necunoscut face destinatia necunoscuta), ajustarile cu
@@ -142,9 +144,11 @@ BEGIN
          SET cantitate = cantitate + NEW.delta, cost_mediu = v_cost_nou,
              um = COALESCE(um, NEW.um), updated_at = now()
        WHERE id = v_id;
-    ELSIF NEW.delta > 0 AND NEW.tip = 'transfer_in' THEN
-      -- 20270325b: transfer FĂRĂ preț = costul sursei era necunoscut; cantitatea primită are cost necunoscut, deci și media destinației
-      -- devine necunoscută (10 buc la 20 lei + 1 buc fără cost nu fac 220 lei cunoscuți); costul îl pune omul în Magazie.
+    ELSIF NEW.delta > 0 AND NEW.tip IN ('transfer_in', 'intrare_achizitie') THEN
+      -- 20270325b: transfer FĂRĂ preț = costul sursei era necunoscut; intrare din comandă FĂRĂ preț = valoarea mărfii e necunoscută.
+      -- Cantitatea primită are cost necunoscut, deci și media destinației devine necunoscută (10 buc la 20 lei + 1 buc fără cost nu fac
+      -- 220 lei cunoscuți; transportul direct nu mai duce un cost "cunoscut" spre proiect); costul îl pune omul în Magazie.
+      -- Ajustarea fără preț (corecție de cantitate) păstrează costul, ca până acum.
       UPDATE public.stocuri
          SET cantitate = cantitate + NEW.delta, cost_mediu = NULL, um = COALESCE(um, NEW.um), updated_at = now()
        WHERE id = v_id;
@@ -162,7 +166,7 @@ END $function$;
 DO $post$
 DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR al corpului de mai sus; scripts/achizitii/20270325a_corpuri.mjs)
-  c_aplica_nou CONSTANT text := '3380b6b68722938f1538bd4b3199f5aa';
+  c_aplica_nou CONSTANT text := '3a3e3e5fc7fb9feefea0b0b50e0a257a';
   -- C_POST sfarsit
   v_fn oid := to_regprocedure('public.fn_stocuri_aplica_miscare()');
   v_sm CONSTANT oid := 'public.stocuri_miscari'::regclass;

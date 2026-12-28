@@ -181,8 +181,32 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     RAISE EXCEPTION 'PROBA A8: reperul nou sub prag (401 EUR = 1996.98 lei) a fost refuzat (%)', left(SQLERRM, 120);
   END;
+  -- A9 (review r5, runda 3): ocolirea prin comutarea "telefonica": comanda emisa (401 EUR) trecuta pe fara_formular, reperele cresc liber
+  -- (1.5 x 401 = 601.5 EUR la 4.98 = 2.995,47 lei), intoarcerea in formala fara aprobare = refuz (judecata ca o emitere), ramane telefonica;
+  -- cu reperele readuse sub prag, intoarcerea trece
+  UPDATE public.comenzi_furnizor SET fara_formular = true WHERE id = v_id;
+  BEGIN
+    UPDATE public.comenzi_furnizor_linii SET pret_unitar = 1.5 WHERE comanda_furnizor_id = v_id;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE EXCEPTION 'PROBA A9: pe comanda telefonica cresterea reperelor a fost refuzata (%)', left(SQLERRM, 120);
+  END;
+  BEGIN
+    UPDATE public.comenzi_furnizor SET fara_formular = false WHERE id = v_id;
+    RAISE EXCEPTION 'PROBA A9: intoarcerea din telefonica in formala peste prag (601.5 EUR la 4.98 = 2995.47 lei) a trecut';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'CF_PRAG_APROBARE:%' THEN RAISE; END IF;
+  END;
+  IF (SELECT c.fara_formular FROM public.comenzi_furnizor c WHERE c.id = v_id) IS NOT TRUE THEN
+    RAISE EXCEPTION 'PROBA A9: comanda a devenit formala desi serverul a refuzat';
+  END IF;
+  UPDATE public.comenzi_furnizor_linii SET pret_unitar = 1 WHERE comanda_furnizor_id = v_id;
+  BEGIN
+    UPDATE public.comenzi_furnizor SET fara_formular = false WHERE id = v_id;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE EXCEPTION 'PROBA A9: intoarcerea in formala sub prag (401 EUR) a fost refuzata (%)', left(SQLERRM, 120);
+  END;
   RESET ROLE;
-  RAISE NOTICE 'OK A: CF_CURS_LIPSA la INSERT si la draft -> emisa; emitere cu curs; CF_CURS_INUTIL pe RON; CF_CURS_INGHETAT dupa receptie (curs si moneda); % marcajul nu se sterge de mana; CF_PRAG_APROBARE peste 2500 lei fara aprobare (curs 5.01 pe 500 EUR la 4.99; RON 2500 la emitere; cu aprobarea completa trece); liniile comenzii emise nu o trec peste prag (A8)', v_a5;
+  RAISE NOTICE 'OK A: CF_CURS_LIPSA la INSERT si la draft -> emisa; emitere cu curs; CF_CURS_INUTIL pe RON; CF_CURS_INGHETAT dupa receptie (curs si moneda); % marcajul nu se sterge de mana; CF_PRAG_APROBARE peste 2500 lei fara aprobare (curs 5.01 pe 500 EUR la 4.99; RON 2500 la emitere; cu aprobarea completa trece); liniile comenzii emise nu o trec peste prag (A8); nici comutarea telefonica -> formala (A9)', v_a5;
 END $a$;
 
 -- B. scenariul 5.200 lei pe acelasi reper nou (EUR curs 5 -> RON -> gratuit EUR)

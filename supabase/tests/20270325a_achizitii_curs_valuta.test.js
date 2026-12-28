@@ -24,7 +24,7 @@ const constanta = (t, nume) => {
 const MD5_AZI = '77172ed34bf52dbd229784ffdc5dafd3'      // fn_cf_intra_stoc instalat de 20270320a (productie, 27.12.2026)
 const MD5_NOU = '6f873b96f17e15219ea2171a9ed81621'
 const MD5_DOVADA = '2668a484927efa08f716180701317422'
-const MD5_REGULA = 'aefb4805b2855bf573d924699b5b7641'
+const MD5_REGULA = 'b462aa23431f9694df6e8a73a05ba62c'
 const MD5_TRIGGER = '90665117ef929c062df26142c7596f9a'
 const MD5_PROTEJATA = 'ce11d70238bb442f9b183954700fdc92'
 const MD5_PRAG = '08d6c52eff15a1e659bf248ad9cf63ba'
@@ -204,10 +204,12 @@ describe('20270325a: pretul in valuta intra in lei la cursul comenzii; fara curs
     // cursul randului NOU, inclusiv la 2500, doar fara aprobare completa; scutite comenzile telefonice; nu la INSERT (liniile nu exista inca);
     // (runda 2) pe comanda emisa doar CRESTEREA valorii in lei fata de cursul / moneda veche; la emitere orice valoare la / peste prag
     expect(r).toContain("v_emitere := v_update AND p_old.status NOT IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc');")
-    expect(r).toContain("IF v_update AND v_emisa AND NOT coalesce(p_new.fara_formular, false)\n     AND (v_emitere OR v_moneda_schimbata OR (p_old.curs_ron IS NOT NULL AND v_curs_schimbat)) THEN")
+    // runda 3: trecerea telefonica -> formala pe o comanda emisa se judeca ca o emitere (altfel pragul se ocolea: telefonica, linii marite, formala la loc)
+    expect(r).toContain('v_formalizare := v_update AND coalesce(p_old.fara_formular, false) AND NOT coalesce(p_new.fara_formular, false);')
+    expect(r).toContain("IF v_update AND v_emisa AND NOT coalesce(p_new.fara_formular, false)\n     AND (v_emitere OR v_formalizare OR v_moneda_schimbata OR (p_old.curs_ron IS NOT NULL AND v_curs_schimbat)) THEN")
     expect(r).toContain('v_suma := (SELECT sum(coalesce(l.cantitate, 0) * coalesce(l.pret_unitar, 0)) FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = p_new.id);')
     expect(r).toContain('v_lei_total := v_suma * (CASE WHEN v_lei THEN 1 ELSE p_new.curs_ron END);')
-    expect(r).toContain("v_lei_vechi := CASE WHEN v_emitere THEN NULL\n                        ELSE v_suma * (CASE WHEN upper(btrim(coalesce(p_old.moneda, ''))) IN ('RON', 'LEI') THEN 1 ELSE p_old.curs_ron END) END;")
+    expect(r).toContain("v_lei_vechi := CASE WHEN v_emitere OR v_formalizare THEN NULL\n                        ELSE v_suma * (CASE WHEN upper(btrim(coalesce(p_old.moneda, ''))) IN ('RON', 'LEI') THEN 1 ELSE p_old.curs_ron END) END;")
     expect(r).toContain('IF v_lei_total >= 2500 AND (v_lei_vechi IS NULL OR v_lei_total > v_lei_vechi)\n')
     expect(r).toContain("AND NOT EXISTS (SELECT 1 FROM public.comenzi_furnizor_aprobari a WHERE a.comanda_furnizor_id = p_new.id AND a.status IS DISTINCT FROM 'aprobat')) THEN")
     expect(r).toContain("RETURN 'CF_PRAG_APROBARE: comanda '")
@@ -313,6 +315,10 @@ describe('20270325a: forma pentru runner', () => {
     expect(CLONA).toMatch(/PROBA A8: scaderea cantitatii reperului \(400\) a fost refuzata/)
     expect(CLONA).toMatch(/PROBA A8: reperul nou peste prag \(400 x 1 \+ 100 x 1\.1 = 510 EUR la 4\.98 = 2539\.8 lei\) a trecut/)
     expect(CLONA).toMatch(/PROBA A8: reperul nou sub prag \(401 EUR = 1996\.98 lei\) a fost refuzat/)
+    // runda 3: A9 comutarea telefonica -> repere marite -> formala la loc = refuz; comanda ramane telefonica; sub prag trece
+    expect(CLONA).toMatch(/PROBA A9: intoarcerea din telefonica in formala peste prag \(601\.5 EUR la 4\.98 = 2995\.47 lei\) a trecut/)
+    expect(CLONA).toMatch(/PROBA A9: comanda a devenit formala desi serverul a refuzat/)
+    expect(CLONA).toMatch(/PROBA A9: intoarcerea in formala sub prag \(401 EUR\) a fost refuzata/)
     // r5 (P2): C alege doar linii CU dovada de receptie (altfel C1 ar primi CF_FARA_RECEPTIE, nu CF_CURS_LIPSA)
     expect(CLONA).toContain("AND coalesce(l.cantitate_primita, l.cantitate) - l.cantitate_intrata_stoc >= 0.001\n     AND public.fn_cf_dovada_receptie_intern(l, c)\n")
     expect(faraComentarii(PREV)).not.toMatch(/\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|CREATE|DROP|GRANT|REVOKE|COPY)\b/i)
@@ -338,6 +344,10 @@ describe('20270325a: forma pentru runner', () => {
     // nimic ramas scris; datele de proba sterse in trap; fara "|| true" pe rezultatele psql de proba (doar pe inchiderea sesiunii tinute)
     expect(t).toContain('[ "$INAINTE" = "$DUPA" ] || esec')
     expect(t).toContain('trap curata EXIT INT TERM')
+    // (runda 3) stergerea datelor de proba e VERIFICATA inaintea marcajului de succes (ramane ceva = cod 1); trap-ul ramane pentru iesirile premature
+    expect(t).toContain('[ "$n" = 0 ] || esec "datele de proba NU s-au sters (ramase: $n)')
+    expect(t.indexOf('\nsterge_proba\n')).toBeGreaterThan(t.indexOf('[ "$INAINTE" = "$DUPA" ] || esec'))
+    expect(t.indexOf('\nsterge_proba\n')).toBeLessThan(t.indexOf('echo "PROBA_CONCURENTA_GATA"'))
     for (const l of t.split('\n').filter(l => /\|\| true/.test(l))) expect(l).toMatch(/wait "\$HPID"|printf 'ROLLBACK;/)
     expect(t.trimEnd().endsWith('echo "PROBA_CONCURENTA_GATA"')).toBe(true)
     // proba locala declara limita si trimite aici

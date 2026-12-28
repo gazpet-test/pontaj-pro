@@ -34,6 +34,7 @@ curata() {
     printf 'ROLLBACK;\n\\q\n' >&"$HIN" 2>/dev/null || true
     wait "$HPID" 2>/dev/null || true
   fi
+  # iesire prematura (esec / intrerupere): datele de proba se sterg si aici; codul de iesire e deja nenul
   if [ -n "$CF" ]; then
     "${PSQL[@]}" -c "DELETE FROM public.comenzi_furnizor_linii WHERE comanda_furnizor_id = $CF; DELETE FROM public.comenzi_furnizor WHERE id = $CF AND numar_comanda = '$NR'" >/dev/null 2>&1 || echo "PROBA_CONCURENTA: datele de proba (comanda $CF) NU s-au putut sterge - de curatat manual"
   fi
@@ -41,6 +42,15 @@ curata() {
 }
 trap curata EXIT INT TERM
 esec() { echo "PROBA_CONCURENTA_ESEC: $*"; exit 1; }
+# stergerea VERIFICATA a datelor de proba, inaintea marcajului de succes: ramane ceva = esec (cod 1), nu succes cu date ramase
+sterge_proba() {
+  local n
+  n=$("${PSQL[@]}" -At -c "WITH l AS (DELETE FROM public.comenzi_furnizor_linii WHERE comanda_furnizor_id = $CF RETURNING id),
+    c AS (DELETE FROM public.comenzi_furnizor WHERE id = $CF AND numar_comanda = '$NR' RETURNING id)
+    SELECT (SELECT count(*) FROM public.comenzi_furnizor WHERE id = $CF OR numar_comanda = '$NR') + (SELECT count(*) FROM public.comenzi_furnizor_linii WHERE comanda_furnizor_id = $CF)" 2>/dev/null || echo x)
+  [ "$n" = 0 ] || esec "datele de proba NU s-au sters (ramase: $n) - de curatat manual comanda $CF ($NR)"
+  CF=''
+}
 
 # 0. preconditii: migrarea aplicata (functia si trigger-ul pragului pe linii), un profil owner pentru claim, fara alta comanda de proba ramasa
 "${PSQL[@]}" -At -c "SELECT 1 FROM pg_proc WHERE proname = 'fn_cfl_prag_aprobare'" | grep -q 1 || { echo 'PROBA_CONCURENTA: 20270325a nu e aplicata pe clona; nimic facut'; exit 2; }
@@ -131,5 +141,6 @@ opreste_h 16 'COMMIT;'; [ "$REZ" = 00000 ] || esec "C4 COMMIT-ul readucerii: $RE
 
 DUPA=$("${PSQL[@]}" -At -c "$AMPRENTA")
 [ "$INAINTE" = "$DUPA" ] || esec "comanda / reperele de proba s-au schimbat (ceva s-a comis): $DUPA"
-echo "OK nimic ramas scris (amprenta identica; datele de proba se sterg acum)"
+sterge_proba
+echo "OK nimic ramas scris (amprenta identica; datele de proba sterse si verificate)"
 echo "PROBA_CONCURENTA_GATA"

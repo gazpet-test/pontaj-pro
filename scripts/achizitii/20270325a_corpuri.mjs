@@ -115,7 +115,8 @@ export const DEF_TRG_PRAG = 'CREATE TRIGGER trg_cfl_prag_aprobare AFTER INSERT O
 // ---- 20270325b (review r5, P1.3): costul mediu NECUNOSCUT ramane necunoscut la o intrare cu pret -------------------------------------------
 // fn_stocuri_aplica_miscare (trigger-ul costului mediu, productie): corpul de AZI = fixtura verbatim (md5 fara CR b56c13c686ad49f4c641eb461be371b5,
 // cel cerut si de preflight-ul 20270325a); corpul NOU = corpul de azi cu DOUA inlocuiri numarate: (1) ramura "cost vechi NULL" nu mai ia pretul
-// nou; (2) transfer_in FARA pret (costul sursei era necunoscut) face necunoscut si costul destinatiei (review r5 runda 2, P1 #2).
+// nou; (2) transfer_in / intrare_achizitie FARA pret (costul sursei / al marfii e necunoscut) fac necunoscut si costul destinatiei (review r5
+// runda 2, P1 #2; runda 3: si intrarea din comanda fara pret, altfel transportul direct ducea costul vechi al sediului spre proiect).
 export const NUME_B = '20270325b_stocuri_cost_necunoscut'
 export const F_MIG_B = `supabase/migrations/${NUME_B}.sql`
 export const F_REV_B = `supabase/revenire/${NUME_B}_ROLLBACK.sql`
@@ -151,9 +152,11 @@ export const INLOCUIRI_APLICA = [
    '         SET cantitate = cantitate + NEW.delta, um = COALESCE(um, NEW.um), updated_at = now()\n' +
    '       WHERE id = v_id;\n' +
    '    END IF;\n',
-   "    ELSIF NEW.delta > 0 AND NEW.tip = 'transfer_in' THEN\n" +
-   '      -- 20270325b: transfer FĂRĂ preț = costul sursei era necunoscut; cantitatea primită are cost necunoscut, deci și media destinației\n' +
-   '      -- devine necunoscută (10 buc la 20 lei + 1 buc fără cost nu fac 220 lei cunoscuți); costul îl pune omul în Magazie.\n' +
+   "    ELSIF NEW.delta > 0 AND NEW.tip IN ('transfer_in', 'intrare_achizitie') THEN\n" +
+   '      -- 20270325b: transfer FĂRĂ preț = costul sursei era necunoscut; intrare din comandă FĂRĂ preț = valoarea mărfii e necunoscută.\n' +
+   '      -- Cantitatea primită are cost necunoscut, deci și media destinației devine necunoscută (10 buc la 20 lei + 1 buc fără cost nu fac\n' +
+   '      -- 220 lei cunoscuți; transportul direct nu mai duce un cost "cunoscut" spre proiect); costul îl pune omul în Magazie.\n' +
+   '      -- Ajustarea fără preț (corecție de cantitate) păstrează costul, ca până acum.\n' +
    '      UPDATE public.stocuri\n' +
    '         SET cantitate = cantitate + NEW.delta, cost_mediu = NULL, um = COALESCE(um, NEW.um), updated_at = now()\n' +
    '       WHERE id = v_id;\n' +

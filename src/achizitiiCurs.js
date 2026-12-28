@@ -65,14 +65,19 @@ export const aprobataComplet = c => (c?.aprobari || []).length > 0 && c.aprobari
 // review r5 (P1.1): după emitere, schimbarea cursului nu poate trece comanda peste pragul de aprobare fără aprobare — regula o impune
 // serverul (CF_PRAG_APROBARE); aici doar se spune înainte de trimitere. Întoarce null (nimic de spus) sau mesajul refuzului.
 // Comenzile „fără formular” (telefonice) nu trec prin aprobare (decizia existentă) și nu sunt oprite; completarea unui curs LIPSĂ nu e oprită.
+// Ca pe server (a doua rundă a review-ului): doar CREȘTEREA valorii în lei e oprită; coborârea cursului nu cere aprobare, chiar dacă totalul
+// rămâne peste prag (comanda era deja acolo).
 export function pragLaSchimbareaCursului(c, cursNou) {
   if (!c || !STATUSURI_EMISE.includes(c.status) || c.fara_formular || esteLei(c.moneda)) return null
-  if (cursComenzii(c) == null) return null
+  const cursVechi = cursComenzii(c)
+  if (cursVechi == null) return null
   if (aprobataComplet(c)) return null
   const v = Number(cursNou)
   if (!(v > 0)) return null
-  const lei = totalInLei((c.linii || []).reduce((a, l) => a + (Number(l.cantitate) || 0) * (Number(l.pret_unitar) || 0), 0), c.moneda, v)
+  const suma = (c.linii || []).reduce((a, l) => a + (Number(l.cantitate) || 0) * (Number(l.pret_unitar) || 0), 0)
+  const lei = totalInLei(suma, c.moneda, v), leiVechi = totalInLei(suma, c.moneda, cursVechi)
   if (lei == null || lei < PRAG_APROBARE_LEI) return null
+  if (leiVechi != null && lei <= leiVechi) return null
   return `Cu cursul ${cursNou} comanda ${c.numar_comanda || ''} ajunge la ${lei.toLocaleString('ro-RO', { maximumFractionDigits: 2 })} lei, peste pragul de ${PRAG_APROBARE_LEI} lei, fără aprobare. Retrage comanda în draft sau trimite-o la aprobare; cursul nu se schimbă pe comanda emisă.`
 }
 
