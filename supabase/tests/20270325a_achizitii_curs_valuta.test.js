@@ -7,8 +7,8 @@
 // Comportamentul pe BD: scripts/pglite/test_achizitii_curs_valuta_local.mjs (PGlite, local) si supabase/tests/..._clona.sql (clona, coordonatoarea).
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { md5, corpDin, corpStocAzi, corpStocNou, corpDovada, corpRegula, corpTrigger, corpProtejata, corpAccesScriere, corpAccesModul, corpIdentitate, INLOCUIRI_STOC,
-  ANTET_STOC_OR, MD5_STOC_AZI, DEF_TRG_IDENTITATE, DEF_TRG_CURS, DEF_TRG_PROTEJATA, F_MIG, F_REV, F_CLONA, F_PREV, F_PGLITE, F_SCHELET_320, F_MIG_320 } from '../../scripts/achizitii/20270325a_corpuri.mjs'
+import { md5, corpDin, corpStocAzi, corpStocNou, corpDovada, corpRegula, corpTrigger, corpProtejata, corpPrag, corpAccesScriere, corpAccesModul, corpIdentitate, INLOCUIRI_STOC,
+  ANTET_STOC_OR, MD5_STOC_AZI, DEF_TRG_IDENTITATE, DEF_TRG_CURS, DEF_TRG_PROTEJATA, DEF_TRG_PRAG, MD5_APLICA_AZI, F_MIG, F_REV, F_CLONA, F_PREV, F_PGLITE, F_SCHELET_320, F_MIG_320 } from '../../scripts/achizitii/20270325a_corpuri.mjs'
 
 const brut = p => readFileSync(new URL('../../' + p, import.meta.url), 'utf8')
 const MIG = brut(F_MIG), REV = brut(F_REV), CLONA = brut(F_CLONA), PREV = brut(F_PREV)
@@ -24,9 +24,10 @@ const constanta = (t, nume) => {
 const MD5_AZI = '77172ed34bf52dbd229784ffdc5dafd3'      // fn_cf_intra_stoc instalat de 20270320a (productie, 27.12.2026)
 const MD5_NOU = '6f873b96f17e15219ea2171a9ed81621'
 const MD5_DOVADA = '2668a484927efa08f716180701317422'
-const MD5_REGULA = 'c95bd0eb7f5a0a27f7493798757318c0'
+const MD5_REGULA = 'aefb4805b2855bf573d924699b5b7641'
 const MD5_TRIGGER = '90665117ef929c062df26142c7596f9a'
 const MD5_PROTEJATA = 'ce11d70238bb442f9b183954700fdc92'
+const MD5_PRAG = '08d6c52eff15a1e659bf248ad9cf63ba'
 // 20270320a aplicata (corpurile din textul migrarii aplicate): preflight-ul le cere exact
 const MD5_ACCES_SCRIERE = 'e7568bb0b4b937b5697e34b91641f69f'
 const MD5_ACCES_MODUL = '78fb4c6f6b3b41851ff31f26d37787f8'
@@ -56,7 +57,8 @@ describe('20270325a: amprentele corpurilor, derivate din surse', () => {
     expect(md5(corpRegula())).toBe(MD5_REGULA)
     expect(md5(corpTrigger())).toBe(MD5_TRIGGER)
     expect(md5(corpProtejata())).toBe(MD5_PROTEJATA)
-    for (const [c, v] of [['c_dovada_nou', MD5_DOVADA], ['c_regula', MD5_REGULA], ['c_trigger', MD5_TRIGGER], ['c_protejata', MD5_PROTEJATA]]) {
+    expect(md5(corpPrag())).toBe(MD5_PRAG)
+    for (const [c, v] of [['c_dovada_nou', MD5_DOVADA], ['c_regula', MD5_REGULA], ['c_trigger', MD5_TRIGGER], ['c_protejata', MD5_PROTEJATA], ['c_prag', MD5_PRAG]]) {
       expect(constanta(MIG, c)).toEqual([v])
       expect(constanta(REV, c)).toEqual([v])
     }
@@ -78,6 +80,46 @@ describe('20270325a: amprentele corpurilor, derivate din surse', () => {
     expect(brut(F_SCHELET_320)).toMatch(/SELECT coalesce\(p_l\.cantitate_primita IS NOT NULL\n\s+OR p_l\.cantitate_intrata_stoc > 0\n[\s\S]{0,200}OR EXISTS \(SELECT 1 FROM public\.comenzi_furnizor_receptii r WHERE r\.linie_id = p_l\.id\)/)
     // mesajul din ecran
     expect(brut('src/achizitiiRetur.js')).toContain("CF_LINIE_RECEPTIONATA: 'Reperul are recepție sau intrare în stoc — nu se șterge")
+  })
+  it('pragul si pe liniile comenzii emise (review r5, runda 2): AFTER INSERT OR UPDATE OF cele 3 coloane comerciale, DEFINER doar citiri, comanda blocata NOWAIT, doar cresterea, CF_CURS_LIPSA in valuta fara curs; scos de revenire', () => {
+    const p = corpPrag()
+    // doar randurile care CRESC valoarea; linia noua / mutata aici = tot randul
+    expect(p).toContain("v_delta := coalesce(NEW.cantitate, 0) * coalesce(NEW.pret_unitar, 0)\n             - (CASE WHEN TG_OP = 'UPDATE' AND OLD.comanda_furnizor_id = NEW.comanda_furnizor_id THEN coalesce(OLD.cantitate, 0) * coalesce(OLD.pret_unitar, 0) ELSE 0 END);")
+    expect(p).toContain('IF v_delta <= 0 THEN\n    RETURN NULL;')
+    // comanda se blocheaza (NOWAIT: ocupata = 55P03), apoi statusul / telefonica
+    expect(p).toContain('SELECT c.* INTO v_cf FROM public.comenzi_furnizor c WHERE c.id = NEW.comanda_furnizor_id FOR NO KEY UPDATE NOWAIT;')
+    expect(p).toContain("IF NOT FOUND OR v_cf.status NOT IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc') OR coalesce(v_cf.fara_formular, false) THEN\n    RETURN NULL;")
+    // totalul DUPA intreaga scriere (AFTER), in lei la cursul comenzii; fara curs = CF_CURS_LIPSA; la / peste 2500 fara aprobare completa = refuz
+    expect(p).toContain('v_total := coalesce((SELECT sum(coalesce(l.cantitate, 0) * coalesce(l.pret_unitar, 0)) FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = v_cf.id), 0);')
+    expect(p).toContain("RAISE EXCEPTION 'CF_CURS_LIPSA: comanda % e emisa in % fara curs; completati cursul pe comanda inainte de a mari reperele'")
+    expect(p).toContain('v_lei_total := v_total * (CASE WHEN v_lei THEN 1 ELSE v_cf.curs_ron END);')
+    expect(p).toContain('IF v_lei_total >= 2500\n')
+    expect(p).toContain("AND NOT EXISTS (SELECT 1 FROM public.comenzi_furnizor_aprobari a WHERE a.comanda_furnizor_id = v_cf.id AND a.status IS DISTINCT FROM 'aprobat')) THEN")
+    expect(p).toContain("RAISE EXCEPTION 'CF_PRAG_APROBARE: comanda % ajunge la % lei prin repere, peste pragul de 2500 lei, fara aprobare; retrageti comanda in draft sau trimiteti-o la aprobare'")
+    expect(p).not.toMatch(/^\s*(INSERT|UPDATE|DELETE)\b/m)
+    expect(MIG).toContain('CREATE FUNCTION public.fn_cfl_prag_aprobare() RETURNS trigger\nLANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $f$')
+    expect(MIG).toContain('REVOKE ALL ON FUNCTION public.fn_cfl_prag_aprobare() FROM PUBLIC, anon, authenticated, service_role;')
+    expect(MIG).not.toMatch(/GRANT EXECUTE ON FUNCTION public\.fn_cfl_prag_aprobare/)
+    expect(MIG).toContain('CREATE TRIGGER trg_cfl_prag_aprobare AFTER INSERT OR UPDATE OF cantitate, pret_unitar, comanda_furnizor_id ON public.comenzi_furnizor_linii\n  FOR EACH ROW EXECUTE FUNCTION public.fn_cfl_prag_aprobare();')
+    for (const t of [MIG, REV]) {
+      expect(t).toContain(`c_trg_prag CONSTANT text := '${DEF_TRG_PRAG}';`)
+      // tgtype 21 = ROW + INSERT + UPDATE (AFTER), exact 3 coloane in UPDATE OF
+      expect(t).toMatch(/t\.tgname = 'trg_cfl_prag_aprobare' AND NOT t\.tgisinternal AND t\.tgfoid = v_prag\n\s+AND t\.tgtype = 21 AND t\.tgenabled = 'O' AND t\.tgqual IS NULL AND t\.tgnargs = 0\n\s+AND \(SELECT count\(\*\) FROM unnest\(t\.tgattr\)\) = 3/)
+      expect(t).toContain("' fn_cfl_prag_aprobare=' || c_prag || ':true:v:postgres:{\"search_path=public, pg_temp\"}:postgres|EXECUTE'")
+      expect(t).toContain("'fn_cfl_receptionata_protejata', 'fn_cfl_prag_aprobare')) <> 5")
+    }
+    expect(REV).toContain('DROP TRIGGER trg_cfl_prag_aprobare ON public.comenzi_furnizor_linii;')
+    expect(REV).toContain('DROP FUNCTION public.fn_cfl_prag_aprobare();')
+    // preflight-ul refuza daca obiectele exista deja
+    expect(MIG).toContain("t.tgname IN ('trg_cfl_receptionata_protejata', 'trg_cfl_prag_aprobare')")
+    // mesajul "ocupat" (55P03) in ecran
+    expect(brut('src/achizitiiRetur.js')).toContain("if (error.code === '55P03') return")
+  })
+  it('ordinea revenirilor (review r5, runda 2): revenirea 325a refuza cat timp trigger-ul stocului nu e corpul din productie (20270325b aplicata peste el)', () => {
+    expect(constanta(REV, 'c_aplica_azi')).toEqual([MD5_APLICA_AZI])
+    expect(REV).toContain("FROM pg_proc p WHERE p.oid = to_regprocedure('public.fn_stocuri_aplica_miscare()')) IS DISTINCT FROM c_aplica_azi THEN")
+    expect(REV).toMatch(/RAISE EXCEPTION '20270325a revenire: fn_stocuri_aplica_miscare nu e corpul din productie \(20270325b aplicata peste el\?\): reveniti intai 20270325b; nimic schimbat'/)
+    expect(REV.indexOf('IS DISTINCT FROM c_aplica_azi')).toBeLessThan(REV.indexOf('-- 1. corpul scris de 20270320a'))
   })
   it('preflight-ul cere exact obiectele 20270320a de care depinde: predicatele / trigger-ul de identitate (corp din migrarea aplicata), definitia trigger-ului, politicile', () => {
     expect(md5(corpAccesScriere())).toBe(MD5_ACCES_SCRIERE)
@@ -159,10 +201,14 @@ describe('20270325a: pretul in valuta intra in lei la cursul comenzii; fara curs
     expect(r).toContain("v_mostenire := v_update AND NOT v_moneda_schimbata AND p_old.status IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc')")
     expect(r).toContain("AND upper(btrim(coalesce(p_old.moneda, ''))) NOT IN ('RON', 'LEI') AND p_old.curs_ron IS NULL;")
     // review r5 (P1.1): pragul de aprobare pe server - la emitere si la schimbarea cursului / monedei pe o comanda emisa, pe liniile din baza x
-    // cursul randului NOU, inclusiv la 2500, doar fara aprobare completa; scutite comenzile telefonice; nu la INSERT (liniile nu exista inca)
-    expect(r).toContain("IF v_update AND v_emisa AND NOT coalesce(p_new.fara_formular, false)\n     AND (p_old.status NOT IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc') OR v_moneda_schimbata OR (p_old.curs_ron IS NOT NULL AND v_curs_schimbat)) THEN")
-    expect(r).toContain('v_lei_total := (SELECT sum(coalesce(l.cantitate, 0) * coalesce(l.pret_unitar, 0)) FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = p_new.id)\n                   * (CASE WHEN v_lei THEN 1 ELSE p_new.curs_ron END);')
-    expect(r).toContain('IF v_lei_total >= 2500\n')
+    // cursul randului NOU, inclusiv la 2500, doar fara aprobare completa; scutite comenzile telefonice; nu la INSERT (liniile nu exista inca);
+    // (runda 2) pe comanda emisa doar CRESTEREA valorii in lei fata de cursul / moneda veche; la emitere orice valoare la / peste prag
+    expect(r).toContain("v_emitere := v_update AND p_old.status NOT IN ('emisa', 'in_tranzit', 'ajunsa', 'receptionata', 'in_stoc');")
+    expect(r).toContain("IF v_update AND v_emisa AND NOT coalesce(p_new.fara_formular, false)\n     AND (v_emitere OR v_moneda_schimbata OR (p_old.curs_ron IS NOT NULL AND v_curs_schimbat)) THEN")
+    expect(r).toContain('v_suma := (SELECT sum(coalesce(l.cantitate, 0) * coalesce(l.pret_unitar, 0)) FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = p_new.id);')
+    expect(r).toContain('v_lei_total := v_suma * (CASE WHEN v_lei THEN 1 ELSE p_new.curs_ron END);')
+    expect(r).toContain("v_lei_vechi := CASE WHEN v_emitere THEN NULL\n                        ELSE v_suma * (CASE WHEN upper(btrim(coalesce(p_old.moneda, ''))) IN ('RON', 'LEI') THEN 1 ELSE p_old.curs_ron END) END;")
+    expect(r).toContain('IF v_lei_total >= 2500 AND (v_lei_vechi IS NULL OR v_lei_total > v_lei_vechi)\n')
     expect(r).toContain("AND NOT EXISTS (SELECT 1 FROM public.comenzi_furnizor_aprobari a WHERE a.comanda_furnizor_id = p_new.id AND a.status IS DISTINCT FROM 'aprobat')) THEN")
     expect(r).toContain("RETURN 'CF_PRAG_APROBARE: comanda '")
     expect(r.indexOf("RETURN 'CF_CURS_LIPSA:")).toBeLessThan(r.indexOf("RETURN 'CF_PRAG_APROBARE:"))
@@ -200,8 +246,8 @@ describe('20270325a: pretul in valuta intra in lei la cursul comenzii; fara curs
       expect(t.split(`${ATR} = c_atr_stoc)`).length).toBeGreaterThanOrEqual(3)
       expect(t.match(/c_acl_stoc CONSTANT text\[\] := ARRAY\['authenticated\|postgres\|EXECUTE\|false', 'postgres\|postgres\|EXECUTE\|false'\];/g)).toHaveLength(2)
       expect(t.match(/IS DISTINCT FROM c_acl_stoc/g)).toHaveLength(2)
-      // DEFINER doar fn_cf_intra_stoc (in MIG si REV) + protectia liniilor (doar in MIG, r3)
-      expect(t.match(/^LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS \$f\$$/gm)).toHaveLength(t === MIG ? 2 : 1)
+      // DEFINER doar fn_cf_intra_stoc (in MIG si REV) + protectia liniilor si pragul liniilor (doar in MIG, r3 / r5)
+      expect(t.match(/^LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS \$f\$$/gm)).toHaveLength(t === MIG ? 3 : 1)
     }
     const pre = MIG.slice(MIG.indexOf('DO $pre$'), MIG.indexOf('END $pre$;'))
     expect(pre).toContain("md5(replace(p.prosrc, chr(13), '')) = c_stoc_azi")
@@ -261,6 +307,12 @@ describe('20270325a: forma pentru runner', () => {
     // aprobarea pe calea ecranului (politica cfa_creare din 20270320a cere "in_asteptare" la creare; decizia e UPDATE-ul aprobatorului)
     expect(CLONA).toContain("INSERT INTO public.comenzi_furnizor_aprobari (comanda_furnizor_id, profile_id, status) VALUES (v_id, current_setting('proba.owner')::uuid, 'in_asteptare');")
     expect(CLONA).toContain("UPDATE public.comenzi_furnizor_aprobari SET status = 'aprobat', decis_la = now() WHERE comanda_furnizor_id = v_id AND profile_id = current_setting('proba.owner')::uuid;")
+    // r5 runda 2: A8 pragul pe liniile comenzii emise (pret marit = refuz si pretul ramane; cantitate scazuta trece; reper nou peste / sub prag)
+    expect(CLONA).toMatch(/PROBA A8: marirea pretului reperului peste prag \(1\.01 x 500 EUR la 4\.98 = 2514\.9 lei\) a trecut/)
+    expect(CLONA).toMatch(/PROBA A8: pretul reperului s-a schimbat desi serverul a refuzat/)
+    expect(CLONA).toMatch(/PROBA A8: scaderea cantitatii reperului \(400\) a fost refuzata/)
+    expect(CLONA).toMatch(/PROBA A8: reperul nou peste prag \(400 x 1 \+ 100 x 1\.1 = 510 EUR la 4\.98 = 2539\.8 lei\) a trecut/)
+    expect(CLONA).toMatch(/PROBA A8: reperul nou sub prag \(401 EUR = 1996\.98 lei\) a fost refuzat/)
     // r5 (P2): C alege doar linii CU dovada de receptie (altfel C1 ar primi CF_FARA_RECEPTIE, nu CF_CURS_LIPSA)
     expect(CLONA).toContain("AND coalesce(l.cantitate_primita, l.cantitate) - l.cantitate_intrata_stoc >= 0.001\n     AND public.fn_cf_dovada_receptie_intern(l, c)\n")
     expect(faraComentarii(PREV)).not.toMatch(/\b(INSERT|UPDATE|DELETE|TRUNCATE|ALTER|CREATE|DROP|GRANT|REVOKE|COPY)\b/i)
@@ -269,6 +321,29 @@ describe('20270325a: forma pentru runner', () => {
     expect(PREV).toContain("AND m.pret_unitar IS NOT NULL AND m.pret_unitar <> 0 AND coalesce(m.motiv, '') NOT LIKE '% x curs %'\n ORDER BY m.comanda_id, m.id;")
     expect(PREV).toContain('FILTER (WHERE m.pret_unitar = 0) AS cu_pret_zero')
     expect(PREV).toContain('FILTER (WHERE m.pret_unitar IS NULL) AS fara_pret')
+  })
+  it('proba de concurenta pe clona (review r5, runda 2): doua sesiuni psql reale, lock-ul comenzii la cresterea reperelor (NOWAIT) si fata de curs; ASCII, codul de iesire al psql pastrat', () => {
+    const t = brut('supabase/tests/20270325a_achizitii_curs_valuta_concurenta.sh')
+    expect(t.includes(CR)).toBe(false)
+    expect(/^[\x09\x0a\x20-\x7e]*$/.test(t)).toBe(true)
+    expect(t).toMatch(/^set -euo pipefail$/m)
+    expect(t).toContain('[ "${PROBA_325_CLONA_SCRIE:-}" = da ] ||')
+    expect(t).toContain("coproc H { \"${PSQL[@]}\" -v ON_ERROR_STOP=0 -f - 2>&1 1>\"$TMP/h.out\"; }")
+    // C1 / C3: a doua operatie e oprita IMEDIAT (NOWAIT: "could not obtain lock"), C2 asteapta (lock_timeout), C4 regula dupa commit
+    expect(t).toContain('[ "$(cod "$S")" = 55P03 ] || esec "C1: a doua crestere (impreuna 2.988 lei) trebuia oprita de lock-ul comenzii (55P03), a dat $S"')
+    expect(t).toContain('case "$(msg "$S")" in *"could not obtain lock"*) ;; *) esec "C1: refuzul trebuia sa fie imediat (NOWAIT, \'could not obtain lock\'), a fost: $(msg "$S")" ;; esac')
+    expect(t).toContain('case "$(msg "$S")" in *"lock timeout"*) ;; *) esec "C2: asteptarea trebuia sa se termine prin lock_timeout, a fost: $(msg "$S")" ;; esac')
+    expect(t).toContain('[ "$(cod "$S")" = P0001 ] || esec "C4: a doua crestere dupa prima comisa trebuia refuzata de regula (P0001), a dat $S"')
+    expect(t).toContain('case "$(msg "$S")" in "CF_PRAG_APROBARE: "*"ajunge la 2988 lei prin repere"*) ;; *)')
+    // nimic ramas scris; datele de proba sterse in trap; fara "|| true" pe rezultatele psql de proba (doar pe inchiderea sesiunii tinute)
+    expect(t).toContain('[ "$INAINTE" = "$DUPA" ] || esec')
+    expect(t).toContain('trap curata EXIT INT TERM')
+    for (const l of t.split('\n').filter(l => /\|\| true/.test(l))) expect(l).toMatch(/wait "\$HPID"|printf 'ROLLBACK;/)
+    expect(t.trimEnd().endsWith('echo "PROBA_CONCURENTA_GATA"')).toBe(true)
+    // proba locala declara limita si trimite aici
+    const pgl = brut(F_PGLITE)
+    expect(pgl).toContain("if (nume === 'liniile: fara lock pe comanda') { ok(prins === null,")
+    expect(pgl).toContain('supabase/tests/20270325a_achizitii_curs_valuta_concurenta.sh')
   })
   it('.gitattributes tine migrarea, revenirea, fixturile, testele si logica de ecran pe LF', () => {
     const ga = brut('.gitattributes')

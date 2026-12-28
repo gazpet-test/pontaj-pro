@@ -1,7 +1,8 @@
 // Stocuri (20270325b, review r5 al PR #1540, P1.3): costul mediu NECUNOSCUT ramane necunoscut la o intrare cu pret. Verificari statice (fara BD):
 // (1) corpul de azi al fn_stocuri_aplica_miscare = fixtura verbatim din productie (md5 cerut si de preflight-ul 20270325a); corpul nou = azi +
-//     O inlocuire numarata; constantele md5 din migrare / revenire / proba pe clona vin din surse; revenirea pune corpul de azi VERBATIM.
-// (2) Regula: pozitia goala ia pretul nou (ca azi); cost vechi NULL cu cantitate > 0 ramane NULL; altfel media ponderata, neschimbata.
+//     DOUA inlocuiri numarate; constantele md5 din migrare / revenire / proba pe clona vin din surse; revenirea pune corpul de azi VERBATIM.
+// (2) Regula: pozitia goala ia pretul nou (ca azi); cost vechi NULL cu cantitate > 0 ramane NULL; altfel media ponderata, neschimbata;
+//     (review runda 2) transfer_in FARA pret (sursa cu cost necunoscut) face necunoscut costul destinatiei; intrarea obisnuita fara pret, ca azi.
 // (3) Forma pentru runner: fara CR / BOM, fara BEGIN / COMMIT, garda cu marcajul exact, fara SQL dinamic, lock-ul tabelului inaintea preflight-ului;
 //     ordinea fata de 20270325a (preflight-ul 325b cere 325a aplicata; corpul fn_cf_intra_stoc = cel livrat de 325a).
 // Comportamentul pe BD: scripts/pglite/test_achizitii_curs_valuta_local.mjs t7 (PGlite, local) si supabase/tests/20270325b_*_clona.sql (clona).
@@ -21,7 +22,7 @@ const constanta = (t, nume) => {
 }
 // valorile scrise de mana (L25): daca se schimba un corp, se recalculeaza CONSTIENT cu scripts/achizitii/20270325a_corpuri.mjs
 const MD5_AZI = 'b56c13c686ad49f4c641eb461be371b5'
-const MD5_NOU = 'e737cc4f4e40c4d6621abd5f46709433'
+const MD5_NOU = '3380b6b68722938f1538bd4b3199f5aa'
 
 describe('20270325b: amprentele corpurilor, derivate din surse', () => {
   it('corpul de azi = fixtura din productie (acelasi md5 cu c_aplica din preflight-ul 20270325a); revenirea il pune VERBATIM', () => {
@@ -33,8 +34,8 @@ describe('20270325b: amprentele corpurilor, derivate din surse', () => {
     expect(corpDin(F_REV_B, ANTET_APLICA_OR, '$function$')).toBe(corpAplicaAzi())
     expect(brut(F_APLICA_AZI)).toContain('CREATE OR REPLACE FUNCTION public.fn_stocuri_aplica_miscare()')
   })
-  it('corpul nou = corpul de azi + 1 inlocuire, exact o data; e cel din migrare, cu amprenta din postconditii, revenire si proba pe clona', () => {
-    expect(INLOCUIRI_APLICA).toHaveLength(1)
+  it('corpul nou = corpul de azi + 2 inlocuiri, fiecare exact o data; e cel din migrare, cu amprenta din postconditii, revenire si proba pe clona', () => {
+    expect(INLOCUIRI_APLICA).toHaveLength(2)
     const nou = corpAplicaNou()
     expect(md5(nou)).toBe(MD5_NOU)
     expect(corpDin(F_MIG_B, ANTET_APLICA_OR, '$function$')).toBe(nou)
@@ -66,6 +67,16 @@ describe('20270325b: regula costului mediu', () => {
     expect(nou).not.toContain('v_cost_vechi IS NULL OR v_cant_veche <= 0')
     expect(nou).toContain('CASE WHEN NEW.delta > 0 AND NEW.pret_unitar IS NOT NULL THEN NEW.pret_unitar ELSE NULL END);')
     expect(nou).toContain('SET cantitate = cantitate + NEW.delta, um = COALESCE(um, NEW.um), updated_at = now()')
+    // (runda 2) transfer_in fara pret = sursa cu cost necunoscut -> destinatia devine necunoscuta; ramura e INAINTEA celei generale "fara pret"
+    expect(nou).toContain("    ELSIF NEW.delta > 0 AND NEW.tip = 'transfer_in' THEN\n")
+    expect(nou).toContain('SET cantitate = cantitate + NEW.delta, cost_mediu = NULL, um = COALESCE(um, NEW.um), updated_at = now()')
+    expect(nou.indexOf("NEW.tip = 'transfer_in'")).toBeLessThan(nou.indexOf('-- ieșire sau intrare fără preț → cost_mediu neschimbat'))
+    expect(nou.indexOf("NEW.tip = 'transfer_in'")).toBeGreaterThan(nou.indexOf('ELSIF v_cost_vechi IS NULL THEN'))
+    // preflight-ul cere si coloana tip (citita de ramura noua)
+    expect(MIG).toContain("('stocuri_miscari', 'tip')")
+    expect(MIG).toContain('stocuri_miscari.pret_unitar:numeric,stocuri_miscari.tip:text!')
+    // RPC-ul transferului trimite pe transfer_in pretul = costul sursei (NULL cand sursa n-are cost): fixtura din productie
+    expect(brut('supabase/tests/fixtures/20270325a_schelet_320.sql')).toContain("(p_la_tip, p_la_id, v_den, v_um, v_qty, 'transfer_in',\n       'Transfer #'||v_transfer, 'transfer', v_transfer, v_uid, v_cost);")
     // nicio moneda / curs aici: pretul miscarii e deja in lei (fn_cf_intra_stoc, 20270325a); regula e aceeasi pentru orice sursa a miscarii
     expect(nou).not.toMatch(/moneda|curs/i)
   })
@@ -104,7 +115,7 @@ describe('20270325b: forma pentru runner', () => {
     expect(MIG.startsWith('-- Version 20270325200000. NEAPLICAT.')).toBe(true)
     expect(REV).toMatch(/^-- REVENIRE 20270325b_stocuri_cost_necunoscut\. Versiunea 20270325200001\. NEAPLICAT\./)
   })
-  it('proba pe clona: ASCII, fara CR / BOM, fara \\ir, ROLLBACK la final; cele 7 cazuri cu asteptarile scrise in proba (S1 = cazul din review)', () => {
+  it('proba pe clona: ASCII, fara CR / BOM, fara \\ir, ROLLBACK la final; cele 8 cazuri directe + S9 prin RPC-ul real, asteptarile scrise in proba (S1 = cazul din review)', () => {
     expect(CLONA.includes(CR)).toBe(false)
     expect(/^[\x09\x0a\x20-\x7e]*$/.test(CLONA)).toBe(true)
     expect(faraComentarii(CLONA)).not.toMatch(/\\ir\b/)
@@ -113,8 +124,14 @@ describe('20270325b: forma pentru runner', () => {
     expect(CLONA).toContain("['S3', '0', NULL, '5', '20', 'intrare', '5', '20']")
     expect(CLONA).toContain("['S4', '10', '10', '10', '30', 'intrare', '20', '20']")
     expect(CLONA).toContain("['S7', '20', NULL, '5', '12', 'transfer_in', '25', NULL]")
+    // runda 2: S8 direct (transfer_in fara pret pe destinatie 10 x 20 -> 11, necunoscut) si S9 prin fn_transfer_executa (RPC-ul real), NEACOPERIT declarat fara proiect
+    expect(CLONA).toContain("['S8', '10', '20', '1', NULL, 'transfer_in', '11', NULL]")
+    expect(CLONA).toContain('FOR i IN 1..8 LOOP')
+    expect(CLONA).toContain("v_tr := public.fn_transfer_executa('sediu', NULL, 'proiect', v_p, 'Proba 20270325b S9',")
+    expect(CLONA).toMatch(/PROBA S9: costul destinatiei a ramas % dupa un transfer din sursa cu cost necunoscut/)
+    expect(CLONA).toMatch(/NEACOPERIT S9: pe clona nu exista niciun proiect/)
     expect(CLONA).toContain("RAISE EXCEPTION 'PROBA %: costul mediu a devenit % (asteptat: ramane necunoscut / NULL)'")
-    expect(CLONA).toContain("SELECT 'PROBA_20270325b_GATA' AS rezultat;")
+    expect(CLONA).toContain("SELECT 'PROBA_20270325b_GATA neacoperite=' || current_setting('proba.neacoperit') AS rezultat;")
   })
   it('.gitattributes tine migrarea, revenirea si testele pe LF', () => {
     const ga = brut('.gitattributes')

@@ -153,8 +153,36 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     RAISE EXCEPTION 'PROBA A7b: emiterea cu aprobarea completa a fost refuzata (%)', left(SQLERRM, 120);
   END;
+  -- A8 (review r5, runda 2): pragul si pe LINIILE comenzii emise (PROBA325_A7: 500 x 1 EUR la 4.98 = 2.490 lei). Pretul 1.01 (505 EUR = 2.514,90 lei)
+  -- = refuz, pretul ramane 1; cantitatea 400 (scadere) trece; un reper nou 100 x 1.1 (+ 548 lei) = refuz; un reper nou 1 x 1 trece
+  SELECT c.id INTO v_id FROM public.comenzi_furnizor c WHERE c.numar_comanda = 'PROBA325_A7_' || v_s;
+  BEGIN
+    UPDATE public.comenzi_furnizor_linii SET pret_unitar = 1.01 WHERE comanda_furnizor_id = v_id;
+    RAISE EXCEPTION 'PROBA A8: marirea pretului reperului peste prag (1.01 x 500 EUR la 4.98 = 2514.9 lei) a trecut';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'CF_PRAG_APROBARE:%' THEN RAISE; END IF;
+  END;
+  IF (SELECT l.pret_unitar FROM public.comenzi_furnizor_linii l WHERE l.comanda_furnizor_id = v_id) IS DISTINCT FROM 1 THEN
+    RAISE EXCEPTION 'PROBA A8: pretul reperului s-a schimbat desi serverul a refuzat';
+  END IF;
+  BEGIN
+    UPDATE public.comenzi_furnizor_linii SET cantitate = 400 WHERE comanda_furnizor_id = v_id;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE EXCEPTION 'PROBA A8: scaderea cantitatii reperului (400) a fost refuzata (%)', left(SQLERRM, 120);
+  END;
+  BEGIN
+    INSERT INTO public.comenzi_furnizor_linii (comanda_furnizor_id, denumire, um, cantitate, pret_unitar) VALUES (v_id, 'PROBA325_RA8_' || v_s, 'buc', 100, 1.1);
+    RAISE EXCEPTION 'PROBA A8: reperul nou peste prag (400 x 1 + 100 x 1.1 = 510 EUR la 4.98 = 2539.8 lei) a trecut';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE 'CF_PRAG_APROBARE:%' THEN RAISE; END IF;
+  END;
+  BEGIN
+    INSERT INTO public.comenzi_furnizor_linii (comanda_furnizor_id, denumire, um, cantitate, pret_unitar) VALUES (v_id, 'PROBA325_RA8B_' || v_s, 'buc', 1, 1);
+  EXCEPTION WHEN OTHERS THEN
+    RAISE EXCEPTION 'PROBA A8: reperul nou sub prag (401 EUR = 1996.98 lei) a fost refuzat (%)', left(SQLERRM, 120);
+  END;
   RESET ROLE;
-  RAISE NOTICE 'OK A: CF_CURS_LIPSA la INSERT si la draft -> emisa; emitere cu curs; CF_CURS_INUTIL pe RON; CF_CURS_INGHETAT dupa receptie (curs si moneda); % marcajul nu se sterge de mana; CF_PRAG_APROBARE peste 2500 lei fara aprobare (curs 5.01 pe 500 EUR la 4.99; RON 2500 la emitere; cu aprobarea completa trece)', v_a5;
+  RAISE NOTICE 'OK A: CF_CURS_LIPSA la INSERT si la draft -> emisa; emitere cu curs; CF_CURS_INUTIL pe RON; CF_CURS_INGHETAT dupa receptie (curs si moneda); % marcajul nu se sterge de mana; CF_PRAG_APROBARE peste 2500 lei fara aprobare (curs 5.01 pe 500 EUR la 4.99; RON 2500 la emitere; cu aprobarea completa trece); liniile comenzii emise nu o trec peste prag (A8)', v_a5;
 END $a$;
 
 -- B. scenariul 5.200 lei pe acelasi reper nou (EUR curs 5 -> RON -> gratuit EUR)
@@ -174,6 +202,11 @@ BEGIN
     SET LOCAL ROLE authenticated;
     INSERT INTO public.comenzi_furnizor (numar_comanda, livrare_tip, moneda, status, curs_ron)
     VALUES ('PROBA325_B_' || v_pas || '_' || v_s, 'sediu', v_pasi[i][2], 'emisa', v_pasi[i][3]::numeric) RETURNING id INTO v_id;
+    -- comanda EUR e de 5.000 lei: ca in productie, are aprobarea completa (altfel pragul pe linii, A8, o refuza)
+    IF v_pas = 'EUR' THEN
+      INSERT INTO public.comenzi_furnizor_aprobari (comanda_furnizor_id, profile_id, status) VALUES (v_id, current_setting('proba.owner')::uuid, 'in_asteptare');
+      UPDATE public.comenzi_furnizor_aprobari SET status = 'aprobat', decis_la = now() WHERE comanda_furnizor_id = v_id AND profile_id = current_setting('proba.owner')::uuid;
+    END IF;
     INSERT INTO public.comenzi_furnizor_linii (comanda_furnizor_id, denumire, um, cantitate, pret_unitar)
     VALUES (v_id, v_reper, 'buc', v_pasi[i][4]::numeric, v_pasi[i][5]::numeric) RETURNING id INTO v_lid;
     -- dovada de receptie pe comanda: la intrare, serverul pune cantitatea primita = cea comandata (20270110a)

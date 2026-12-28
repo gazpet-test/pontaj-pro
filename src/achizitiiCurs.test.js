@@ -216,6 +216,16 @@ describe('legarea în ecrane (sursă)', () => {
     expect(rt.indexOf('planTransportDirect(c)')).toBeLessThan(rt.indexOf('executaCF(idPlan'))
     expect(rt).toMatch(/reluare/)
   })
+  it('Magazie (r5 runda 2): totalurile „Valoare stoc” și valoarea pe magazie poartă „*” când există poziții fără cost cunoscut (valoare incompletă), ca grupele', () => {
+    const mag = citeste('Magazie.jsx')
+    expect(mag).toMatch(/const valoarePartiala = valoareTotala > 0 && stocuri\.some\(s => s\.cost_mediu == null\)/)
+    expect(mag).toMatch(/fmtLei\(valoareTotala\) \+ \(valoarePartiala \? ' \*' : ''\)/)
+    expect(mag).toMatch(/const partial = valoare > 0 && items\.some\(s => s\.cost_mediu == null\)/)
+    expect(mag).toMatch(/return \{ pozitii, subPrag, valoare, partial \}/)
+    expect(mag).toMatch(/fmtNr\(Math\.round\(st\.valoare\)\) \+ ' lei' \+ \(st\.partial \? ' \*' : ''\)/)
+    // grupele aveau deja marcajul
+    expect(mag).toMatch(/const partial = gr\.items\.some\(s => s\.cost_mediu == null\) && valGrup > 0/)
+  })
   it('cererea internă → comandă: cursul se cere când comanda se emite direct („fără formular”) în valută și intră în comandă', () => {
     const src = citeste('CereriInterneProiect.jsx')
     expect(src).toMatch(/const \[repCurs, setRepCurs\] = useState\(''\)/)

@@ -106,10 +106,16 @@ export const ANTET_PROTEJATA = 'CREATE FUNCTION public.fn_cfl_receptionata_prote
 export const SIG_PROTEJATA = 'public.fn_cfl_receptionata_protejata()'
 export const corpProtejata = () => corpDin(F_MIG, ANTET_PROTEJATA)
 export const DEF_TRG_PROTEJATA = 'CREATE TRIGGER trg_cfl_receptionata_protejata BEFORE DELETE ON comenzi_furnizor_linii FOR EACH ROW EXECUTE FUNCTION fn_cfl_receptionata_protejata()'
+// pragul de aprobare si pe liniile comenzii emise (review r5, runda 2): schimbarile comerciale care cresc valoarea peste prag fara aprobare = refuz
+export const ANTET_PRAG = 'CREATE FUNCTION public.fn_cfl_prag_aprobare() RETURNS trigger'
+export const SIG_PRAG = 'public.fn_cfl_prag_aprobare()'
+export const corpPrag = () => corpDin(F_MIG, ANTET_PRAG)
+export const DEF_TRG_PRAG = 'CREATE TRIGGER trg_cfl_prag_aprobare AFTER INSERT OR UPDATE OF cantitate, pret_unitar, comanda_furnizor_id ON comenzi_furnizor_linii FOR EACH ROW EXECUTE FUNCTION fn_cfl_prag_aprobare()'
 
 // ---- 20270325b (review r5, P1.3): costul mediu NECUNOSCUT ramane necunoscut la o intrare cu pret -------------------------------------------
 // fn_stocuri_aplica_miscare (trigger-ul costului mediu, productie): corpul de AZI = fixtura verbatim (md5 fara CR b56c13c686ad49f4c641eb461be371b5,
-// cel cerut si de preflight-ul 20270325a); corpul NOU = corpul de azi cu O inlocuire numarata (ramura "cost vechi NULL" nu mai ia pretul nou).
+// cel cerut si de preflight-ul 20270325a); corpul NOU = corpul de azi cu DOUA inlocuiri numarate: (1) ramura "cost vechi NULL" nu mai ia pretul
+// nou; (2) transfer_in FARA pret (costul sursei era necunoscut) face necunoscut si costul destinatiei (review r5 runda 2, P1 #2).
 export const NUME_B = '20270325b_stocuri_cost_necunoscut'
 export const F_MIG_B = `supabase/migrations/${NUME_B}.sql`
 export const F_REV_B = `supabase/revenire/${NUME_B}_ROLLBACK.sql`
@@ -139,6 +145,24 @@ export const INLOCUIRI_APLICA = [
    '      ELSIF v_cost_vechi IS NULL THEN\n' +
    '        v_cost_nou := NULL;\n' +
    '      ELSE\n'],
+  ['    ELSE\n' +
+   '      -- ieșire sau intrare fără preț → cost_mediu neschimbat\n' +
+   '      UPDATE public.stocuri\n' +
+   '         SET cantitate = cantitate + NEW.delta, um = COALESCE(um, NEW.um), updated_at = now()\n' +
+   '       WHERE id = v_id;\n' +
+   '    END IF;\n',
+   "    ELSIF NEW.delta > 0 AND NEW.tip = 'transfer_in' THEN\n" +
+   '      -- 20270325b: transfer FĂRĂ preț = costul sursei era necunoscut; cantitatea primită are cost necunoscut, deci și media destinației\n' +
+   '      -- devine necunoscută (10 buc la 20 lei + 1 buc fără cost nu fac 220 lei cunoscuți); costul îl pune omul în Magazie.\n' +
+   '      UPDATE public.stocuri\n' +
+   '         SET cantitate = cantitate + NEW.delta, cost_mediu = NULL, um = COALESCE(um, NEW.um), updated_at = now()\n' +
+   '       WHERE id = v_id;\n' +
+   '    ELSE\n' +
+   '      -- ieșire sau intrare fără preț → cost_mediu neschimbat\n' +
+   '      UPDATE public.stocuri\n' +
+   '         SET cantitate = cantitate + NEW.delta, um = COALESCE(um, NEW.um), updated_at = now()\n' +
+   '       WHERE id = v_id;\n' +
+   '    END IF;\n'],
 ]
 export function corpAplicaNou(azi = corpAplicaAzi()) {
   let s = azi
@@ -166,6 +190,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try { const r = corpRegula(); console.log('fn_cf_curs_regula_intern    ', md5(r), r.length, '(c_regula)') } catch (e) { console.log('(regula inca nu exista)', e.message) }
   try { const t = corpTrigger(); console.log('fn_cf_curs_valuta           ', md5(t), t.length, '(c_trigger)') } catch (e) { console.log('(trigger-ul inca nu exista)', e.message) }
   try { const p = corpProtejata(); console.log('fn_cfl_receptionata_protejata', md5(p), p.length, '(c_protejata)') } catch (e) { console.log('(protectia liniilor inca nu exista)', e.message) }
+  try { const p = corpPrag(); console.log('fn_cfl_prag_aprobare        ', md5(p), p.length, '(c_prag)') } catch (e) { console.log('(pragul liniilor inca nu exista)', e.message) }
   console.log('fn_acces_achizitii_scriere  ', md5(corpAccesScriere()), '(c_acces_scriere, 20270320a)')
   console.log('fn_acces_achizitii_modul    ', md5(corpAccesModul()), '(c_acces_modul, 20270320a)')
   console.log('fn_acces_identitate_proprie ', md5(corpIdentitate()), '(c_identitate, 20270320a)')

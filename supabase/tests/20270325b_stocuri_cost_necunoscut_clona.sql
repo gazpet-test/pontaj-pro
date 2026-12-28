@@ -8,8 +8,10 @@
 --   S2 pozitie noua, 10 buc la 50 -> cost 50;            S3 pozitie GOALA (0 buc, cost necunoscut) + 5 buc la 20 -> cost 20 (ca azi);
 --   S4 10 buc la 10 + 10 buc la 30 -> 20 buc, cost 20;   S5 10 buc la 10 + 5 buc FARA pret -> 15 buc, cost 10;
 --   S6 100 buc cost necunoscut, iesire 10 -> 90 buc, cost necunoscut;  S7 (transfer) destinatie 20 buc cost necunoscut + transfer_in 5 buc la
---   pretul sursei 12 -> 25 buc, costul destinatiei ramane necunoscut.
--- Iesirea: NOTICE "OK S1".."OK S7" si, la final, "PROBA_20270325b_GATA".
+--   pretul sursei 12 -> 25 buc, costul destinatiei ramane necunoscut;  S8 (review runda 2) destinatie 10 buc la 20 + transfer_in 1 buc FARA
+--   pret (sursa cu cost necunoscut) -> 11 buc, costul destinatiei devine necunoscut (nu 20 => 220 lei);  S9 = S8 prin RPC-ul real al
+--   transferului (fn_transfer_executa, sediu -> primul proiect de pe clona): sursa 5 buc fara cost -> 1 buc la proiect peste 10 x 20 -> 11, necunoscut.
+-- Iesirea: NOTICE "OK S1".."OK S9" (S9 "NEACOPERIT" daca pe clona nu exista niciun proiect) si, la final, "PROBA_20270325b_GATA neacoperite=<n>".
 \set ON_ERROR_STOP 1
 BEGIN;
 SET LOCAL lock_timeout = '3s';
@@ -18,7 +20,7 @@ SET LOCAL search_path = public, pg_temp;
 
 DO $pre$
 BEGIN
-  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_stocuri_aplica_miscare()')) IS DISTINCT FROM 'e737cc4f4e40c4d6621abd5f46709433' THEN
+  IF (SELECT md5(replace(prosrc, chr(13), '')) FROM pg_proc WHERE oid = to_regprocedure('public.fn_stocuri_aplica_miscare()')) IS DISTINCT FROM '3380b6b68722938f1538bd4b3199f5aa' THEN
     RAISE EXCEPTION 'PROBA: 20270325b nu e aplicata pe clona (corpul fn_stocuri_aplica_miscare nu e cel livrat)';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.stocuri_miscari'::regclass AND t.tgname = 'trg_stocuri_aplica_miscare' AND t.tgenabled = 'O') THEN
@@ -39,10 +41,11 @@ DECLARE
     ['S4', '10', '10', '10', '30', 'intrare', '20', '20'],
     ['S5', '10', '10', '5', NULL, 'intrare', '15', '10'],
     ['S6', '100', NULL, '-10', NULL, 'iesire', '90', NULL],
-    ['S7', '20', NULL, '5', '12', 'transfer_in', '25', NULL]];
+    ['S7', '20', NULL, '5', '12', 'transfer_in', '25', NULL],
+    ['S8', '10', '20', '1', NULL, 'transfer_in', '11', NULL]];
   i int;
 BEGIN
-  FOR i IN 1..7 LOOP
+  FOR i IN 1..8 LOOP
     v_r := 'PROBA325B_' || v_cazuri[i][1] || '_' || v_s;
     IF EXISTS (SELECT 1 FROM public.stocuri s WHERE s.material_denumire = v_r) THEN RAISE EXCEPTION 'PROBA %: reperul % exista deja pe clona', v_cazuri[i][1], v_r; END IF;
     IF v_cazuri[i][2] IS NOT NULL THEN
@@ -67,5 +70,41 @@ BEGIN
   END LOOP;
 END $s$;
 
-SELECT 'PROBA_20270325b_GATA' AS rezultat;
+-- S9: acelasi caz prin RPC-ul real al transferului (fn_transfer_executa trimite pe transfer_in pretul = costul sursei, aici NULL), ca owner
+-- logat (functia cere auth.uid() si dreptul de stoc); sursa = sediu (5 buc, cost necunoscut), destinatia = primul proiect de pe clona (10 x 20)
+DO $s9$
+DECLARE
+  v_s text := current_setting('proba.sufix'); v_r text := 'PROBA325B_S9_' || current_setting('proba.sufix'); v_p bigint; v_st record; v_tr bigint;
+BEGIN
+  SELECT min(p.id) INTO v_p FROM public.executie_proiecte p;
+  IF v_p IS NULL THEN
+    PERFORM set_config('proba.neacoperit', '1', true);
+    RAISE NOTICE 'NEACOPERIT S9: pe clona nu exista niciun proiect (executie_proiecte), transferul real nu se poate proba';
+    RETURN;
+  END IF;
+  PERFORM set_config('proba.neacoperit', '0', true);
+  PERFORM set_config('request.jwt.claim.sub', (SELECT p.id::text FROM public.profiles p WHERE p.is_owner ORDER BY p.id LIMIT 1), true);
+  IF current_setting('request.jwt.claim.sub', true) IS NULL OR current_setting('request.jwt.claim.sub', true) = '' THEN
+    RAISE EXCEPTION 'PROBA S9: niciun owner in profiles pe clona';
+  END IF;
+  INSERT INTO public.stocuri (locatie_tip, locatie_id, material_denumire, um, cantitate, cost_mediu) VALUES ('sediu', NULL, v_r, 'buc', 5, NULL);
+  INSERT INTO public.stocuri (locatie_tip, locatie_id, material_denumire, um, cantitate, cost_mediu) VALUES ('proiect', v_p, v_r, 'buc', 10, 20);
+  v_tr := public.fn_transfer_executa('sediu', NULL, 'proiect', v_p, 'Proba 20270325b S9',
+            jsonb_build_array(jsonb_build_object('material_denumire', v_r, 'um', 'buc', 'cantitate', 1)));
+  SELECT s.cantitate, s.cost_mediu INTO v_st FROM public.stocuri s WHERE s.locatie_tip = 'proiect' AND s.locatie_id = v_p AND s.material_denumire = v_r;
+  IF NOT FOUND OR (v_st.cantitate = 11) IS NOT TRUE THEN
+    RAISE EXCEPTION 'PROBA S9: destinatia are % buc dupa transferul real #% (asteptat 11)', coalesce(v_st.cantitate::text, 'NULL'), v_tr;
+  END IF;
+  IF v_st.cost_mediu IS NOT NULL THEN
+    RAISE EXCEPTION 'PROBA S9: costul destinatiei a ramas % dupa un transfer din sursa cu cost necunoscut (asteptat: necunoscut / NULL)', v_st.cost_mediu;
+  END IF;
+  SELECT s.cantitate, s.cost_mediu INTO v_st FROM public.stocuri s WHERE s.locatie_tip = 'sediu' AND s.locatie_id IS NULL AND s.material_denumire = v_r;
+  IF (v_st.cantitate = 4) IS NOT TRUE OR v_st.cost_mediu IS NOT NULL THEN
+    RAISE EXCEPTION 'PROBA S9: sursa are % buc / cost % (asteptat 4 / necunoscut)', coalesce(v_st.cantitate::text, 'NULL'), coalesce(v_st.cost_mediu::text, 'NULL');
+  END IF;
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  RAISE NOTICE 'OK S9: transferul real #% din sursa fara cost: destinatia 11 buc, cost necunoscut; sursa 4 buc', v_tr;
+END $s9$;
+
+SELECT 'PROBA_20270325b_GATA neacoperite=' || current_setting('proba.neacoperit') AS rezultat;
 ROLLBACK;

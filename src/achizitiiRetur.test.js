@@ -295,6 +295,8 @@ describe('mesajEroareCF — ui_eroare_client_vechi', () => {
     expect(mesajEroareCF({ code: '42501', message: 'permission denied for table comenzi_furnizor_linii' })).toBe('Nu aveți drept pentru această operație.')
     expect(mesajEroareCF({ code: 'P0001', message: 'CF_ISTORIC_PROTEJAT: pozitie cu istoric de achizitie / retur; corectati prin ajustare' })).toMatch(/nu se șterge/)
     expect(mesajEroareCF({ code: '23503', message: 'violates foreign key' })).toMatch(/nu se poate șterge/)
+    // r5 runda 2: comanda blocata de alta scriere (NOWAIT pe comanda la schimbarea reperelor) = ocupat, nimic scris
+    expect(mesajEroareCF({ code: '55P03', message: 'could not obtain lock on row in relation "comenzi_furnizor"' })).toBe('Comanda e salvată chiar acum de altcineva — nimic nu s-a scris; reîncercați în câteva secunde.')
     expect(mesajEroareCF({ message: 'altceva' })).toBe('altceva')
   })
   it('20270325a: refuzurile cursului (lipsă la emitere / intrare în stoc, înghețat după recepție, inutil pe lei) au mesaj propriu; dreptul rămâne 42501', () => {

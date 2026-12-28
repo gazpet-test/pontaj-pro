@@ -6,12 +6,15 @@
 --   "partiala", butonul "Sterge cost" il pune NULL) - nu o lipsa pe care sa o umple prima intrare cu pret.
 -- Ce face (o tranzactie; o deschide runner-ul, fisierul nu are BEGIN / COMMIT):
 --   public.fn_stocuri_aplica_miscare() (trigger AFTER INSERT pe stocuri_miscari, DEFINER): CREATE OR REPLACE cu corpul de AZI (productie,
---   verificat pe md5) + O inlocuire numarata (scripts/achizitii/20270325a_corpuri.mjs, INLOCUIRI_APLICA): ramura "cost vechi NULL sau cantitate
---   <= 0 -> pretul nou" devine: cantitate <= 0 -> pretul nou (pozitia goala, ca azi); cost vechi NULL cu cantitate > 0 -> ramane NULL; altfel
---   media ponderata, ca azi. Pozitia noua, iesirile si intrarile fara pret: neschimbate. Oid / ACL / atribute neschimbate.
+--   verificat pe md5) + DOUA inlocuiri numarate (scripts/achizitii/20270325a_corpuri.mjs, INLOCUIRI_APLICA): (1) ramura "cost vechi NULL sau
+--   cantitate <= 0 -> pretul nou" devine: cantitate <= 0 -> pretul nou (pozitia goala, ca azi); cost vechi NULL cu cantitate > 0 -> ramane NULL;
+--   altfel media ponderata, ca azi; (2) (review r5 runda 2) transfer_in FARA pret - fn_transfer_executa trimite pretul = costul sursei, deci NULL
+--   inseamna "costul sursei necunoscut" - face necunoscut si costul destinatiei (10 buc la 20 + 1 buc fara cost nu sunt 220 lei cunoscuti; azi
+--   destinatia ramanea la 20). Pozitia noua, iesirile si intrarile obisnuite fara pret (ajustarea fara pret pastreaza costul, ca azi): neschimbate.
+--   Oid / ACL / atribute neschimbate.
 -- Efecte in lant (aceeasi regula peste tot, fara exceptii): intrarile din comenzi (fn_cf_intra_stoc, in lei), transferurile (transfer_in cu
---   pret = costul sursei: o destinatie cu cost necunoscut ramane necunoscuta), ajustarile cu pret din Magazie. Magazia de productie are tabelul
---   si calculul ei (productie_materiale), neatinse.
+--   pret = costul sursei: destinatie cu cost necunoscut ramane necunoscuta; sursa cu cost necunoscut face destinatia necunoscuta), ajustarile cu
+--   pret din Magazie. Magazia de productie are tabelul si calculul ei (productie_materiale), neatinse.
 -- NU face: nicio scriere de date, nicio corectare a istoricului (pozitiile care au luat deja un cost din prima intrare raman cum sunt; le
 --   corecteaza omul in Magazie), nicio schimbare de drepturi / politici / alte functii.
 -- Ordinea (L15): se aplica DUPA 20270325a (al carei preflight cere corpul de AZI al acestei functii) si se revine INAINTEA revenirii 20270325a
@@ -80,9 +83,10 @@ BEGIN
         FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
        WHERE c.oid IN (v_sm, v_st) AND NOT a.attisdropped AND (c.relname, a.attname) IN (
              ('stocuri', 'cantitate'), ('stocuri', 'cost_mediu'), ('stocuri', 'material_denumire'), ('stocuri', 'locatie_tip'), ('stocuri', 'locatie_id'),
-             ('stocuri_miscari', 'delta'), ('stocuri_miscari', 'pret_unitar'), ('stocuri_miscari', 'material_denumire'), ('stocuri_miscari', 'locatie_tip'), ('stocuri_miscari', 'locatie_id')))
+             ('stocuri_miscari', 'delta'), ('stocuri_miscari', 'pret_unitar'), ('stocuri_miscari', 'material_denumire'), ('stocuri_miscari', 'locatie_tip'), ('stocuri_miscari', 'locatie_id'),
+             ('stocuri_miscari', 'tip')))
      IS DISTINCT FROM 'stocuri.cantitate:numeric!,stocuri.cost_mediu:numeric,stocuri.locatie_id:bigint,stocuri.locatie_tip:text!,stocuri.material_denumire:text!,'
-       || 'stocuri_miscari.delta:numeric!,stocuri_miscari.locatie_id:bigint,stocuri_miscari.locatie_tip:text!,stocuri_miscari.material_denumire:text!,stocuri_miscari.pret_unitar:numeric' THEN
+       || 'stocuri_miscari.delta:numeric!,stocuri_miscari.locatie_id:bigint,stocuri_miscari.locatie_tip:text!,stocuri_miscari.material_denumire:text!,stocuri_miscari.pret_unitar:numeric,stocuri_miscari.tip:text!' THEN
     RAISE EXCEPTION '20270325b: coloanele stocuri / stocuri_miscari nu sunt cele asteptate - nimic schimbat';
   END IF;
   -- fotografia INAINTE (postconditiile o compara): oid-ul, drepturile si atributele functiei, restul functiilor din public, trigger-ele celor doua tabele
@@ -100,7 +104,7 @@ BEGIN
       || ' ' || (SELECT string_agg('r' || c.oid::regclass::text || coalesce(c.relacl::text, '-') || ':' || c.relrowsecurity::text, ' ' ORDER BY c.oid::regclass::text COLLATE "C") FROM pg_class c WHERE c.oid IN (v_sm, v_st)), true);
 END $pre$;
 
--- --- 1. Trigger-ul costului mediu: corpul de azi + o inlocuire (costul necunoscut ramane necunoscut) ------------------------------------------
+-- --- 1. Trigger-ul costului mediu: corpul de azi + doua inlocuiri (costul necunoscut ramane / devine necunoscut) --------------------------------
 CREATE OR REPLACE FUNCTION public.fn_stocuri_aplica_miscare()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -138,6 +142,12 @@ BEGIN
          SET cantitate = cantitate + NEW.delta, cost_mediu = v_cost_nou,
              um = COALESCE(um, NEW.um), updated_at = now()
        WHERE id = v_id;
+    ELSIF NEW.delta > 0 AND NEW.tip = 'transfer_in' THEN
+      -- 20270325b: transfer FĂRĂ preț = costul sursei era necunoscut; cantitatea primită are cost necunoscut, deci și media destinației
+      -- devine necunoscută (10 buc la 20 lei + 1 buc fără cost nu fac 220 lei cunoscuți); costul îl pune omul în Magazie.
+      UPDATE public.stocuri
+         SET cantitate = cantitate + NEW.delta, cost_mediu = NULL, um = COALESCE(um, NEW.um), updated_at = now()
+       WHERE id = v_id;
     ELSE
       -- ieșire sau intrare fără preț → cost_mediu neschimbat
       UPDATE public.stocuri
@@ -152,7 +162,7 @@ END $function$;
 DO $post$
 DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR al corpului de mai sus; scripts/achizitii/20270325a_corpuri.mjs)
-  c_aplica_nou CONSTANT text := 'e737cc4f4e40c4d6621abd5f46709433';
+  c_aplica_nou CONSTANT text := '3380b6b68722938f1538bd4b3199f5aa';
   -- C_POST sfarsit
   v_fn oid := to_regprocedure('public.fn_stocuri_aplica_miscare()');
   v_sm CONSTANT oid := 'public.stocuri_miscari'::regclass;

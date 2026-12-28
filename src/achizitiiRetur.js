@@ -195,6 +195,8 @@ export function mesajEroareCF(error) {
   }
   if (error.code === '42501') return MESAJE_CF.CF_DREPT
   if (error.code === '23503') return 'Reperul are recepții sau retururi legate — nu se poate șterge.'
+  // 55P03 (lock_not_available): comanda e ținută de altă scriere chiar acum (emitere / alt reper) — serverul n-a scris nimic; se reîncearcă
+  if (error.code === '55P03') return 'Comanda e salvată chiar acum de altcineva — nimic nu s-a scris; reîncercați în câteva secunde.'
   return String(error.message || error)
 }
 

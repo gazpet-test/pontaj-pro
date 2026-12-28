@@ -5,8 +5,8 @@
 --   timp nu se rescrie orb.
 -- Datele NU se ating: pozitiile de stoc care au ramas cu costul necunoscut cat a fost 20270325b aplicata raman asa (costul il pune omul in
 --   Magazie); nimic din ce a scris regula noua nu e "gresit", doar mai prudent.
--- Ordinea (L15): se revine INAINTEA revenirii 20270325a daca se vrea reaplicarea ei (preflight-ul 20270325a cere corpul de azi al acestei
---   functii); revenirea de aici nu depinde de 20270325a.
+-- Ordinea (L15): se revine INAINTEA revenirii 20270325a (revenirea 20270325a refuza cat timp corpul de aici e instalat; preflight-ul 20270325a
+--   cere corpul de azi al acestei functii); revenirea de aici nu depinde de 20270325a.
 -- Ordinea lock-urilor (L06): LOCK TABLE stocuri_miscari SHARE ROW EXCLUSIVE la inceput (lock_timeout 2 s), apoi catalogul.
 -- IZO_PORTI: neatins - doar trigger-ul costului mediu al stocului (stocuri / stocuri_miscari); fara izo / executie_*, fara SQL dinamic, fara storage
 DO $garda$ BEGIN
@@ -28,7 +28,7 @@ LOCK TABLE public.stocuri_miscari IN SHARE ROW EXCLUSIVE MODE;
 DO $pre$
 DECLARE
   -- C_REV inceput (md5 pe prosrc fara CR; scripts/achizitii/20270325a_corpuri.mjs)
-  c_aplica_nou CONSTANT text := 'e737cc4f4e40c4d6621abd5f46709433';
+  c_aplica_nou CONSTANT text := '3380b6b68722938f1538bd4b3199f5aa';
   -- C_REV sfarsit
   c_trg_aplica CONSTANT text := 'CREATE TRIGGER trg_stocuri_aplica_miscare AFTER INSERT ON stocuri_miscari FOR EACH ROW EXECUTE FUNCTION fn_stocuri_aplica_miscare()';
   v_fn oid := to_regprocedure('public.fn_stocuri_aplica_miscare()');
