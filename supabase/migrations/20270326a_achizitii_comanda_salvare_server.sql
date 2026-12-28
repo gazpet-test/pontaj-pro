@@ -658,18 +658,29 @@ BEGIN
        AND (lower(btrim(v_cl.den)) IS DISTINCT FROM lower(btrim(v_cl.cl_den)) OR lower(btrim(coalesce(v_cl.um, ''))) IS DISTINCT FROM lower(btrim(coalesce(v_cl.cl_um, '')))) THEN
       RAISE EXCEPTION 'CF_LEGATURA_MATERIAL: reperul % e legat de cererea interna (%, %); materialul / UM-ul nu se schimba cat e legat - desprindeti-l explicit', v_cl.den, v_cl.cl_den, coalesce(v_cl.cl_um, '-') USING ERRCODE = 'P0001';
     END IF;
-    IF (v_cl.nou OR v_cl.scade) AND v_cl.cant < v_cl.cl_cant THEN
+    -- r6 (review r63 #1541 r5, P1 supracomandare): pe comanda EMISA reducerea unui reper legat (furnizorul livreaza mai putin) PASTREAZA
+    -- legatura, ca pe main: restul cererii nu se elibereaza pentru o alta comanda. Pe ciorna (si pe legatura noua) regula ramane
+    IF (v_cl.nou OR (v_cl.scade AND v_cf.status = 'draft')) AND v_cl.cant < v_cl.cl_cant THEN
       RAISE EXCEPTION 'CF_LEGATURA_CANTITATE: reperul % e legat de cererea interna care cere %; cantitatea nu scade sub ea cat e legat (restul nu are gestiune) - desprindeti-l explicit', v_cl.den, trim_scale(v_cl.cl_cant) USING ERRCODE = 'P0001';
     END IF;
   END LOOP;
-  -- r5 (jak r1): emiterea, sub lock-ul cererilor: nicio linie de cerere a comenzii nu e pe alta comanda activa si nici de doua ori pe aceasta
+  -- r5 (jak r1): emiterea, sub lock-ul cererilor: nicio linie de cerere a comenzii nu e pe alta comanda activa si nici de doua ori pe aceasta.
+  -- r6 (review r63 #1541 r5, P1): conteaza doar legaturile in care reperul are ACELASI material si UM ca linia cererii, pe aceasta comanda si
+  -- pe celelalte; o legatura pusa de potrivirea automata cu alt UM (10 m <-> cererea de 10 buc) nu blocheaza emiterea
   IF v_emite AND cardinality(v_leg_emise) > 0 THEN
+    SELECT coalesce(array_agg(l.comanda_linie_id ORDER BY l.id), ARRAY[]::bigint[]) INTO v_leg_emise
+      FROM public.comenzi_furnizor_linii l JOIN public.comanda_linii cl ON cl.id = l.comanda_linie_id
+     WHERE l.id = ANY (v_ids_azi) AND lower(btrim(l.denumire)) = lower(btrim(cl.denumire))
+       AND lower(btrim(coalesce(l.um, ''))) = lower(btrim(coalesce(cl.um, '')));
     IF cardinality(v_leg_emise) <> (SELECT count(DISTINCT x) FROM unnest(v_leg_emise) x) THEN
       RAISE EXCEPTION 'CF_LEGATURA_REPARTIZATA: comanda % are doua repere legate de aceeasi linie a cererii interne; desprindeti unul (nimic emis)', v_cf.numar_comanda
         USING ERRCODE = 'P0001';
     END IF;
     SELECT l.denumire, c.numar_comanda INTO v_den_alta, v_alta FROM public.comenzi_furnizor_linii l JOIN public.comenzi_furnizor c ON c.id = l.comanda_furnizor_id
-     WHERE l.comanda_linie_id = ANY (v_leg_emise) AND c.id <> v_cf.id AND c.status NOT IN ('anulata', 'respinsa') ORDER BY c.id, l.id LIMIT 1;
+      JOIN public.comanda_linii cl ON cl.id = l.comanda_linie_id
+     WHERE l.comanda_linie_id = ANY (v_leg_emise) AND c.id <> v_cf.id AND c.status NOT IN ('anulata', 'respinsa')
+       AND lower(btrim(l.denumire)) = lower(btrim(cl.denumire)) AND lower(btrim(coalesce(l.um, ''))) = lower(btrim(coalesce(cl.um, '')))
+     ORDER BY c.id, l.id LIMIT 1;
     IF FOUND THEN
       RAISE EXCEPTION 'CF_LEGATURA_REPARTIZATA: reperul % al cererii interne e deja pe comanda %; reincarcati cererea (nimic emis)', v_den_alta, coalesce(v_alta, '?')
         USING ERRCODE = 'P0001';
@@ -851,7 +862,7 @@ ALTER TABLE public.comenzi_furnizor_intentii ADD CONSTRAINT comenzi_furnizor_int
 DO $post$
 DECLARE
   -- C_POST inceput (md5 pe prosrc fara CR al corpurilor de mai sus; scripts/achizitii/20270326a_corpuri.mjs)
-  c_salveaza CONSTANT text := '23b447d55115775057066b6a24e1b717';
+  c_salveaza CONSTANT text := 'efcca0929c605f4e9d4a2fe82618ec85';
   c_prag_nou CONSTANT text := '58db3d231962c50b4b4823df355bf839';
   -- C_POST sfarsit
   c_atr_salveaza CONSTANT text := 'p_cheie uuid, p_comanda_id bigint, p_versiune timestamp with time zone, p_antet jsonb, p_linii jsonb, p_mod text DEFAULT ''salveaza''::text|jsonb|f|u|f|100|0';

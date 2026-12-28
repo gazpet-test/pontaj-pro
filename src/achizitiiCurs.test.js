@@ -210,7 +210,7 @@ describe('legarea în ecrane (sursă)', () => {
     // r4: emiterea nouă = o intenție nouă (salvareCF.executa); reluarea = EXACT planul vechi (salvareCF.reia), fără recompunere; comanda
     // aprobată („în aprobare”) se emite prin modul dedicat emite_aprobare
     expect(emite).toMatch(/: await salvareCF\.executa\(idEmitere, \(\) => planSalvare\(\{\n\s*comandaId: c\.id, versiune: c\.updated_at, antet: \{ data_emitere: cFull\.data_emitere, pdf_comanda_path: path \}, linii: null,\n\s*mod: c\.status === 'in_aprobare' \? 'emite_aprobare' : 'emite',/)
-    expect(emite).toMatch(/const rez = pdf\.reluare\n\s*\? await salvareCF\.reia\(idEmitere, planVechi\)/)
+    expect(emite).toMatch(/const rez = pdf\.reluare\n\s*\? await salvareCF\.reia\(idEmitere, planVechi, cine\.uid\)/)
     // r2 (jak r1 P1): calea PDF-ului la reluare vine din planul vechi (pdfEmitere), fără regenerare / reîncărcare
     expect(emite).toMatch(/const pdf = pdfEmitere\(planVechi, \(\) => /)
     expect(emite).toMatch(/const path = pdf\.cale\n/)

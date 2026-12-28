@@ -157,7 +157,8 @@ describe('20270326a: regulile functiei, citite din corp', () => {
     for (const c of ['CF_LEGATURA_PROIECT', 'CF_LEGATURA_SERVICII', 'CF_LEGATURA_MATERIAL', 'CF_LEGATURA_CANTITATE', 'CF_LEGATURA_DESPRINDERE', 'CF_LEGATURA_INVALIDA']) expect(SALVEAZA).toContain(c)
     expect(SALVEAZA).toContain("v_desprinde := coalesce((j ->> 'desprinde')::boolean, false);")
     // r4: legatura PASTRATA judeca doar ce se schimba acum (material / UM schimbat, cantitate care scade, comanda mutata); cea noua, tot
-    expect(SALVEAZA).toContain('IF (v_cl.nou OR v_cl.scade) AND v_cl.cant < v_cl.cl_cant THEN')
+    // r6 (review r63 #1541 r5, P1): scaderea pe o legatura PASTRATA se judeca doar pe ciorna (pe comanda emisa legatura ramane, ca pe main)
+    expect(SALVEAZA).toContain("IF (v_cl.nou OR (v_cl.scade AND v_cf.status = 'draft')) AND v_cl.cant < v_cl.cl_cant THEN")
     expect(SALVEAZA).toContain('IF (v_cl.nou OR v_cl.schimba_mat)\n')
     expect(SALVEAZA).toContain('IF (v_cl.nou OR v_mutata) AND (v_cl.cl_id IS NULL')
     expect(SALVEAZA).toContain('v_scade := coalesce(v_cant < v_l.cantitate, true);')

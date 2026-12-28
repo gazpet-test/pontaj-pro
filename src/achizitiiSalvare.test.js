@@ -122,27 +122,114 @@ describe('r5 (review r63 pe #1541 r4)', () => {
     // sesiunea se citește înaintea PDF-ului și a oricărui apel
     expect(emite.indexOf('getSession()')).toBeLessThan(emite.indexOf('facePdf'))
   })
-  // P2: „Modifică repere” pe comanda emisă — desprinderea se confirmă în același panou
-  it('modul linii trimite desprinde doar pe reperul legat, bifat', () => {
+  // r6 (review r63 pe #1541 r5, P1 supracomandare): bifa „desprinde” din „Modifică repere” (r5) a ieșit — pe comanda emisă reducerea
+  // păstrează legătura (serverul nu mai cere desprinderea), deci modul 'linii' nu rupe niciodată legătura
+  it('r6: modul linii NU trimite desprinde, nici dacă schimbarea l-ar cere', () => {
     const comanda = { id: 7, linii: [L(1), L(2, { comanda_linie_id: 40 })] }
-    const linii = liniiExistentePentruServer(comanda, l => ({ cantitate: 5, observatii: null, desprinde: true }))
+    const linii = liniiExistentePentruServer(comanda, () => ({ cantitate: 5, observatii: null, desprinde: true }))
     expect(linii[0]).not.toHaveProperty('desprinde')
-    expect(linii[1]).toMatchObject({ id: 2, cantitate: 5, desprinde: true })
-    expect(liniiExistentePentruServer(comanda, () => ({ cantitate: 5, desprinde: false }))[1]).not.toHaveProperty('desprinde')
+    expect(linii[1]).not.toHaveProperty('desprinde')
+    expect(linii[1]).toMatchObject({ id: 2, cantitate: 5 })
   })
-  it('panoul „Modifică repere”: bifa „desprinde de cerere” pe reperele legate, trimisă la salvare', () => {
+  it('r6: panoul „Modifică repere” nu mai are bifa de desprindere; legătura e doar arătată', () => {
     const src = citeste('Achizitii.jsx')
     const panou = src.slice(src.indexOf('{editRepere && ('), src.indexOf('{/* Panel modificare termene livrare'))
-    expect(panou).toMatch(/\{l\.comanda_linie_id != null && \(\n\s*<label[^\n]*\n\s*<input type="checkbox" checked=\{!!repereLocal\[l\.id\]\?\.desprinde\} onChange=\{e => setRepereLocal\(p => \(\{ \.\.\.p, \[l\.id\]: \{ \.\.\.p\[l\.id\], desprinde: e\.target\.checked \} \}\)\)\}/)
-    expect(panou).toMatch(/desprinde de cerere/)
+    expect(panou).not.toMatch(/\.desprinde\b|desprinde:|type="checkbox"/)
+    expect(panou).toMatch(/legătura rămâne și dacă micșorați cantitatea/)
     const act = src.slice(src.indexOf('    salveazaModificariRepere: async'), src.indexOf('    stergeLinie: async'))
-    expect(act).toMatch(/desprinde: !!p\.desprinde \}/)
+    expect(act).not.toMatch(/desprinde/)
+    expect(src).not.toMatch(/init\[l\.id\] = \{[^}]*desprinde/)
   })
   it('mesajele noilor refuzuri: sub cea primită; linia cererii deja comandată (cu numărul comenzii)', () => {
     const m = msg => mesajEroareCF({ code: 'P0001', message: msg })
     expect(m('CF_CANTITATE_SUB_PRIMIT: reperul Teava are 4 primite (cu inlocuirile asteptate); cantitatea comandata nu scade sub ele')).toMatch(/^Cantitatea comandată nu scade sub cea primită: reperul Teava are 4 primite/)
     expect(m('CF_LEGATURA_REPARTIZATA: reperul Teava al cererii interne e deja pe comanda CF-1-0023; reincarcati cererea (nimic salvat)')).toMatch(/^Reperul cererii interne e deja comandat.*CF-1-0023/)
     expect(m('CF_LEGATURA_CANTITATE: reperul X e legat')).toMatch(/bifa „desprinde de cerere”/)
+  })
+})
+
+describe('r6 (review r63 pe #1541 r5): planul ține de contul logat', () => {
+  const server = () => {
+    const s = { cade: false, apeluri: [] }
+    s.rpcFn = async (rpc, args) => { s.apeluri.push(JSON.parse(JSON.stringify({ rpc, args }))); return s.cade ? { error: new Error('rețea'), status: 0 } : { data: { ok: true, comanda_id: 7, versiune: 'v2', linii: [] } } }
+    return s
+  }
+  const ID = ID_PLAN.salvare(7)
+  const formular = (jur = true) => () => planSalvare({ comandaId: 7, versiune: 'v1', antet: { furnizor_id: 3, confirmare_juridica: jur, ...(jur ? { confirmare_juridica_reconfirmata: true } : {}) },
+    linii: [{ id: 1, citit: cititLinie(L(1)), denumire: 'Teava 1', um: 'm', cantitate: 8 }], mod: 'salveaza', descriere: 'salvarea formularului comenzii CF-7' })
+
+  // P1 (confirmarea juridică atribuită altui cont): A bifează, salvarea rămâne fără răspuns; B intră în același browser
+  it('(3) planul cu confirmarea juridică a lui A: B nu-l reia (nimic trimis), nici ca „aceeași intenție”; A îl reia', async () => {
+    const registru = registruPlanuri(memorie()); const s = server()
+    s.cade = true
+    const a = await executaIntentie({ registru, rpcFn: s.rpcFn, id: ID, construieste: formular(), utilizator: 'A' })
+    expect(a.stare).toBe('necunoscut'); expect(registru.citeste(ID).utilizator).toBe('A')
+    s.cade = false
+    const plan = registru.citeste(ID)
+    const rb = await reiaIntentie({ registru, rpcFn: s.rpcFn, id: ID, plan, utilizator: 'B' })
+    expect(rb.stare).toBe('alt_cont'); expect(s.apeluri).toHaveLength(1)
+    expect(rezultatSalvare(rb)).toMatchObject({ stare: 'alt_cont', mesaj: expect.stringMatching(/confirmarea juridică bifată de alt cont/) })
+    // același conținut trimis de B = NU e intenția lui A (altfel ar pleca planul lui A, cu cheia lui)
+    const eb = await executaIntentie({ registru, rpcFn: s.rpcFn, id: ID, construieste: formular(), utilizator: 'B' })
+    expect(eb.stare).toBe('alta_intentie'); expect(s.apeluri).toHaveLength(1)
+    // alegerea din card („reia”) trece prin aceeași regulă
+    const al = await alegeIntentieVeche({ registru, rpcFn: s.rpcFn, id: ID, planVechi: plan, confirma: () => true, utilizator: 'B' })
+    expect(al.rez.stare).toBe('alt_cont'); expect(s.apeluri).toHaveLength(1)
+    expect(registru.citeste(ID)).not.toBeNull()   // planul rămâne: contul lui îl poate relua, B poate renunța la el
+    // fără cont cunoscut (sesiune expirată) = nici el nu reia
+    expect((await reiaIntentie({ registru, rpcFn: s.rpcFn, id: ID, plan, utilizator: null })).stare).toBe('alt_cont')
+    // A reia: retrimiterea identică
+    const ra = await reiaIntentie({ registru, rpcFn: s.rpcFn, id: ID, plan, utilizator: 'A' })
+    expect(ra.stare).toBe('ok'); expect(s.apeluri).toHaveLength(2); expect(s.apeluri[1]).toEqual(s.apeluri[0])
+  })
+  it('(3) planul scris înainte de r6 (fără cont) cu confirmarea juridică nu se reia; B renunță și salvează cu bifa lui', async () => {
+    const registru = registruPlanuri(memorie()); const s = server()
+    const vechi = { v: 1, creat_la: '2026-12-28T08:00:00Z', ...formular()() }
+    expect(registru.scrie(ID, vechi)).toBe(true)
+    const plan = registru.citeste(ID)
+    expect((await reiaIntentie({ registru, rpcFn: s.rpcFn, id: ID, plan, utilizator: 'B' })).stare).toBe('alt_cont')
+    expect(s.apeluri).toHaveLength(0)
+    expect(renuntaIntentie({ registru, id: ID, plan })).toBe(true)
+    const b = await executaIntentie({ registru, rpcFn: s.rpcFn, id: ID, construieste: formular(), utilizator: 'B' })
+    expect(b.stare).toBe('ok'); expect(s.apeluri).toHaveLength(1)
+  })
+  it('(3) planul FĂRĂ confirmare juridică rămâne ca până acum (alt cont îl poate relua)', async () => {
+    const registru = registruPlanuri(memorie()); const s = server()
+    s.cade = true
+    await executaIntentie({ registru, rpcFn: s.rpcFn, id: ID, construieste: formular(false), utilizator: 'A' })
+    s.cade = false
+    const r = await reiaIntentie({ registru, rpcFn: s.rpcFn, id: ID, plan: registru.citeste(ID), utilizator: 'B' })
+    expect(r.stare).toBe('ok'); expect(s.apeluri).toHaveLength(2)
+  })
+  // P1 (identitatea PDF schimbată în timpul emiterii): sesiunea trece de la A la B cât se face PDF-ul
+  it('(4) emiterea: sesiunea de dinaintea apelului ≠ contul PDF-ului = nimic trimis, nimic scris în registru', async () => {
+    const registru = registruPlanuri(memorie()); const s = server()
+    const idE = ID_PLAN.emitere(7, 'A')
+    const emitere = () => planSalvare({ comandaId: 7, versiune: 'v1', antet: { data_emitere: '2026-12-28', pdf_comanda_path: '7/2026-12-28_A_comanda.pdf' }, linii: null, mod: 'emite' })
+    const r = await executaIntentie({ registru, rpcFn: s.rpcFn, id: idE, construieste: emitere, utilizator: 'B', utilizatorCerut: 'A' })
+    expect(r.stare).toBe('alt_cont'); expect(s.apeluri).toHaveLength(0); expect(registru.citeste(idE)).toBeNull()
+    expect(rezultatSalvare(r).mesaj).toMatch(/s-a schimbat cât se pregătea documentul.*NU s-a emis.*documentul se reface/s)
+    expect((await executaIntentie({ registru, rpcFn: s.rpcFn, id: idE, construieste: emitere, utilizator: null, utilizatorCerut: 'A' })).stare).toBe('alt_cont')
+    // reluarea emiterii, la fel
+    s.cade = true
+    await executaIntentie({ registru, rpcFn: s.rpcFn, id: idE, construieste: emitere, utilizator: 'A', utilizatorCerut: 'A' })
+    s.cade = false
+    const rr = await reiaIntentie({ registru, rpcFn: s.rpcFn, id: idE, plan: registru.citeste(idE), utilizator: 'B', utilizatorCerut: 'A' })
+    expect(rr.stare).toBe('alt_cont'); expect(s.apeluri).toHaveLength(1)
+    const ra = await reiaIntentie({ registru, rpcFn: s.rpcFn, id: idE, plan: registru.citeste(idE), utilizator: 'A', utilizatorCerut: 'A' })
+    expect(ra.stare).toBe('ok'); expect(s.apeluri).toHaveLength(2)
+  })
+  it('ecranul: fiecare trimitere citește sesiunea; emiterea cere contul PDF-ului (cine.uid) la apel', () => {
+    const src = citeste('Achizitii.jsx')
+    const cf = src.slice(src.indexOf('  const salvareCF = useMemo(() => {'), src.indexOf('  }, [registruCF])', src.indexOf('  const salvareCF = useMemo(() => {')))
+    expect(cf).toMatch(/const uidSesiune = async \(\) => \{ const \{ data \} = await supabase\.auth\.getSession\(\); return data\?\.session\?\.user\?\.id \?\? null \}/)
+    expect(cf).toMatch(/executa: async \(id, construieste, uidCerut\) => executaIntentie\(\{[^\n]*utilizator: await uidSesiune\(\), \.\.\.cerut\(uidCerut\) \}\)/)
+    expect(cf).toMatch(/reia: async \(id, plan, uidCerut\) => reiaIntentie\(\{[^\n]*utilizator: await uidSesiune\(\), \.\.\.cerut\(uidCerut\) \}\)/)
+    expect(cf).toMatch(/alege: async \(id, planVechi\) => alegeIntentieVeche\(\{[^\n]*utilizator: await uidSesiune\(\) \}\)/)
+    const emite = src.slice(src.indexOf('  const emiteComanda = async (c) => {'), src.indexOf('  // ── TKT-2026-0347: cererile către RPC-urile 20270110a'))
+    expect(emite).toMatch(/\? await salvareCF\.reia\(idEmitere, planVechi, cine\.uid\)/)
+    expect(emite).toMatch(/\}\), cine\.uid\)\n/)
+    expect(emite).toMatch(/u\.stare === 'alt_cont'\) throw new Error\(u\.mesaj\)/)
   })
 })
 
@@ -394,7 +481,7 @@ describe('legarea în ecrane (sursă, fără DOM)', () => {
       expect(f).toMatch(/if \(u\.stare === 'conflict'\) await loadAll\(\)/)
     }
     expect(ach).toMatch(/const salvareCard = async \(id, construieste\) => \{\n\s*const u = rezultatSalvare\(await salvareCF\.executa\(id, construieste\)\)\n\s*if \(u\.stare !== 'alta_intentie'\) return u\n\s*const al = await salvareCF\.alege\(id, u\.planVechi\)/)
-    expect(ach).toMatch(/executa: \(id, construieste\) => executaIntentie\(\{ registru: registruCF, rpcFn, id, construieste \}\),/)
+    expect(ach).toMatch(/executa: async \(id, construieste, uidCerut\) => executaIntentie\(\{ registru: registruCF, rpcFn, id, construieste, utilizator: await uidSesiune\(\), \.\.\.cerut\(uidCerut\) \}\),/)
     // r4 (P1, două file): ultimul reper se șterge doar cu a doua confirmare, trimisă serverului (goleste_confirmat); altfel serverul refuză golirea
     const sterge = actiuni.slice(actiuni.indexOf('    stergeLinie: async'), actiuni.indexOf('\n    },', actiuni.indexOf('    stergeLinie: async')))
     expect(sterge).toMatch(/const ultimul = \(c\.linii \|\| \[\]\)\.length === 1\n\s*if \(ultimul && !window\.confirm\(/)

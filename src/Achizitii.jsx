@@ -684,7 +684,7 @@ function ComandaFormModal({ comanda, proiecte, furnizoriList, onFurnizorNou, sit
   // înregistrat e salvarea VECHE, nu valorile din formular.
   const dupaTrimitere = async (rez, apoiTrimite, reluare) => {
     const u = rezultatSalvare(rez)
-    if (u.stare === 'alta_intentie' || u.stare === 'disparuta') { setRegVer(v => v + 1); showToast(u.mesaj, 'error'); return }
+    if (u.stare === 'alta_intentie' || u.stare === 'disparuta' || u.stare === 'alt_cont') { setRegVer(v => v + 1); showToast(u.mesaj, 'error'); return }
     if (u.stare === 'conflict') {
       // nimic scris: formularul păstrează ce a scris omul și arată diferența pe identitatea reperelor; retrimiterea = intenție nouă.
       // Antetul schimbat de altcineva (față de cel citit la deschidere) = versiunea NU se adoptă, formularul se redeschide (jak r1, P1)
@@ -1412,7 +1412,7 @@ function ComandaDetailModal({ comanda, ctx, profile, profilesMap, onClose, actio
   const [repereLocal, setRepereLocal] = useState({})
   const deschideEditRepere = () => {
     const init = {}
-    ;(c.linii || []).forEach(l => { init[l.id] = { cantitate: l.cantitate ?? '', observatii: l.observatii || '', desprinde: false } })
+    ;(c.linii || []).forEach(l => { init[l.id] = { cantitate: l.cantitate ?? '', observatii: l.observatii || '' } })
     setRepereLocal(init)
     setEditRepere(true)
   }
@@ -1668,13 +1668,10 @@ function ComandaDetailModal({ comanda, ctx, profile, profilesMap, onClose, actio
                 <input type="number" min="0" step="any" value={repereLocal[l.id]?.cantitate ?? ''} onChange={e => setRepereLocal(p => ({ ...p, [l.id]: { ...p[l.id], cantitate: e.target.value } }))} placeholder="cant." style={{ ...S.input, maxWidth:110 }} />
                 <input value={repereLocal[l.id]?.observatii ?? ''} onChange={e => setRepereLocal(p => ({ ...p, [l.id]: { ...p[l.id], observatii: e.target.value } }))} placeholder="specificații / motiv modificare" style={{ ...S.input, maxWidth:260 }} />
                 <button onClick={() => actions.stergeLinie(c, l)} disabled={busy} title="Șterge reperul (anulat de furnizor)" style={{ ...S.btnS, fontSize:13, color:G.red, borderColor:G.red + '66' }}>🗑</button>
-                {/* r5 (review r63, P2): pe comanda emisă, reperul legat de cererea internă nu scade sub cantitatea cerută cât e legat — desprinderea
-                    se confirmă aici, în același panou (ca în formularul ciornei); serverul o primește pe reper (desprinde) */}
+                {/* r6 (review r63, P1 supracomandare): pe comanda emisă reducerea reperului legat PĂSTREAZĂ legătura cu cererea internă (ca
+                    înainte): furnizorul livrează mai puțin, dar restul cererii nu devine „de comandat” din nou — fără bifă de desprindere aici */}
                 {l.comanda_linie_id != null && (
-                  <label style={{ flexBasis:'100%', display:'flex', alignItems:'center', gap:8, fontSize:11.5, color: repereLocal[l.id]?.desprinde ? G.orange : G.muted, cursor:'pointer' }}>
-                    <input type="checkbox" checked={!!repereLocal[l.id]?.desprinde} onChange={e => setRepereLocal(p => ({ ...p, [l.id]: { ...p[l.id], desprinde: e.target.checked } }))} style={{ accentColor:G.orange }} />
-                    🔗 legat de cererea internă (cantitatea nu scade sub cea cerută cât e legat) — <b>desprinde de cerere</b>{repereLocal[l.id]?.desprinde ? ' (confirmat: la salvare legătura se rupe, restul cererii rămâne de comandat)' : ''}
-                  </label>
+                  <div style={{ flexBasis:'100%', fontSize:11.5, color:G.muted }}>🔗 legat de cererea internă — legătura rămâne și dacă micșorați cantitatea</div>
                 )}
               </div>
             ))}
@@ -2093,14 +2090,16 @@ export default function AchizitiiPage() {
     // serverul: status emisă + cine emite (din sesiune) + PDF-ul, pe versiunea citită; conflict = nimic scris (PDF-ul rămâne nelegat).
     // r4: comanda aprobată complet („în aprobare”) se emite prin modul dedicat 'emite_aprobare' — dreptul e și al aprobatorului ei (rândul lui
     // aprobat), nu doar al celui care creează comenzi; emiterea rămasă neconfirmată se reia EXACT (planul arătat), nu se recompune.
+    // r6 (review r63, P1): sesiunea se poate schimba cât se face / încarcă PDF-ul — chiar înaintea apelului se recitește și trebuie să fie tot
+    // contul cu care s-a făcut documentul (cine.uid); altfel nimic nu se trimite, iar la emiterea următoare documentul se reface pentru cel logat
     const rez = pdf.reluare
-      ? await salvareCF.reia(idEmitere, planVechi)
+      ? await salvareCF.reia(idEmitere, planVechi, cine.uid)
       : await salvareCF.executa(idEmitere, () => planSalvare({
         comandaId: c.id, versiune: c.updated_at, antet: { data_emitere: cFull.data_emitere, pdf_comanda_path: path }, linii: null,
         mod: c.status === 'in_aprobare' ? 'emite_aprobare' : 'emite', descriere: `emiterea comenzii ${c.numar_comanda || ''}`,
-      }))
+      }), cine.uid)
     const u = rezultatSalvare(rez)
-    if (u.stare === 'alta_intentie' || u.stare === 'disparuta') throw new Error(u.mesaj)
+    if (u.stare === 'alta_intentie' || u.stare === 'disparuta' || u.stare === 'alt_cont') throw new Error(u.mesaj)
     if (u.stare === 'conflict') throw new Error('Comanda a fost modificată între timp și NU a fost emisă (PDF-ul generat nu a fost legat de ea). Reîncarcă și reia emiterea.')
     if (u.stare !== 'ok') throw new Error(u.mesaj)
   }
@@ -2117,13 +2116,17 @@ export default function AchizitiiPage() {
   }, [registruCF])
   // r4 (review r63 #1541): salvările comenzii (formular, repere, termene, ștergere, emitere) — o cheie = O intenție: alt conținut pe același
   // loc nu se trimite în numele intenției vechi; omul alege „reia” (exact ea) sau „renunță”
+  // r6 (review r63 #1541 r5, P1 × 2): fiecare trimitere citește contul din sesiune chiar înaintea apelului — planul cu confirmarea juridică
+  // e al contului care l-a scris (alt cont nu-l reia), iar emiterea pleacă doar dacă sesiunea e tot contul cu care s-a făcut PDF-ul (`uidCerut`)
   const salvareCF = useMemo(() => {
     const rpcFn = (rpc, args) => supabase.rpc(rpc, args)
+    const uidSesiune = async () => { const { data } = await supabase.auth.getSession(); return data?.session?.user?.id ?? null }
+    const cerut = uidCerut => (uidCerut === undefined ? {} : { utilizatorCerut: uidCerut })
     return {
-      executa: (id, construieste) => executaIntentie({ registru: registruCF, rpcFn, id, construieste }),
-      reia: (id, plan) => reiaIntentie({ registru: registruCF, rpcFn, id, plan }),
+      executa: async (id, construieste, uidCerut) => executaIntentie({ registru: registruCF, rpcFn, id, construieste, utilizator: await uidSesiune(), ...cerut(uidCerut) }),
+      reia: async (id, plan, uidCerut) => reiaIntentie({ registru: registruCF, rpcFn, id, plan, utilizator: await uidSesiune(), ...cerut(uidCerut) }),
       renunta: (id, plan) => renuntaIntentie({ registru: registruCF, id, plan }),
-      alege: (id, planVechi) => alegeIntentieVeche({ registru: registruCF, rpcFn, id, planVechi, confirma: m => window.confirm(m) }),
+      alege: async (id, planVechi) => alegeIntentieVeche({ registru: registruCF, rpcFn, id, planVechi, confirma: m => window.confirm(m), utilizator: await uidSesiune() }),
     }
   }, [registruCF])
   // acțiunile din cardul comenzii: intenția de acum; dacă pe comandă e o salvare neconfirmată ALTA, omul alege întâi (reia / renunță) și
@@ -2405,7 +2408,7 @@ export default function AchizitiiPage() {
           comandaId: c.id, versiune: c.updated_at, antet: {}, mod: 'linii',
           linii: liniiExistentePentruServer(c, l => {
             const p = (patchMap || {})[l.id]
-            return p ? { cantitate: p.cantitate === '' ? 0 : Number(p.cantitate), observatii: p.observatii?.trim() || null, desprinde: !!p.desprinde } : null
+            return p ? { cantitate: p.cantitate === '' ? 0 : Number(p.cantitate), observatii: p.observatii?.trim() || null } : null
           }),
           descriere: `modificarea reperelor ${atinse.join(', ') || ''} din ${c.numar_comanda || ''}`,
         }))

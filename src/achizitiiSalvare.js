@@ -51,8 +51,9 @@ export function liniiFormularPentruServer(liniiForm, liniiComanda) {
 }
 
 // reperele EXISTENTE ale comenzii (modul 'linii': „Modifică repere”, termene, ștergere): toate, cu valorile citite; `schimbare(l)` întoarce
-// ce se schimbă pe reper ({ cantitate, observatii, termen_livrare, desprinde } parțial sau { sterge: true }) ori null (neschimbat).
-// r5 (review r63, P2): `desprinde: true` = omul a bifat „desprinde de cerere” în „Modifică repere” (doar pe un reper legat de cererea internă)
+// ce se schimbă pe reper ({ cantitate, observatii, termen_livrare } parțial sau { sterge: true }) ori null (neschimbat).
+// r6 (review r63, P1 supracomandare): modul 'linii' NU rupe legătura cu cererea internă — pe comanda emisă reducerea o păstrează (ca înainte),
+// deci `desprinde` nu se trimite niciodată de aici (ruperea rămâne doar în formularul ciornei)
 export function liniiExistentePentruServer(comanda, schimbare = () => null) {
   return sortate(comanda?.linii).map(l => {
     const s = schimbare(l) || {}
@@ -65,7 +66,6 @@ export function liniiExistentePentruServer(comanda, schimbare = () => null) {
       observatii: s.observatii !== undefined ? s.observatii : (l.observatii ?? null),
       display_order: l.display_order ?? 0,
     }
-    if (s.desprinde === true && l.comanda_linie_id != null) r.desprinde = true
     return r
   })
 }
@@ -115,6 +115,18 @@ export function descriereIntentie(plan) {
 export const mesajAltaIntentie = (vechi) => `Există o salvare NECONFIRMATĂ pentru aceeași comandă: ${descriereIntentie(vechi)}. Ce ați cerut acum NU s-a trimis — alegeți întâi: reluați salvarea neconfirmată sau renunțați la ea.`
 export const MESAJ_REIA_DISPARUTA = 'Salvarea neconfirmată nu mai e în acest browser (a fost confirmată sau scoasă din altă filă) — nimic nu s-a trimis. Reîncărcați comanda și verificați-o.'
 
+// ── r6 (review r63 pe #1541 r5, P1 × 2): planul ține de contul LOGAT ────────────────────────────────────────────────────────────────
+// (a) Confirmarea juridică: serverul o atribuie celui din sesiune. Un plan neconfirmat care poartă bifa confirmării (p_antet.confirmare_juridica)
+//     e al contului care l-a scris (`utilizator` în plan, ca la PDF-ul emiterii): alt cont — sau un plan fără cont cunoscut — NU îl reia și nu
+//     îl socotește „aceeași intenție”; confirmarea se cere din nou (renunță + bifează). Planurile fără confirmare rămân ca până acum.
+// (b) `utilizatorCerut` (emiterea): contul cu care s-a făcut PDF-ul; dacă sesiunea citită chiar înaintea apelului e alta, nu se trimite nimic.
+const contNormal = u => (u == null ? '' : String(u).trim())
+export const planCuConfirmareJuridica = plan => Array.isArray(plan?.pasi) && plan.pasi.some(p => p?.args?.p_antet?.confirmare_juridica === true)
+export const planAltCont = (plan, utilizator) => planCuConfirmareJuridica(plan) && (!contNormal(plan?.utilizator) || contNormal(plan?.utilizator) !== contNormal(utilizator))
+export const MESAJ_ALT_CONT = 'Salvarea neconfirmată conține confirmarea juridică bifată de alt cont — nu se reia în numele contului logat acum. Renunțați la ea, bifați din nou confirmarea juridică și salvați. Nimic nu s-a trimis.'
+export const MESAJ_SESIUNE_SCHIMBATA = 'Contul logat în acest browser s-a schimbat cât se pregătea documentul — comanda NU s-a emis și nimic nu s-a trimis. Reîncărcați pagina și emiteți din nou: documentul se reface pentru contul logat.'
+const sesiuneAlta = (utilizator, utilizatorCerut) => utilizatorCerut !== undefined && (!contNormal(utilizatorCerut) || contNormal(utilizator) !== contNormal(utilizatorCerut))
+
 async function trimite({ registru, rpcFn, id, plan, reluat }) {
   const rez = await ruleazaPlan(rpcFn, plan)
   // planul iese doar la rezultat dovedit și doar dacă e tot el în registru (altă filă poate fi scris între timp alt plan)
@@ -124,7 +136,8 @@ async function trimite({ registru, rpcFn, id, plan, reluat }) {
 }
 
 // intenția de ACUM: construită întâi, comparată cu ce e neconfirmat pe același loc
-export async function executaIntentie({ registru, rpcFn, id, construieste }) {
+export async function executaIntentie({ registru, rpcFn, id, construieste, utilizator, utilizatorCerut }) {
+  if (sesiuneAlta(utilizator, utilizatorCerut)) return { stare: 'alt_cont', mesaj: MESAJ_SESIUNE_SCHIMBATA }
   const vechi = registru.citeste(id)
   if (vechi?.corupt) {
     registru.sterge(id)
@@ -135,21 +148,25 @@ export async function executaIntentie({ registru, rpcFn, id, construieste }) {
   if (c.eroare) return { stare: 'refuz', faza: 'validare', mesaj: c.eroare }
   if (!Array.isArray(c.pasi) || !c.pasi.length) return { stare: 'gol' }
   if (vechi) {
-    if (amprentaIntentie(vechi.pasi) !== amprentaIntentie(c.pasi)) return { stare: 'alta_intentie', planVechi: vechi, mesaj: mesajAltaIntentie(vechi) }
+    // r6: planul cu confirmarea juridică a altui cont nu e „aceeași intenție”, chiar cu același conținut (omul alege: reia = refuzat / renunță)
+    if (planAltCont(vechi, utilizator) || amprentaIntentie(vechi.pasi) !== amprentaIntentie(c.pasi)) return { stare: 'alta_intentie', planVechi: vechi, mesaj: mesajAltaIntentie(vechi) }
     return trimite({ registru, rpcFn, id, plan: vechi, reluat: true })   // aceeași intenție: planul vechi, cu cheia lui
   }
-  const plan = planNou(c.pasi, c.info || {})
+  const plan = planNou(c.pasi, { ...(c.info || {}), ...(contNormal(utilizator) ? { utilizator: contNormal(utilizator) } : {}) })
   if (!registru.scrie(id, plan)) {
     return { stare: 'refuz', mesaj: 'Browserul nu permite salvarea locală a cererii (necesară pentru reîncercare sigură) — nu s-a trimis nimic.' }
   }
   return trimite({ registru, rpcFn, id, plan, reluat: false })
 }
 // „reia”: exact planul arătat omului; altul sau niciunul în registru = nimic trimis
-export async function reiaIntentie({ registru, rpcFn, id, plan }) {
+export async function reiaIntentie({ registru, rpcFn, id, plan, utilizator, utilizatorCerut }) {
+  if (sesiuneAlta(utilizator, utilizatorCerut)) return { stare: 'alt_cont', mesaj: MESAJ_SESIUNE_SCHIMBATA }
   const vechi = registru.citeste(id)
   if (!vechi) return { stare: 'disparuta', mesaj: MESAJ_REIA_DISPARUTA }
   if (vechi.corupt) { registru.sterge(id); return { stare: 'refuz', mesaj: 'Cererea salvată local e deteriorată și a fost scoasă — reîncărcați pagina și verificați ce s-a înregistrat.' } }
   if (!acelasiPlan(vechi, plan)) return { stare: 'alta_intentie', planVechi: vechi, mesaj: mesajAltaIntentie(vechi) }
+  // r6: confirmarea juridică din plan e a altui cont (sau a unui cont necunoscut) = nu se reia; planul rămâne (contul lui îl poate relua)
+  if (planAltCont(vechi, utilizator)) return { stare: 'alt_cont', planVechi: vechi, mesaj: MESAJ_ALT_CONT }
   return trimite({ registru, rpcFn, id, plan: vechi, reluat: true })
 }
 // „renunță”: scoate doar planul arătat omului; întoarce true dacă l-a scos
@@ -161,10 +178,10 @@ export function renuntaIntentie({ registru, id, plan }) {
 }
 // alegerea omului pentru o intenție veche (din cardul comenzii / din cererea internă), cu două întrebări (confirma = window.confirm):
 // OK la prima = reia; altfel OK la a doua = renunță; altfel nimic. Intenția cerută ACUM nu se trimite în niciun caz (se cere din nou).
-export async function alegeIntentieVeche({ registru, rpcFn, id, planVechi, confirma }) {
+export async function alegeIntentieVeche({ registru, rpcFn, id, planVechi, confirma, utilizator }) {
   const d = descriereIntentie(planVechi)
   if (confirma(`Există o salvare NECONFIRMATĂ: ${d}.\nCe ați cerut acum NU s-a trimis.\n\nOK = reiau salvarea neconfirmată (se retrimite exact ea, fără dublare)\nAnulează = aleg dacă renunț la ea`)) {
-    return { actiune: 'reia', rez: await reiaIntentie({ registru, rpcFn, id, plan: planVechi }) }
+    return { actiune: 'reia', rez: await reiaIntentie({ registru, rpcFn, id, plan: planVechi, utilizator }) }
   }
   if (confirma(`Renunțați la salvarea neconfirmată (${d})?\nNu se mai trimite niciodată; dacă s-a înregistrat totuși, o vedeți după reîncărcare.`)) {
     return { actiune: 'renunta', scoasa: renuntaIntentie({ registru, id, plan: planVechi }) }
@@ -210,6 +227,8 @@ export function rezultatSalvare(rez) {
   // r4: intenție veche neconfirmată pe același loc (nimic trimis) / „reia” fără plan în registru (nimic trimis)
   if (rez.stare === 'alta_intentie') return { stare: 'alta_intentie', planVechi: rez.planVechi, mesaj: rez.mesaj || mesajAltaIntentie(rez.planVechi) }
   if (rez.stare === 'disparuta') return { stare: 'disparuta', mesaj: rez.mesaj || MESAJ_REIA_DISPARUTA }
+  // r6: plan cu confirmarea juridică a altui cont / sesiunea schimbată înaintea emiterii (nimic trimis)
+  if (rez.stare === 'alt_cont') return { stare: 'alt_cont', planVechi: rez.planVechi, mesaj: rez.mesaj || MESAJ_ALT_CONT }
   if (rez.stare !== 'ok') return { stare: 'refuz', mesaj: rez.mesaj || 'Salvarea a fost refuzată.' }
   const r = rez.rezultate?.[0]
   if (!r || typeof r !== 'object' || Array.isArray(r)) {
