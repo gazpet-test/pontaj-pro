@@ -8,7 +8,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { useMatch, useNavigate, useLocation, Navigate } from 'react-router-dom'
 import { useMotorChat, usePrezenta } from './useMotorChat.js'
 import { ListaConversatii, CorpConversatie, AvatarChat, Avatar } from './ChatComponente.jsx'
-import { AdminChatModal, NewChatModal } from './ChatModale.jsx'
+import { AdminChatModal, NewChatModal, ParticipantiModal } from './ChatModale.jsx'
 import { useInstalare, PasiInstalare, BandaInstalare, MesajGata } from './chatInstalare.jsx'
 import { legaturaErp } from './chatHost.js'
 import { Marca } from './chatTema.jsx'
@@ -65,6 +65,9 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
   const [panouPush, setPanouPush] = useState(false)
   const locatie = useLocation()
   const [admin, setAdmin] = useState(false)
+  const [participanti, setParticipanti] = useState(false)
+  const inchideParticipanti = useCallback(() => setParticipanti(false), [])
+  useEffect(() => { setParticipanti(false) }, [idDeschis])   // altă conversație / înapoi la listă: fereastra se închide
   const [chatNou, setChatNou] = useState(false)
   const [pasi, setPasi] = useState(false)
   const instalare = useInstalare()
@@ -152,6 +155,8 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
             <>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 14px', paddingTop: mobil ? 'calc(8px + env(safe-area-inset-top))' : 8, background: T.antet, borderBottom: `1px solid ${T.border}`, minHeight: 44 }}>
                 {mobil && <ButonIcon T={T} titlu="Înapoi la conversații" onClick={() => navigate('/')}>←</ButonIcon>}
+                <button type="button" onClick={() => { setParticipanti(true); motor?.reincarcaMembri() }} title="Vezi participanții" aria-label={`Participanți: ${chatActiv.name}`}
+                  style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 12, background: 'transparent', border: 'none', padding: 0, textAlign: 'left', color: 'inherit', font: 'inherit', cursor: 'pointer' }}>
                 <AvatarChat chat={chatActiv} size={40} T={T} />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: 16, fontWeight: 700, color: T.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{chatActiv.name}</div>
@@ -160,6 +165,7 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
                     {membri.some(m => m.user_id !== uid && onlineIds.has(m.user_id)) && <span style={{ color: T.green }}> · ● online</span>}
                   </div>
                 </div>
+                </button>
                 {chatActiv.muted && <span title="Fără sunet" style={{ color: T.dim }}>🔕</span>}
                 {chatActiv.my_role === 'admin' && <ButonIcon T={T} titlu="Membri și admini" onClick={() => setAdmin(true)}>⚙️</ButonIcon>}
               </div>
@@ -201,6 +207,11 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
         </div>
       )}
 
+      {participanti && chatActiv && (
+        <ParticipantiModal chat={chatActiv} membri={membri} eroare={st.membriEroare} uid={uid} onlineIds={onlineIds} T={T} onInchide={inchideParticipanti}
+          onReincearca={() => motor?.reincarcaMembri()}
+          onModifica={chatActiv.my_role === 'admin' ? () => { setParticipanti(false); setAdmin(true) } : null} />
+      )}
       {admin && chatActiv && (
         <AdminChatModal chat={chatActiv} members={membri} currentUserId={uid} onClose={() => setAdmin(false)}
           onUpdate={() => { motor?.reincarcaMembri(); motor?.incarcaChats() }} />
