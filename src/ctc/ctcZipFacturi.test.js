@@ -264,6 +264,154 @@ describe('construiesteZipFacturi', () => {
   })
 })
 
+// ─── TKT-2026-0424: „ZIP calitate” (certificate, declarații, avize, pe dosare). Nume inventate, valori scrise de mână (L25). ───
+import { documenteleGrupului, calitatePeLucrare, numeDocumentInZip, numeArhivaCalitate, construiesteZipCalitate, TIPURI_CALITATE, DOSARE_CALITATE } from './ctcZipFacturi.js'
+
+// conținutul arhivei: fișierele (fără intrările de dosar) + lista dosarelor
+async function citesteZipCuDosare(b) {
+  const z = await JSZip.loadAsync(await b.arrayBuffer())
+  const fisiere = {}
+  const dosare = []
+  for (const n of Object.keys(z.files).sort()) {
+    if (z.files[n].dir) dosare.push(n)
+    else fisiere[n] = await z.file(n).async('string')
+  }
+  return { fisiere, dosare }
+}
+const dc = (o) => ({ _furnizor: 'Furnizor A', _cmd: 'C-1', _proiect: 'PR-1', _proiectCheie: 'p1', ...o })
+
+describe('ZIP calitate: tipurile incluse / excluse', () => {
+  it('calitate, declarație, aviz intră; factura, altele, tip cu majuscule sau lipsă nu', () => {
+    expect(TIPURI_CALITATE).toEqual(['calitate', 'declaratie', 'aviz'])
+    expect(DOSARE_CALITATE).toEqual({ calitate: 'Calitate', declaratie: 'Declaratii', aviz: 'Avize' })
+    const docs = [
+      { id: 1, tip: 'calitate' }, { id: 2, tip: 'factura' }, { id: 3, tip: 'declaratie' }, { id: 4, tip: 'altele' },
+      { id: 5, tip: 'aviz' }, { id: 6, tip: 'Calitate' }, { id: 7 }, null,
+    ]
+    expect(documenteleGrupului(docs, TIPURI_CALITATE).map(d => d.id)).toEqual([1, 3, 5])
+    expect(documenteleGrupului(docs, undefined)).toEqual([])
+  })
+  it('pe lucrare, după cheia proiectului; fără proiect nu intră', () => {
+    const docs = [
+      dc({ id: 1, tip: 'calitate' }), dc({ id: 2, tip: 'factura' }), dc({ id: 3, tip: 'aviz', _proiectCheie: 'p2' }),
+      dc({ id: 4, tip: 'declaratie', _proiectCheie: null }), dc({ id: 5, tip: 'declaratie' }),
+    ]
+    const m = calitatePeLucrare(docs)
+    expect([...m.entries()].map(([k, v]) => [k, v.map(d => d.id)])).toEqual([['p1', [1, 5]], ['p2', [3]]])
+  })
+})
+
+describe('ZIP calitate: numele', () => {
+  it('numele arhivei: Calitate_<proiect>_<zi>.zip și Calitate_noi_<proiect>_<zi>.zip', () => {
+    expect(numeArhivaCalitate('PR-1 Lot Ă', '2026-12-29')).toBe('Calitate_PR-1_Lot_A_2026-12-29.zip')
+    expect(numeArhivaCalitate('PR-1 Lot Ă', '2026-12-29', true)).toBe('Calitate_noi_PR-1_Lot_A_2026-12-29.zip')
+    expect(numeArhivaCalitate('', '2026-12-29', true)).toBe('Calitate_noi_Fara_proiect_2026-12-29.zip')
+    // facturile rămân cu numele lor
+    expect(numeArhiva('PR-1 Lot Ă', '2026-12-29')).toBe('Facturi_PR-1_Lot_A_2026-12-29.zip')
+  })
+  it('ziua implicită = Europe/Bucharest (31.12.2026 22:30 UTC = 01.01.2027 la București)', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(Date.UTC(2026, 11, 31, 22, 30)))
+    try {
+      expect(numeArhivaCalitate('X')).toBe('Calitate_X_2027-01-01.zip')
+      expect(numeArhivaCalitate('X', undefined, true)).toBe('Calitate_noi_X_2027-01-01.zip')
+    } finally { vi.useRealTimers() }
+  })
+  it('numele din dosar: aceleași reguli; fișier fără litere → „document”', () => {
+    expect(numeDocumentInZip(dc({ fisier_nume: '???.pdf' }), new Set())).toBe('Furnizor_A_C-1_document.pdf')
+    expect(numeDocumentInZip(dc({ _furnizor: '—', _cmd: '#', fisier_nume: 'Certificat ș.pdf' }), new Set())).toBe('Furnizor_necunoscut_Comanda_Certificat_s.pdf')
+    expect(numeDocumentInZip(dc({ _furnizor: 'AUX', fisier_nume: 'c.pdf' }), new Set())).toBe('AUX_C-1_c.pdf')   // „AUX_C-1_c” nu e rezervat
+    expect(numeDocumentInZip(dc({ _furnizor: 'AUX.SRL', fisier_nume: 'c.pdf' }), new Set())).toBe('AUX_.SRL_C-1_c.pdf')
+  })
+})
+
+describe('construiesteZipCalitate', () => {
+  const docs = [
+    dc({ id: 1, tip: 'calitate', fisier_nume: 'cert.pdf', fisier_path: 'q/1.pdf' }),
+    dc({ id: 2, tip: 'declaratie', fisier_nume: 'decl.pdf', fisier_path: 'q/2.pdf' }),
+    dc({ id: 3, tip: 'aviz', fisier_nume: 'aviz 1.pdf', fisier_path: 'q/3.pdf', _furnizor: 'Furnizor B', _cmd: 'C-2' }),
+    dc({ id: 4, tip: 'factura', fisier_nume: 'fact.pdf', fisier_path: 'q/4.pdf' }),
+    dc({ id: 5, tip: 'altele', fisier_nume: 'alt.pdf', fisier_path: 'q/5.pdf' }),
+    dc({ id: 6, tip: 'calitate', fisier_nume: 'CERT.pdf', fisier_path: 'q/6.pdf' }),    // același nume fără majuscule → _2 în Calitate/
+    dc({ id: 7, tip: 'declaratie', fisier_nume: 'cert.pdf', fisier_path: 'q/7.pdf' }),  // același nume, alt dosar → fără sufix
+    dc({ id: 8, tip: 'aviz', fisier_nume: 'aviz 2.pdf', fisier_path: 'q/8.pdf' }),      // eșuează
+  ]
+
+  it('doar calitate / declarații / avize, pe dosare; coliziuni pe dosar; eșuatele în 000_EROARE; ids = doar cele puse', async () => {
+    const c = clientFals({
+      'q/1.pdf': blob('c1'), 'q/2.pdf': blob('d2'), 'q/3.pdf': blob('a3'), 'q/6.pdf': blob('c6'), 'q/7.pdf': blob('d7'),
+      'q/8.pdf': { data: null, error: { message: 'Object not found' } },
+    })
+    const progres = []
+    const r = await construiesteZipCalitate({ docs, proiect: 'PR-1', client: c, azi: '2026-12-29', onProgres: (i, k) => progres.push(`${i}/${k}`) })
+    expect(c.apeluri).toEqual([
+      ['comenzi-furnizor', 'q/1.pdf'], ['comenzi-furnizor', 'q/2.pdf'], ['comenzi-furnizor', 'q/3.pdf'],
+      ['comenzi-furnizor', 'q/6.pdf'], ['comenzi-furnizor', 'q/7.pdf'], ['comenzi-furnizor', 'q/8.pdf'],
+    ])
+    expect(progres).toEqual(['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'])
+    expect(r.nume).toBe('Calitate_PR-1_2026-12-29.zip')
+    expect(r.total).toBe(6)
+    expect(r.adaugate).toBe(5)
+    expect(r.ids).toEqual([1, 2, 3, 6, 7])
+    const { fisiere, dosare } = await citesteZipCuDosare(r.blob)
+    expect(dosare).toEqual(['Avize/', 'Calitate/', 'Declaratii/'])
+    expect(fisiere).toEqual({
+      '000_EROARE_fisiere_necitite.txt': 'Aceste documente nu au putut fi descărcate:\r\naviz 2.pdf — comanda C-1, furnizor Furnizor A: Object not found\r\n',
+      'Avize/Furnizor_B_C-2_aviz_1.pdf': 'a3',
+      'Calitate/Furnizor_A_C-1_cert.pdf': 'c1',
+      'Calitate/Furnizor_A_C-1_CERT_2.pdf': 'c6',
+      'Declaratii/Furnizor_A_C-1_cert.pdf': 'd7',
+      'Declaratii/Furnizor_A_C-1_decl.pdf': 'd2',
+    })
+  })
+
+  it('„doar noi” schimbă doar numele arhivei (apelantul dă documentele noi)', async () => {
+    const c = clientFals({ 'q/2.pdf': blob('d2') })
+    const r = await construiesteZipCalitate({ docs: [docs[1], docs[3]], proiect: 'PR-1', client: c, azi: '2026-12-29', doarNoi: true })
+    expect(r.nume).toBe('Calitate_noi_PR-1_2026-12-29.zip')
+    expect(r.ids).toEqual([2])
+    expect((await citesteZipCuDosare(r.blob)).fisiere).toEqual({ 'Declaratii/Furnizor_A_C-1_decl.pdf': 'd2' })
+  })
+
+  it('niciun document de calitate (doar factură / altele) → fără descărcări, eroare clară', async () => {
+    const c = clientFals({})
+    const r = await construiesteZipCalitate({ docs: [docs[3], docs[4]], proiect: 'PR-1', client: c })
+    expect(r.blob).toBeNull()
+    expect(r.ids).toEqual([])
+    expect(r.eroare).toBe('Lucrarea nu are niciun document de calitate (certificat, declarație, aviz) încărcat.')
+    expect(c.apeluri).toEqual([])
+  })
+
+  it('toate eșuează (eroare, fișier gol) → fără arhivă, ids gol', async () => {
+    const c = clientFals({ 'q/1.pdf': new Error('Failed to fetch'), 'q/2.pdf': { data: new Blob([]), error: null } })
+    const r = await construiesteZipCalitate({ docs: [docs[0], docs[1]], proiect: 'PR-1', client: c, azi: '2026-12-29' })
+    expect(r.blob).toBeNull()
+    expect(r.ids).toEqual([])
+    expect(r.eroare).toBe('Niciun document de calitate nu s-a putut descărca (2 din 2).')
+  })
+
+  it('pagina închisă în timpul lucrului → anulat, fără arhivă', async () => {
+    const c = clientFals({ 'q/1.pdf': blob('c1'), 'q/2.pdf': blob('d2'), 'q/3.pdf': blob('a3') })
+    let activ = true
+    const r = await construiesteZipCalitate({ docs, proiect: 'PR-1', client: c, esteActiv: () => activ, onProgres: (i) => { if (i === 2) activ = false } })
+    expect(r.anulat).toBe(true)
+    expect(r.blob).toBeNull()
+    expect(c.apeluri.length).toBe(2)
+  })
+
+  it('facturile: aceeași arhivă ca înainte, plus id-urile puse efectiv', async () => {
+    const c = clientFals({ 'q/4.pdf': blob('f4'), 'q/9.pdf': { data: null, error: null } })
+    const facturi = [docs[3], dc({ id: 9, tip: 'factura', fisier_nume: 'f9.pdf', fisier_path: 'q/9.pdf' }), docs[0]]
+    const r = await construiesteZipFacturi({ docs: facturi, proiect: 'PR-1', client: c, azi: '2026-12-29' })
+    expect(r.nume).toBe('Facturi_PR-1_2026-12-29.zip')
+    expect(r.ids).toEqual([4])
+    expect(await citesteZip(r.blob)).toEqual({
+      '000_EROARE_fisiere_necitite.txt': 'Aceste facturi nu au putut fi descărcate:\r\nf9.pdf — comanda C-1, furnizor Furnizor A: fără date\r\n',
+      'Furnizor_A_C-1_fact.pdf': 'f4',
+    })
+  })
+})
+
 // client Supabase fals pentru citirea pe chei: from(t).select().order('id').limit(n).gt('id', u) → { data, error }
 function clientTabele(tabele, { eroarePe = null, cereri = [] } = {}) {
   return {
