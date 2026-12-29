@@ -263,8 +263,10 @@ async function fetchAllRecords(queryBuilder, pageSize = 1000) {
   return all
 }
 const LUNCH_START = 12; const LUNCH_END = 13; const LUNCH_MINS = 60
-// ziua de lucru în ora României (audit teren 26.12.2026, T8): după miezul nopții pontajul nu mai pornește pe ziua de ieri (UTC)
-const todayStr = () => aziBucuresti()
+const todayStr = () => new Date().toISOString().split('T')[0]
+// ziua de lucru a PONTAJULUI în ora României (audit teren 26.12.2026, T8): după miezul nopții pontajul nu mai pornește pe ziua de ieri (UTC).
+// Doar pentru pagina de pontaj (review #1550 r1): todayStr rămâne ca înainte pentru dashboard, rapoarte / plăți și salarii (neatinse)
+const ziPontajAzi = () => aziBucuresti()
 const fmt24 = (ts) => ts ? new Date(ts).toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit', hour12: false }) : '—'
 
 // Audio feedback pentru acțiuni reușite (Web Audio API, fail-safe)
@@ -1983,7 +1985,7 @@ function PontajPage() {
   const ctrlRef=useRef(null)
   // r5: cererile către bază (rânduri, istoric, „zi plătită”, salvare, alocare, identitate, nota pe tichet, fișa) le construiește
   // creeazaDependentePontaj (src/pontajSantierImplicit.js), testată cu biblioteca Supabase reală; pagina dă doar clientul și ajutoarele ei.
-  if(!ctrlRef.current) ctrlRef.current=creeazaControlorZi({ zi:todayStr(), ...creeazaDependentePontaj(supabase, {
+  if(!ctrlRef.current) ctrlRef.current=creeazaControlorZi({ zi:ziPontajAzi(), ...creeazaDependentePontaj(supabase, {
     poarta:(a)=>poartaRef.current(a),
     oreImplicite:(emp)=>defaultOreFromNorma(emp.work_hours_per_day||8),
     termenCorectura:(zi)=>fmtZiPontaj(stareLuna(zi).termen) }) })

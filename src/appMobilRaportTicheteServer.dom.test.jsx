@@ -214,9 +214,11 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     // ordinea apelurilor, ca pe main: pozele urcate → vremea citită → salvarea → (nou) tichetele; nimic altceva între ele
     expect(ref.bd.st.cereri.slice(dinainte).filter(c => /^(storage:|meteo_cache:|rpc:)/.test(c)))
       .toEqual(['storage:upload', 'storage:upload', 'meteo_cache:select', 'rpc:fn_raport_zilnic_salveaza', 'rpc:fn_raport_zilnic_tichete'])
-    // pozele: căile sub care au fost urcate (lucrare/zi/<timp>_<6 semne>.<ext>), în ordinea alegerii
+    // pozele: căile sub care au fost urcate, în ordinea alegerii — lucrare/zi/<UUID aleatoriu per poză>.<ext> (review #1550 r1: pe main
+    // <timp>_<6 semne>; numele unic face ca un 409 pe calea unei poze să poată veni doar din propria ei urcare anterioară)
     expect(ref.bd.st.urcari.map(u => u.nume)).toEqual(['a.jpg', 'b.jpg'])
-    for (const u of ref.bd.st.urcari) expect(u.path).toMatch(new RegExp(`^1/${AZI}/\\d{13}_[a-z0-9]{6}\\.jpg$`))
+    for (const u of ref.bd.st.urcari) expect(u.path).toMatch(new RegExp(`^1/${AZI}/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.jpg$`))
+    expect(new Set(ref.bd.st.urcari.map(u => u.path)).size).toBe(2)
     // argumentele RPC-ului, ca pe main
     expect(Object.keys(s).sort()).toEqual(['p_antet', 'p_cheie', 'p_data', 'p_distributie', 'p_linii', 'p_site', 'p_versiune'])
     expect(s.p_site).toBe(1); expect(s.p_data).toBe(AZI); expect(s.p_versiune).toBe(0)

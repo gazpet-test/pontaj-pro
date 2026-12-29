@@ -64,7 +64,7 @@ function bd({ rapoarte = {}, pontaj = [], eroriPontaj = [], semnatePicate = [], 
     v_pontaj_personal_santier: pontaj, v_active_santier_recent: [], logistica_active: [],
   }
   const st = { t, cereri: [], salvari: [], tichete: [], urcari: [], urcate: new Set(), eroriPontaj: [...eroriPontaj], raspUrcari: [...urcari], poarta: null, poartaUrcare: null, citiri: 0, chei: {},
-    authCb: null, rapoarte: Object.fromEntries(Object.entries(rapoarte).map(([k, v]) => [k, { ...v }])), versiuni: Object.fromEntries(Object.keys(rapoarte).map(k => [k, 3])) }
+    authCb: null, sesiune: UID, rapoarte: Object.fromEntries(Object.entries(rapoarte).map(([k, v]) => [k, { ...v }])), versiuni: Object.fromEntries(Object.keys(rapoarte).map(k => [k, 3])) }
   // rândurile rapoarte_zilnice (recitirea de după tichete, raportul anterior) din rapoartele ținute de server, cu versiunea de acum
   const randuriRapoarte = () => Object.entries(st.rapoarte).map(([s, r]) => ({ ...r, site_id: Number(s), data: AZI, versiune_salvare: st.versiuni[s] || 0 }))
   const executa = (tabel, f) => {
@@ -79,7 +79,8 @@ function bd({ rapoarte = {}, pontaj = [], eroriPontaj = [], semnatePicate = [], 
   }
   const client = {
     auth: {
-      getSession: async () => ({ data: { session: { access_token: 'token-test', user: { id: UID, email: 'mp@gazpet.ro' } } }, error: null }),
+      // sesiunea citită ACUM (st.sesiune): testul o poate schimba înaintea evenimentului onAuthStateChange (care poate întârzia)
+      getSession: async () => ({ data: { session: st.sesiune ? { access_token: 'token-test', user: { id: st.sesiune, email: 'mp@gazpet.ro' } } : null }, error: null }),
       getUser: async () => ({ data: { user: { id: UID, email: 'mp@gazpet.ro' } }, error: null }),
       onAuthStateChange: cb => { st.authCb = cb; return { data: { subscription: { unsubscribe() {} } } } },
     },
@@ -180,6 +181,13 @@ const alegePoze = async (m, fisiere) => {
   await m.asteapta(12)
 }
 const pauza = async (m, ms) => { await new Promise(r => setTimeout(r, ms)); await m.asteapta() }
+// alt cont în sesiune (altă filă): sesiunea citită se schimbă; evenimentul onAuthStateChange vine imediat sau deloc (întârziat)
+const schimbaCont = async (m, uid, { eveniment = true } = {}) => {
+  ref.bd.st.sesiune = uid
+  if (eveniment) await m.act(async () => { ref.bd.st.authCb('SIGNED_IN', uid ? { user: { id: uid } } : null) })
+  await m.asteapta()
+}
+const RE_CONT_SCHIMBAT = /Contul cu care ești conectat s-a schimbat/
 const chei = (storage, prefix = 'rz_ciorna|') => [...storage._m.keys()].filter(k => k.startsWith(prefix))
 const ciorna = storage => JSON.parse(storage.getItem(chei(storage)[0]))
 // ecranul citește localStorage din fereastra globală (window); același obiect și după închiderea paginii (telefonul are unul singur)
@@ -315,7 +323,7 @@ domObligatoriu('/m raport zilnic: reparațiile din auditul de teren (26.12.2026)
     expect(m.text()).not.toContain('Am reluat')
   })
 
-  it('T3: ciornele ALTUI cont nu se văd; după schimbarea contului sesiunii, ecranul deschis nu mai citește și nu mai scrie ciorne', async () => {
+  it('T3 / r1 P1: ciornele ALTUI cont nu se văd; alt cont în sesiune cât formularul e deschis → formularul se ÎNCHIDE (text, poze, trimitere), ultimul text rămâne pe cheia primului cont', async () => {
     const storage = storageFals()
     // pe telefon: ciorna altui cont pe aceeași lucrare și zi + ciorna contului curent pe lucrarea 2
     scrieCiorna(storage, cheiaCiorna(ALT_UID, 1, AZI), { lucrari: 'TEXTUL ALTUI CONT' }, 0)
@@ -327,17 +335,151 @@ domObligatoriu('/m raport zilnic: reparațiile din auditul de teren (26.12.2026)
     expect(m.text()).not.toContain('Am reluat')
     await alegeSite(m, 2)
     expect(lucrari(m).value).toBe('TEXTUL MEU PE B')                          // a mea, da
-    // alt cont se conectează în altă filă (evenimentul sesiunii): ecranul deschis nu mai are voie la ciornele mele / ale lui
-    await m.act(async () => { ref.bd.st.authCb('SIGNED_IN', { user: { id: ALT_UID } }) })
-    await alegeSite(m, 1)
-    expect(lucrari(m).value).toBe('')                                         // nici ale altui cont, nici reluare
-    expect(m.text()).not.toContain('Am reluat')
-    await alegeSite(m, 2)
-    expect(lucrari(m).value).toBe('')                                         // nici ale mele, cât sesiunea e a altuia
-    await m.scrie(lucrari(m), 'scris după schimbarea contului')
+    await alegePoze(m, [poza('a-mea.jpg', 1)])
+    await m.scrie(lucrari(m), 'TEXTUL MEU PE B + completare')                // încă în așteptare (sub 300 ms)
+    // alt cont se conectează în altă filă (evenimentul sesiunii): formularul primului cont nu mai rămâne pe ecran
+    await schimbaCont(m, ALT_UID)
+    expect(m.text()).toMatch(RE_CONT_SCHIMBAT)
+    expect(lucrari(m)).toBeFalsy()
+    expect(m.d.querySelector('select')).toBeFalsy()
+    expect(m.d.querySelector('input[type="file"]')).toBeFalsy()
+    expect(m.text()).not.toMatch(/TEXTUL MEU|a-mea|Trimite raportul|Actualizează raportul|Lipsesc/)
+    expect(m.butoane().some(b => /Trimite|Actualizează|Lipsesc/.test(b.textContent))).toBe(false)
+    expect(m.buton('Redeschide pagina')).toBeTruthy()
+    // ce scrisese primul cont rămâne pe cheia LUI (ultima variantă); pe cheia contului nou nu apare nimic
+    expect(JSON.parse(storage.getItem(cheiaCiorna(UID, 2, AZI))).continut.lucrari).toBe('TEXTUL MEU PE B + completare')
     await pauza(m, 400)
-    expect(chei(storage).sort()).toEqual([cheiaCiorna(ALT_UID, 1, AZI), cheiaCiorna(UID, 2, AZI)].sort())   // nimic scris pe vreo cheie
-    expect(JSON.parse(storage.getItem(cheiaCiorna(UID, 2, AZI))).continut.lucrari).toBe('TEXTUL MEU PE B')
+    expect(chei(storage).sort()).toEqual([cheiaCiorna(ALT_UID, 1, AZI), cheiaCiorna(UID, 2, AZI)].sort())
+    // înapoi pe primul cont (A → B → A): formularul rămâne închis (nimic din ce era deschis nu reapare singur); se lucrează după redeschidere
+    await schimbaCont(m, UID)
+    expect(m.text()).toMatch(RE_CONT_SCHIMBAT)
+    expect(lucrari(m)).toBeFalsy()
+    expect(ref.bd.st.salvari).toHaveLength(0)
+    expect(ref.bd.st.urcari).toHaveLength(0)
+  })
+
+  it('r1 P1: alt cont cât URCĂ pozele (salvare pornită sub primul cont) → nicio altă poză, nicio salvare, niciun tichet; formularul se închide', async () => {
+    const storage = storageFals()
+    ref.bd = bd({ pontaj: PONTAJ_1 })
+    const urcare = amana(); ref.bd.st.poartaUrcare = urcare.p
+    const m = await monteazaM(storage)
+    await deschide(m, 1)
+    await alegePoze(m, PATRU_POZE)
+    await m.scrie(lucrari(m), 'TEXTUL CONTULUI A')
+    await m.apasa(butonTrimite(m))
+    await m.pana(() => ref.bd.st.urcari.length === 1)                       // prima poză e pe drum
+    await schimbaCont(m, ALT_UID)
+    urcare.res()
+    await pauza(m, 150)
+    expect(ref.bd.st.urcari).toHaveLength(1)                                   // restul pozelor NU mai pleacă sub contul nou
+    expect(ref.bd.st.salvari).toHaveLength(0)
+    expect(ref.bd.st.tichete).toHaveLength(0)
+    expect(m.text()).toMatch(RE_CONT_SCHIMBAT)
+    expect(JSON.parse(storage.getItem(cheiaCiorna(UID, 1, AZI))).continut.lucrari).toBe('TEXTUL CONTULUI A')   // textul lui rămâne pe telefon
+  })
+
+  it('r1 P1: sesiunea trece pe alt cont în timpul ULTIMEI poze, evenimentul întârzie → verificarea de după poze oprește salvarea', async () => {
+    ref.bd = bd({ pontaj: PONTAJ_1 })
+    const upload = ref.bd.client.storage.from().upload
+    ref.bd.client.storage.from = () => ({ createSignedUrl: async () => ({ data: null, error: null }),
+      upload: async (path, f) => { const r = await upload(path, f); if (f.name === 'p4.jpg') ref.bd.st.sesiune = ALT_UID; return r } })
+    const m = await monteazaM()
+    await deschide(m, 1)
+    await alegePoze(m, PATRU_POZE)
+    await m.scrie(lucrari(m), 'TEXT A')
+    await trimite(m)
+    expect(ref.bd.st.urcari).toHaveLength(4)
+    expect(ref.bd.st.salvari).toHaveLength(0)                                  // nimic salvat sub contul nou
+    expect(ref.bd.st.tichete).toHaveLength(0)
+    expect(m.text()).toMatch(RE_CONT_SCHIMBAT)
+    expect(lucrari(m)).toBeFalsy()
+  })
+
+  it('r1 P1: sesiunea e deja pe alt cont la apăsare (evenimentul nu a venit) → nicio poză urcată, nimic salvat', async () => {
+    ref.bd = bd({ pontaj: PONTAJ_1 })
+    const m = await monteazaM()
+    await deschide(m, 1)
+    await alegePoze(m, PATRU_POZE)
+    await schimbaCont(m, ALT_UID, { eveniment: false })
+    expect(lucrari(m)).toBeTruthy()                                            // ecranul încă nu știe
+    await trimite(m)
+    expect(ref.bd.st.urcari).toHaveLength(0)
+    expect(ref.bd.st.salvari).toHaveLength(0)
+    expect(m.text()).toMatch(RE_CONT_SCHIMBAT)
+  })
+
+  it('r1 P1: alt cont cât serverul confirmă salvarea → tichetele NU se cer sub contul nou și nimic nu se aplică pe ecran', async () => {
+    const storage = storageFals()
+    ref.bd = bd()                                                              // fără pontaj: 0 oameni, fără minimul de poze
+    const poarta = amana(); ref.bd.st.poarta = poarta.p
+    const m = await monteazaM(storage)
+    await deschide(m, 1)
+    await m.scrie(lucrari(m), 'TEXT A')
+    await m.apasa(butonTrimite(m))
+    await m.pana(() => ref.bd.st.salvari.length === 1)
+    await schimbaCont(m, ALT_UID)
+    poarta.res('')
+    await pauza(m, 150)
+    expect(ref.bd.st.rapoarte[1].lucrari_efectuate).toBe('TEXT A')            // salvarea pornită sub primul cont s-a făcut (înainte de schimbare)
+    expect(ref.bd.st.tichete).toHaveLength(0)                                  // tichetele: nu sub contul nou (le reia primul cont)
+    expect(m.text()).toMatch(RE_CONT_SCHIMBAT)
+    expect(m.text()).not.toMatch(/succes|TEXT A/)
+    expect(chei(storage).filter(k => k.includes(ALT_UID))).toEqual([])
+  })
+
+  it('r1 P2: „Renunț la ciornă” după poze noi și personal corectat → scoate DOAR textele din ciornă; pozele și personalul rămân și pleacă la salvare', async () => {
+    const storage = storageFals()
+    ref.bd = bd({ rapoarte: { 1: RAPORT_A } })
+    let m = await monteazaM(storage)
+    await deschide(m, 1)
+    await m.scrie(lucrari(m), 'TEXT SALVAT A + completare')
+    curataTot()
+    m = await monteazaM(storage)
+    await deschide(m, 1)
+    expect(m.text()).toMatch(/Am reluat/)
+    await alegePoze(m, [poza('nou.jpg', 1)])
+    await m.scrie(sudori(m), '6')
+    await m.scrie(lucrari(m), 'TEXT SALVAT A + completare + încă')
+    expect(m.text()).toContain('5/12')
+    await m.apasa(m.buton('Renunț la ciornă'))
+    expect(lucrari(m).value).toBe('TEXT SALVAT A')                            // textul revine la ce e salvat
+    expect(m.d.querySelector('textarea[placeholder="Probleme întâmpinate (opțional)…"]').value).toBe('PROBLEMA A')
+    expect(sudori(m).value).toBe('6')                                         // personalul corectat rămâne
+    expect(m.text()).toContain('5/12')                                         // poza nouă rămâne
+    expect(m.text()).not.toContain('Am reluat')
+    await pauza(m, 400)
+    expect(storage.length).toBe(0)
+    await trimite(m)
+    expect(ref.bd.st.salvari[0].p_antet).toMatchObject({ lucrari_efectuate: 'TEXT SALVAT A', personal_snapshot: expect.objectContaining({ sudori: 6 }) })
+    expect(ref.bd.st.salvari[0].p_antet.poze).toHaveLength(5)
+  })
+
+  it('r1 P2: telefonul nu poate scrie ciorna (plin / blocat) → SPUS pe ecran; textul rămâne în așteptare și se scrie la următoarea schimbare / la ieșire, când telefonul poate', async () => {
+    const storage = storageFals()
+    const scrie = storage.setItem
+    storage.setItem = () => { throw new Error('QuotaExceededError') }
+    ref.bd = bd()
+    let m = await monteazaM(storage)
+    await deschide(m, 1)
+    await m.scrie(lucrari(m), 'text 1')
+    await pauza(m, 400)
+    expect(m.text()).toMatch(/Textul nu se poate păstra pe telefon; salvează raportul înainte să faci poze/)
+    storage.setItem = scrie                                                    // telefonul își revine (spațiu eliberat), fără nicio altă tastare
+    curataTot()                                                               // ieșire: ce aștepta (nescris) se scrie acum
+    expect(ciorna(storage).continut.lucrari).toBe('text 1')
+    // a doua oară: eșec, apoi reușită la următoarea schimbare → avertismentul dispare
+    storage.setItem = () => { throw new Error('QuotaExceededError') }
+    m = await monteazaM(storage)
+    await deschide(m, 1)
+    await m.scrie(lucrari(m), 'text 2')
+    await pauza(m, 400)
+    expect(m.text()).toMatch(/Textul nu se poate păstra pe telefon/)
+    expect(ciorna(storage).continut.lucrari).toBe('text 1')
+    storage.setItem = scrie
+    await m.scrie(lucrari(m), 'text 2 și 3')
+    await pauza(m, 400)
+    expect(ciorna(storage).continut.lucrari).toBe('text 2 și 3')
+    expect(m.text()).not.toMatch(/Textul nu se poate păstra pe telefon/)
   })
 
   it('T3: ce se scrie cât serverul mai confirmă salvarea NU se pierde: rămâne ciornă, e spus, iar la redeschidere omul alege să o folosească', async () => {
