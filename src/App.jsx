@@ -264,6 +264,9 @@ async function fetchAllRecords(queryBuilder, pageSize = 1000) {
 }
 const LUNCH_START = 12; const LUNCH_END = 13; const LUNCH_MINS = 60
 const todayStr = () => new Date().toISOString().split('T')[0]
+// ziua de lucru a PONTAJULUI în ora României (audit teren 26.12.2026, T8): după miezul nopții pontajul nu mai pornește pe ziua de ieri (UTC).
+// Doar pentru pagina de pontaj (review #1550 r1): todayStr rămâne ca înainte pentru dashboard, rapoarte / plăți și salarii (neatinse)
+const ziPontajAzi = () => aziBucuresti()
 const fmt24 = (ts) => ts ? new Date(ts).toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit', hour12: false }) : '—'
 
 // Audio feedback pentru acțiuni reușite (Web Audio API, fail-safe)
@@ -1840,9 +1843,11 @@ function PontajRow({ emp, rec, valori, stareR, santierImpl, sites, selectedDate,
   )
   return (
     <div style={{...S.card,padding:'10px 14px',transition:'border-color .2s'}}>
-      <div style={{display:'flex',alignItems:'center',gap:11,flexWrap:'nowrap'}}>
+      {/* T5 (audit teren 26.12.2026): pe telefon (360 px) rândul se împachetează — numele rămâne vizibil, iar butoanele ✏️ / 💾 trec pe rândul
+          următor, în loc să iasă din ecran (înainte: nowrap, numele se strângea la zero, 💾 ieșea din ecran) */}
+      <div className="pontaj-rand" style={{display:'flex',alignItems:'center',gap:11,flexWrap:'wrap'}}>
         <Avatar name={emp.name} id={emp.id} size={34}/>
-        <div style={{flex:1,minWidth:0}}>
+        <div style={{flex:'1 1 150px',minWidth:0}}>
           <div style={{display:'flex',alignItems:'center',gap:6}}>
             <div style={{fontSize:13,fontWeight:700,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{emp.name}</div>
             {emp.hire_date&&emp.hire_date===selectedDate&&<span style={{fontSize:10,color:G.green,fontWeight:700,background:G.greenDim,padding:'2px 7px',borderRadius:20,border:`1px solid ${G.green}44`}}>🆕 Prima zi</span>}
@@ -1894,11 +1899,11 @@ function PontajRow({ emp, rec, valori, stareR, santierImpl, sites, selectedDate,
           <span style={{fontSize:9,color:supl?'#56D364':G.dim,fontWeight:600}}>{supl?`🍔${suplAmt}RON`:'🍔 Hrană'}</span>
         </label>
 
-        {/* Edit toggle */}
+        {/* Edit toggle + Save: împreună, la dreapta (și când ajung pe rândul următor) */}
+        <div style={{display:'flex',alignItems:'center',gap:8,marginLeft:'auto'}}>
         <button onClick={()=>setExp(!exp)} style={{background:'none',border:`1px solid ${G.border}`,borderRadius:7,padding:'4px 9px',cursor:'pointer',color:G.muted,fontSize:11}}>{exp?'▲':'✏️'}</button>
-
-        {/* Save */}
         <button onClick={save} disabled={saving} style={{...S.btnP,padding:'6px 13px',fontSize:12,display:'flex',alignItems:'center',gap:5}}>{saving?<div className="sp"/>:'💾'}</button>
+        </div>
       </div>
 
       {/* TKT-2026-0360 r4: starea rândului, din controlor — rezultat necunoscut, rând modificat sub editare, conflict de versiune */}
@@ -1980,7 +1985,7 @@ function PontajPage() {
   const ctrlRef=useRef(null)
   // r5: cererile către bază (rânduri, istoric, „zi plătită”, salvare, alocare, identitate, nota pe tichet, fișa) le construiește
   // creeazaDependentePontaj (src/pontajSantierImplicit.js), testată cu biblioteca Supabase reală; pagina dă doar clientul și ajutoarele ei.
-  if(!ctrlRef.current) ctrlRef.current=creeazaControlorZi({ zi:todayStr(), ...creeazaDependentePontaj(supabase, {
+  if(!ctrlRef.current) ctrlRef.current=creeazaControlorZi({ zi:ziPontajAzi(), ...creeazaDependentePontaj(supabase, {
     poarta:(a)=>poartaRef.current(a),
     oreImplicite:(emp)=>defaultOreFromNorma(emp.work_hours_per_day||8),
     termenCorectura:(zi)=>fmtZiPontaj(stareLuna(zi).termen) }) })
