@@ -4,6 +4,8 @@
 import { describe, it, expect } from 'vitest'
 import {
   tipGenerare, propuneTronson, decizieCiorna, esteCiornaGenerata, caleCiorna, numeCiorna, construiesteRanduri, rezumatLipsuri, antetDocument, dataSituatie,
+  construiesteRanduriVt, blocajVt, optiuneAdmisVt, randuriBuletinVt, rezumatVt, propuneProdusVt, cheieMemorieVt, citesteMemorieVt, scrieMemorieVt,
+  dateDocumentVt, validareCampuriVt,
 } from './ctcGenerareSudura.js'
 import { numeProba } from './ctcUtil.js'
 
@@ -159,7 +161,7 @@ describe('construiesteRanduri — din ERP în tabel, fără valori inventate', (
     const r = construiesteRanduri(f)
     expect(r.randuri[0].indicativ).toBe('FOD S1')
     expect(r.randuri.every(x => x.ndt === null && x.vt === null)).toBe(true)
-    const z = rezumatLipsuri('buletin_vt', r, f)
+    const z = rezumatLipsuri('tabel_sudura', r, f)
     expect(z.coloane.find(c => c.cheie === 'vt').motiv).toContain('numărul tronsonului nu se poate deduce')
   })
   it('rezultate VT contradictorii: rubrica rămâne goală și rezumatul o spune', () => {
@@ -168,8 +170,7 @@ describe('construiesteRanduri — din ERP în tabel, fără valori inventate', (
     f.ndt.randuri.push({ buletin_id: 803, stare_cod: 'ok', tronson_nr: 3, nr: 1, sufix: '', refacuta: false, remediere: 0, rezultat: 'respins', data_inspectie: '2026-04-11' })
     const r = construiesteRanduri(f)
     expect(r.randuri[0].vt).toBe(null)
-    expect(rezumatLipsuri('buletin_vt', r, f).note.join(' ')).toContain('rezultate VT contradictorii')
-    // tabelul de execuție are și el coloana VT: conflictul se spune și acolo, iar coloana apare în rezumat
+    // tabelul de execuție are coloana VT: conflictul se spune în rezumat, iar coloana apare cu celulele goale
     const zt = rezumatLipsuri('tabel_sudura', r, f)
     expect(zt.note.join(' ')).toContain('rezultate VT contradictorii')
     expect(zt.coloane.find(c => c.cheie === 'vt')).toMatchObject({ goale: 3, total: 3 })
@@ -195,6 +196,155 @@ describe('construiesteRanduri — din ERP în tabel, fără valori inventate', (
     const f = fixtura()
     f.suduri.push({ sudura_id: 999, tronson_id: 8, nr: 5, sufix: '', stare_sudura: 'aprobata', data_sudura: null, poanson_brut: null })
     expect(construiesteRanduri(f).randuri.some(x => x.sudura_id === 999)).toBe(false)
+  })
+})
+
+// ── Buletinul VT pe macheta CTC (29.12.2026). Fixtura e sintetică; așteptările sunt scrise de mână din ea (L25). ──
+const TEVI_VT = [
+  { id: 1, tip_rand: 'teava', sudura_cod: 'T3S10', dimensiune: '610X7.1' },
+  { id: 2, tip_rand: 'separator', sudura_cod: null, dimensiune: null },
+  { id: 3, tip_rand: 'teava', sudura_cod: ' T3S2 ', dimensiune: '610X7.1' },
+  { id: 4, tip_rand: 'teava', sudura_cod: 'T3S3', dimensiune: '610X8' },                   // anulată în Izometrie
+  { id: 5, tip_rand: 'curba', sudura_cod: 'T3S4', dimensiune: '610.00X8.00 15 grade' },    // eliminată prin tăiere
+  { id: 6, tip_rand: 'teava', sudura_cod: 'T3S5', dimensiune: '610X7.1' },                 // VT respins
+  { id: 7, tip_rand: 'teava', sudura_cod: 'T3S6R', dimensiune: '610X7.1' },                // respinsă, refăcută, apoi acceptată
+  { id: 8, tip_rand: 'teava', sudura_cod: 'XYZ?', dimensiune: null },                      // cod nerecunoscut
+  { id: 9, tip_rand: 'teava', sudura_cod: '', dimensiune: '610X7.1' },                     // rând fără cod de sudură
+  { id: 10, tip_rand: 'teava', sudura_cod: 'T3S7', dimensiune: null },                     // rezultate VT contradictorii
+]
+const fixturaVt = (o = {}) => ({
+  citit_la: 1, tronson: TR, tevi: TEVI_VT,
+  suduri: [
+    { sudura_id: 1, tronson_id: 7, nr: 3, sufix: '', stare_sudura: 'anulata' },
+    { sudura_id: 2, tronson_id: 7, nr: 2, sufix: '', stare_sudura: 'aprobata' },
+    { sudura_id: 3, tronson_id: 7, nr: 99, sufix: '', stare_sudura: 'aprobata' },      // declarată, dar nu e în pachete
+    { sudura_id: 4, tronson_id: 7, nr: 10, sufix: '', stare_sudura: 'anulata' },        // anulată, apoi redeclarată → vie
+    { sudura_id: 5, tronson_id: 7, nr: 10, sufix: '', stare_sudura: 'declarata' },
+  ],
+  ndt: {
+    stare: 'ok',
+    buletine: [
+      { id: 901, metoda: 'VT', numar: '1', data_buletin: '2026-04-10', stare: 'confirmat' },
+      { id: 902, metoda: 'VT', numar: '2', data_buletin: '2026-04-20', stare: 'confirmat' },
+      { id: 903, metoda: 'PA-UT', numar: '3', data_buletin: '2026-04-25', stare: 'confirmat' },
+    ],
+    randuri: [
+      { buletin_id: 901, stare_cod: 'ok', tronson_nr: 3, nr: 5, sufix: '', refacuta: false, remediere: 0, rezultat: 'respins', data_inspectie: '2026-04-10' },
+      { buletin_id: 901, stare_cod: 'ok', tronson_nr: 3, nr: 6, sufix: '', refacuta: false, remediere: 0, rezultat: 'respins', data_inspectie: '2026-04-10' },
+      { buletin_id: 902, stare_cod: 'ok', tronson_nr: 3, nr: 6, sufix: '', refacuta: true, remediere: 1, rezultat: 'acceptat', data_inspectie: '2026-04-20' },
+      { buletin_id: 901, stare_cod: 'ok', tronson_nr: 3, nr: 7, sufix: '', refacuta: false, remediere: 0, rezultat: 'acceptat', data_inspectie: '2026-04-10' },
+      { buletin_id: 902, stare_cod: 'ok', tronson_nr: 3, nr: 7, sufix: '', refacuta: false, remediere: 0, rezultat: 'respins', data_inspectie: '2026-04-10' },
+      { buletin_id: 901, stare_cod: 'ok', tronson_nr: 3, nr: 2, sufix: '', refacuta: false, remediere: 0, rezultat: 'acceptat', data_inspectie: '2026-04-10' },
+      { buletin_id: 903, stare_cod: 'ok', tronson_nr: 3, nr: 10, sufix: '', refacuta: false, remediere: 0, rezultat: 'respins', data_inspectie: '2026-04-25' },   // NU e VT
+    ],
+    eliminate: [{ id: 1, tronson_id: 7, cheie: 'T3S4', activ: true }],
+  },
+  ...o,
+})
+const NORM = 'SR EN ISO 5817 nivel B'
+
+describe('Buletin VT — rândurile din pachetele de lansare', () => {
+  it('ordinea din pachet, codul exact ca în pachet; fără separatoare, anulate, eliminate; o sudură anulată și redeclarată rămâne', () => {
+    const r = construiesteRanduriVt(fixturaVt())
+    expect(r.randuri.map(x => x.cod)).toEqual(['T3S10', 'T3S2', 'T3S5', 'T3S6R', 'XYZ?', 'T3S7'])
+    expect(r.anulate).toEqual(['T3S3'])
+    expect(r.eliminate).toEqual(['T3S4'])
+    expect(r.faraCod).toBe(1)
+    expect(r.nerecunoscute).toEqual(['XYZ?'])
+    expect(r.izoFaraPachet).toEqual(['T3S99'])
+  })
+  it('rezultatul VT curent pe sudură = regula modulului (cea mai recentă inspecție / remediere); alte metode nu contează; conflict = neclar', () => {
+    const r = construiesteRanduriVt(fixturaVt())
+    expect(r.randuri.map(x => [x.cod, x.vt])).toEqual([['T3S10', 'lipsa'], ['T3S2', 'acceptat'], ['T3S5', 'respins'], ['T3S6R', 'acceptat'], ['XYZ?', 'neclar'], ['T3S7', 'neclar']])
+  })
+  it('bifa OPRITĂ: coloanele 3–5 goale la toate sudurile', () => {
+    const b = randuriBuletinVt(construiesteRanduriVt(fixturaVt()))
+    expect(b.randuri.every(x => x.defecte === '' && x.normativ === '' && x.rezultat === '')).toBe(true)
+    expect(b.admis).toBe(0)
+    expect(randuriBuletinVt(construiesteRanduriVt(fixturaVt()), { admis: 'da', normativ: NORM }).admis).toBe(0)   // doar true bifează
+  })
+  it('bifa dată: „-” / normativ / „ADMIS”, dar NU pe „respins” și pe neclare (rămân goale și se listează)', () => {
+    const b = randuriBuletinVt(construiesteRanduriVt(fixturaVt()), { admis: true, normativ: `  ${NORM} ` })
+    expect(b.randuri.map(x => [x.cod, x.defecte, x.normativ, x.rezultat])).toEqual([
+      ['T3S10', '-', NORM, 'ADMIS'], ['T3S2', '-', NORM, 'ADMIS'], ['T3S5', '', '', ''], ['T3S6R', '-', NORM, 'ADMIS'], ['XYZ?', '', '', ''], ['T3S7', '', '', ''],
+    ])
+    expect(b.respinse).toEqual(['T3S5'])
+    expect(b.neclare).toEqual(['XYZ?', 'T3S7'])
+    expect([b.admis, b.goale]).toEqual([3, 3])
+    // fără normativ scris bifa nu completează nimic (și validarea ferestrei o spune)
+    expect(randuriBuletinVt(construiesteRanduriVt(fixturaVt()), { admis: true, normativ: '  ' }).admis).toBe(0)
+    expect(validareCampuriVt({ nr: '1', normativ: '' }, true)).toContain('normativul')
+    expect(validareCampuriVt({ nr: ' ', normativ: NORM }, false)).toContain('numărul')
+    expect(validareCampuriVt({ nr: '1', normativ: '' }, false)).toBe(null)
+  })
+  it('arhiva VT necitită (fără drept / eroare) sau parțială = bifa BLOCATĂ, cu motiv; nimic „ADMIS”', () => {
+    for (const ndt of [{ stare: 'fara_drept' }, { stare: 'eroare', mesaj: 'timeout' }]) {
+      const r = construiesteRanduriVt(fixturaVt({ ndt }))
+      expect(r.randuri.every(x => x.vt === null)).toBe(true)
+      const o = optiuneAdmisVt(r)
+      expect(o.permisa).toBe(false)
+      expect(o.motiv).toMatch(ndt.stare === 'eroare' ? /nu s-au putut citi \(timeout\)/ : /drept de citire/)
+      expect(randuriBuletinVt(r, { admis: true, normativ: NORM }).admis).toBe(0)
+    }
+    // un rând dintr-un buletin VT confirmat cu codul necitit = date VT parțiale
+    const f = fixturaVt()
+    f.ndt.randuri.push({ buletin_id: 902, stare_cod: 'necitit', tronson_nr: null, nr: null, sufix: '', refacuta: false, remediere: 0, rezultat: 'respins', data_inspectie: '2026-04-20' })
+    const r = construiesteRanduriVt(f)
+    expect(optiuneAdmisVt(r)).toMatchObject({ permisa: false })
+    expect(optiuneAdmisVt(r).motiv).toContain('parțiale')
+    expect(randuriBuletinVt(r, { admis: true, normativ: NORM }).admis).toBe(0)
+    // același lucru într-un buletin PA-UT nu atinge VT
+    const g = fixturaVt()
+    g.ndt.randuri.push({ buletin_id: 903, stare_cod: 'necitit', tronson_nr: null, nr: null, sufix: '', refacuta: false, remediere: 0, rezultat: 'respins', data_inspectie: '2026-04-25' })
+    expect(optiuneAdmisVt(construiesteRanduriVt(g)).permisa).toBe(true)
+  })
+  it('generarea oprită când nu se pot verifica sudurile eliminate / tronsonul fără număr / documentul ar fi gol', () => {
+    expect(blocajVt(construiesteRanduriVt(fixturaVt()), 'T3')).toBe(null)
+    expect(blocajVt(construiesteRanduriVt(fixturaVt({ ndt: { stare: 'fara_drept' } })), 'T3')).toContain('sudurilor eliminate')
+    expect(blocajVt(construiesteRanduriVt(fixturaVt({ ndt: { ...fixturaVt().ndt, eliminate: [{ id: 2, cheie: '???', activ: true }] } })), 'T3')).toContain('codul nerecunoscut')
+    const fod = fixturaVt({ tronson: { id: 7, cod: 'FOD' } })
+    expect(blocajVt(construiesteRanduriVt(fod), 'FOD')).toContain('Numărul tronsonului')
+    expect(blocajVt(construiesteRanduriVt(fixturaVt({ tevi: [] })), 'T3')).toContain('documentul ar fi gol')
+  })
+  it('rezumatul: câte suduri, ce nu intră, câte „ADMIS” și câte goale, lista celor respinse', () => {
+    const r = construiesteRanduriVt(fixturaVt())
+    const z0 = rezumatVt(r)
+    expect([z0.total, z0.anulate, z0.eliminate, z0.admis, z0.goale]).toEqual([6, 1, 1, 0, 6])
+    expect(z0.completare).toContain('rămân goale la toate cele 6 suduri')
+    expect(z0.alerte.join(' ')).toContain('„respins”: rubrica rămâne goală — T3S5')
+    const z = rezumatVt(r, { admis: true, normativ: NORM })
+    expect(z.completare).toBe('3 suduri vor avea „ADMIS”, 3 rămân cu rubricile goale.')
+    const note = z.note.join(' ')
+    for (const t of ['anulate în Izometrie nu intră: T3S3', 'eliminate prin tăiere nu intră: T3S4', 'nu apar în pachetele de lansare', 'T3S99', 'XYZ?']) expect(note).toContain(t)
+  })
+})
+
+describe('Buletin VT — „Produsul” propus și câmpurile ținute minte', () => {
+  it('dimensiunea dominantă din pachete + tronsonul; egalitate / fără date = gol cu motiv (nimic inventat)', () => {
+    expect(propuneProdusVt(TEVI_VT, 'T3')).toEqual({ text: 'Conductă Ø610 x 7,1 mm, tronson T3', motiv: null })
+    const egal = propuneProdusVt([{ dimensiune: '610X7.1' }, { dimensiune: '610X8' }], 'T3')
+    expect(egal.text).toBe(null)
+    expect(egal.motiv).toContain('dominantă')
+    expect(propuneProdusVt([{ dimensiune: null }, { tip_rand: 'separator', dimensiune: '610X8' }], 'T3').text).toBe(null)
+  })
+  it('memoria: pe utilizator + poziție + tronson, fără bifă, tolerantă la erori', () => {
+    const m = new Map()
+    const st = { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, v) }
+    const k = cheieMemorieVt('u1', 55, 7)
+    expect(k).not.toBe(cheieMemorieVt('u2', 55, 7))
+    expect(k).not.toBe(cheieMemorieVt('u1', 56, 7))
+    expect(k).not.toBe(cheieMemorieVt('u1', 55, 8))
+    expect(cheieMemorieVt(null, 55, 7)).toBe(null)
+    expect(scrieMemorieVt(st, k, { nr: '4', produs: 'P', sefSantier: 'Nume Test', normativ: NORM, admis: true })).toBe(true)
+    expect(JSON.parse(m.get(k))).not.toHaveProperty('admis')
+    expect(citesteMemorieVt(st, k)).toMatchObject({ nr: '4', produs: 'P', sefSantier: 'Nume Test', normativ: NORM, pozitie: '' })
+    m.set(k, '{stricat')
+    expect(citesteMemorieVt(st, k)).toEqual({})
+    const rau = { getItem: () => { throw new Error('SecurityError') }, setItem: () => { throw new Error('QuotaExceeded') } }
+    expect(citesteMemorieVt(rau, k)).toEqual({})
+    expect(scrieMemorieVt(rau, k, { nr: '1' })).toBe(false)
+    expect(citesteMemorieVt(null, k)).toEqual({})
+    expect(dateDocumentVt({ nr: ' 3 ', produs: '', sefSantier: '  A  B ' })).toEqual({ nr: '3', produs: null, pozitie: null, proiectMontaj: null, schemaPag: null, sefSantier: 'A B', examinatorVt: null })
   })
 })
 

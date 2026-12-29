@@ -7,12 +7,13 @@
 //   * nimic nu dispare tăcut (L12): sudurile anulate, rândurile NDT fără sudură în ERP și cele cu cod necitit se numără în rezumat;
 //   * starea NDT pe sudură = starePeSudura din src/lib/izoNdt.js (aceeași definiție ca Izometria, L19), numărul tronsonului = tronsonNrDinCod (regula serverului);
 //   * datele se afișează cu dataRo (text ISO, fără new Date('AAAA-LL-ZZ'), L17).
+// Buletinul VT are, din 29.12.2026, macheta responsabilului CTC (secțiunea 8): rândurile din pachetele de lansare, coloanele 3–5 goale implicit.
 // ════════════════════════════════════════════════════════════════
-import { starePeSudura, dataRo, afisareCodSudura } from '../lib/izoNdt.js'
+import { starePeSudura, dataRo, afisareCodSudura, normalizeazaRandBuletin, normalizeazaMetoda } from '../lib/izoNdt.js'
 import { cheieSudura } from '../lib/izoSudura.js'
-import { tronsonNrDinCod } from '../izoBuletineNdtLogica.js'
+import { tronsonNrDinCod, cheieDinServer } from '../izoBuletineNdtLogica.js'
 import { esteProba } from './ctcUtil.js'
-import { estePozitieIzolatie, TIP_IZOLATIE } from './ctcGenerareIzolatie.js'
+import { estePozitieIzolatie, TIP_IZOLATIE, citesteDimensiune } from './ctcGenerareIzolatie.js'
 import { estePozitieProtectie, TIP_PROTECTIE } from './ctcGenerareProtectie.js'
 import { tipMaterial, TIP_PVRC } from './ctcGenerarePvrc.js'
 import { esteTabelSudori, TIP_SUDORI } from './ctcTabelSudori.js'
@@ -230,13 +231,13 @@ export function construiesteRanduri(f) {
   }
 }
 
-// Coloanele fiecărui document (cheia din rând + eticheta). Rezumatul lipsurilor se face pe EXACT aceste coloane.
+// Coloanele tabelului de execuție (cheia din rând + eticheta). Rezumatul lipsurilor se face pe EXACT aceste coloane.
+// Buletinul VT are macheta lui (secțiunea 8): rândurile din pachete, rezumatul propriu (rezumatVt).
 export const COLOANE = {
   tabel_sudura: [
     ['serii', 'Serii țevi'], ['dimensiune', 'Diametru / grosime'], ['data', 'Data execuției'], ['sudori', 'Sudor'], ['poanson', 'Poanson'],
     ['wps', 'Procedura WPS'], ['vt', 'Examinare vizuală (VT)'], ['ndt', 'Rezultat NDT / buletin'],
   ],
-  buletin_vt: [['data', 'Data execuției'], ['vt', 'Rezultat VT']],
 }
 // sursa fiecărei coloane: dacă sursa n-a fost citită, celulele goale sunt „necitite”, nu „lipsă în ERP”
 const SURSA_COLOANA = { serii: 'izo', dimensiune: 'izo', ndt: 'ndt', vt: 'ndt' }
@@ -291,4 +292,182 @@ export function dataSituatie(ms) {
   const p = new Intl.DateTimeFormat('ro-RO', { timeZone: 'Europe/Bucharest', day: '2-digit', month: '2-digit', year: 'numeric' }).formatToParts(new Date(ms))
   const g = (t) => p.find(x => x.type === t)?.value
   return `${g('day')}.${g('month')}.${g('year')}`
+}
+
+// ── 8. „Buletin de examinare vizuală a sudurilor” pe macheta responsabilului CTC (29.12.2026) ──
+// Rândurile = sudurile tronsonului din PACHETELE DE LANSARE (executie_tevi.sudura_cod), în ordinea de pe traseu (ordoneazaRanduri: pachetul după km, apoi
+// poziția în pachet — aceeași ordine ca PV-ul de izolație), cu codul EXACT ca în pachet (doar spațiile de la capete scoase). Nu intră: sudurile anulate în
+// Izometrie (cheia are DOAR rânduri „anulata”; una redeclarată după anulare e vie) și cele eliminate prin tăiere (sud_suduri_eliminate active).
+// Coloanele 3–5 sunt GOALE; doar bifa omului („Completez la toate sudurile…”) le completează cu „-” / normativul / „ADMIS” — e declarația omului, nu o
+// dată din ERP. „ADMIS” NU se scrie pe o sudură al cărei rezultat VT curent în ERP e „respins” (regula modulului: starePeSudura — cea mai recentă
+// inspecție, apoi remedierea cea mai mare) sau neclar (rezultate contradictorii, cod nerecunoscut): rândul rămâne gol și apare în avertismente.
+// Arhiva VT necitită / parțială = bifa blocată (eșec închis, L18). Lista sudurilor eliminate necitită = generarea oprită (nu „presupun că nu e niciuna”).
+export const TEXTE_VT = Object.freeze({
+  titlu: (n) => `BULETIN NR.${n} DE EXAMINARE VIZUALĂ A SUDURILOR`,
+  fraza: 'Examinarea s-a efectuat pentru îmbinările sudate conform schemei izometrice anexate, rezultatele fiind următoarele:',
+  defecte: '-',
+  admis: 'ADMIS',
+})
+const codPachet = (v) => (v === null || v === undefined ? '' : String(v)).trim()
+const esteVtMetoda = (m) => { const x = normalizeazaMetoda(m); return x === 'VT' || x === null }   // metodă lipsă = poate fi VT (conservator)
+
+/**
+ * f = { tronson, tevi (ordonate, ctcGenerareIzolatieDb.citesteTeviTronson), suduri (fn_ctc_sudori_propune), ndt: { stare, mesaj, buletine, randuri, eliminate } }
+ * → { randuri:[{ teava_id, cod, cheie, vt }], anulate, eliminate, nerecunoscute, dubluri, izoFaraPachet, faraCod, tronsonNr, ndtStare, ndtMesaj,
+ *     eliminateStare, eliminateInvalide, vtPartial }; vt ∈ 'acceptat' | 'respins' | 'neclar' | 'lipsa' | null (arhiva VT necitită / nelegabilă)
+ */
+export function construiesteRanduriVt(f) {
+  const tn = tronsonNrDinCod(f?.tronson?.cod)
+  const izo = (f?.suduri || []).filter(s => s.tronson_id === f?.tronson?.id)
+  const cheieIzo = (s) => (tn != null && Number.isInteger(s.nr) ? cheieSudura({ tronson: tn, nr: s.nr, sufix: s.sufix || '' }) : null)
+  const vii = new Set(izo.filter(s => s.stare_sudura !== 'anulata').map(cheieIzo).filter(Boolean))
+  const anulateChei = new Set(izo.filter(s => s.stare_sudura === 'anulata').map(cheieIzo).filter(k => k && !vii.has(k)))
+  const ndtOk = f?.ndt?.stare === 'ok'
+  const elimLista = ndtOk && Array.isArray(f.ndt.eliminate) ? f.ndt.eliminate.filter(e => e?.activ === true) : null
+  const eliminateChei = new Set((elimLista || []).map(e => cheieDinServer(e.cheie)).filter(Boolean))
+  const eliminateInvalide = elimLista ? elimLista.filter(e => !cheieDinServer(e.cheie)).length : 0
+  const ndt = ndtOk && tn != null ? ndtPeTronson(f.ndt.buletine, f.ndt.randuri, tn) : null
+  // rânduri din buletinele VT confirmate care nu s-au putut lega de o sudură (cod necitit) sau evalua: datele VT sunt parțiale
+  const bulVt = new Set((ndtOk ? f.ndt.buletine || [] : []).filter(b => esteVtMetoda(b?.metoda)).map(b => String(b.id)))
+  const vtPartial = ndt ? ndt.necitite.filter(r => bulVt.has(String(r?.buletin_id))).length + ndt.ignorate.filter(x => esteVtMetoda(x?.rand?.metoda)).length : 0
+
+  const randuri = [], anulate = [], eliminate = [], toateCheile = new Set(), peCheie = new Map()
+  let faraCod = 0
+  for (const t of f?.tevi || []) {
+    if (!t || t.tip_rand === 'separator') continue
+    const cod = codPachet(t.sudura_cod)
+    if (!cod) { faraCod++; continue }
+    const n = tn != null ? normalizeazaRandBuletin(cod, tn) : null
+    const cheie = n && n.stare === 'ok' ? n.cheie : null
+    if (cheie) toateCheile.add(cheie)
+    if (cheie && anulateChei.has(cheie)) { anulate.push(cod); continue }
+    if (cheie && eliminateChei.has(cheie)) { eliminate.push(cod); continue }
+    let vt = null
+    if (ndt) {
+      const sv = cheie ? ndt.stare.suduri[cheie]?.metode?.VT : null
+      vt = !cheie ? 'neclar' : !sv || sv.stare === 'lipsa' ? 'lipsa' : sv.stare === 'acceptat' ? 'acceptat' : sv.stare === 'respins_fara_refacere' ? 'respins' : 'neclar'
+    }
+    if (cheie) peCheie.set(cheie, [...(peCheie.get(cheie) || []), cod])
+    randuri.push({ teava_id: t.id ?? null, cod, cheie, vt })
+  }
+  return {
+    randuri, anulate, eliminate, faraCod,
+    nerecunoscute: tn != null ? randuri.filter(r => !r.cheie).map(r => r.cod) : [],
+    dubluri: [...peCheie.values()].filter(l => l.length > 1),
+    izoFaraPachet: [...vii].filter(k => !toateCheile.has(k)).map(afisareCodSudura),
+    tronsonNr: tn,
+    ndtStare: ndt ? 'ok' : ndtOk ? 'fara_tronson_nr' : f?.ndt?.stare || 'necitit',
+    ndtMesaj: f?.ndt?.mesaj || null,
+    eliminateStare: !elimLista ? 'necitit' : eliminateInvalide ? 'invalid' : 'ok',
+    eliminateInvalide, vtPartial,
+  }
+}
+
+// Motivul pentru care buletinul NU se poate genera (sursele care decid CE suduri intră), null = se poate
+export function blocajVt(rez, tronsonCod) {
+  if (!rez) return 'Datele tronsonului nu sunt încă citite.'
+  if (rez.tronsonNr == null) return `Numărul tronsonului nu se poate deduce din codul „${txt(tronsonCod)}”: sudurile anulate / eliminate nu se pot verifica.`
+  if (rez.eliminateStare === 'invalid') return `${rez.eliminateInvalide} intrări din lista sudurilor eliminate au codul nerecunoscut: documentul ar putea conține suduri eliminate.`
+  if (rez.eliminateStare !== 'ok') {
+    const m = rez.ndtStare === 'fara_drept' ? 'contul nu are drept de citire în arhiva NDT' : `citirea a eșuat${rez.ndtMesaj ? ` (${rez.ndtMesaj})` : ''}`
+    return `Lista sudurilor eliminate prin tăiere nu s-a putut citi (${m}): documentul ar putea conține suduri eliminate.`
+  }
+  if (!rez.randuri.length) return 'Pachetele de lansare ale tronsonului nu au nicio sudură de pus în buletin: documentul ar fi gol.'
+  return null
+}
+
+// Se poate folosi bifa „Completez la toate sudurile…”? Doar cu arhiva VT citită complet (necitit / parțial = blocat, cu motivul)
+export function optiuneAdmisVt(rez) {
+  if (!rez) return { permisa: false, motiv: 'Datele tronsonului nu sunt încă citite.' }
+  if (rez.ndtStare === 'fara_drept') return { permisa: false, motiv: 'Rezultatele VT din arhiva NDT nu se pot citi (contul nu are drept de citire): nu se poate verifica dacă vreo sudură e respinsă.' }
+  if (rez.ndtStare === 'fara_tronson_nr') return { permisa: false, motiv: 'Rezultatele VT nu se pot lega de suduri (numărul tronsonului nu se deduce din cod).' }
+  if (rez.ndtStare !== 'ok') return { permisa: false, motiv: `Rezultatele VT din arhiva NDT nu s-au putut citi${rez.ndtMesaj ? ` (${rez.ndtMesaj})` : ''}: nu se poate verifica dacă vreo sudură e respinsă.` }
+  if (rez.vtPartial > 0) return { permisa: false, motiv: `${rez.vtPartial} rânduri din buletinele VT confirmate nu s-au putut lega de o sudură (cod necitit / neevaluat): datele VT sunt parțiale.` }
+  return { permisa: true, motiv: null }
+}
+
+/**
+ * Rândurile tipărite: { cod, defecte, normativ, rezultat }. Fără bifă (sau bifă blocată / normativ gol) coloanele 3–5 sunt goale la TOATE sudurile.
+ * Cu bifă: „-” / normativul / „ADMIS” doar unde ERP nu are VT „respins” și rezultatul nu e neclar; celelalte rămân goale (listate în respinse / neclare).
+ */
+export function randuriBuletinVt(rez, { admis = false, normativ = '' } = {}) {
+  const opt = optiuneAdmisVt(rez)
+  const norm = txt(normativ)
+  const aplica = admis === true && opt.permisa && !!norm
+  const respinse = [], neclare = []
+  let nAdmis = 0
+  const randuri = (rez?.randuri || []).map(r => {
+    if (r.vt === 'respins') respinse.push(r.cod)
+    if (r.vt === 'neclar') neclare.push(r.cod)
+    const ok = aplica && (r.vt === 'acceptat' || r.vt === 'lipsa')
+    if (ok) nAdmis++
+    return { cod: r.cod, defecte: ok ? TEXTE_VT.defecte : '', normativ: ok ? norm : '', rezultat: ok ? TEXTE_VT.admis : '' }
+  })
+  return { randuri, admis: nAdmis, goale: randuri.length - nAdmis, respinse, neclare, aplica }
+}
+
+const lista = (l) => l.join(', ')
+// Rezumatul din fereastră: câte suduri, ce nu intră și de ce, ce lipsește, câte vor fi „ADMIS” și câte goale
+export function rezumatVt(rez, { admis = false, normativ = '' } = {}) {
+  const b = randuriBuletinVt(rez, { admis, normativ })
+  const note = [], alerte = []
+  if (rez.anulate.length) note.push(`${rez.anulate.length} suduri anulate în Izometrie nu intră: ${lista(rez.anulate)}.`)
+  if (rez.eliminate.length) note.push(`${rez.eliminate.length} suduri eliminate prin tăiere nu intră: ${lista(rez.eliminate)}.`)
+  if (rez.izoFaraPachet.length) note.push(`${rez.izoFaraPachet.length} suduri declarate în Izometrie nu apar în pachetele de lansare (nu intră în buletin): ${lista(rez.izoFaraPachet)}.`)
+  if (rez.nerecunoscute.length) note.push(`${rez.nerecunoscute.length} coduri din pachete nu sunt recunoscute ca suduri ale tronsonului (intră cu codul din pachet, fără verificarea VT): ${lista(rez.nerecunoscute)}.`)
+  if (rez.dubluri.length) note.push(`${rez.dubluri.length} suduri apar de mai multe ori în pachete: ${rez.dubluri.map(lista).join('; ')}.`)
+  if (rez.faraCod) note.push(`${rez.faraCod} rânduri din pachete nu au cod de sudură (nu intră).`)
+  if (b.respinse.length) alerte.push(`${b.respinse.length} suduri au în ERP un buletin VT confirmat cu rezultatul curent „respins”: rubrica rămâne goală — ${lista(b.respinse)}.`)
+  if (b.neclare.length) alerte.push(`${b.neclare.length} suduri au rezultatul VT neclar (rezultate contradictorii sau cod nerecunoscut): rubrica rămâne goală — ${lista(b.neclare)}.`)
+  const completare = b.aplica
+    ? `${b.admis} suduri vor avea „ADMIS”, ${b.goale} rămân cu rubricile goale.`
+    : `Rubricile „Defecte”, „Normativ” și „Rezultat” rămân goale la toate cele ${b.randuri.length} suduri (se completează de mână).`
+  return { total: b.randuri.length, anulate: rez.anulate.length, eliminate: rez.eliminate.length, admis: b.admis, goale: b.goale, note, alerte, completare }
+}
+
+// „Produsul” propus: diametrul × grosimea DOMINANTĂ (cele mai multe rânduri) din pachetele tronsonului + tronsonul; nimic inventat (egalitate / fără date = null)
+export function propuneProdusVt(tevi, tronsonCod) {
+  const nr = new Map()
+  for (const t of tevi || []) {
+    if (!t || t.tip_rand === 'separator') continue
+    const d = citesteDimensiune(t.dimensiune)
+    if (d) { const k = `${d.diametru}|${d.grosime}`; nr.set(k, (nr.get(k) || 0) + 1) }
+  }
+  const ord = [...nr.entries()].sort((a, b) => b[1] - a[1])
+  if (!ord.length) return { text: null, motiv: 'dimensiunile țevilor din pachete lipsesc sau nu se pot citi' }
+  const af = (k) => k.replace('|', ' x ')
+  if (ord.length > 1 && ord[0][1] === ord[1][1]) return { text: null, motiv: `nu există o dimensiune dominantă (${af(ord[0][0])} și ${af(ord[1][0])} apar de același număr de ori)` }
+  const [dia, gr] = ord[0][0].split('|')
+  return { text: `Conductă Ø${dia} x ${gr} mm${areText(tronsonCod) ? `, tronson ${txt(tronsonCod)}` : ''}`, motiv: null }
+}
+
+// Câmpurile din fereastră ținute minte în browser pe UTILIZATOR + POZIȚIA din carte + tronson (fără schemă nouă). Bifa „ADMIS” NU e aici: nu se ține minte.
+export const CAMPURI_VT = Object.freeze(['nr', 'produs', 'pozitie', 'proiectMontaj', 'schemaPag', 'sefSantier', 'examinatorVt', 'normativ'])
+export const LUNGIME_CAMP_VT = 200
+export const cheieMemorieVt = (userId, docId, tronsonId) => (areText(userId) && docId != null && tronsonId != null ? `ctc_buletin_vt:v1:${txt(userId)}:${docId}:${tronsonId}` : null)
+// tolerant: storage lipsă / care aruncă / JSON stricat = nimic ținut minte (formularul pornește gol), niciodată eroare
+export function citesteMemorieVt(storage, cheie) {
+  if (!storage || !cheie) return {}
+  try {
+    const o = JSON.parse(storage.getItem(cheie) || 'null')
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return {}
+    return Object.fromEntries(CAMPURI_VT.filter(k => typeof o[k] === 'string').map(k => [k, o[k].slice(0, LUNGIME_CAMP_VT)]))
+  } catch (_) { return {} }
+}
+export function scrieMemorieVt(storage, cheie, campuri) {
+  if (!storage || !cheie) return false
+  try {
+    storage.setItem(cheie, JSON.stringify(Object.fromEntries(CAMPURI_VT.map(k => [k, typeof campuri?.[k] === 'string' ? campuri[k].slice(0, LUNGIME_CAMP_VT) : '']))))
+    return true
+  } catch (_) { return false }
+}
+// Datele documentului din câmpurile ferestrei: text curățat, gol = null (în PDF devine linie de completat)
+export function dateDocumentVt(c) {
+  const v = (k) => (areText(c?.[k]) ? txt(c[k]) : null)
+  return { nr: v('nr'), produs: v('produs'), pozitie: v('pozitie'), proiectMontaj: v('proiectMontaj'), schemaPag: v('schemaPag'), sefSantier: v('sefSantier'), examinatorVt: v('examinatorVt') }
+}
+export function validareCampuriVt(c, admis) {
+  if (!areText(c?.nr)) return 'Scrie numărul buletinului.'
+  if (admis === true && !areText(c?.normativ)) return 'Scrie normativul de interpretare (sau scoate bifa de completare).'
+  return null
 }
