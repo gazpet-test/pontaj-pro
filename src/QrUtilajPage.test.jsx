@@ -133,6 +133,15 @@ async function formular_rompetrol(p, litri) {
   await p.scrie('input[placeholder="ex: 3450"]', '1100')
   await p.scrie('input[placeholder="0"]', litri)
 }
+// Rompetrol → „Bon comun — sunt primul” (bon comun NOU: singura cale Rompetrol / Alte stații FĂRĂ cheie de cerere, 29.12.2026) → gata de trimis
+async function formular_bon_nou(p, litri) {
+  await pana_la_sursa(p)
+  await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+  await p.apasa(/Bon comun — sunt primul/)
+  await p.scrie('input[placeholder="500"]', '500')
+  await p.scrie('input[placeholder="ex: 3450"]', '1100')
+  await p.scrie('input[placeholder="0"]', litri)
+}
 // bifa „Am verificat, nu s-a înregistrat” (decizia explicită a omului)
 async function bifeaza(p) {
   const el = [...p.d.querySelectorAll('label')].find(l => /Am verificat, nu s-a înregistrat/.test(l.textContent))?.querySelector('input[type="checkbox"]')
@@ -446,7 +455,7 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(trimiteri[1].qr_cerere_id).not.toBe(k1)
   })
 
-  it('Rompetrol bon comun nou și Alte stații cu bonul altuia: fără cheie de cerere, aceleași câmpuri ca înainte', async () => {
+  it('Rompetrol bon comun nou: fără cheie de cerere; Alte stații cu bonul altuia: aceleași câmpuri + cheia cererii (29.12.2026)', async () => {
     const p = await monteaza([{ status: 200, corp: { success: true, alimentare_id: 8, message: 'OK_BC', bon_mode: 'creeaza_bon', bon_comun_cod: '1111' } },
       { status: 200, corp: { success: true, alimentare_id: 9, message: 'OK_LB' } }])
     await pana_la_sursa(p)
@@ -471,7 +480,7 @@ dom('pagina QR — Rezervor șantier', () => {
     await p.scrie('input[placeholder="0"]', '20')
     await p.apasa(/Trimite alimentarea/)
     expect(trimiteri[1]).toMatchObject({ qr_sursa: 'benzinarie', bon_mode: 'leaga_bon', bon_comun_id: 77, bon_cod: '4321', cantitate_litri: 20 })
-    expect('qr_cerere_id' in trimiteri[1]).toBe(false)
+    expect(trimiteri[1].qr_cerere_id).toMatch(RE_UUID)
     expect(p.text()).toMatch(/OK_LB/)
   })
 
@@ -548,18 +557,22 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(alerte).toEqual([])
   })
 
-  it('Rompetrol: fără cheie de cerere în trimitere (flux neschimbat)', async () => {
-    const p = await monteaza([{ status: 200, corp: { success: true, alimentare_id: 7, message: 'OK_R' } }])
-    await pana_la_sursa(p)
-    await p.apasa(/Rompetrol \(CARD GAZPET\)/)
-    await p.apasa(/Doar acest utilaj/)
-    await p.scrie('input[placeholder="ex: 3450"]', '1100')
-    await p.scrie('input[placeholder="0"]', '50')
+  it('Rompetrol „Doar acest utilaj”: cheia cererii (UUID) în trimitere; succes = marcajul de pe telefon ridicat; intenția următoare = cheie nouă', async () => {
+    const storage = storageFals()
+    const p = await monteaza([{ status: 200, corp: { success: true, alimentare_id: 7, message: 'OK_R', cu_cheie: true } },
+      { status: 200, corp: { success: true, alimentare_id: 8, message: 'OK_R2', cu_cheie: true } }], { storage })
+    await formular_rompetrol(p, '50')
     await p.apasa(/Trimite alimentarea/)
     expect(trimiteri).toHaveLength(1)
     expect(trimiteri[0].qr_sursa).toBe('rompetrol')
-    expect('qr_cerere_id' in trimiteri[0]).toBe(false)
+    expect(trimiteri[0].qr_cerere_id).toMatch(RE_UUID)
     expect(p.text()).toMatch(/OK_R/)
+    expect(storage._m.size).toBe(0)
+    await p.apasa(/Altă alimentare/)
+    await formular_rompetrol(p, '50')                                            // aceleași date, intenție NOUĂ (după succesul văzut)
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri[1].qr_cerere_id).toMatch(RE_UUID)
+    expect(trimiteri[1].qr_cerere_id).not.toBe(trimiteri[0].qr_cerere_id)
   })
 
   // T4 (audit teren 26.12.2026): la Rompetrol / Alte stații orice problemă rămâne ÎN FORMULAR (înainte: ecranul „Eroare” cu un singur buton,
@@ -584,10 +597,11 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(p.text()).not.toMatch(/depășește capacitatea/)
   })
 
-  it('T4 Rompetrol: semnal căzut → formularul rămâne, mesajul spune că NU se știe dacă s-a înregistrat; trimiterea e BLOCATĂ (și după Înapoi / altă sursă) până la bifa explicită', async () => {
+  // 29.12.2026: testele T4 de blocare rulează pe „bon comun nou” — singura cale Rompetrol / Alte stații rămasă FĂRĂ cheie de cerere
+  it('T4 Rompetrol (bon comun nou): semnal căzut → formularul rămâne, mesajul spune că NU se știe dacă s-a înregistrat; trimiterea e BLOCATĂ (și după Înapoi / altă sursă) până la bifa explicită', async () => {
     const p = await monteaza(['retea'])
-    await formular_rompetrol(p, '40')
-    await p.apasa(/Trimite alimentarea/)
+    await formular_bon_nou(p, '40')
+    await p.apasa(/Creează bon \+ trimite/)
     expect(trimiteri).toHaveLength(1)
     expect(p.text()).toMatch(/Nu știu dacă s-a înregistrat\. Verifică în listă \/ întreabă la birou înainte să trimiți din nou/)
     expect(p.text()).toMatch(/poate înregistra alimentarea de două ori/)
@@ -613,18 +627,18 @@ dom('pagina QR — Rezervor șantier', () => {
   it('T4 r2: necunoscut → „Arată ultimele alimentări” (citirea publică a paginii) → bifa „Am verificat, nu s-a înregistrat” → abia atunci se poate trimite din nou', async () => {
     const ultime = [{ data: '2026-12-29', litri: 40, statie: 'Rompetrol' }, { data: '2026-12-20', litri: 55, statie: 'Rompetrol' }]
     const p = await monteaza(['retea', { status: 200, corp: { success: true, alimentare_id: 72, message: 'OK_DUPA_VERIF' } }], { info: n => (n === 1 ? INFO : { ...INFO, ultime_alimentari: ultime }) })
-    await formular_rompetrol(p, '40')
-    await p.apasa(/Trimite alimentarea/)
+    await formular_bon_nou(p, '40')
+    await p.apasa(/Creează bon \+ trimite/)
     await p.apasa(/Arată ultimele alimentări ale utilajului/)
     expect(p.nrInfo()).toBe(2)
     const lista = p.d.querySelector('[data-lista-verificare]')
     expect(lista.textContent).toMatch(/2026-12-29\s*40L\s*Rompetrol/)
     expect(lista.textContent).toMatch(/Dacă o vezi aici pe a ta, NU trimite din nou/)
-    expect(p.buton(/Trimite alimentarea/)).toBeFalsy()                          // lista nu deblochează nimic singură
+    expect(p.buton(/Creează bon \+ trimite/)).toBeFalsy()                       // lista nu deblochează nimic singură
     await bifeaza(p)
     expect(p.text()).not.toMatch(/nu știu dacă s-a înregistrat/i)
     expect(p.d.querySelector('input[placeholder="0"]').value).toBe('40')
-    await p.apasa(/Trimite alimentarea/)
+    await p.apasa(/Creează bon \+ trimite/)
     expect(trimiteri).toHaveLength(2)
     expect(p.text()).toMatch(/OK_DUPA_VERIF/)
   })
@@ -632,8 +646,8 @@ dom('pagina QR — Rezervor șantier', () => {
   it('T4 r3: „S-A înregistrat” ridică blocarea FĂRĂ retrimitere: formularul golit, de la început; următoarea alimentare reală pleacă o singură dată', async () => {
     const storage = storageFals()
     const p = await monteaza(['retea', { status: 200, corp: { success: true, alimentare_id: 74, message: 'OK_ALTA' } }], { storage })
-    await formular_rompetrol(p, '40')
-    await p.apasa(/Trimite alimentarea/)
+    await formular_bon_nou(p, '40')
+    await p.apasa(/Creează bon \+ trimite/)
     await p.apasa(/S-A înregistrat \(golește formularul\)/)
     expect(storage._m.size).toBe(0)
     expect(trimiteri).toHaveLength(1)
@@ -662,8 +676,8 @@ dom('pagina QR — Rezervor șantier', () => {
 
   it('T4 r2: lista nu se poate citi → spus („întreabă la birou”), nu inventat; trimiterea rămâne blocată', async () => {
     const p = await monteaza(['retea'], { info: n => (n === 1 ? INFO : { error: 'indisponibil' }) })
-    await formular_rompetrol(p, '40')
-    await p.apasa(/Trimite alimentarea/)
+    await formular_bon_nou(p, '40')
+    await p.apasa(/Creează bon \+ trimite/)
     await p.apasa(/Arată ultimele alimentări ale utilajului/)
     expect(p.text()).toMatch(/Lista nu s-a putut citi acum\. Întreabă la birou\./)
     expect(p.d.querySelector('[data-lista-verificare]')).toBeFalsy()
@@ -673,19 +687,19 @@ dom('pagina QR — Rezervor șantier', () => {
   it('T4 r2: avertismentul SUPRAVIEȚUIEȘTE reîncărcării paginii (telefonul îl ține pe utilaj): se vede la deschidere și formularul refăcut nu trimite până la bifă', async () => {
     const storage = storageFals()
     let p = await monteaza(['retea'], { storage })
-    await formular_rompetrol(p, '40')
-    await p.apasa(/Trimite alimentarea/)
+    await formular_bon_nou(p, '40')
+    await p.apasa(/Creează bon \+ trimite/)
     expect([...storage._m.keys()]).toEqual(['qr_alim_necunoscut|101'])
     curata.forEach(f => f()); curata = []                                       // pagina se reîncarcă (formularul se pierde)
     p = await monteaza([{ status: 200, corp: { success: true, alimentare_id: 73, message: 'OK_DUPA_RELOAD' } }], { storage })
-    expect(p.text()).toMatch(/Alimentarea trimisă de pe acest telefon la \d\d:\d\d \(40 L\): nu știu dacă s-a înregistrat/)   // de la început
-    await formular_rompetrol(p, '40')
-    expect(p.buton(/Trimite alimentarea/)).toBeFalsy()
+    expect(p.text()).toMatch(/Alimentarea trimisă de pe acest telefon la \d\d:\d\d \(40 L\): nu știu dacă s-a înregistrat\. Verifică înainte/)   // de la început
+    await formular_bon_nou(p, '40')
+    expect(p.buton(/Creează bon \+ trimite/)).toBeFalsy()
     expect(p.buton(/Verifică întâi dacă s-a înregistrat/).disabled).toBe(true)
     expect(trimiteri).toHaveLength(1)
     await bifeaza(p)
     expect(storage._m.size).toBe(0)                                             // bifa ridică marcajul de pe telefon
-    await p.apasa(/Trimite alimentarea/)
+    await p.apasa(/Creează bon \+ trimite/)
     expect(trimiteri).toHaveLength(2)
     expect(p.text()).toMatch(/OK_DUPA_RELOAD/)
   })
@@ -704,21 +718,32 @@ dom('pagina QR — Rezervor șantier', () => {
   it('T4 r2: telefonul nu poate păstra avertismentul (localStorage plin / blocat) → blocat în pagină și SPUS că după reîncărcare nu se mai vede', async () => {
     const storage = { ...storageFals(), getItem: () => null, setItem: () => { throw new Error('QuotaExceededError') } }
     const p = await monteaza(['retea'], { storage })
-    await formular_rompetrol(p, '40')
-    await p.apasa(/Trimite alimentarea/)
+    await formular_bon_nou(p, '40')
+    await p.apasa(/Creează bon \+ trimite/)
     expect(p.text()).toMatch(/Telefonul nu poate păstra acest avertisment: dacă reîncarci pagina, nu-l mai vezi/)
     expect(p.buton(/Verifică întâi dacă s-a înregistrat/).disabled).toBe(true)
   })
 
-  // refuz SIGUR = 4xx cu mesajul funcției (toate refuzurile ei vin înaintea scrierii); orice alt răspuns = necunoscut, deci blocat
+  // refuz SIGUR = 4xx cu mesajul funcției (toate refuzurile ei vin înaintea scrierii); orice alt răspuns = necunoscut: fără cheie (bon comun nou)
+  // blocat; cu cheie („Doar acest utilaj”) „Trimite din nou” cu aceeași cheie
   for (const [nume, r] of [['500 cu JSON', { status: 500, corp: { error: 'Eroare salvare. Încearcă din nou.' } }], ['200 fără id', { status: 200, corp: { success: true } }],
-    ['400 cu JSON fără mesaj', { status: 400, corp: { ok: false } }]]) it(`T4 r2: ${nume} = necunoscut (nu succes, nu refuz) → blocat`, async () => {
+    ['400 cu JSON fără mesaj', { status: 400, corp: { ok: false } }]]) it(`T4 r2: ${nume} = necunoscut (nu succes, nu refuz) → fără cheie blocat, cu cheie „Trimite din nou”`, async () => {
     const p = await monteaza([r])
-    await formular_rompetrol(p, '40')
-    await p.apasa(/Trimite alimentarea/)
+    await formular_bon_nou(p, '40')
+    await p.apasa(/Creează bon \+ trimite/)
     expect(p.text()).toMatch(/nu știu dacă s-a înregistrat/)
     expect(p.text()).not.toMatch(/Alimentare înregistrată!/)
     expect(p.buton(/Verifică întâi dacă s-a înregistrat/).disabled).toBe(true)
+    curata.forEach(f => f()); curata = []                                       // pagină nouă (alt telefon): „Doar acest utilaj”
+    const q = await monteaza([r, r])
+    await formular_rompetrol(q, '40')
+    await q.apasa(/Trimite alimentarea/)
+    expect(q.text()).toMatch(/nu știu dacă s-a înregistrat/)
+    expect(q.text()).not.toMatch(/Alimentare înregistrată!/)
+    expect(q.buton(/Trimite din nou \(nu se dublează\)/).disabled).toBe(false)
+    await q.apasa(/Trimite din nou \(nu se dublează\)/)
+    expect(trimiteri).toHaveLength(3)
+    expect(trimiteri[2].qr_cerere_id).toBe(trimiteri[1].qr_cerere_id)
   })
 
   // verificarea 6.3 (P1): mesajul rezervorului („nu se dublează” — adevărat doar cu cheia lui de cerere) nu trebuie să rămână pe formularul
@@ -750,6 +775,186 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(p.text()).not.toMatch(/refuzată/)
     expect(p.buton(/^Închide$/)).toBeFalsy()
     expect(p.d.querySelector('input[placeholder="0"]').value).toBe('50')
+  })
+})
+
+// ── 29.12.2026: cheia cererii la Rompetrol / Alte stații („Doar acest utilaj” / „continui un bon”), după publicarea funcției ──────────────
+const MARCAJ = 'qr_alim_necunoscut|101'
+const marcaj = storage => { const b = storage.getItem(MARCAJ); return b == null ? null : JSON.parse(b) }
+const DEJA = { status: 200, corp: { success: true, alimentare_id: 555, deja: true, cu_cheie: true, message: 'DEJA_T (nu s-a dublat)' } }
+const ALTA = { status: 409, corp: { error: 'Trimiterea aceasta a fost deja înregistrată cu alte date. Întreabă biroul înainte să mai trimiți.', cod: 'CERERE_ALTA' } }
+
+dom('pagina QR — cheia cererii la Rompetrol / Alte stații', () => {
+  it('rețea → „Trimite din nou (nu se dublează)” cu ACEEAȘI cheie (nu blocare) → „deja” → succes; marcajul ridicat', async () => {
+    const storage = storageFals()
+    const p = await monteaza(['retea', DEJA], { storage })
+    await formular_rompetrol(p, '40')
+    await p.apasa(/Trimite alimentarea/)
+    const k = trimiteri[0].qr_cerere_id
+    expect(k).toMatch(RE_UUID)
+    expect(p.text()).toMatch(/\(40 L, Rompetrol\): nu știu dacă s-a înregistrat/)
+    expect(p.text()).toMatch(/Apasă «Trimite din nou» cu aceleași date — nu se dublează/)
+    expect(p.buton(/Verifică întâi dacă s-a înregistrat/)).toBeFalsy()                    // nu blocarea de până acum
+    expect(marcaj(storage)).toMatchObject({ cheie: k, nesigur: true, litri: 40, sursa: 'rompetrol' })
+    expect(JSON.stringify(marcaj(storage))).not.toMatch(/1234/)                           // PIN-ul nu stă pe telefon
+    await p.apasa(/Trimite din nou \(nu se dublează\)/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].qr_cerere_id).toBe(k)
+    expect(p.text()).toMatch(/DEJA_T/)
+    expect(storage._m.size).toBe(0)
+  })
+
+  it('cheia se scrie pe telefon ÎNAINTEA trimiterii; reîncărcare cât cererea e pe drum → formularul refăcut cu aceleași date → aceeași cheie', async () => {
+    const storage = storageFals()
+    let p = await monteaza(['tine'], { storage })
+    await formular_rompetrol(p, '40')
+    await p.apasa(/Trimite alimentarea/)
+    const k = trimiteri[0].qr_cerere_id
+    expect(marcaj(storage)).toMatchObject({ cheie: k, nesigur: false })                    // scris înainte, cererea încă pe drum
+    curata.forEach(f => f()); curata = []                                                  // reîncărcare: formularul și memoria paginii se pierd
+    p = await monteaza([DEJA], { storage })
+    expect(p.text()).toMatch(/\(40 L\): nu știu dacă s-a înregistrat\. Completează aceleași date și apasă «Trimite din nou» — nu se dublează/)
+    await formular_rompetrol(p, '40')
+    expect(p.buton(/Trimite din nou \(nu se dublează\)/).disabled).toBe(false)
+    await p.apasa(/Trimite din nou \(nu se dublează\)/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].qr_cerere_id).toBe(k)
+    expect(p.text()).toMatch(/DEJA_T/)
+    expect(storage._m.size).toBe(0)
+  })
+
+  it('date schimbate după un rezultat necunoscut = blocarea de până acum (cele două butoane); aceleași date din nou = „Trimite din nou”', async () => {
+    const storage = storageFals()
+    const p = await monteaza(['retea', DEJA], { storage })
+    await formular_rompetrol(p, '40')
+    await p.apasa(/Trimite alimentarea/)
+    const k = trimiteri[0].qr_cerere_id
+    await p.scrie('input[placeholder="0"]', '45')
+    expect(p.buton(/Verifică întâi dacă s-a înregistrat/).disabled).toBe(true)
+    expect(p.text()).toMatch(/Datele de acum diferă de cele trimise atunci/)
+    expect(p.buton(/S-A înregistrat \(golește formularul\)/)).toBeTruthy()
+    expect([...p.d.querySelectorAll('label')].some(l => /Am verificat, nu s-a înregistrat/.test(l.textContent))).toBe(true)
+    await p.apasa(/Verifică întâi dacă s-a înregistrat/)                                    // dezactivat: nimic
+    expect(trimiteri).toHaveLength(1)
+    // altă sursă / alt mod pe același utilaj: tot blocat (amprenta diferă)
+    await p.apasa(/← Înapoi/); await p.apasa(/← Înapoi/)
+    await p.apasa(/Alte Stații/); await p.apasa(/Doar acest utilaj/)
+    await p.scrie('input[placeholder="ex: 3450"]', '1100'); await p.scrie('input[placeholder="0"]', '40')
+    expect(p.buton(/Verifică întâi dacă s-a înregistrat/).disabled).toBe(true)
+    // înapoi la exact aceleași date → „Trimite din nou”, aceeași cheie
+    await p.apasa(/← Înapoi/); await p.apasa(/← Înapoi/)
+    await p.apasa(/Rompetrol \(CARD GAZPET\)/); await p.apasa(/Doar acest utilaj/)
+    await p.scrie('input[placeholder="ex: 3450"]', '1100'); await p.scrie('input[placeholder="0"]', '40')
+    await p.apasa(/Trimite din nou \(nu se dublează\)/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].qr_cerere_id).toBe(k)
+  })
+
+  it('bifa „nu s-a înregistrat” pe date schimbate = decizia omului: marcajul ridicat, trimiterea următoare are cheie NOUĂ', async () => {
+    const storage = storageFals()
+    const p = await monteaza(['retea'], { storage })
+    await formular_rompetrol(p, '40')
+    await p.apasa(/Trimite alimentarea/)
+    const k = trimiteri[0].qr_cerere_id
+    await p.scrie('input[placeholder="0"]', '45')
+    await bifeaza(p)
+    expect(storage._m.size).toBe(0)
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].qr_cerere_id).toMatch(RE_UUID)
+    expect(trimiteri[1].qr_cerere_id).not.toBe(k)
+  })
+
+  it('CERERE_ALTA = mesaj clar, nimic retrimis automat; trimiterea blocată (și după reîncărcare) până la decizia omului', async () => {
+    const storage = storageFals()
+    const p = await monteaza(['retea', ALTA], { storage })
+    await formular_rompetrol(p, '40')
+    await p.apasa(/Trimite alimentarea/)
+    await p.apasa(/Trimite din nou \(nu se dublează\)/)
+    expect(trimiteri).toHaveLength(2)
+    expect(p.text()).toMatch(/\(40 L, Rompetrol\): e deja înregistrată cu alte date\./)
+    expect(p.text()).toMatch(/Trimiterea aceasta e deja înregistrată pe server, cu alte date\. Nimic nou nu s-a trimis\./)
+    expect(p.buton(/Trimite din nou/)).toBeFalsy()
+    expect(p.buton(/Verifică întâi dacă s-a înregistrat/).disabled).toBe(true)
+    expect(marcaj(storage)).toMatchObject({ cerereAlta: true, litri: 40 })
+    expect('cheie' in marcaj(storage)).toBe(false)
+    curata.forEach(f => f()); curata = []
+    const q = await monteaza([], { storage })
+    expect(q.text()).toMatch(/e deja înregistrată cu alte date\. Verifică înainte să trimiți alta/)
+    await formular_rompetrol(q, '40')
+    expect(q.buton(/Verifică întâi dacă s-a înregistrat/).disabled).toBe(true)
+    expect(trimiteri).toHaveLength(2)
+  })
+
+  it('refuz sigur la PRIMA trimitere = marcajul ridicat (nimic nescris sub cheie); corectarea pleacă cu cheie nouă', async () => {
+    const storage = storageFals()
+    const p = await monteaza([{ status: 400, corp: { error: 'REFUZ_T' } }, { status: 200, corp: { success: true, alimentare_id: 9, message: 'OK_CORECT' } }], { storage })
+    await formular_rompetrol(p, '40')
+    await p.apasa(/Trimite alimentarea/)
+    expect(p.text()).toMatch(/REFUZ_T/)
+    expect(storage._m.size).toBe(0)
+    expect(p.text()).not.toMatch(/nu știu dacă s-a înregistrat/)
+    await p.scrie('input[placeholder="0"]', '35')
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri[1].qr_cerere_id).not.toBe(trimiteri[0].qr_cerere_id)
+    expect(p.text()).toMatch(/OK_CORECT/)
+  })
+
+  it('refuz la RETRIMITERE (după un necunoscut) = cheia rămâne: prima trimitere poate fi încă pe drum; mesajul se vede, următoarea apăsare = aceeași cheie', async () => {
+    const storage = storageFals()
+    const p = await monteaza(['retea', { status: 429, corp: { error: 'LIMITA_T' } }, DEJA], { storage })
+    await formular_rompetrol(p, '40')
+    await p.apasa(/Trimite alimentarea/)
+    const k = trimiteri[0].qr_cerere_id
+    await p.apasa(/Trimite din nou \(nu se dublează\)/)
+    expect(p.text()).toMatch(/LIMITA_T/)
+    expect(marcaj(storage)).toMatchObject({ cheie: k, nesigur: true })
+    await p.apasa(/Trimite din nou \(nu se dublează\)/)
+    expect(trimiteri.map(t => t.qr_cerere_id)).toEqual([k, k, k])
+    expect(p.text()).toMatch(/DEJA_T/)
+  })
+
+  it('„continui un bon” (Alte stații, cod): cheia + bonul; necunoscut → aceeași cheie cu același bon', async () => {
+    const storage = storageFals()
+    const p = await monteaza([{ status: 503, corp: { error: 'x', necunoscut: true } }, DEJA], { storage })
+    await pana_la_sursa(p)
+    await p.apasa(/Alte Stații/)
+    await p.apasa(/Bon comun — continui un bon/)
+    await p.apasa(/Introdu cod manual/)
+    await p.scrie('input[type="tel"]', '4321')
+    await p.apasa(/Verifică bonul/)
+    await p.apasa(/^Continuă →$/)
+    await p.scrie('input[placeholder="ex: 3450"]', '1101')
+    await p.scrie('input[placeholder="0"]', '20')
+    await p.apasa(/Trimite alimentarea/)
+    const k = trimiteri[0].qr_cerere_id
+    expect(trimiteri[0]).toMatchObject({ qr_sursa: 'benzinarie', bon_mode: 'leaga_bon', bon_comun_id: 77, bon_cod: '4321' })
+    expect(k).toMatch(RE_UUID)
+    await p.apasa(/Trimite din nou \(nu se dublează\)/)
+    expect(trimiteri[1]).toMatchObject({ qr_cerere_id: k, bon_comun_id: 77, bon_cod: '4321', cantitate_litri: 20 })
+    expect(p.text()).toMatch(/DEJA_T/)
+  })
+
+  it('marcaj vechi (fără cheie, pagina de dinainte) = blocarea de până acum, și pe „Doar acest utilaj” cu aceleași date', async () => {
+    const storage = storageFals()
+    storage.setItem(MARCAJ, JSON.stringify({ la: Date.now(), sursa: 'rompetrol', litri: 40 }))
+    const p = await monteaza([], { storage })
+    await formular_rompetrol(p, '40')
+    expect(p.buton(/Trimite din nou/)).toBeFalsy()
+    expect(p.buton(/Verifică întâi dacă s-a înregistrat/).disabled).toBe(true)
+    expect(p.text()).toMatch(/poate înregistra alimentarea de două ori/)
+    expect(trimiteri).toHaveLength(0)
+  })
+
+  it('telefon fără localStorage: cu cheia, „Trimite din nou” merge în pagină (aceeași cheie) și e spus că după reîncărcare nu se mai vede', async () => {
+    const storage = { ...storageFals(), getItem: () => null, setItem: () => { throw new Error('QuotaExceededError') } }
+    const p = await monteaza(['retea', DEJA], { storage })
+    await formular_rompetrol(p, '40')
+    await p.apasa(/Trimite alimentarea/)
+    expect(p.text()).toMatch(/Telefonul nu poate păstra acest avertisment: dacă reîncarci pagina, nu-l mai vezi\. Trimite din nou de aici/)
+    await p.apasa(/Trimite din nou \(nu se dublează\)/)
+    expect(trimiteri[1].qr_cerere_id).toBe(trimiteri[0].qr_cerere_id)
+    expect(p.text()).toMatch(/DEJA_T/)
   })
 })
 

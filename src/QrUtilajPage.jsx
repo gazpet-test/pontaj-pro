@@ -8,19 +8,28 @@
 //   Cheia cererii (o dată pe intenție) face retrimiterea sigură: „nu știm dacă s-a salvat” → apasă din nou, nu se dublează.
 //   Poza contorului pompei rezervorului: opțională. Orele / km de la bord: obligatorii, ca la celelalte surse.
 // Bon comun bazat pe șantier — fără cod manual
+// 29.12.2026 Cheia cererii și la Rompetrol / Alte stații („Doar acest utilaj” și „continui un bon”; NU la „bon comun nou”), după publicarea
+//   funcției: cheia se naște la prima apăsare, stă în marcajul utilajului de pe telefon (cu amprenta datelor) și supraviețuiește reîncărcării;
+//   rezultat necunoscut + aceleași date = „Trimite din nou (nu se dublează)”; date schimbate = blocarea din #1550; CERERE_ALTA = mesaj, nimic retrimis.
 // ============================================================
 import React, { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { tipCitireBord, valideazaCitireBord, textConfirmareCitireBord, TIP_KM, TIP_ORE } from './lib/qrCitireBord.js'
-import { semnaturaCerere, cheiaCererii, incepeTrimiterea, terminaTrimiterea, rezultatIncheiat, eliberaCheia, clasificaRaspuns, MESAJ_NECUNOSCUT, butonRezervor } from './lib/qrCerere.js'
+import { semnaturaCerere, cheiaCererii, incepeTrimiterea, terminaTrimiterea, rezultatIncheiat, eliberaCheia, clasificaRaspuns, MESAJ_NECUNOSCUT, butonRezervor, uuidNou } from './lib/qrCerere.js'
 import { NU_STIU, campTronson, propunereTronson, valoriTronson, etichetaTronsonQr, eRefuzTronson, MESAJ_REFUZ_TRONSON,
   tronsonPentruCerere, NOTA_TRONSON_BON_COMUN_NOU } from './lib/qrTronson.js'  // 08.12.2026: tronsonul la alimentare (+ varianta B la bon comun nou)
 
 // T4: sursele fără cheie de cerere (Rompetrol / Alte stații / bon comun) — un rezultat necunoscut nu se retrimite orbește: marcaj pe utilaj,
 // trimiterea blocată până la bifa „Am verificat, nu s-a înregistrat” (review #1550 r1 P1; regulile în src/lib/qrNecunoscut.js)
-import { felRaspunsFaraCheie, citesteNecunoscut, scrieNecunoscut, stergeNecunoscut, storageTelefon, oraTrimiterii, NUME_SURSA } from './lib/qrNecunoscut.js'
+import { felRaspunsFaraCheie, citesteNecunoscut, scrieNecunoscut, stergeNecunoscut, storageTelefon, oraTrimiterii, NUME_SURSA,
+  cuCheieStatie, amprentaStatie, decizieTrimitere, ridicaMarcajCheie, eCerereAlta } from './lib/qrNecunoscut.js'
 export const MESAJ_NECUNOSCUT_FARA_CHEIE = 'Nu știu dacă s-a înregistrat. Verifică în listă / întreabă la birou înainte să trimiți din nou: '
   + 'o a doua trimitere poate înregistra alimentarea de două ori. Ce ai completat e păstrat aici.'
+// 29.12.2026: Rompetrol / Alte stații cu cheia cererii (după publicarea funcției): rezultatul necunoscut nu mai blochează, cât datele sunt aceleași
+export const MESAJ_NECUNOSCUT_CU_CHEIE = 'Nu știu dacă s-a înregistrat (problemă de conexiune). Apasă «Trimite din nou» cu aceleași date — nu se dublează.'
+export const MESAJ_DATE_SCHIMBATE = 'Datele de acum diferă de cele trimise atunci. Verifică întâi dacă alimentarea s-a înregistrat — sau completează exact '
+  + 'aceleași date, ca să poți trimite din nou fără dublare.'
+export const MESAJ_CERERE_ALTA_STATIE = 'Trimiterea aceasta e deja înregistrată pe server, cu alte date. Nimic nou nu s-a trimis. Verifică în listă / întreabă la birou.'
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || 'https://dxczwkbciseqniprspcu.supabase.co'
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
 
@@ -300,6 +309,14 @@ export default function QrUtilajPage() {
     ultimKm: utilaj?.km_actuali, ultimOre: utilaj?.ore_functionare,
   })
   const bord = valideazaBord(kmInvalid, oreInvalid)
+  // 29.12.2026: amprenta formularului pentru cheia cererii la Rompetrol / Alte stații — aceleași valori ca în cererea trimisă (bonul, tronsonul,
+  // citirea de bord validată); O singură definiție, folosită și la randare („Trimite din nou”), și la apăsare (L19)
+  function amprentaFormular(valori) {
+    const tcA = tronsonPentruCerere(santiere.find(s => s.id === siteSelectat), tronsonAles, bonMode)
+    return amprentaStatie({ activeId: utilaj?.id ?? null, sursa, siteId: siteSelectat, litri: parseFloat(cantitate), ore: valori?.ore ?? null, km: valori?.km ?? null,
+      tronsonId: tcA.campuri.tronson_id ?? null, tronsonNuStiu: tcA.campuri.tronson_nu_stiu === true, bonMode,
+      bonId: bonVerificat?.id || null, bonCod: bonVerificat?.cod_bon || null })
+  }
 
   // r6 (Jakarinos r5): cheia utilajului e deja salvată pe server → pagina arată CE s-a salvat, fără să trimită și fără cheie nouă.
   // Succes: ecranul de succes. CERERE_ALTA: cantitatea salvată + decizia explicită a omului (vezi panoul din formular).
@@ -346,7 +363,9 @@ export default function QrUtilajPage() {
     // T4 r2: o trimitere anterioară pentru acest utilaj are rezultat necunoscut (marcajul din stare SAU de pe telefon — scris poate de altă filă):
     // nimic nu pleacă până la bifa „Am verificat, nu s-a înregistrat” (garda e aici, nu doar pe buton)
     const mkAcum = citesteNecunoscut(storageTelefon(), utilaj.id)
-    if (necunoscut || mkAcum) { if (!necunoscut) setNecunoscut({ ...mkAcum, pastrat: true }); return }
+    // 29.12.2026: pe sursele cu cheia cererii decizia (aceeași cheie / blocat) vine mai jos, după ce se știu datele trimise (amprenta)
+    const cuCheie = cuCheieStatie(sursa, bonMode)
+    if ((necunoscut || mkAcum) && !cuCheie) { if (!necunoscut) setNecunoscut({ ...mkAcum, pastrat: true }); return }
     // Garda e aici, nu doar pe buton: nicio alimentare fără citirea de la bord. La trimitere se
     // recitește și starea curentă a câmpurilor (badInput), nu doar ultima valoare din state.
     const invalidLive = (ref, dinState) => (ref.current?.validity ? ref.current.validity.badInput === true : dinState)
@@ -366,8 +385,24 @@ export default function QrUtilajPage() {
     const tc = tronsonPentruCerere(santiere.find(s => s.id === siteSelectat), tronsonAles, bonMode)
     const tronson = { ok: tc.ok, tronson_id: tc.campuri.tronson_id ?? null, tronson_nu_stiu: tc.campuri.tronson_nu_stiu === true }
     if (!tronson.ok) { setMesajTronson('Alege tronsonul (sau „Nu știu”) înainte de trimitere.'); setStep('santier'); return }
+    // 29.12.2026 (cheia cererii, Rompetrol / Alte stații): marcajul utilajului (de pe telefon SAU din pagină) decide — niciunul = cheie nouă;
+    // cu cheie și ACEEAȘI amprentă = aceeași cheie („Trimite din nou”, nu se dublează); altfel (marcaj vechi, alte date, CERERE_ALTA) = blocat
+    const amprenta = cuCheie ? amprentaFormular(bordLive.valori) : null
+    const decizie = cuCheie ? decizieTrimitere(mkAcum || necunoscut, amprenta) : null
+    if (decizie?.fel === 'blocat') { const mk = mkAcum || necunoscut; if (!necunoscut) setNecunoscut({ ...mk, pastrat: !!mkAcum }); return }
     // confirmarea avertismentelor citirii de bord rămâne (r2, Jakarinos r1: o scăpasem la adăugarea gărzii de tronson)
     if (bordLive.avertismente.length && !window.confirm(textConfirmareCitireBord(bordLive.avertismente))) return
+    // Cheia + marcajul se scriu ÎNAINTEA trimiterii (după confirmare): o reîncărcare cât cererea e pe drum găsește cheia → aceeași trimitere.
+    // Telefonul fără localStorage: marcajul rămâne doar în pagină (ca înainte), și ecranul o spune la un rezultat necunoscut.
+    let dateCheie = null
+    if (decizie) {
+      let cheie = decizie.cheie || null, token = null
+      try { if (!cheie) cheie = uuidNou(); token = uuidNou() }
+      catch { setEroareRezervor({ text: 'Telefonul nu poate trimite (browser prea vechi). Actualizează browserul sau anunță biroul.', necunoscut: false }); return }
+      // retrimiterea: trimiterea anterioară cu cheia poate fi deja pe server → rămâne „nesigur” orice ar răspunde aceasta (în afară de succes)
+      dateCheie = { sursa, litri: parseFloat(cantitate), la: Date.now(), cheie, amprenta, nesigur: decizie.fel === 'retrimite', token }
+      scrieNecunoscut(storageTelefon(), utilaj.id, dateCheie)
+    }
     const eRezervor = sursa === 'oscar'
     // „Rezervor șantier”: cheia intenției ÎNAINTEA trimiterii; aceleași date = aceeași cheie (retrimiterea nu dublează)
     let cerere = null, semTrimisa = null
@@ -416,7 +451,8 @@ export default function QrUtilajPage() {
           ore_la_alimentare: bordLive.valori.ore,  // edge fn (validat: număr > 0 sau null dacă nu se cere)
           km_la_alimentare:  bordLive.valori.km,   // edge fn
           ...tc.campuri,                           // edge fn: tronson_id / tronson_nu_stiu (null = fără / „nu știu”); lipsesc la bon comun nou
-          ...(eRezervor ? { qr_cerere_id: cerere } : {}),   // doar la rezervor: cheia cererii
+          ...(eRezervor ? { qr_cerere_id: cerere } : {}),   // la rezervor: cheia cererii
+          ...(dateCheie ? { qr_cerere_id: dateCheie.cheie } : {}),   // 29.12.2026: Rompetrol / Alte stații („individual” / „leagă de bon”)
         })
       } catch {
         // rețea: necunoscut — starea cheii (pe utilajul trimis) se marchează chiar dacă pagina e acum pe alt QR
@@ -432,8 +468,22 @@ export default function QrUtilajPage() {
       // T4 r2: sursele fără cheie — refuz SIGUR doar 4xx cu mesajul funcției (înainte de orice scriere); orice altceva = NECUNOSCUT, notat pe
       // telefon pe utilajul TRIMIS (și dacă pagina e acum pe alt QR), ca o a doua trimitere să nu plece pe nimerite
       const felSursa = eRezervor ? null : felRaspunsFaraCheie(raspuns)
-      if (felSursa === 'necunoscut') return marcheazaNecunoscut(idTrimis, gen, dateTrimise)
+      // 29.12.2026, cu cheia: necunoscut = marcajul rămâne, cu aceeași cheie („Trimite din nou”); succes = marcajul ridicat (doar dacă e încă
+      // al acestei trimiteri); CERERE_ALTA = blocat cu mesaj, nimic retrimis automat; alt refuz = ridicat doar dacă nicio trimitere anterioară
+      // cu cheia n-a rămas necunoscută (altfel aceea poate fi încă pe drum spre server → cheia rămâne)
+      if (felSursa === 'necunoscut') return marcheazaNecunoscut(idTrimis, gen, dateCheie ? { ...dateCheie, nesigur: true } : dateTrimise)
+      if (dateCheie && felSursa === 'refuz' && eCerereAlta(raspuns.status, raspuns.corp)) {
+        return marcheazaNecunoscut(idTrimis, gen, { sursa: dateCheie.sursa, litri: dateCheie.litri, la: dateCheie.la, cerereAlta: true })
+      }
+      if (dateCheie && felSursa === 'ok') ridicaMarcajCheie(storageTelefon(), idTrimis, dateCheie.cheie)
+      if (dateCheie && felSursa === 'refuz' && !dateCheie.nesigur) ridicaMarcajCheie(storageTelefon(), idTrimis, dateCheie.cheie, dateCheie.token)
+      if (dateCheie && felSursa === 'refuz' && dateCheie.nesigur) {
+        marcheazaNecunoscut(idTrimis, gen, dateCheie)
+        if (gen === generatieRef.current) setEroareRezervor({ text: raspuns.corp?.error || 'Alimentarea a fost refuzată. Contactează biroul.', necunoscut: false })
+        return
+      }
       if (gen !== generatieRef.current) return   // alt utilaj între timp: rezultatul nu mai privește pagina
+      if (dateCheie && (felSursa === 'ok' || felSursa === 'refuz')) setNecunoscut(null)
       if (eRezervor) {
         // r4: răspuns pentru o cheie deja eliberată — rezultatul ei a fost deja tratat; nu atinge formularul
         if (!stDupa || stDupa.cheie !== cerere) return
@@ -450,15 +500,19 @@ export default function QrUtilajPage() {
       }
       // Rompetrol / Alte stații / bon comun (T4, audit teren 26.12.2026): orice problemă rămâne ÎN FORMULAR (înainte: ecranul „Eroare” cu
       // un singur buton, spre /login — șoferul pierdea tot ce completase, inclusiv poza bonului). Refuz sigur = textul serverului, corectezi și
-      // trimiți; necunoscutul a fost tratat mai sus (marcaj + trimitere blocată până la verificare). Cheia pe server e partea de funcție.
+      // trimiți; necunoscutul a fost tratat mai sus (marcaj; fără cheie = trimitere blocată până la verificare, cu cheie = „Trimite din nou”).
       const res = raspuns.corp
       if (felSursa === 'ok') { setResult(res); setStep('success'); return }
       if (felSursa === 'refuz' && eRefuzTronson(raspuns.status, res)) { await reincarcaTronsoane(gen); return }
       setEroareRezervor({ text: res.error, necunoscut: false })
     } catch {
       // o excepție după plecarea cererii (fără cheie) = rezultat necunoscut, ca mai sus; înainte de plecare = nimic trimis
-      if (!eRezervor && plecat) marcheazaNecunoscut(idTrimis, gen, dateTrimise)
-      else if (gen === generatieRef.current) setEroareRezervor({ text: eRezervor ? MESAJ_NECUNOSCUT : 'Alimentarea NU s-a trimis (eroare pe telefon). Încearcă din nou.', necunoscut: eRezervor })
+      if (!eRezervor && plecat) marcheazaNecunoscut(idTrimis, gen, dateCheie ? { ...dateCheie, nesigur: true } : dateTrimise)
+      else {
+        // cu cheia, nimic plecat: marcajul scris înaintea trimiterii se ridică (doar dacă e încă al ei și nicio trimitere anterioară nu e nesigură)
+        if (dateCheie && !dateCheie.nesigur) ridicaMarcajCheie(storageTelefon(), idTrimis, dateCheie.cheie, dateCheie.token)
+        if (gen === generatieRef.current) setEroareRezervor({ text: eRezervor ? MESAJ_NECUNOSCUT : 'Alimentarea NU s-a trimis (eroare pe telefon). Încearcă din nou.', necunoscut: eRezervor })
+      }
     }
     finally { if (gen === generatieRef.current) setSubmitting(false) }   // r3: trimiterea altui QR nu atinge starea paginii curente
   }
@@ -584,7 +638,11 @@ export default function QrUtilajPage() {
             {/* T4 r2: și după o reîncărcare a paginii, omul vede de la început că o trimitere anterioară are rezultat necunoscut */}
             {necunoscut && (
               <div role="status" style={{ marginTop: 10, padding: 10, borderRadius: 8, fontSize: 12.5, fontWeight: 700, border: `1px solid ${P.warning}`, background: 'rgba(245,158,11,0.12)', color: '#FDE68A' }}>
-                ⚠️ Alimentarea trimisă de pe acest telefon la {oraTrimiterii(necunoscut.la)}{Number.isFinite(necunoscut.litri) ? ` (${necunoscut.litri} L)` : ''}: nu știu dacă s-a înregistrat. Verifică înainte să trimiți alta.
+                ⚠️ Alimentarea trimisă de pe acest telefon la {oraTrimiterii(necunoscut.la)}{Number.isFinite(necunoscut.litri) ? ` (${necunoscut.litri} L)` : ''}: {necunoscut.cerereAlta
+                  ? 'e deja înregistrată cu alte date. Verifică înainte să trimiți alta.'
+                  : necunoscut.cheie
+                    ? 'nu știu dacă s-a înregistrat. Completează aceleași date și apasă «Trimite din nou» — nu se dublează; altfel verifică înainte să trimiți alta.'
+                    : 'nu știu dacă s-a înregistrat. Verifică înainte să trimiți alta.'}
                 <button onClick={confirmaInregistrat} style={{ display: 'block', width: '100%', marginTop: 8, padding: 10, background: P.surface, color: P.text, border: `1px solid ${P.border}`, borderRadius: 8, fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>
                   ✅ Am verificat, S-A înregistrat
                 </button>
@@ -1320,7 +1378,9 @@ export default function QrUtilajPage() {
             // r6: după CERERE_ALTA formularul nu mai trimite până când omul alege în panoul de mai jos (nici cu date schimbate)
             const cerereAlta = sursa === 'oscar' && eroareRezervor?.cerereAlta === true
             // T4 r2: o trimitere anterioară fără cheie are rezultat necunoscut → nimic nu pleacă până la bifa „Am verificat, nu s-a înregistrat”
-            const blocatNecunoscut = !!necunoscut
+            // 29.12.2026: marcajul are cheia cererii și formularul are ACEEAȘI amprentă (sursă / mod cu cheie) → „Trimite din nou”, nu blocare
+            const retrimiteCuCheie = !!necunoscut && cuCheieStatie(sursa, bonMode) && decizieTrimitere(necunoscut, amprentaFormular(bord.valori)).fel === 'retrimite'
+            const blocatNecunoscut = !!necunoscut && !retrimiteCuCheie
             const blocat = !cantOk || submitting || altStatiieFotoLipsa || totalBonLipsa || totalBonPreaMic || cerereAlta || blocatNecunoscut
             // Citirea de la bord lipsă / greșită NU intră în `blocat`: când e singura problemă, butonul rămâne
             // apăsabil, ca apăsarea să arate câmpul (doSubmit nu trimite); altfel e dezactivat ca înainte.
@@ -1329,6 +1389,7 @@ export default function QrUtilajPage() {
             if (submitting) label = '⏳ Se trimite...'
             else if (cerereAlta) label = '⬆️ Alege mai sus ce faci'
             else if (blocatNecunoscut) label = '🔒 Verifică întâi dacă s-a înregistrat'
+            else if (retrimiteCuCheie && !lipsaBord && cantOk) label = '🔁 Trimite din nou (nu se dublează)'
             else if (sursa === 'oscar' && eroareRezervor?.necunoscut && !lipsaBord && cantOk) label = '🔁 Trimite din nou (nu se dublează)'
             else if (totalBonLipsa) label = '📋 Completează totalul bonului'
             else if (totalBonPreaMic) label = '⚠️ Cantitatea > total bon'
@@ -1367,15 +1428,29 @@ export default function QrUtilajPage() {
                 )
               })()}
               {/* T4 r2: rezultat necunoscut fără cheie de cerere: trimiterea e BLOCATĂ până omul verifică (lista / biroul) și bifează explicit */}
-              {necunoscut && (
-                <div role="alert" style={{
+              {/* 29.12.2026: cu cheia cererii și aceleași date → doar avertismentul + „Trimite din nou (nu se dublează)” (butonul de mai jos) */}
+              {necunoscut && retrimiteCuCheie && (
+                <div role="alert" data-retrimite-cheie="1" style={{
                   marginTop: 16, padding: 12, borderRadius: 10, fontSize: 13, fontWeight: 600, lineHeight: 1.5,
                   border: `1px solid ${P.warning}`, background: 'rgba(245,158,11,0.12)', color: '#FDE68A',
                 }}>
                   <div style={{ fontWeight: 800, marginBottom: 6 }}>
                     ⚠️ Alimentarea trimisă la {oraTrimiterii(necunoscut.la)}{Number.isFinite(necunoscut.litri) ? ` (${necunoscut.litri} L${NUME_SURSA[necunoscut.sursa] ? `, ${NUME_SURSA[necunoscut.sursa]}` : ''})` : ''}: nu știu dacă s-a înregistrat.
                   </div>
-                  <div>{MESAJ_NECUNOSCUT_FARA_CHEIE}</div>
+                  <div>{MESAJ_NECUNOSCUT_CU_CHEIE}</div>
+                  {!necunoscut.pastrat && <div style={{ marginTop: 6 }}>Telefonul nu poate păstra acest avertisment: dacă reîncarci pagina, nu-l mai vezi. Trimite din nou de aici, fără să reîncarci.</div>}
+                </div>
+              )}
+              {necunoscut && !retrimiteCuCheie && (
+                <div role="alert" style={{
+                  marginTop: 16, padding: 12, borderRadius: 10, fontSize: 13, fontWeight: 600, lineHeight: 1.5,
+                  border: `1px solid ${P.warning}`, background: 'rgba(245,158,11,0.12)', color: '#FDE68A',
+                }}>
+                  <div style={{ fontWeight: 800, marginBottom: 6 }}>
+                    ⚠️ Alimentarea trimisă la {oraTrimiterii(necunoscut.la)}{Number.isFinite(necunoscut.litri) ? ` (${necunoscut.litri} L${NUME_SURSA[necunoscut.sursa] ? `, ${NUME_SURSA[necunoscut.sursa]}` : ''})` : ''}: {necunoscut.cerereAlta ? 'e deja înregistrată cu alte date.' : 'nu știu dacă s-a înregistrat.'}
+                  </div>
+                  {/* cu cheie (date schimbate) / CERERE_ALTA / fără cheie: blocarea de până acum, cu mesajul potrivit */}
+                  <div>{necunoscut.cerereAlta ? MESAJ_CERERE_ALTA_STATIE : necunoscut.cheie ? MESAJ_DATE_SCHIMBATE : MESAJ_NECUNOSCUT_FARA_CHEIE}</div>
                   {!necunoscut.pastrat && <div style={{ marginTop: 6 }}>Telefonul nu poate păstra acest avertisment: dacă reîncarci pagina, nu-l mai vezi. Întreabă întâi la birou.</div>}
                   <button onClick={verificaUltimele} disabled={verificare === 'se_citeste'} style={{
                     width: '100%', marginTop: 10, padding: 10, background: P.surface, color: P.text,
