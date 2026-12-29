@@ -8,7 +8,8 @@
 #      aplicate, 20270327a neaplicata, istoricul runner-ului fara 20270327*; identificatorul rularii RUN (6 hex) intra in id-urile conturilor,
 #      e-mailuri si numele aplicatiei sesiunilor; zero urme cu RUN; apoi se armeaza curatarea.
 #   1. aplicare -> testul SQL (esec=0, cu vectorii comuni ai mentiunilor) -> a doua aplicare refuzata (11) -> revenire (cod 0 + starea de pornire)
-#      -> curatarea istoricului -> reaplicare -> testul SQL.
+#      -> curatarea istoricului -> reaplicare -> testul SQL. Runner-ul primeste --plafon-tranzactie-ms 15000 (r2) la aplicare si la revenire;
+#      durata cu lacatul chat-ului apare in jurnal (NOTICE LOCK_CHAT_MS).
 #   2. concurenta reala (doua sesiuni psql), fixture SINTETIC comis (3 conturi + profiluri); B asteapta lacatul consultativ al perechii
 #      (wait_event advisory) cat A isi tine tranzactia:
 #      2a. A deschide conversatia cu B si tine; B o deschide cu A -> asteapta; A comite -> B primeste ACELASI id; un singur chat, un singur rand
@@ -45,8 +46,10 @@ for f in "$M" "$R" "$T" "$F_STARE" "$F_VEC"; do
 done
 VEC=$(cat "$F_VEC")
 case "$VEC" in *'$vec$'*) iesi 1 "PICAT: vectorii contin delimitatorul de citare - nimic atins";; esac
+# r2: plafonul tranzactiei 15000 ms, ca la productie (migrarea si revenirea il cer exact; altfel validatorul runner-ului refuza)
+PLAFON_MS=15000
 run(){ bash scripts/livrare_migrare.sh --migrare "$1" --sha256 "$(sha256sum "$1" | cut -d' ' -f1)" --versiune "$2" --tinta-db postgres --tinta-sistem "$SIST" \
-    --tinta-host "$H" --tinta-port "$P" --user postgres >>"$LOG" 2>&1; local rc=$?
+    --tinta-host "$H" --tinta-port "$P" --user postgres --plafon-tranzactie-ms "$PLAFON_MS" >>"$LOG" 2>&1; local rc=$?
   echo "[runner ${1##*/} v$2 -> cod $rc]" >> "$LOG"; echo $rc; }
 istoric(){ q -c "SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version IN ('$VM','$VR')"; }
 aplicata(){ q -c "SELECT (to_regclass('public.chat_directe') IS NOT NULL)::text"; }

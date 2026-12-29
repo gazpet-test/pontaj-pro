@@ -33,9 +33,9 @@ export const revino313 = db => caRunner(db, '20270313a_chat_web_push_ROLLBACK', 
 export const revino312 = db => caRunner(db, '20270312a_chat_web_baza_ROLLBACK', citeste('supabase/revenire/20270312a_chat_web_baza_ROLLBACK.sql'))
 export { aplica313 }
 
-// baza de pornire: 12a + (13a) + (14a) aplicate, cu datele "de azi"
-export async function bazaEt3({ cu313 = true, cu314 = true } = {}) {
-  const db = await bazaPush()
+// baza de pornire: 12a + (13a) + (14a) aplicate, cu datele "de azi"; icu = true: colatia implicita ICU en-US, ca productia si clona
+export async function bazaEt3({ cu313 = true, cu314 = true, icu = false } = {}) {
+  const db = await bazaPush({ icu })
   await db.exec('RESET ROLE')
   await db.exec(DATE_AZI)
   if (cu313) await aplica313(db)
@@ -43,5 +43,23 @@ export async function bazaEt3({ cu313 = true, cu314 = true } = {}) {
   await db.exec('RESET ROLE')
   return db
 }
-export const aplica = (db, text = citeste(F_MIG), o) => caRunner(db, NUME, text, o)
-export const revino = (db, text = citeste(F_REV), o) => caRunner(db, NUME_REV, text, o)
+
+// ca runner-ul CU --plafon-tranzactie-ms (scripts/livrare_migrare.sh, runda 11+): SET de SESIUNE inainte de BEGIN, apoi prologul (prima instructiune
+// dupa BEGIN) cere valoarea si pune marcajul plafonului legat de txid; RESET dupa COMMIT. plafon = null: fara plafon (refuzul trebuie probat).
+export const PLAFON_MS = 15000
+export async function caRunnerPlafon(db, nume, text, { marcaj = true, plafon = PLAFON_MS, final = 'COMMIT' } = {}) {
+  const jurnal = []
+  try {
+    await db.exec('RESET ROLE')
+    if (plafon) await db.exec(`SET transaction_timeout = ${plafon}`)
+    await db.exec(`BEGIN ISOLATION LEVEL READ COMMITTED;`
+      + (plafon ? ` SELECT set_config('gazpet.plafon_tranzactie', '${plafon}:' || txid_current(), true);` : '')
+      + (marcaj ? ` SELECT set_config('gazpet.livrare_migrare', '${nume}:' || txid_current(), true);` : ''))
+    await db.exec(text, { onNotice: n => jurnal.push(n.message) })
+    await db.exec(final)
+  } catch (e) { try { await db.exec('ROLLBACK') } catch { /* deja anulata */ } e.jurnal = jurnal; throw e }
+  finally { await db.exec('RESET transaction_timeout') }
+  return jurnal
+}
+export const aplica = (db, text = citeste(F_MIG), o) => caRunnerPlafon(db, NUME, text, o)
+export const revino = (db, text = citeste(F_REV), o) => caRunnerPlafon(db, NUME_REV, text, o)

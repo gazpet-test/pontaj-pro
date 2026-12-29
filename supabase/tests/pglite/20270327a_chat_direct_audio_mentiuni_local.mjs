@@ -1,5 +1,5 @@
 // Proba locala a migrarii 20270327a (Chat Web Gazpet, etapa 3: conversatii in doi, audio, notificare la mentiune) pe PGlite - NU atinge nicio
-// baza reala. Rulare: node supabase/tests/pglite/20270327a_chat_direct_audio_mentiuni_local.mjs [t1|t2|t3|t4|t5 ...]   (fara argumente = toate)
+// baza reala. Rulare: node supabase/tests/pglite/20270327a_chat_direct_audio_mentiuni_local.mjs [t1|t2|...|t7 ...]   (fara argumente = toate)
 // PGlite: in .tmp/pglite (npm install --prefix .tmp/pglite @electric-sql/pglite@0.4.6; .tmp e ignorat de git) sau PGLITE_DIR=<folder>.
 // Baza: scheletul productiei (20270312a) + date sintetice "de azi" + 20270312a, 20270313a, 20270314a APLICATE (ca pe productie), apoi
 // 20270327a prin runner (marcajul legat de txid).
@@ -12,6 +12,10 @@
 //   t3  mutanti peste starea migrata (fiecare slabeste O regula); testul SQL trebuie sa pice pe fiecare; mutant care nu se aplica = INVALID
 //   t4  paritate: mentiunile JS (src/chat/chatMentiuni.js) si SQL pe vectorii comuni (aceleasi asteptari, divergentele declarate); tipurile audio
 //   t5  masuratori: trigger-ul mesajelor noi intr-un grup de 30 (fara / cu mentiune) fata de 20270313a; deschideri alternante = un chat
+//   t6  (r2) baza cu colatia implicita ICU en-US (ca productia / clona): forma r1 a pieselor e refuzata (defectul din review), forma r2 se
+//       aplica, testul SQL trece, revenirea = starea de dinainte, reaplicarea = prima aplicare; control: pe colatia C forma r1 trecea
+//   t7  (r2) plafonul tranzactiei: migrarea si revenirea refuza fara plafon / alt plafon / marcaj din alta tranzactie, nimic schimbat;
+//       NOTICE LOCK_CHAT_MS; plafonul si portile verificate inaintea lacatelor
 // Iesire: linii "OK ..." / "NU ..." si la final "VERDICT ... esec=<n>"; cod 1 la orice esec.
 import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
@@ -287,6 +291,17 @@ const MUTANTI = [
   ['clientii citesc chat_directe', () => 'GRANT SELECT ON public.chat_directe TO authenticated; CREATE POLICY m_cit ON public.chat_directe FOR SELECT TO authenticated USING (true)'],
   ['clientii cheama fn_chat_mentionati', () => 'GRANT EXECUTE ON FUNCTION public.fn_chat_mentionati(bigint, text) TO authenticated'],
   ['trigger-ul cozii fara plasa de erori', () => inloc(fn('trg_chat_push_mesaj_nou'), "  EXCEPTION WHEN OTHERS THEN\n    v_n := 0;\n    RAISE WARNING 'chat_push: notificarea nu s-a pus in coada (%)', SQLSTATE;\n", '')],
+  // r2: cine afla membrii (fn_is_chat_member / fn_is_chat_admin) si refuzul nemembrului la scriere
+  ['membrii: fn_is_chat_member fara regula conversatiilor in doi', () => inloc(fn('fn_is_chat_member'), '\n     AND public.fn_chat_membri_vizibili(p_chat_id, p_user_id)', '')],
+  ['membrii: fn_is_chat_admin fara regula conversatiilor in doi', () => inloc(fn('fn_is_chat_admin'), '\n     AND public.fn_chat_membri_vizibili(p_chat_id, p_user_id)', '')],
+  ['membrii: regula ascunde si grupurile', () => inloc(fn('fn_chat_membri_vizibili'), '\n      OR NOT public.fn_chat_e_direct(p_chat_id)', '')],
+  ['membrii: regula fara caile server', () => inloc(fn('fn_chat_membri_vizibili'), "\n      OR coalesce(current_setting('role', true), 'none') NOT IN ('anon', 'authenticated')", '')],
+  ['membrii: regula lasa owner-ul', () => inloc(fn('fn_chat_membri_vizibili'), "\n      OR coalesce(current_setting('role', true), 'none') NOT IN ('anon', 'authenticated')",
+    "\n      OR coalesce(current_setting('role', true), 'none') NOT IN ('anon', 'authenticated')\n      OR coalesce(public.fn_is_app_owner(auth.uid()), false)")],
+  ['membrii: regula lasa anon', () => inloc(fn('fn_chat_membri_vizibili'), "NOT IN ('anon', 'authenticated')", "NOT IN ('authenticated')")],
+  ['membrii: regula fara membrul apelant', () => inloc(fn('fn_chat_membri_vizibili'), '\n      OR EXISTS (SELECT 1 FROM public.chat_members cm WHERE cm.chat_id = p_chat_id AND cm.user_id = auth.uid())', '')],
+  ['membrii: regula = oricine', () => inloc(fn('fn_chat_membri_vizibili'), 'SELECT coalesce(p_user = auth.uid()', 'SELECT coalesce(true')],
+  ['scrierea: PT409 inaintea refuzului nemembrului', () => inloc(fn('trg_chat_direct_mesaj'), ' AND public.fn_chat_membri_vizibili(NEW.chat_id, NULL)', '')],
 ]
 
 if (ruleaza('t3')) {
@@ -387,6 +402,89 @@ if (ruleaza('t5')) {
   }
   const nd = (await db.query(`SELECT count(*)::int AS n FROM public.chat_directe`)).rows[0].n
   ok(ids.size === 1 && nd === 1, `t5 10 deschideri alternante: ${ids.size} chat, ${nd} rand in chat_directe`)
+  await db.close()
+}
+
+// r2: forma pieselor din r1 (fara colatia fixa pe cheile de ordonare) = blocul FORMA_ET3 fara ' COLLATE "C"'
+const formaFaraColatie = t => {
+  const a = t.indexOf('-- >>> FORMA_ET3'), b = t.indexOf('-- <<< FORMA_ET3')
+  if (a < 0 || b < a) throw new Error('bloc lipsa FORMA_ET3')
+  const k = t.slice(a, b).split(' COLLATE "C"').length - 1
+  if (k < 10) throw new Error('FORMA_ET3: doar ' + k + ' colatii')
+  return t.slice(0, a) + t.slice(a, b).split(' COLLATE "C"').join('') + t.slice(b)
+}
+
+if (ruleaza('t6')) {
+  console.log('--- t6: colatia implicita ICU en-US (ca productia si clona): forma r1 pica, forma r2 trece; aplicare, test, revenire, reaplicare')
+  {
+    const db = await bazaEt3({ icu: true })
+    const col = (await db.query(`SELECT d.datlocprovider::text AS p, d.datlocale AS l,
+      (SELECT string_agg(x, ',' ORDER BY x) FROM unnest(ARRAY['fn_chat_push_proba(text)', 'fn_chat_push_proba_expirat(bigint)']) x) AS o
+      FROM pg_database d WHERE d.datname = current_database()`)).rows[0]
+    ok(col.p === 'i' && col.l === 'en-US' && col.o.startsWith('fn_chat_push_proba_expirat'), `t6 baza ICU: ${col.p}/${col.l}, ordinea implicita: ${col.o}`)
+    const inainte = await stare(db)
+    const sc0 = await stareClona(db)
+    await asteaptaRefuz(aplica(db, formaFaraColatie(MIG)), /20270327a: functii nu are forma asteptata/, 't6 forma r1 (fara colatia fixa) e refuzata pe ICU (defectul din review)')
+    ok(egalStare(await stare(db), inainte), 't6 refuzul formei r1: nimic schimbat')
+    const jurnal = await aplica(db)
+    ok(true, 't6 forma r2 se aplica pe ICU (NOTICE: ' + jurnal.length + ')')
+    const dupa = await stare(db)
+    const r = await testSql(db)
+    for (const x of r.nu) console.log('    ' + x)
+    if (r.eroare) console.log('    eroare: ' + r.eroare)
+    ok(!r.eroare && r.esecuri === 0 && r.verificari >= 150, `t6 testul SQL pe ICU: verificari=${r.verificari} esec=${r.esecuri}`)
+    ok(egalStare(await stare(db), dupa), 't6 testul nu lasa nimic')
+    await revino(db)
+    ok(egalStare(await stare(db), inainte), 't6 revenirea pe ICU = starea de dinainte' + (egalStare(await stare(db), inainte) ? '' : ' (difera: ' + difera(await stare(db), inainte) + ')'))
+    ok(await stareClona(db) === sc0, 't6 starea scriptului de clona: aceeasi dupa revenire')
+    await aplica(db)
+    ok(egalStare(await stare(db), dupa), 't6 reaplicarea pe ICU = prima aplicare')
+    await db.close()
+  }
+  {
+    // control: pe colatia C forma r1 trecea (de aceea proba locala din r1 nu a vazut defectul)
+    const db = await bazaEt3()
+    let trece = true
+    try { await aplica(db, formaFaraColatie(MIG)) } catch (e) { trece = false; console.log('    ' + e.message.slice(0, 160)) }
+    ok(trece, 't6 control: pe colatia C forma r1 se aplica (proba r1 nu putea prinde defectul)')
+    await db.close()
+  }
+}
+
+if (ruleaza('t7')) {
+  console.log('--- t7: plafonul tranzactiei (runner cu --plafon-tranzactie-ms 15000), migrare si revenire; durata cu lacatul')
+  const db = await bazaEt3()
+  const s0 = await stare(db)
+  // marcajul plafonului legat de alta tranzactie (plafonul pus, marcajul vechi)
+  const marcajStrain = async (nume, text) => {
+    try {
+      await db.exec('RESET ROLE'); await db.exec('SET transaction_timeout = 15000')
+      await db.exec(`BEGIN ISOLATION LEVEL READ COMMITTED; SELECT set_config('gazpet.plafon_tranzactie', '15000:' || (txid_current() - 1), true);
+        SELECT set_config('gazpet.livrare_migrare', '${nume}:' || txid_current(), true);`)
+      await db.exec(text); await db.exec('COMMIT')
+    } catch (e) { try { await db.exec('ROLLBACK') } catch { /* */ } throw e } finally { await db.exec('RESET transaction_timeout') }
+  }
+  const cazuri = (f, txt, nume) => [['fara plafon', () => f(db, txt, { plafon: null })], ['plafon 5000', () => f(db, txt, { plafon: 5000 })],
+    ['plafon 60000', () => f(db, txt, { plafon: 60000 })], ['marcajul plafonului din alta tranzactie', () => marcajStrain(nume, txt)]]
+  for (const [nume, p] of cazuri(aplica, MIG, NUME)) {
+    await asteaptaRefuz(p(), /PLAFON_TRANZACTIE/, `t7 aplicarea cu ${nume}: refuzata`)
+    ok(egalStare(await stare(db), s0), `t7 aplicarea cu ${nume}: nimic schimbat`)
+  }
+  const jurnal = await aplica(db)
+  const lock = jurnal.find(x => /^LOCK_CHAT_MS \d+/.test(x))
+  ok(!!lock, 't7 NOTICE cu durata lacatului: ' + (lock || 'LIPSA').slice(0, 80))
+  const s1 = await stare(db)
+  for (const [nume, p] of cazuri(revino, REV, NUME_REV)) {
+    await asteaptaRefuz(p(), /PLAFON_TRANZACTIE/, `t7 revenirea cu ${nume}: refuzata`)
+    ok(egalStare(await stare(db), s1), `t7 revenirea cu ${nume}: nimic schimbat`)
+  }
+  await revino(db)
+  ok(egalStare(await stare(db), s0), 't7 revenirea cu plafonul corect trece = starea de dinainte')
+  // ordinea: verificarea plafonului si a portilor e inaintea primului LOCK TABLE (refuzul nu tine lacate)
+  for (const [f, t] of [[F_MIG, MIG], [F_REV, REV]]) {
+    const g = t.indexOf('PLAFON_TRANZACTIE'), p = t.indexOf('fn_izo_porti_lipsa() IS DISTINCT FROM'), l = t.indexOf('\nLOCK TABLE')
+    ok(g > 0 && p > 0 && l > 0 && g < l && p < l, `t7 ${f.split('/').pop()}: plafonul si portile verificate inaintea lacatelor`)
+  }
   await db.close()
 }
 

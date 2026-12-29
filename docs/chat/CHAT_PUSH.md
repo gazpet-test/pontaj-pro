@@ -51,6 +51,12 @@ cu JWT-ul omului, doar versiunea testată) și clientul primește 410 (își fac
 - **Trigger-ul**: mențiunile se calculează O dată pe mesaj (nu pe destinatar), doar dacă textul are `@`; orice eroare (inclusiv a calculului) e
   prinsă: mesajul se scrie, doar notificarea lipsește. Măsurat pe PGlite, grup de 30 de membri cu 30 de abonamente: 3,4 ms / mesaj fără
   mențiune (ca înainte, 3,3), 5,7 ms cu o mențiune, 5,8 ms cu 5 mențiuni.
+- **Mesajul vocal pe un ecran neactualizat**: notificarea arată textul de mai sus; în chat, un ecran de dinainte de etapa 3 arată doar textul
+  mesajului (`🎤 Mesaj vocal (m:ss)`) și documentul atașat, fără player.
+- **r2, `fn_is_chat_member` / `fn_is_chat_admin`**: pe o conversație în doi un client nemembru primește `false` (ca la un chat inexistent).
+  Calea notificărilor nu se schimbă: coada se calculează în tranzacția autorului (membru) sau pe calea server (postgres / `service_role`), unde
+  răspunsul e cel adevărat; testul SQL (secțiunile P și V) le verifică pe amândouă. Aplicarea: vezi `CHAT_WEB.md`, „Aplicare si revenire (comenzile exacte, r2)”
+  (runner cu `--plafon-tranzactie-ms 15000`).
 
 ## Ce pune owner-ul (DOAR nume aici; valorile le generează el)
 

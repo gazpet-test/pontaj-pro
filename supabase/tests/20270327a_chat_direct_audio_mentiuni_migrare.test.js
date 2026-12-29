@@ -44,6 +44,43 @@ describe('20270327a: blocurile copiate si comune', () => {
       expect(bloc(MIG, nume).length).toBeGreaterThan(300)
     })
   }
+  it('r2: FORMA_ET3 = PIESE_CHAT cu colatia C fixa pe FIECARE cheie de ordonare (rezultatul nu depinde de colatia bazei)', () => {
+    const f = bloc(MIG, 'FORMA_ET3 v1'), p = bloc(MIG, 'PIESE_CHAT v1')
+    const iF = f.indexOf('CREATE OR REPLACE FUNCTION pg_temp.chat_et3_forma()'), iP = p.indexOf('CREATE OR REPLACE FUNCTION pg_temp.chat_web_piese()')
+    expect(iF).toBeGreaterThanOrEqual(0)
+    expect(iP).toBeGreaterThanOrEqual(0)
+    const corpF = f.slice(iF), corpP = p.slice(iP)
+    expect(corpP.length).toBeGreaterThan(2000)
+    expect(corpF.split(' COLLATE "C"').join('').replace('pg_temp.chat_et3_forma()', 'pg_temp.chat_web_piese()')).toBe(corpP)
+    // fiecare ORDER BY din forma: toate cheile cu COLLATE "C"
+    const orderBy = [...corpF.matchAll(/ORDER BY ([^)]*?)\)/g)].map(m => m[1])
+    expect(orderBy.length).toBeGreaterThanOrEqual(7)
+    for (const o of orderBy) for (const k of o.split(',')) expect(k.trim()).toMatch(/ COLLATE "C"$/)
+    expect(REV).not.toContain('chat_et3_forma')
+    // PRE si POST compara forma cu C_INAINTE / C_DUPA prin chat_et3_forma (nu prin chat_web_piese, care intra in amprenta 12a si ramane neschimbata)
+    for (const d of ['$pre$', '$post$']) {
+      const a = MIG.indexOf('DO ' + d), b = MIG.indexOf('END ' + d, a)
+      expect(MIG.slice(a, b)).toContain('v := pg_temp.chat_et3_forma();')
+      expect(MIG.slice(a, b)).not.toContain('chat_web_piese()')
+    }
+    expect(MIG).toContain('DROP FUNCTION pg_temp.chat_et3_forma();')
+  })
+  it('r2: in migrare, revenire si testul SQL, orice lista ordonata pe text comparata cu o valoare fixa are colatia C', () => {
+    const T = brut('supabase/tests/20270327a_chat_direct_audio_mentiuni.test.sql')
+    const fara = []
+    for (const [f, t] of [[F_MIG, MIG], [F_REV, REV], ['test.sql', T]]) {
+      // string_agg(... ORDER BY <chei>) : cheile pe text / name au COLLATE "C" (exceptii: blocurile copiate, cu amprente salvate pe productie)
+      let x = t
+      for (const b of ['PIESE_CHAT v1', 'AMPRENTA_CHAT v2', 'AMPRENTA_PUSH v1', 'AMPRENTA_DOC v1']) if (x.includes(`-- >>> ${b}`)) x = x.replace(bloc(x, b), '')
+      for (const m of x.matchAll(/string_agg\([^;]*? ORDER BY ([^)]*?)\)/g)) {
+        for (const k of m[1].split(',').map(s => s.trim())) {
+          if (/^(i|m\.id|c\.id|d\.id|o\.id|x\.c|x\.ord|ord|n|\w+\.attnum|char_length\(.*)$/.test(k)) continue // chei numerice
+          if (!/ COLLATE "C"$/.test(k)) fara.push(`${f}: ${k}`)
+        }
+      }
+    }
+    expect(fara).toEqual([])
+  })
   it('AMPRENTA_ET3 nu depinde de OID-uri (fara trigger-ele interne ale cheilor externe)', () => {
     expect(bloc(MIG, 'AMPRENTA_ET3 v1')).toContain('AND NOT t.tgisinternal')
     expect(bloc(MIG, 'AMPRENTA_ET3 v1')).not.toMatch(/\boid::text|relfilenode/)
@@ -69,6 +106,33 @@ describe('20270327a: forma pentru runner', () => {
       expect(t.split('public.fn_izo_porti_lipsa() IS DISTINCT FROM').length - 1).toBe(2)
     })
   }
+  for (const [f, t, cine] of [[F_MIG, MIG, '20270327a'], [F_REV, REV, '20270327a revenire']]) {
+    it(`r2: ${f.split('/')[2]}: plafonul tranzactiei 15000 (forma exacta ceruta de validatorul runner-ului), verificat inaintea lacatelor`, () => {
+      expect(t.split(NL).slice(0, 2).join(' ')).toMatch(/Runner:\s+(--\s+)?scripts\/livrare_migrare\.sh --plafon-tranzactie-ms 15000 /)
+      const citire = "SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';"
+      const cond = "IF v_plafon IS DISTINCT FROM '15000/session' OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '15000:' || txid_current() THEN"
+      expect(t.split(citire).length - 1).toBe(1)
+      expect(t.split(cond).length - 1).toBe(1)
+      expect(t.split('transaction_timeout').length - 1).toBe(1) // validatorul refuza orice alta mentiune
+      expect(t).toContain(`RAISE EXCEPTION '${cine}: PLAFON_TRANZACTIE lipsa: % (cerut 15000/session pus de runner)', coalesce(v_plafon, 'lipsa');`)
+      const lock = t.indexOf(NL + 'LOCK TABLE ')
+      expect(lock).toBeGreaterThan(0)
+      expect(t.indexOf(citire)).toBeLessThan(lock)
+      expect(t.indexOf(cond)).toBeLessThan(t.indexOf('END $garda$'))
+      // portile Izometrie "inainte" in garda, inaintea lacatelor (chat-ul nu sta blocat pe calculul lor); POST-ul ramane dupa schimbari
+      const porti = t.indexOf('public.fn_izo_porti_lipsa() IS DISTINCT FROM')
+      expect(porti).toBeGreaterThan(t.indexOf('DO $garda$'))
+      expect(porti).toBeLessThan(t.indexOf('END $garda$'))
+      expect(porti).toBeLessThan(lock)
+      expect(t.lastIndexOf('public.fn_izo_porti_lipsa() IS DISTINCT FROM')).toBeGreaterThan(t.indexOf('DO $post$'))
+    })
+  }
+  it('r2: migrarea masoara durata cu lacatul chat-ului (NOTICE LOCK_CHAT_MS), marcajul pus imediat dupa lacat', () => {
+    const pre = MIG.indexOf('DO $pre$')
+    expect(MIG.indexOf("PERFORM set_config('gazpet.et3_lock_la', extract(epoch FROM clock_timestamp())::text, true);")).toBeGreaterThan(pre)
+    expect(MIG.indexOf("PERFORM set_config('gazpet.et3_lock_la', extract(epoch FROM clock_timestamp())::text, true);")).toBeLessThan(MIG.indexOf('v := pg_temp.chat_et3_forma();', pre))
+    expect(MIG).toContain("RAISE NOTICE 'LOCK_CHAT_MS %")
+  })
   it('L14 / L06: lock-urile inaintea verificarilor; revenirea cu NOWAIT', () => {
     const lockMig = MIG.indexOf('LOCK TABLE public.chat_messages, public.chat_members, public.internal_chats IN ACCESS EXCLUSIVE MODE;')
     expect(lockMig).toBeGreaterThan(0)
@@ -179,7 +243,8 @@ describe('20270327a: drepturile, revenirea, identitatea', () => {
     expect(scoase).toEqual(noi)
     const lista = bloc(MIG, 'DEF_ET3 v1').match(/ARRAY\[([\s\S]*?)\]::text\[\]/)[1].match(/'([^']+)'/g).map(s => s.slice(1, s.indexOf('(')))
     expect([...new Set(lista)].sort()).toEqual(rescrise)
-    expect(rescrise).toHaveLength(8)
+    expect(rescrise).toHaveLength(10) // r2: + fn_is_chat_member, fn_is_chat_admin
+    expect(rescrise).toEqual(expect.arrayContaining(['fn_is_chat_member', 'fn_is_chat_admin']))
     expect(REV).toContain('DROP TABLE public.chat_directe;')
     expect(REV).toContain('ALTER TABLE public.chat_documente DROP COLUMN vocal, DROP COLUMN durata_s;')
     for (const t of ['tg_chat_direct_mesaj ON public.chat_messages', 'tg_chat_direct_membri ON public.chat_members', 'tg_chat_direct_chats ON public.internal_chats']) {

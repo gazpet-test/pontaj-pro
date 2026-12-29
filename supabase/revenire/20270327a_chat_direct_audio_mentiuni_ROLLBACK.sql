@@ -1,5 +1,7 @@
 -- Version 20270327100001. NEAPLICAT. Revenirea migrarii 20270327a (Chat Web Gazpet, etapa 3: conversatii in doi, audio, mentiuni). Runner:
---   scripts/livrare_migrare.sh.
+--   scripts/livrare_migrare.sh --plafon-tranzactie-ms 15000 (fara amprenta globala). Acelasi plafon si acelasi motiv ca migrarea (portile
+--   Izometrie PRE + POST + pasul "dupa" al runner-ului + 5 stampile); peste = nimic schimbat. Verificarea "inainte" a portilor se face
+--   inaintea lock-urilor; lock-urile sunt NOWAIT (o scriere in curs = refuz imediat, se reia).
 -- Ce face (o tranzactie, deschisa de runner):
 --   * lock-urile in ordinea migrarii (chat_messages -> chat_members -> internal_chats -> chat_documente), apoi storage.objects (SHARE: nicio
 --     incarcare cat verifica) si chat_directe; toate NOWAIT: o scriere in curs = refuz curat, se reia;
@@ -7,7 +9,7 @@
 --     ("dupa") in comentariul lui chat_directe (orice deriva = refuz, nimic schimbat);
 --   * L14 (dupa lock): refuza daca exista conversatii in doi, documente audio / vocale sau fisiere audio in bucket-ul chat-documente - date
 --     scrise dupa aplicare, pe care revenirea le-ar pierde sau le-ar lasa fara regula (decizie separata);
---   * reface: politicile (expresiile EXACTE de dinainte), cele 8 functii rescrise (definitia salvata la aplicare, octet cu octet, verificata cu
+--   * reface: politicile (expresiile EXACTE de dinainte), cele 10 functii rescrise (r2: + fn_is_chat_member / fn_is_chat_admin) (definitia salvata la aplicare, octet cu octet, verificata cu
 --     md5 + proprietar + drepturi), bucket-ul (cele 14 tipuri); scoate: trigger-ele, functiile noi, coloanele vocal / durata_s, chat_directe;
 --   * POST: amprentele 12a / 13a / 14a = cele de DINAINTEA migrarii (deci revenirile lor gasesc iar exact forma salvata de ele); datele neatinse;
 --     stampilele Izometrie calculate.
@@ -15,10 +17,16 @@
 --   REFUZA cat 20270327a e aplicata (amprentele lor nu mai sunt "dupa").
 -- Dupa revenire ecranul nu mai gaseste fn_chat_direct_deschide / fn_chatdoc_trimite_vocal (optiunile apar indisponibile).
 -- IZO_PORTI: ritualul complet (PRE verde, schimbarea, cele 5 stampile calculate, POST verde).
-DO $garda$ BEGIN
+DO $garda$
+DECLARE v_plafon text;
+BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270327a_chat_direct_audio_mentiuni_ROLLBACK:' || txid_current() THEN
     RAISE EXCEPTION '20270327a revenire: garda start invalida';
+  END IF;
+  SELECT setting || '/' || source INTO v_plafon FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout';
+  IF v_plafon IS DISTINCT FROM '15000/session' OR current_setting('gazpet.plafon_tranzactie', true) IS DISTINCT FROM '15000:' || txid_current() THEN
+    RAISE EXCEPTION '20270327a revenire: PLAFON_TRANZACTIE lipsa: % (cerut 15000/session pus de runner)', coalesce(v_plafon, 'lipsa');
   END IF;
   IF EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE lower(c) LIKE 'gazpet.livrare_migrare=%') THEN
     RAISE EXCEPTION '20270327a revenire: armare persistenta refuzata';
@@ -28,6 +36,10 @@ DO $garda$ BEGIN
   END IF;
   IF to_regclass('public.chat_directe') IS NULL THEN
     RAISE EXCEPTION '20270327a revenire: migrarea nu e aplicata (chat_directe lipseste) - nimic schimbat';
+  END IF;
+  -- portile Izometrie verzi INAINTE (ritualul docs/izometrie/PORTI_REGULA.md), inaintea lock-urilor (r2); POST-ul, sub lock, e poarta reala
+  IF to_regprocedure('public.fn_izo_porti_lipsa()') IS NULL OR public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
+    RAISE EXCEPTION '20270327a revenire: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();
   END IF;
   PERFORM set_config('lock_timeout', '2000ms', true);
 END $garda$;
@@ -204,13 +216,13 @@ CREATE OR REPLACE FUNCTION pg_temp.chat_et3_amprenta() RETURNS text LANGUAGE sql
                        || coalesce(pg_get_expr(d.adbin, d.adrelid), '-') || ':' || coalesce(a.attacl::text, '-'), ',' ORDER BY a.attnum)
        FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
       WHERE a.attrelid = to_regclass('public.chat_directe') AND a.attnum > 0 AND NOT a.attisdropped),
-    (SELECT string_agg(k.conname || ':' || pg_get_constraintdef(k.oid), ',' ORDER BY k.conname)
+    (SELECT string_agg(k.conname || ':' || pg_get_constraintdef(k.oid), ',' ORDER BY k.conname COLLATE "C")
        FROM pg_constraint k WHERE k.conrelid = to_regclass('public.chat_directe')),
-    (SELECT string_agg(x.d, ',' ORDER BY x.d) FROM (SELECT pg_get_indexdef(i.indexrelid) AS d FROM pg_index i
+    (SELECT string_agg(x.d, ',' ORDER BY x.d COLLATE "C") FROM (SELECT pg_get_indexdef(i.indexrelid) AS d FROM pg_index i
        WHERE i.indrelid = to_regclass('public.chat_directe')) x),
-    (SELECT string_agg(t.tgname || ':' || t.tgenabled::text || ':' || pg_get_triggerdef(t.oid), ',' ORDER BY t.tgname)
+    (SELECT string_agg(t.tgname || ':' || t.tgenabled::text || ':' || pg_get_triggerdef(t.oid), ',' ORDER BY t.tgname COLLATE "C")
        FROM pg_trigger t WHERE t.tgrelid = to_regclass('public.chat_directe') AND NOT t.tgisinternal),
-    (SELECT string_agg(po.polname || ':' || po.polcmd::text || ':' || coalesce(pg_get_expr(po.polqual, po.polrelid), '-'), ',' ORDER BY po.polname)
+    (SELECT string_agg(po.polname || ':' || po.polcmd::text || ':' || coalesce(pg_get_expr(po.polqual, po.polrelid), '-'), ',' ORDER BY po.polname COLLATE "C")
        FROM pg_policy po WHERE po.polrelid = to_regclass('public.chat_directe')),
     (SELECT c.relkind::text || ':' || pg_get_userbyid(c.relowner) || ':' || c.relrowsecurity::text || ':' || c.relforcerowsecurity::text || ':'
             || coalesce(c.relacl::text, '-') FROM pg_class c WHERE c.oid = to_regclass('public.chat_directe'))))
@@ -226,7 +238,7 @@ CREATE OR REPLACE FUNCTION pg_temp.chat_et3_date() RETURNS text LANGUAGE sql STA
     (SELECT count(*)::text || ':' || md5(coalesce(string_agg(ROW(m.*)::text, chr(30) ORDER BY m.id), '')) FROM public.chat_messages m),
     (SELECT count(*)::text || ':' || md5(coalesce(string_agg(ROW(d.id, d.chat_id, d.mesaj_id, d.cale, d.nume, d.extensie, d.mime, d.marime, d.cerere_md5,
               d.obiect_md5, d.created_at)::text, chr(30) ORDER BY d.id), '')) FROM public.chat_documente d),
-    (SELECT count(*)::text || ':' || md5(coalesce(string_agg(ROW(o.bucket_id, o.name, o.owner_id, o.metadata)::text, chr(30) ORDER BY o.bucket_id, o.name), ''))
+    (SELECT count(*)::text || ':' || md5(coalesce(string_agg(ROW(o.bucket_id, o.name, o.owner_id, o.metadata)::text, chr(30) ORDER BY o.bucket_id COLLATE "C", o.name COLLATE "C"), ''))
        FROM storage.objects o WHERE o.bucket_id IN ('chat-imagini', 'chat-documente')))
 $date_et3$;
 -- <<< DATE_ET3 v1
@@ -237,7 +249,7 @@ $date_et3$;
 CREATE OR REPLACE FUNCTION pg_temp.chat_et3_rescrise() RETURNS text[] LANGUAGE sql IMMUTABLE AS $rescrise$
   SELECT ARRAY['fn_chat_imagine_permis(text,text,text)', 'fn_chat_push_continut(bigint,uuid)', 'fn_chat_push_destinatar(bigint,uuid,uuid)',
     'fn_chat_push_motiv(bigint,text)', 'fn_chatdoc_mime(text)', 'fn_chatdoc_permis(text,text,text,jsonb)',
-    'fn_chatdoc_trimite(bigint,text,text,uuid,bigint)', 'trg_chat_push_mesaj_nou()']::text[]
+    'fn_chatdoc_trimite(bigint,text,text,uuid,bigint)', 'trg_chat_push_mesaj_nou()', 'fn_is_chat_admin(bigint,uuid)', 'fn_is_chat_member(bigint,uuid)']::text[]
 $rescrise$;
 CREATE OR REPLACE FUNCTION pg_temp.chat_et3_defs() RETURNS jsonb LANGUAGE sql STABLE AS $defs$
   SELECT jsonb_object_agg(x.s, jsonb_build_object('b64', encode(convert_to(pg_get_functiondef(p.oid), 'UTF8'), 'base64'),
@@ -292,10 +304,6 @@ BEGIN
   END IF;
   PERFORM set_config('gazpet.et3_date', pg_temp.chat_et3_date(), true);
   PERFORM set_config('gazpet.et3_j', v_j::text, true);
-  -- portile Izometrie verzi INAINTE (ritualul docs/izometrie/PORTI_REGULA.md)
-  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
-    RAISE EXCEPTION '20270327a revenire: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();
-  END IF;
 END $pre$;
 
 -- --- 1. Trigger-ele noi ----------------------------------------------------------------------------------------------------------------------
@@ -383,6 +391,7 @@ DROP FUNCTION public.fn_chat_mentionati_lista(text, uuid[], text[]);
 DROP FUNCTION public.fn_chat_mentiune_cuvant(text);
 DROP FUNCTION public.fn_chat_nume_mentiune(text);
 DROP FUNCTION public.fn_chat_owner_peste(bigint, uuid);
+DROP FUNCTION public.fn_chat_membri_vizibili(bigint, uuid);
 DROP FUNCTION public.fn_chat_e_direct(bigint);
 
 -- --- 6. Postconditii + stampilele Izometrie --------------------------------------------------------------------------------------------------
@@ -403,7 +412,8 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
                   AND p.proname IN ('fn_chat_e_direct', 'fn_chat_owner_peste', 'fn_chat_direct_deschide', 'fn_chat_directe_mele', 'fn_chat_direct_poate_scrie',
                                     'trg_chat_direct_chats', 'trg_chat_direct_membri', 'trg_chat_direct_mesaj', 'fn_chat_nume_mentiune', 'fn_chat_mentiune_cuvant',
-                                    'fn_chat_mentionati_lista', 'fn_chat_mentionati', 'fn_chatdoc_audio', 'fn_chatdoc_scrie', 'fn_chatdoc_trimite_vocal'))
+                                    'fn_chat_mentionati_lista', 'fn_chat_mentionati', 'fn_chatdoc_audio', 'fn_chatdoc_scrie', 'fn_chatdoc_trimite_vocal',
+                                    'fn_chat_membri_vizibili'))
      OR to_regprocedure('public.fn_chat_push_destinatar(bigint,uuid,uuid,boolean)') IS NOT NULL THEN
     RAISE EXCEPTION '20270327a revenire post: a ramas un obiect al migrarii';
   END IF;

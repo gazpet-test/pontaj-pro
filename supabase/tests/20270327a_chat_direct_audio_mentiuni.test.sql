@@ -21,7 +21,10 @@
 --      vocal, audio), titlul in doi = numele autorului, cheia 'me' doar la mentionat; reverificarea la preluare (mesaj editat / sters); o eroare a
 --      cozii nu opreste mesajul;
 --   M  mentiunile: vectorii comuni (aceleasi asteptari ca ecranul), membrii actuali ai chat-ului, drepturile;
---   G  drepturile exacte pe functiile si tabelul noi.
+--   G  drepturile exacte pe functiile si tabelul noi;
+--   V  (r2) fn_is_chat_member / fn_is_chat_admin: pe o conversatie in doi, clientul nemembru (inclusiv owner-ul, anon, fara JWT) primeste
+--      acelasi raspuns ca pe un chat inexistent; grupurile, membrul, intrebarea despre sine si caile server raspund adevarul; owner-ul MEMBRU
+--      al propriei conversatii in doi o foloseste normal, ceilalti nu o vad; nemembrul care scrie intr-o conversatie in doi primeste 42501.
 BEGIN ISOLATION LEVEL READ COMMITTED;
 SELECT set_config('t.n', '0', true), set_config('t.esec', '0', true), set_config('storage.allow_delete_query', 'true', true);
 DO $garda$
@@ -102,14 +105,14 @@ CREATE FUNCTION pg_temp.vocal(p_chat text, p_cale text, p_durata integer, p_cid 
 $f$;
 -- destinatarii din coada pentru un mesaj (al doilea cuvant din nume, alfabetic); gol = ''
 CREATE FUNCTION pg_temp.coada(p_mesaj text) RETURNS text LANGUAGE sql AS $f$
-  SELECT coalesce(string_agg(split_part(p.name, ' ', 2), ',' ORDER BY p.name), '') FROM public.chat_push_coada q
+  SELECT coalesce(string_agg(split_part(p.name, ' ', 2), ',' ORDER BY p.name COLLATE "C"), '') FROM public.chat_push_coada q
     JOIN public.chat_push_abonamente a ON a.id = q.abonament_id JOIN public.profiles p ON p.id = a.user_id
    WHERE q.mesaj_id = p_mesaj::bigint
 $f$;
 CREATE FUNCTION pg_temp.cont(p_mesaj text, p_k text) RETURNS jsonb LANGUAGE sql AS $f$
   SELECT public.fn_chat_push_continut(p_mesaj::bigint, pg_temp.u(p_k))
 $f$;
-CREATE FUNCTION pg_temp.chei(p_j jsonb) RETURNS text LANGUAGE sql AS $f$ SELECT string_agg(k, ',' ORDER BY k) FROM jsonb_object_keys(p_j) k $f$;
+CREATE FUNCTION pg_temp.chei(p_j jsonb) RETURNS text LANGUAGE sql AS $f$ SELECT string_agg(k, ',' ORDER BY k COLLATE "C") FROM jsonb_object_keys(p_j) k $f$;
 CREATE FUNCTION pg_temp.motiv(p_mesaj text, p_k text) RETURNS text LANGUAGE sql AS $f$
   SELECT coalesce(public.fn_chat_push_motiv(q.id, repeat('K', 87)), '-') FROM public.chat_push_coada q JOIN public.chat_push_abonamente a ON a.id = q.abonament_id
    WHERE q.mesaj_id = p_mesaj::bigint AND a.user_id = pg_temp.u(p_k)
@@ -160,7 +163,7 @@ SELECT pg_temp.egal((SELECT count(*)::text FROM pg_locks l, (SELECT hashtextexte
     AND l.classid::bigint = ((x.k >> 32) & 4294967295) AND l.objid::bigint = (x.k & 4294967295)), '1', 'R deschiderea ia lacatul perechii (ordonate)');
 SELECT pg_temp.egal((SELECT c.chat_type || '|' || c.name || '|' || c.is_general::text || '|' || c.archived::text || '|' || c.created_by::text
   FROM public.internal_chats c WHERE c.id = pg_temp.g('dx')::bigint), 'direct|Conversație în doi|false|false|' || pg_temp.u('A')::text, 'R forma chat-ului: in doi, nume neutru');
-SELECT pg_temp.egal((SELECT string_agg(split_part(p.name, ' ', 2) || ':' || m.member_role, ',' ORDER BY p.name) FROM public.chat_members m JOIN public.profiles p ON p.id = m.user_id
+SELECT pg_temp.egal((SELECT string_agg(split_part(p.name, ' ', 2) || ':' || m.member_role, ',' ORDER BY p.name COLLATE "C") FROM public.chat_members m JOIN public.profiles p ON p.id = m.user_id
   WHERE m.chat_id = pg_temp.g('dx')::bigint), 'ALFA:member,BETA:member', 'R exact doi membri, amandoi member');
 SELECT pg_temp.egal((SELECT count(*)::text || '|' || bool_and(d.user_mic < d.user_mare)::text FROM public.chat_directe d
   WHERE d.chat_id = pg_temp.g('dx')::bigint OR (d.user_mic, d.user_mare) = (least(pg_temp.u('A'), pg_temp.u('B')), greatest(pg_temp.u('A'), pg_temp.u('B')))),
@@ -175,7 +178,7 @@ SELECT pg_temp.tine('di', pg_temp.v(format('SELECT public.fn_chat_direct_deschid
 SELECT pg_temp.ok(pg_temp.g('dx') <> pg_temp.g('dn') AND pg_temp.g('dn') <> pg_temp.g('di'), 'R perechi diferite = conversatii diferite');
 SELECT pg_temp.tine('x1', pg_temp.scrie('dx', 'salut in doi'));
 SELECT pg_temp.tine('i1', pg_temp.scrie('di', 'mesaj inainte de dezactivare'));
-SELECT pg_temp.egal(pg_temp.v($$SELECT string_agg(split_part(nume, ' ', 2) || ':' || poate_scrie::text, ',' ORDER BY nume) FROM public.fn_chat_directe_mele()$$),
+SELECT pg_temp.egal(pg_temp.v($$SELECT string_agg(split_part(nume, ' ', 2) || ':' || poate_scrie::text, ',' ORDER BY nume COLLATE "C") FROM public.fn_chat_directe_mele()$$),
   'BETA:true,INACTIV:true,NEMEMBRU:true', 'R fn_chat_directe_mele (A): numele celuilalt, poate scrie');
 SELECT pg_temp.cu('B');
 SELECT pg_temp.egal(pg_temp.v($$SELECT string_agg(nume || ':' || chat_id::text, ',') FROM public.fn_chat_directe_mele()$$), 'PROBA ALFA:' || pg_temp.g('dx'),
@@ -294,7 +297,7 @@ SELECT pg_temp.cu('OW');
 SELECT pg_temp.egal(pg_temp.v('SELECT public.fn_chat_total_unread()::text'), '0', 'C necititele owner-ului nemembru: 0');
 -- O singura definitie (L19): politicile tabelelor chat-ului numesc owner-ul DOAR prin fn_chat_owner_peste (exceptie: crearea unui grup)
 SELECT pg_temp.ca(NULL, 'postgres');
-SELECT pg_temp.egal((SELECT string_agg(po.polname, ',' ORDER BY po.polname) FROM pg_policy po WHERE po.polrelid IN ('public.internal_chats'::regclass,
+SELECT pg_temp.egal((SELECT string_agg(po.polname, ',' ORDER BY po.polname COLLATE "C") FROM pg_policy po WHERE po.polrelid IN ('public.internal_chats'::regclass,
   'public.chat_members'::regclass, 'public.chat_messages'::regclass, 'public.chat_documente'::regclass)
   AND (coalesce(pg_get_expr(po.polqual, po.polrelid), '') || coalesce(pg_get_expr(po.polwithcheck, po.polrelid), '')) ~ 'fn_is_app_owner|is_owner'), 'chats_insert_owner',
   'C politicile: owner-ul direct doar la crearea unui grup');
@@ -461,14 +464,14 @@ BEGIN
   IF v IS NULL THEN RETURN; END IF;
   FOR c IN SELECT x FROM jsonb_array_elements(v -> 'cazuri') x LOOP
     mb := coalesce(c -> 'membri', v -> 'membri');
-    r := (SELECT coalesce(string_agg(u::text, ',' ORDER BY u::text), '') FROM unnest(public.fn_chat_mentionati_lista(c ->> 'text',
+    r := (SELECT coalesce(string_agg(u::text, ',' ORDER BY u::text COLLATE "C"), '') FROM unnest(public.fn_chat_mentionati_lista(c ->> 'text',
            ARRAY(SELECT (m ->> 'user_id')::uuid FROM jsonb_array_elements(mb) WITH ORDINALITY AS y(m, i) ORDER BY i),
            ARRAY(SELECT m ->> 'nume' FROM jsonb_array_elements(mb) WITH ORDINALITY AS y(m, i) ORDER BY i))) u);
-    e := (SELECT coalesce(string_agg(x, ',' ORDER BY x), '') FROM jsonb_array_elements_text(coalesce(c -> 'sql', c -> 'mentionati')) x);
+    e := (SELECT coalesce(string_agg(x, ',' ORDER BY x COLLATE "C"), '') FROM jsonb_array_elements_text(coalesce(c -> 'sql', c -> 'mentionati')) x);
     PERFORM pg_temp.egal(r, e, 'M vector: ' || (c ->> 'nume') || CASE WHEN c ? 'divergent' THEN ' (divergent fata de JS, declarat)' ELSE '' END);
   END LOOP;
 END $vectori$;
-SELECT pg_temp.egal((SELECT string_agg(split_part(p.name, ' ', 2), ',' ORDER BY p.name) FROM unnest(public.fn_chat_mentionati(pg_temp.g('G')::bigint,
+SELECT pg_temp.egal((SELECT string_agg(split_part(p.name, ' ', 2), ',' ORDER BY p.name COLLATE "C") FROM unnest(public.fn_chat_mentionati(pg_temp.g('G')::bigint,
   '@PROBA BETA si @proba gama, nu @proba nemembru')) u JOIN public.profiles p ON p.id = u), 'BETA,GAMA', 'M fn_chat_mentionati: doar membrii chat-ului');
 SELECT pg_temp.egal(public.fn_chat_mentionati(pg_temp.g('G')::bigint, 'fara arond')::text || '/' || public.fn_chat_mentionati(pg_temp.g('G')::bigint, NULL)::text
   || '/' || public.fn_chat_mentionati(NULL, '@proba beta')::text, '{}/{}/{}', 'M fara "@" / NULL = lista goala');
@@ -478,20 +481,98 @@ SELECT pg_temp.egal(pg_temp.st($$SELECT public.fn_chat_mentionati_lista('@a', AR
 
 -- ================================================================ G: drepturile ==================================================================
 SELECT pg_temp.ca(NULL, 'postgres');
-SELECT pg_temp.egal((SELECT string_agg(r || ':' || p.proname, ',' ORDER BY r, p.proname) FROM pg_proc p, unnest(ARRAY['anon', 'authenticated', 'service_role']) r
+SELECT pg_temp.egal((SELECT string_agg(r || ':' || p.proname, ',' ORDER BY r COLLATE "C", p.proname COLLATE "C") FROM pg_proc p, unnest(ARRAY['anon', 'authenticated', 'service_role']) r
   WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_chat_e_direct', 'fn_chat_owner_peste', 'fn_chat_direct_poate_scrie', 'fn_chat_direct_deschide',
     'fn_chat_directe_mele', 'trg_chat_direct_chats', 'trg_chat_direct_membri', 'trg_chat_direct_mesaj', 'fn_chat_nume_mentiune', 'fn_chat_mentiune_cuvant',
-    'fn_chat_mentionati_lista', 'fn_chat_mentionati', 'fn_chatdoc_audio', 'fn_chatdoc_scrie', 'fn_chatdoc_trimite_vocal')
+    'fn_chat_mentionati_lista', 'fn_chat_mentionati', 'fn_chatdoc_audio', 'fn_chatdoc_scrie', 'fn_chatdoc_trimite_vocal', 'fn_chat_membri_vizibili')
     AND has_function_privilege(r, p.oid, 'EXECUTE')),
   'authenticated:fn_chat_direct_deschide,authenticated:fn_chat_directe_mele,authenticated:fn_chat_e_direct,authenticated:fn_chat_owner_peste,authenticated:fn_chatdoc_trimite_vocal',
   'G EXECUTE pe functiile noi: exact cele 5 pentru authenticated, nimic pentru anon / service_role');
-SELECT pg_temp.egal((SELECT string_agg(r || ':' || p, ',' ORDER BY r, p) FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) r,
+SELECT pg_temp.egal((SELECT string_agg(r || ':' || p, ',' ORDER BY r COLLATE "C", p COLLATE "C") FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) r,
   unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) p WHERE has_table_privilege(r, 'public.chat_directe', p)), NULL,
   'G chat_directe: niciun drept pentru clienti (fiecare drept separat)');
 SELECT pg_temp.egal((SELECT c.relrowsecurity::text || '/' || (SELECT count(*) FROM pg_policy po WHERE po.polrelid = c.oid)::text FROM pg_class c WHERE c.oid = 'public.chat_directe'::regclass),
   'true/0', 'G chat_directe: RLS activ, nicio politica');
 SELECT pg_temp.cu('A');
 SELECT pg_temp.egal(pg_temp.cate('public.chat_directe'), 'EROARE 42501', 'G clientul nu citeste chat_directe');
+
+-- ================================================================ V: cine afla membrii (r2) ======================================================
+-- fn_is_chat_member / fn_is_chat_admin: pentru o conversatie in doi, un client care nu e membru (nemembru, owner, anon, fara JWT) primeste
+--   acelasi raspuns ca pentru un chat inexistent; grupurile raman ca azi; membrul si intrebarea despre sine raspund adevarul; caile server la fel.
+SELECT pg_temp.ca(NULL, 'postgres');
+CREATE FUNCTION pg_temp.vz(p_chat text, p_k text) RETURNS text LANGUAGE sql AS $f$
+  SELECT pg_temp.v(format('SELECT public.fn_is_chat_member(%s, %L)::text', p_chat, pg_temp.u(p_k))) || ':'
+      || pg_temp.v(format('SELECT public.fn_is_chat_admin(%s, %L)::text', p_chat, pg_temp.u(p_k)))
+$f$;
+GRANT EXECUTE ON FUNCTION pg_temp.vz(text, text) TO authenticated, anon, service_role;
+SELECT pg_temp.tine('nx', '999999999');
+SELECT pg_temp.egal((SELECT count(*)::text FROM public.internal_chats WHERE id = pg_temp.g('nx')::bigint), '0', 'V id-ul de control nu exista');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('dx'), 'A') || '/' || pg_temp.vz(pg_temp.g('dx'), 'B') || '/' || pg_temp.vz(pg_temp.g('G'), 'A'),
+  'true:false/true:false/true:true', 'V postgres (cale server): adevarul, in doi si in grup');
+SELECT pg_temp.ca(NULL, 'service_role');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('dx'), 'A') || '/' || pg_temp.vz(pg_temp.g('dx'), 'B'), 'true:false/true:false', 'V service_role (cale server): adevarul');
+-- nemembrul N: in doi = ca la id inexistent; grupul ca azi
+SELECT pg_temp.cu('N');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('dx'), 'A') || '/' || pg_temp.vz(pg_temp.g('dx'), 'B'),
+  pg_temp.vz(pg_temp.g('nx'), 'A') || '/' || pg_temp.vz(pg_temp.g('nx'), 'B'), 'V nemembrul: conversatia altora = ca un chat inexistent');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('dx'), 'A'), 'false:false', 'V nemembrul: false pe membrii altora');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('G'), 'B') || '/' || pg_temp.vz(pg_temp.g('G'), 'A'), 'true:false/true:true', 'V nemembrul: grupul raspunde ca azi');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('dn'), 'N') || '/' || pg_temp.vz(pg_temp.g('dn'), 'A') || '/' || pg_temp.vz(pg_temp.g('dx'), 'N'),
+  'true:false/true:false/false:false', 'V despre sine si in propria conversatie: adevarul');
+SELECT pg_temp.egal(pg_temp.scrie('di', 'intru'), 'EROARE 42501', 'V nemembrul care scrie intr-o conversatie in doi blocata: 42501, ca oriunde (nu PT409)');
+SELECT pg_temp.egal(pg_temp.scrie('dx', 'intru'), 'EROARE 42501', 'V nemembrul care scrie intr-o conversatie in doi activa: 42501');
+-- owner-ul nemembru: la fel ca nemembrul
+SELECT pg_temp.cu('OW');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('dx'), 'A') || '/' || pg_temp.vz(pg_temp.g('dx'), 'B') || '/' || pg_temp.vz(pg_temp.g('di'), 'I'),
+  pg_temp.vz(pg_temp.g('nx'), 'A') || '/' || pg_temp.vz(pg_temp.g('nx'), 'B') || '/' || pg_temp.vz(pg_temp.g('nx'), 'I'), 'V owner nemembru: conversatiile altora = ca un chat inexistent');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('dx'), 'A'), 'false:false', 'V owner nemembru: false');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('G'), 'B') || '/' || pg_temp.vz(pg_temp.g('G'), 'A'), 'true:false/true:true', 'V owner: grupul ca azi');
+SELECT pg_temp.egal(pg_temp.scrie('di', 'intru'), 'EROARE 42501', 'V owner nemembru care scrie in conversatia blocata: 42501 (nu PT409)');
+-- anon si authenticated fara JWT: in doi = ca la id inexistent
+SELECT pg_temp.ca(NULL, 'anon');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('dx'), 'A') || '/' || pg_temp.vz(pg_temp.g('dx'), 'B'),
+  pg_temp.vz(pg_temp.g('nx'), 'A') || '/' || pg_temp.vz(pg_temp.g('nx'), 'B'), 'V anon: conversatia in doi = ca un chat inexistent');
+SELECT pg_temp.ok(pg_temp.vz(pg_temp.g('dx'), 'A') NOT LIKE 'true%', 'V anon: niciodata true pe o conversatie in doi');
+SELECT pg_temp.ca(NULL, 'authenticated');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('dx'), 'A') || '/' || pg_temp.vz(pg_temp.g('dx'), 'B'),
+  pg_temp.vz(pg_temp.g('nx'), 'A') || '/' || pg_temp.vz(pg_temp.g('nx'), 'B'), 'V fara JWT: conversatia in doi = ca un chat inexistent');
+SELECT pg_temp.ok(pg_temp.vz(pg_temp.g('dx'), 'A') NOT LIKE 'true%', 'V fara JWT: niciodata true pe o conversatie in doi');
+-- membrul A: adevarul in conversatia lui
+SELECT pg_temp.cu('A');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('dx'), 'A') || '/' || pg_temp.vz(pg_temp.g('dx'), 'B') || '/' || pg_temp.vz(pg_temp.g('dx'), 'N'),
+  'true:false/true:false/false:false', 'V membrul: adevarul in conversatia lui (niciun admin in doi)');
+-- plasa: un chat in doi nu are admin pe nicio cale normala; daca ar avea (fortat aici, in tranzactia anulata), fn_is_chat_admin tot nu-l arata
+--   unui client nemembru
+SELECT pg_temp.ca(NULL, 'postgres');
+ALTER TABLE public.chat_members DISABLE TRIGGER tg_chat_direct_membri;
+UPDATE public.chat_members SET member_role = 'admin' WHERE chat_id = pg_temp.g('dx')::bigint AND user_id = pg_temp.u('A');
+ALTER TABLE public.chat_members ENABLE TRIGGER tg_chat_direct_membri;
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('dx'), 'A') || '/' || pg_temp.vz(pg_temp.g('nx'), 'A'), 'true:true/false:false', 'V plasa (admin fortat in doi): calea server il vede');
+SELECT pg_temp.cu('N');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('dx'), 'A'), pg_temp.vz(pg_temp.g('nx'), 'A'), 'V plasa (admin fortat in doi): nemembrul nu afla nici adminul');
+SELECT pg_temp.cu('OW');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('dx'), 'A'), pg_temp.vz(pg_temp.g('nx'), 'A'), 'V plasa (admin fortat in doi): nici owner-ul nemembru');
+SELECT pg_temp.cu('B');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('dx'), 'A'), 'true:true', 'V plasa (admin fortat in doi): membrul afla adevarul');
+SELECT pg_temp.ca(NULL, 'postgres');
+ALTER TABLE public.chat_members DISABLE TRIGGER tg_chat_direct_membri;
+UPDATE public.chat_members SET member_role = 'member' WHERE chat_id = pg_temp.g('dx')::bigint AND user_id = pg_temp.u('A');
+ALTER TABLE public.chat_members ENABLE TRIGGER tg_chat_direct_membri;
+SELECT pg_temp.egal((SELECT string_agg(m.member_role, ',') FROM public.chat_members m WHERE m.chat_id = pg_temp.g('dx')::bigint), 'member,member', 'V plasa: rolurile refacute');
+-- owner-ul ca MEMBRU al propriei conversatii in doi (cu C): deschide, citeste, scrie, afla membrii; ceilalti nu
+SELECT pg_temp.cu('OW');
+SELECT pg_temp.tine('do', pg_temp.v(format('SELECT public.fn_chat_direct_deschide(%L)::text', pg_temp.u('C'))));
+SELECT pg_temp.tine('o1', pg_temp.scrie('do', 'mesaj de la owner in conversatia lui'));
+SELECT pg_temp.egal(pg_temp.cate(format('public.internal_chats WHERE id = %s', pg_temp.g('do'))) || '/' || pg_temp.cate(format('public.chat_members WHERE chat_id = %s', pg_temp.g('do')))
+  || '/' || pg_temp.cate(format('public.chat_messages WHERE chat_id = %s', pg_temp.g('do'))), '1/2/1', 'V owner membru: isi vede conversatia (chat / membri / mesaje)');
+SELECT pg_temp.egal(pg_temp.vz(pg_temp.g('do'), 'OW') || '/' || pg_temp.vz(pg_temp.g('do'), 'C'), 'true:false/true:false', 'V owner membru: afla membrii propriei conversatii');
+SELECT pg_temp.egal(pg_temp.v(format('SELECT nume FROM public.fn_chat_directe_mele() WHERE chat_id = %s', pg_temp.g('do'))), 'PROBA GAMA', 'V owner membru: conversatia apare in lista lui');
+SELECT pg_temp.cu('C');
+SELECT pg_temp.egal(pg_temp.cate(format('public.chat_messages WHERE chat_id = %s', pg_temp.g('do'))) || '/' || pg_temp.vz(pg_temp.g('do'), 'OW'), '1/true:false',
+  'V celalalt membru (C) vede mesajul owner-ului si membrii');
+SELECT pg_temp.cu('A');
+SELECT pg_temp.egal(pg_temp.cate(format('public.internal_chats WHERE id = %s', pg_temp.g('do'))) || '/' || pg_temp.cate(format('public.chat_messages WHERE chat_id = %s', pg_temp.g('do')))
+  || '/' || pg_temp.vz(pg_temp.g('do'), 'OW') || '/' || pg_temp.vz(pg_temp.g('do'), 'C'), '0/0/false:false/false:false', 'V un nemembru nu vede si nu afla conversatia owner-ului');
 
 -- ================================================================ S: contul sters (CASCADE) ======================================================
 SELECT pg_temp.ca(NULL, 'postgres');
