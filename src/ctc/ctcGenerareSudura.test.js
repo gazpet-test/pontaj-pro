@@ -253,6 +253,15 @@ describe('Buletin VT — rândurile din pachetele de lansare', () => {
     expect(r.nerecunoscute).toEqual(['XYZ?'])
     expect(r.izoFaraPachet).toEqual(['T3S99'])
   })
+  it('sudura de îmbinare cu numărul altui tronson nu intră aici (altfel ar ieși în două buletine) și e anunțată în rezumat', () => {
+    const r = construiesteRanduriVt(fixturaVt({ tevi: [...TEVI_VT, { id: 11, tip_rand: 'teava', sudura_cod: 'T4S1', dimensiune: '610X7.1' }] }))
+    expect(r.altTronson).toEqual(['T4S1'])
+    expect(r.randuri.map(x => x.cod)).toEqual(['T3S10', 'T3S2', 'T3S5', 'T3S6R', 'XYZ?', 'T3S7'])
+    expect(r.nerecunoscute).toEqual(['XYZ?'])
+    expect(rezumatVt(r).note.some(x => x.includes('altui tronson') && x.includes('T4S1'))).toBe(true)
+    // fără astfel de rânduri: nicio notă
+    expect(rezumatVt(construiesteRanduriVt(fixturaVt())).note.some(x => x.includes('altui tronson'))).toBe(false)
+  })
   it('rezultatul VT curent pe sudură = regula modulului (cea mai recentă inspecție / remediere); alte metode nu contează; conflict = neclar', () => {
     const r = construiesteRanduriVt(fixturaVt())
     expect(r.randuri.map(x => [x.cod, x.vt])).toEqual([['T3S10', 'lipsa'], ['T3S2', 'acceptat'], ['T3S5', 'respins'], ['T3S6R', 'acceptat'], ['XYZ?', 'neclar'], ['T3S7', 'neclar']])

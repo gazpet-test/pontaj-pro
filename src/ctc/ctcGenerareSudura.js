@@ -313,7 +313,7 @@ export const esteVtMetoda = (m) => { const x = normalizeazaMetoda(m); return x =
 
 /**
  * f = { tronson, tevi (ordonate, ctcGenerareIzolatieDb.citesteTeviTronson), suduri (fn_ctc_sudori_propune), ndt: { stare, mesaj, buletine, randuri, eliminate } }
- * → { randuri:[{ teava_id, cod, cheie, vt }], anulate, eliminate, nerecunoscute, dubluri, izoFaraPachet, faraCod, tronsonNr, ndtStare, ndtMesaj,
+ * → { randuri:[{ teava_id, cod, cheie, vt }], anulate, eliminate, altTronson, nerecunoscute, dubluri, izoFaraPachet, faraCod, tronsonNr, ndtStare, ndtMesaj,
  *     eliminateStare, eliminateInvalide, vtPartial }; vt ∈ 'acceptat' | 'respins' | 'neclar' | 'lipsa' | null (arhiva VT necitită / nelegabilă)
  */
 export function construiesteRanduriVt(f) {
@@ -331,13 +331,15 @@ export function construiesteRanduriVt(f) {
   const bulVt = new Set((ndtOk ? f.ndt.buletine || [] : []).filter(b => esteVtMetoda(b?.metoda)).map(b => String(b.id)))
   const vtPartial = ndt ? ndt.necitite.filter(r => bulVt.has(String(r?.buletin_id))).length + ndt.ignorate.filter(x => esteVtMetoda(x?.rand?.metoda)).length : 0
 
-  const randuri = [], anulate = [], eliminate = [], toateCheile = new Set(), peCheie = new Map()
+  const randuri = [], anulate = [], eliminate = [], altTronson = [], toateCheile = new Set(), peCheie = new Map()
   let faraCod = 0
   for (const t of f?.tevi || []) {
     if (!t || t.tip_rand === 'separator') continue
     const cod = codPachet(t.sudura_cod)
     if (!cod) { faraCod++; continue }
     const n = tn != null ? normalizeazaRandBuletin(cod, tn) : null
+    // sudura de îmbinare: cod citit complet, dar cu numărul ALTUI tronson (ultimul / primul rând din pachet) → intră în buletinul tronsonului ei, nu în două
+    if (n && n.motiv === 'alt_tronson') { altTronson.push(cod); continue }
     const cheie = n && n.stare === 'ok' ? n.cheie : null
     if (cheie) toateCheile.add(cheie)
     if (cheie && anulateChei.has(cheie)) { anulate.push(cod); continue }
@@ -351,7 +353,7 @@ export function construiesteRanduriVt(f) {
     randuri.push({ teava_id: t.id ?? null, cod, cheie, vt })
   }
   return {
-    randuri, anulate, eliminate, faraCod,
+    randuri, anulate, eliminate, altTronson, faraCod,
     nerecunoscute: tn != null ? randuri.filter(r => !r.cheie).map(r => r.cod) : [],
     dubluri: [...peCheie.values()].filter(l => l.length > 1),
     izoFaraPachet: [...vii].filter(k => !toateCheile.has(k)).map(afisareCodSudura),
@@ -413,6 +415,7 @@ export function rezumatVt(rez, { admis = false, normativ = '' } = {}) {
   const note = [], alerte = []
   if (rez.anulate.length) note.push(`${rez.anulate.length} suduri anulate în Izometrie nu intră: ${lista(rez.anulate)}.`)
   if (rez.eliminate.length) note.push(`${rez.eliminate.length} suduri eliminate prin tăiere nu intră: ${lista(rez.eliminate)}.`)
+  if (rez.altTronson.length) note.push(`${rez.altTronson.length} suduri din pachete poartă codul altui tronson (îmbinarea dintre tronsoane) și nu intră aici, ci în buletinul tronsonului lor: ${lista(rez.altTronson)}. Verifică să apară acolo.`)
   if (rez.izoFaraPachet.length) note.push(`${rez.izoFaraPachet.length} suduri declarate în Izometrie nu apar în pachetele de lansare (nu intră în buletin): ${lista(rez.izoFaraPachet)}.`)
   if (rez.nerecunoscute.length) note.push(`${rez.nerecunoscute.length} coduri din pachete nu sunt recunoscute ca suduri ale tronsonului (intră cu codul din pachet, fără verificarea VT): ${lista(rez.nerecunoscute)}.`)
   if (rez.dubluri.length) note.push(`${rez.dubluri.length} suduri apar de mai multe ori în pachete: ${rez.dubluri.map(lista).join('; ')}.`)
