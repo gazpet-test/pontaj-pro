@@ -35,6 +35,23 @@ de plasă pe baza dovezii; alte 4xx = eșuat. Și notificarea de probă: 404 / 4
 cu JWT-ul omului, doar versiunea testată) și clientul primește 410 (își face abonament nou). Mesaj șters înainte de trimitere = nu se mai trimite. Coada se curăță
 (terminate > 3 zile, netrimise > 1 zi). Unicitate (mesaj, abonament).
 
+## Etapa 3 (migrarea `20270327a`, NEAPLICATĂ): mențiuni, conversații în doi, audio
+
+- **Mențiunea trece de „fără sunet”** (decizia owner-ului, ca la WhatsApp): un membru menționat (`@Prenume Nume`, același contract ca
+  `src/chat/chatMentiuni.js`, funcția `fn_chat_mentionati`) primește notificarea chiar dacă a pus chat-ul pe „fără sunet”. Rămân blocate:
+  `notifications_enabled = false`, chat arhivat, cont inactiv, cine nu (mai) e membru, autorul. Aceeași funcție
+  (`fn_chat_push_destinatar(chat, user, autor, mentionat)`; forma veche cu 3 argumente = fără mențiune) la punerea în coadă ȘI la
+  preluare / verificare, cu textul de ACUM al mesajului (un mesaj editat fără mențiune nu mai trece de „fără sunet”).
+- **Textul**: „<prenume> te-a menționat” sau, cu „arată textul”, „<prenume> te-a menționat: <început>” (cel mult 160). Mesaj vocal:
+  „<prenume> a trimis un mesaj vocal”; fișier audio: „<prenume> a trimis un fișier audio”. Conversație în doi: titlul = numele celui care scrie.
+- **Cheie nouă** `me: true`, DOAR când destinatarul e menționat (altfel cheia lipsește). `v` rămâne 1; `sw.js` de azi verifică `v === 1` și ignoră
+  cheile necunoscute, deci notificarea merge și fără client nou.
+- **Edge-ul `chat-push` NU trebuie republicat**: trimite conținutul primit de la BD (`fn_chat_push_preia` / `fn_chat_push_verifica`) fără să-l
+  citească sau să-l refacă; numele RPC-urilor și forma rândurilor nu se schimbă.
+- **Trigger-ul**: mențiunile se calculează O dată pe mesaj (nu pe destinatar), doar dacă textul are `@`; orice eroare (inclusiv a calculului) e
+  prinsă: mesajul se scrie, doar notificarea lipsește. Măsurat pe PGlite, grup de 30 de membri cu 30 de abonamente: 3,4 ms / mesaj fără
+  mențiune (ca înainte, 3,3), 5,7 ms cu o mențiune, 5,8 ms cu 5 mențiuni.
+
 ## Ce pune owner-ul (DOAR nume aici; valorile le generează el)
 
 | Ce | Unde | Comanda de generare |
