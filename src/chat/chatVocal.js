@@ -146,7 +146,12 @@ export function creeazaInregistrare({ mediu = {}, onStare = () => {} } = {}) {
     scrieMarcaj(stocare, uid, null)
   }
   const laVizibilitate = () => { if (doc?.visibilityState === 'hidden') opreste('ascuns') }
-  const laPlecare = () => { renunta() }
+  // fila se închide cu o înregistrare netrimisă (în curs sau în previzualizare): microfonul se eliberează, iar marcajul RĂMÂNE, cu bătaia 0,
+  // ca pierderea să fie spusă la următoarea deschidere. În previzualizare nu se renunță: pagina poate reveni din memorie (bătaia continuă).
+  const laPlecare = () => {
+    if (st.faza !== 'gata') renunta()
+    scrieMarcaj(stocare, uid, { inceput, bataie: 0 })
+  }
   let terminat = false
   const termina = () => {
     if (terminat) return                     // o singură încheiere pe înregistrare („stop” întârziat după temporizarea de siguranță)
@@ -162,7 +167,13 @@ export function creeazaInregistrare({ mediu = {}, onStare = () => {} } = {}) {
     else if (!f) set({ faza: 'eroare', motiv: 'format', blob: null })
     else if (!blob || !blob.size) set({ faza: 'eroare', motiv: 'gol', blob: null })
     else if (durata == null) set({ faza: 'eroare', motiv: 'scurt', blob: null })
-    else set({ faza: 'gata', blob, durata_s: durata, extensie: f.extensie, mime: f.mime, secunde: durata })
+    else {
+      // previzualizarea nu e încă trimisă: marcajul trăiește până la Trimite / Renunță (telefonul poate închide fila din fundal)
+      const bate = () => scrieMarcaj(stocare, uid, { inceput, bataie: acum() })
+      bate(); ceas = sI(bate, 1000)
+      fer?.addEventListener?.('pagehide', laPlecare)
+      set({ faza: 'gata', blob, durata_s: durata, extensie: f.extensie, mime: f.mime, secunde: durata })
+    }
     // cine aștepta oprirea (Trimite în timpul înregistrării) primește rezultatul, oricare ar fi
     while (asteptari.length) asteptari.shift()(st)
   }
@@ -225,5 +236,7 @@ export function creeazaInregistrare({ mediu = {}, onStare = () => {} } = {}) {
     while (asteptari.length) asteptari.shift()({ ...st, faza: 'inchis' })
     set({ faza: 'inchis', blob: null, durata_s: null, secunde: 0, motiv: null, oprire: null })
   }
-  return { porneste, opreste, renunta, stare: () => st }
+  /** înregistrarea a intrat în coada de trimitere: nu mai e nimic de pierdut aici (marcajul și ceasul se opresc) */
+  const incheie = () => { elibereaza() }
+  return { porneste, opreste, renunta, incheie, stare: () => st }
 }

@@ -53,6 +53,20 @@ describe('fără migrare (funcțiile etapei 3 lipsesc): nimic nou, nicio eroare 
     expect(apeluri(s, 'fn_chat_direct_deschide')).toBe(0)
   })
 
+  it('liste citite deodată cât prima întrebare e pe drum (rețea lentă): tot O singură întrebare', async () => {
+    const s = serverFals(); oameni(s)
+    s.adaugaChat({ name: 'Grup test' })
+    const { m } = motor(s)
+    const elib = s.opreste('rpc:fn_chat_directe_mele')
+    const p = [m.incarcaChats(), m.incarcaChats()]
+    await pana(() => apeluri(s, 'fn_chat_directe_mele') === 1)
+    p.push(m.incarcaChats())
+    await new Promise(r => setTimeout(r, 30))
+    elib(); await Promise.all(p)
+    expect(m.stare().et3).toBe(false)
+    expect(apeluri(s, 'fn_chat_directe_mele')).toBe(1)
+  })
+
   it('după aplicarea migrării, un motor nou (reîncărcarea paginii) vede conversațiile în doi, fără alt cod', async () => {
     const s = serverFals(); oameni(s)
     const { m } = motor(s)

@@ -172,6 +172,8 @@ describe('controlorul înregistrării', () => {
     expect(s.blob.type).toBe('audio/webm')
     expect(s.blob.size).toBe(1234)
     expect(x.piste.every(p => p.oprit)).toBe(true)
+    expect(x.timere.size).toBe(1)                                                    // doar bătaia marcajului, până la Trimite / Renunță
+    x.c.incheie()
     expect(x.timere.size).toBe(0)
   })
 
@@ -271,9 +273,28 @@ describe('controlorul înregistrării', () => {
     expect(inregistrarePierduta(x.stocare, 'u1', v.bataie + 1000)).toBeNull()       // alta filă înregistrează chiar acum
     expect(inregistrarePierduta(x.stocare, 'u1', v.bataie + 6000)).toEqual({ inceput: v.inceput })
     expect(x.stocare.getItem('chat_vocal_in_curs:u1')).toBeNull()                   // se spune o singură dată
-    // oprirea normală șterge marcajul
+    // trimiterea și renunțarea șterg marcajul
+    for (const gata of ['incheie', 'renunta']) {
+      const y = scena()
+      await y.c.porneste(); await y.trece(2000); await y.c.opreste()
+      expect(y.stocare.getItem('chat_vocal_in_curs:u1')).not.toBeNull()
+      y.c[gata]()
+      expect(y.stocare.getItem('chat_vocal_in_curs:u1')).toBeNull()
+      y.fereastra.dispatchEvent(new Event('pagehide'))
+      expect(y.stocare.getItem('chat_vocal_in_curs:u1')).toBeNull()
+    }
+  })
+
+  it('fila închisă (pagehide) în timpul înregistrării sau în previzualizare: pierderea se spune la următoarea deschidere', async () => {
+    const x = scena()
+    await x.c.porneste(); await x.trece(2000)
+    x.fereastra.dispatchEvent(new Event('pagehide'))
+    expect(x.piste[0].oprit).toBe(true)
+    expect(inregistrarePierduta(x.stocare, 'u1', 5000)).not.toBeNull()
     const y = scena()
     await y.c.porneste(); await y.trece(2000); await y.c.opreste()
-    expect(y.stocare.getItem('chat_vocal_in_curs:u1')).toBeNull()
+    y.fereastra.dispatchEvent(new Event('pagehide'))
+    expect(y.c.stare().faza).toBe('gata')                                            // pagina poate reveni: înregistrarea e tot acolo
+    expect(inregistrarePierduta(y.stocare, 'u1', 5000)).not.toBeNull()
   })
 })

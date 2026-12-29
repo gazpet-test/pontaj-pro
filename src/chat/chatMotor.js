@@ -169,8 +169,14 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
   // fn_chat_directe_mele: lipsa funcției (PGRST202 / 42883) = migrarea neaplicată → et3 = false, fără alte cereri până la reîncărcarea
   // paginii (după aplicare, butoanele apar la următoarea încărcare, fără alt deploy). Eroarea (rețea, sesiune) păstrează ultima listă
   // știută și se reia la următoarea citire a listei (L18: eroarea ≠ „nicio conversație în doi”).
-  let seqDirecte = 0
-  async function incarcaDirecte() {
+  // Cât nu se știe dacă etapa 3 e aplicată (et3 = null), citirile concurente ale listei împart ACEEAȘI întrebare (una pe pagină deschisă).
+  let seqDirecte = 0, primaIntrebare = null
+  function incarcaDirecte() {
+    if (st.et3 !== null) return citesteDirecte()
+    if (!primaIntrebare) primaIntrebare = citesteDirecte().finally(() => { primaIntrebare = null })
+    return primaIntrebare
+  }
+  async function citesteDirecte() {
     if (oprit || st.et3 === false) return
     const seq = ++seqDirecte
     const r = await cuTimp(client.rpc('fn_chat_directe_mele'))

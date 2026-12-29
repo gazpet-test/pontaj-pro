@@ -208,6 +208,7 @@ export function InregistrareVocala({ motor, chatId, uid = null, raspuns = null, 
       const r = motor?.trimiteVocal(chatId, { blob: s.blob, durata_s: s.durata_s, extensie: s.extensie, mime: s.mime }, x?.valid ? { raspunsLa: x.id } : {})
       if (!r?.ok) { setEroare(r?.motiv || 'Mesajul vocal nu s-a putut trimite.'); return }
       trimis.current = true
+      ctrl.current?.incheie()
       if (x) onRenuntaRaspuns?.(x)
       onInchide?.()
     } finally { lucreaza.current = false }
