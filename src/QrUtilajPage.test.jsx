@@ -629,6 +629,37 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(p.text()).toMatch(/OK_DUPA_VERIF/)
   })
 
+  it('T4 r3: „S-A înregistrat” ridică blocarea FĂRĂ retrimitere: formularul golit, de la început; următoarea alimentare reală pleacă o singură dată', async () => {
+    const storage = storageFals()
+    const p = await monteaza(['retea', { status: 200, corp: { success: true, alimentare_id: 74, message: 'OK_ALTA' } }], { storage })
+    await formular_rompetrol(p, '40')
+    await p.apasa(/Trimite alimentarea/)
+    await p.apasa(/S-A înregistrat \(golește formularul\)/)
+    expect(storage._m.size).toBe(0)
+    expect(trimiteri).toHaveLength(1)
+    expect(p.buton(/Alimentare nouă/)).toBeTruthy()
+    expect(p.text()).not.toMatch(/nu știu dacă s-a înregistrat/i)
+    await pana_la_sursa(p)
+    await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+    await p.apasa(/Doar acest utilaj/)
+    expect(p.d.querySelector('input[placeholder="0"]').value).toBe('')
+    await p.scrie('input[placeholder="ex: 3450"]', '1110')
+    await p.scrie('input[placeholder="0"]', '55')
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(2)
+    expect(p.text()).toMatch(/OK_ALTA/)
+  })
+
+  it('T4 r3: după reîncărcarea paginii, „S-A înregistrat” e și în avertismentul de la început', async () => {
+    const storage = storageFals()
+    storage.setItem('qr_alim_necunoscut|101', JSON.stringify({ la: Date.now(), sursa: 'rompetrol', litri: 40 }))
+    const p = await monteaza([], { storage })
+    await p.apasa(/Am verificat, S-A înregistrat/)
+    expect(storage._m.size).toBe(0)
+    expect(p.text()).not.toMatch(/nu știu dacă s-a înregistrat/i)
+    expect(trimiteri).toHaveLength(0)
+  })
+
   it('T4 r2: lista nu se poate citi → spus („întreabă la birou”), nu inventat; trimiterea rămâne blocată', async () => {
     const p = await monteaza(['retea'], { info: n => (n === 1 ? INFO : { error: 'indisponibil' }) })
     await formular_rompetrol(p, '40')

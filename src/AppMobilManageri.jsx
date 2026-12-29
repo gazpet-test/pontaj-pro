@@ -389,13 +389,18 @@ function RaportZilnic({ profile, sites, uidSesiune = null, onBack }) {
     else if (decizie === 'veche') setCiornaVeche(c)
   }
   // contul sesiunii e tot cel al ecranului? Starea de pe ecran (evenimentul sesiunii) ȘI sesiunea citită acum (evenimentul poate întârzia; după
-  // ieșirea din ecran — salvarea merge mai departe — doar citirea mai spune ceva). Orice îndoială (eroare, fără sesiune) = NU.
+  // ieșirea din ecran — salvarea merge mai departe — doar citirea mai spune ceva). Trei răspunsuri: 'da'; 'alt' = alt cont sau deconectat, știut
+  // sigur → formularul se închide; 'nestiut' = sesiunea nu s-a putut citi (tokenul expirat și rețeaua căzută: getSession dă sesiune null CU
+  // eroare, sau aruncă) → se oprește doar trimiterea, formularul și pozele rămân (review r2 P1: lipsa internetului nu e schimbare de cont).
   const contTot = async () => {
     const c = contEcranRef.current
-    if (!c || contPierdutRef.current || uidSesiuneRef.current !== c) return false
-    let s = null
-    try { s = (await supabase.auth.getSession())?.data?.session || null } catch { s = null }
-    return s?.user?.id === c && !contPierdutRef.current && uidSesiuneRef.current === c
+    if (!c || contPierdutRef.current || uidSesiuneRef.current !== c) return 'alt'
+    let r = null
+    try { r = await supabase.auth.getSession() } catch { r = null }
+    if (contPierdutRef.current || uidSesiuneRef.current !== c) return 'alt'
+    const u = r?.data?.session?.user?.id || null
+    if (u) return u === c ? 'da' : 'alt'
+    return !r || r.error ? 'nestiut' : 'alt'
   }
   // închiderea formularului la schimbarea contului: o singură dată, definitiv (și A → B → A rămâne închis: nimic din încărcările / salvările
   // contului A nu se mai aplică, generația crește)
@@ -413,6 +418,7 @@ function RaportZilnic({ profile, sites, uidSesiune = null, onBack }) {
     setPersonal(null); setPersonalSursa(null); setCiornaReluata(null); setCiornaVeche(null); setCiornaNescrisa(false)
   }
   const CONT_SCHIMBAT = 'Contul cu care ești conectat s-a schimbat: raportul NU s-a salvat (nimic nu pleacă sub alt cont).'
+  const CONT_NESTIUT = 'Nu pot verifica acum contul (fără internet?). Raportul NU s-a salvat; ce ai scris și pozele au rămas aici. Când ai semnal, apasă din nou.'
   // evenimentul sesiunii: alt cont (sau niciunul) decât cel al ecranului → închidere
   useEffect(() => {
     const c = contEcranRef.current
@@ -428,9 +434,11 @@ function RaportZilnic({ profile, sites, uidSesiune = null, onBack }) {
   const ticheteDupaSalvare = async ({ raportId, prefix, gen, semnTrimis, versiuneSalvata, ramasa = false }) => {
     // review r1 P1: și tichetele sunt o scriere — sub alt cont decât al ecranului nu se cer (le reia contul lui, la „Reîncearcă tichetele” /
     // următoarea salvare: apelul e idempotent)
-    if (!(await contTot())) { if (montatRef.current) inchideContul(); return }
+    const cont = await contTot()
+    if (cont === 'alt') { if (montatRef.current) inchideContul(); return }
     let rasp
-    try { rasp = await supabase.rpc('fn_raport_zilnic_tichete', { p_raport_id: raportId }) }
+    if (cont === 'nestiut') rasp = { data: null, error: { message: 'contul nu s-a putut verifica (fără internet?)' } }   // raportul e salvat; se reia din buton
+    else try { rasp = await supabase.rpc('fn_raport_zilnic_tichete', { p_raport_id: raportId }) }
     catch (e) { rasp = { data: null, error: { message: e?.message || String(e) } } }
     if (!montatRef.current || gen !== genRef.current) return
     const { data, error } = rasp || {}
@@ -832,7 +840,13 @@ function RaportZilnic({ profile, sites, uidSesiune = null, onBack }) {
     // ce aștepta la întârziere se scrie ACUM (nu la confirmare: atunci ar putea acoperi ce a scris între timp altă filă)
     scrieUltima()
     // review r1 P1: contul se verifică înaintea FIECĂREI scrieri (fiecare poză, după poze, salvarea, tichetele); alt cont = oprire, nimic trimis
-    const verificaContul = async () => { if (!(await contTot())) { if (montatRef.current) inchideContul(); throw new Error(CONT_SCHIMBAT) } }
+    const verificaContul = async () => {
+      const cont = await contTot()
+      if (cont === 'da') return
+      if (cont === 'nestiut') throw new Error(CONT_NESTIUT)
+      if (montatRef.current) inchideContul()
+      throw new Error(CONT_SCHIMBAT)
+    }
     try {
       // aceeași intenție (nimic schimbat în formular după o eroare de rețea) = aceeași cheie și același conținut, fără a reurca pozele (L04 / L05)
       const semn = JSON.stringify({ siteId, dataRaport, versiune, formular: semnTrimis })

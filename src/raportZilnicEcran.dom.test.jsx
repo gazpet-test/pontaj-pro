@@ -408,6 +408,28 @@ domObligatoriu('/m raport zilnic: reparațiile din auditul de teren (26.12.2026)
     expect(m.text()).toMatch(RE_CONT_SCHIMBAT)
   })
 
+  for (const [fel, fara] of [['sesiune null cu eroare', async () => ({ data: { session: null }, error: { name: 'AuthRetryableFetchError', message: 'Failed to fetch' } })], ['excepție', async () => { throw new Error('Failed to fetch') }]])
+    it(`r2 P1: fără internet la verificarea contului (${fel}) → nimic nu pleacă, dar textul și pozele RĂMÂN; cu semnal, a doua apăsare salvează`, async () => {
+      ref.bd = bd({ pontaj: PONTAJ_1 })
+      const m = await monteazaM()
+      await deschide(m, 1)
+      await alegePoze(m, PATRU_POZE)
+      await m.scrie(lucrari(m), 'TEXT A')
+      const bun = ref.bd.client.auth.getSession
+      ref.bd.client.auth.getSession = fara
+      await trimite(m)
+      expect(ref.bd.st.urcari).toHaveLength(0)
+      expect(ref.bd.st.salvari).toHaveLength(0)
+      expect(m.text()).not.toMatch(RE_CONT_SCHIMBAT)
+      expect(m.text()).toMatch(/Nu pot verifica acum contul/)
+      expect(lucrari(m).value).toBe('TEXT A')
+      ref.bd.client.auth.getSession = bun
+      await trimite(m)
+      expect(ref.bd.st.urcari).toHaveLength(4)
+      expect(ref.bd.st.salvari).toHaveLength(1)
+      expect(ref.bd.st.salvari[0].p_antet.lucrari_efectuate).toBe('TEXT A')
+    })
+
   it('r1 P1: alt cont cât serverul confirmă salvarea → tichetele NU se cer sub contul nou și nimic nu se aplică pe ecran', async () => {
     const storage = storageFals()
     ref.bd = bd()                                                              // fără pontaj: 0 oameni, fără minimul de poze

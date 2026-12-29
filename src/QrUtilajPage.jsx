@@ -471,10 +471,18 @@ export default function QrUtilajPage() {
     setEroareRezervor(null); setVerificare(null)
     setNecunoscut({ ...date, pastrat: scris === 'scris' })
   }
-  // „Am verificat, nu s-a înregistrat”: singurul loc care ridică marcajul (decizia omului, după listă / birou)
+  // marcajul îl ridică doar omul, după listă / birou, cu una din cele două decizii: „nu s-a înregistrat” (formularul rămâne, se poate retrimite)
+  // sau „s-a înregistrat” (review r2 P2: formularul se GOLEȘTE și pagina pornește de la început, ca aceeași alimentare să nu plece din nou)
   function confirmaNeinregistrat() {
     if (utilaj) stergeNecunoscut(storageTelefon(), utilaj.id)
     setNecunoscut(null); setVerificare(null)
+  }
+  function confirmaInregistrat() {
+    confirmaNeinregistrat()
+    setEroareRezervor(null); setSursa(null); setCantitate(''); setOreBord(''); setKmBord(''); setKmInvalid(false); setOreInvalid(false); setAratLipsaBord(false)
+    setFotoBon(null); setFotoPreview(null); setFotoPompa(null); setFotoPompaPreview(null)
+    setBonMode('individual'); setTotalBon(''); setBonCod(''); setBonVerificat(null)
+    setStep('info')
   }
   // ultimele alimentări ale utilajului, cu aceeași citire publică pe care pagina o face la încărcare (fără drept nou); fără concluzii automate
   async function verificaUltimele() {
@@ -577,6 +585,9 @@ export default function QrUtilajPage() {
             {necunoscut && (
               <div role="status" style={{ marginTop: 10, padding: 10, borderRadius: 8, fontSize: 12.5, fontWeight: 700, border: `1px solid ${P.warning}`, background: 'rgba(245,158,11,0.12)', color: '#FDE68A' }}>
                 ⚠️ Alimentarea trimisă de pe acest telefon la {oraTrimiterii(necunoscut.la)}{Number.isFinite(necunoscut.litri) ? ` (${necunoscut.litri} L)` : ''}: nu știu dacă s-a înregistrat. Verifică înainte să trimiți alta.
+                <button onClick={confirmaInregistrat} style={{ display: 'block', width: '100%', marginTop: 8, padding: 10, background: P.surface, color: P.text, border: `1px solid ${P.border}`, borderRadius: 8, fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>
+                  ✅ Am verificat, S-A înregistrat
+                </button>
               </div>
             )}
             {ultimeAlim.length > 0 && (
@@ -1386,6 +1397,10 @@ export default function QrUtilajPage() {
                     <input type="checkbox" checked={false} onChange={confirmaNeinregistrat} style={{ width: 20, height: 20 }} />
                     Am verificat, nu s-a înregistrat
                   </label>
+                  <button onClick={confirmaInregistrat} style={{
+                    width: '100%', marginTop: 10, padding: 10, background: P.surface, color: P.text,
+                    border: `1px solid ${P.border}`, borderRadius: 8, fontWeight: 700, fontSize: 13, cursor: 'pointer',
+                  }}>✅ Am verificat, S-A înregistrat (golește formularul)</button>
                 </div>
               )}
               {/* T4: și la Rompetrol / Alte stații / bon comun mesajul stă în formular (nu mai există ecranul „Eroare” → /login) */}
