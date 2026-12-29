@@ -655,7 +655,7 @@ domObligatoriu('/m raport zilnic: tichetele automate pe server (fn_raport_zilnic
     await trimite(m)
     expect(ref.bd.st.salvari).toHaveLength(0); expect(ref.bd.st.apeluri).toHaveLength(0)
     expect(ref.bd.st.urcari.map(u => u.nume)).toEqual(['a.jpg'])
-    expect(m.text()).toContain('poza „b.jpg” nu s-a putut urca')
+    expect(m.text()).toContain('1 din 2 poze noi nu au urcat („b.jpg”')   // livrarea B (T2): omul află câte au rămas și care
     expect(m.text()).toContain('Raportul NU s-a salvat')
     expect(areButon(m, 'Reîncearcă tichetele')).toBe(false)
     expect(butonTrimite(m)?.textContent).toContain('Trimite raportul')

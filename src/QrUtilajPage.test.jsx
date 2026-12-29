@@ -539,6 +539,76 @@ dom('pagina QR — Rezervor șantier', () => {
     expect('qr_cerere_id' in trimiteri[0]).toBe(false)
     expect(p.text()).toMatch(/OK_R/)
   })
+
+  // T4 (audit teren 26.12.2026): la Rompetrol / Alte stații orice problemă rămâne ÎN FORMULAR (înainte: ecranul „Eroare” cu un singur buton,
+  // „Închide” → /login, și tot ce completase șoferul, inclusiv poza bonului, era pierdut)
+  it('T4 Rompetrol: refuzul serverului (4xx) stă în formular cu textul lui; litrii rămân; corectarea trimite din nou, fără ecranul de eroare', async () => {
+    const p = await monteaza([{ status: 400, corp: { error: 'Cantitatea depășește capacitatea rezervorului utilajului (300 L).' } },
+      { status: 200, corp: { success: true, alimentare_id: 71, message: 'OK_R2' } }])
+    await pana_la_sursa(p)
+    await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+    await p.apasa(/Doar acest utilaj/)
+    await p.scrie('input[placeholder="ex: 3450"]', '1100')
+    await p.scrie('input[placeholder="0"]', '350')
+    await p.apasa(/Trimite alimentarea/)
+    expect(p.text()).toMatch(/Cantitatea depășește capacitatea rezervorului utilajului \(300 L\)\./)
+    expect(p.buton(/^Închide$/)).toBeFalsy()                                  // nu ecranul „Eroare” → /login
+    expect(p.d.querySelector('input[placeholder="0"]').value).toBe('350')      // formularul e păstrat
+    await p.scrie('input[placeholder="0"]', '250')
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].cantitate_litri).toBe(250)
+    expect(p.text()).toMatch(/OK_R2/)
+    expect(p.text()).not.toMatch(/depășește capacitatea/)
+  })
+
+  it('T4 Rompetrol: semnal căzut → formularul rămâne, mesajul spune că NU se știe dacă s-a salvat și că o a doua trimitere poate dubla', async () => {
+    const p = await monteaza(['retea'])
+    await pana_la_sursa(p)
+    await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+    await p.apasa(/Doar acest utilaj/)
+    await p.scrie('input[placeholder="ex: 3450"]', '1100')
+    await p.scrie('input[placeholder="0"]', '40')
+    await p.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(1)
+    expect(p.text()).toMatch(/nu știm dacă alimentarea s-a înregistrat/)
+    expect(p.text()).toMatch(/poate înregistra alimentarea de două ori/)
+    expect(p.text()).not.toMatch(/nu se dublează/)                             // fără cheie de cerere nu promitem asta
+    expect(p.buton(/^Închide$/)).toBeFalsy()
+    expect(p.d.querySelector('input[placeholder="0"]').value).toBe('40')
+    expect(p.buton(/Trimite alimentarea/)).toBeTruthy()
+  })
+
+  // verificarea 6.3 (P1): mesajul rezervorului („nu se dublează” — adevărat doar cu cheia lui de cerere) nu trebuie să rămână pe formularul
+  // Rompetrol, unde nu există cheie și o a doua trimitere POATE dubla alimentarea
+  it('T4: Rezervor → semnal căzut → Înapoi → Rompetrol: mesajul rezervorului („nu se dublează”) NU rămâne pe formularul Rompetrol', async () => {
+    const p = await monteaza(['retea'])
+    await formular_rezervor(p)
+    await p.apasa(/Trimite alimentarea/)
+    expect(p.text()).toMatch(/nu se dublează/)                                  // la rezervor promisiunea e adevărată (cheie de cerere)
+    await p.apasa(/← Înapoi/)
+    await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+    await p.apasa(/Doar acest utilaj/)
+    expect(p.text()).not.toMatch(/nu se dublează/)
+    expect(p.text()).not.toMatch(/problemă de conexiune/)
+    expect(p.buton(/Trimite din nou/)).toBeFalsy()
+    expect(p.buton(/Trimite alimentarea/)).toBeTruthy()
+  })
+
+  // un 4xx fără corp JSON (pagină de eroare a unui proxy) nu e un refuz al funcției noastre: tot necunoscut (review r1 P2)
+  for (const status of [502, 403]) it(`T4 Rompetrol: răspuns ${status} fără JSON = necunoscut (nu „refuzat”), tot în formular`, async () => {
+    const p = await monteaza([{ status, corp: null }])
+    await pana_la_sursa(p)
+    await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+    await p.apasa(/Doar acest utilaj/)
+    await p.scrie('input[placeholder="ex: 3450"]', '1100')
+    await p.scrie('input[placeholder="0"]', '50')
+    await p.apasa(/Trimite alimentarea/)
+    expect(p.text()).toMatch(/nu știm dacă alimentarea s-a înregistrat/)
+    expect(p.text()).not.toMatch(/refuzată/)
+    expect(p.buton(/^Închide$/)).toBeFalsy()
+    expect(p.d.querySelector('input[placeholder="0"]').value).toBe('50')
+  })
 })
 
 // ── Tronsonul (08.12.2026): câmpul apare doar la șantierele cu >= 2 tronsoane; propus = ultim; „Nu știu”; refuzul serverului ──
