@@ -100,3 +100,46 @@ describe('notificarea din aplicație', () => {
     ])
   })
 })
+
+describe('recunoașterea pe membrii conversației, nu pe tot ce s-a citit (Jak r1)', () => {
+  it('„@POPESCU ANA MARIA” e pentru ea doar în grupul în care e membră; în celălalt rămâne mențiunea mea', async () => {
+    const s = serverFals(); profile(s)
+    s.profiles.find(x => x.id === U3).name = 'POPESCU  ANA MARIA'                                          // spații duble în profil
+    const A = s.adaugaChat({ name: 'A', members: [U1, U2, U3] })
+    const B = s.adaugaChat({ name: 'B', members: [U1, U2] })
+    s.adaugaMesaj({ chat_id: A, sender_id: U2, content: '@POPESCU ANA MARIA vino' })
+    s.adaugaMesaj({ chat_id: B, sender_id: U2, content: '@POPESCU ANA MARIA vino' })
+    const m = motor(s)
+    m.porneste()
+    await m.incarcaChats()
+    await pana(() => Object.keys(m.stare().mentiuni).length > 0)
+    expect(m.stare().mentiuni).toEqual({ [B]: true })
+    const ev = []
+    m.laEveniment(e => ev.push(e))
+    s.emite('INSERT', s.adaugaMesaj({ chat_id: A, sender_id: U2, content: 'iar @POPESCU ANA MARIA' }))
+    await asteapta()
+    s.emite('INSERT', s.adaugaMesaj({ chat_id: B, sender_id: U2, content: 'iar @POPESCU ANA MARIA' }))
+    await asteapta()
+    expect(ev.map(e => [e.chatId, e.mentiune])).toEqual([[A, false], [B, true]])
+  })
+})
+
+describe('mențiunea mai veche decât pagina încărcată (Jak r1)', () => {
+  it('se știe la deschidere (fără cele citite) și se aduce la cerere', async () => {
+    const s = serverFals(); profile(s)
+    const A = s.adaugaChat({ name: 'A' })
+    s.adaugaMesaj({ chat_id: A, sender_id: U2, content: '@POPESCU ANA citită deja' })
+    s.chat_members.find(x => x.chat_id === A && x.user_id === U1).last_read_at = s.ceas()
+    const tinta = s.adaugaMesaj({ chat_id: A, sender_id: U2, content: '@POPESCU ANA veche' })
+    for (let i = 0; i < 120; i++) s.adaugaMesaj({ chat_id: A, sender_id: U2, content: `mesaj ${i}` })
+    const m = motor(s)
+    await m.incarcaChats()
+    await m.deschideConversatie(A)
+    await pana(() => m.stare().conv.mentiuniVechi != null)
+    expect(m.stare().conv.mentiuniVechi.map(x => x.id)).toEqual([tinta.id])
+    expect(m.stare().conv.mesaje).toHaveLength(50)
+    expect(await m.incarcaPanaLa(tinta.id)).toBe(true)
+    expect(m.stare().conv.mesaje.some(x => x.id === tinta.id)).toBe(true)
+    expect(await m.incarcaPanaLa(999999)).toBe(false)
+  })
+})

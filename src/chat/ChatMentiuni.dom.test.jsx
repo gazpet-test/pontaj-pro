@@ -133,6 +133,34 @@ domObligatoriu('Chat Web Gazpet · mențiuni „@nume” (jsdom + react-dom)', (
     expect(!!salt()).toBe(false)
   })
 
+  it('Android: Enter cu keyCode 229 și lista deschisă alege, nu trimite; în compunere nu face nimic (Jak r1)', async () => {
+    const s = serverFals(); const A = grup(s)
+    const { u, caseta, tasta } = await scena(s, { cale: `/c/${A}` })
+    await u.pana(() => u.text().includes('IONESCU DANA'))
+    await u.scrie(caseta(), 'salut @dana')
+    await tasta('Enter', { keyCode: 229, isComposing: true })
+    expect(caseta().value).toBe('salut @dana')
+    await tasta('Enter', { keyCode: 229 })
+    expect(caseta().value).toBe('salut @IONESCU DANA ')
+    expect(s.chat_messages).toHaveLength(0)
+  })
+
+  it('mențiune necitită mai veche decât pagina încărcată: „@ 1” o aduce, apoi dispare (Jak r1)', async () => {
+    const s = serverFals(); const A = grup(s)
+    s.adaugaMesaj({ chat_id: A, sender_id: U2, content: 'început' })
+    s.chat_members.find(x => x.chat_id === A && x.user_id === U1).last_read_at = s.ceas()
+    const tinta = s.adaugaMesaj({ chat_id: A, sender_id: U2, content: '@POPESCU ANA veche' })
+    for (let i = 0; i < 70; i++) s.adaugaMesaj({ chat_id: A, sender_id: U3, content: `mesaj ${i}` })
+    const { u } = await scena(s, { cale: `/c/${A}` })
+    const salt = () => u.d.querySelector('[data-test="salt-mentiune"]')
+    await u.pana(() => !!salt())
+    expect(salt().textContent.trim()).toBe('@ 1')
+    expect(!!u.d.querySelector(`[data-mesaj-id="${tinta.id}"]`)).toBe(false)
+    await u.apasa(salt())
+    await u.pana(() => !!u.d.querySelector(`[data-mesaj-id="${tinta.id}"]`))
+    await u.pana(() => !salt())
+  })
+
   it('conversație cu membrii încă necitiți: „@” nu deschide nicio listă și nu dă eroare', async () => {
     const s = serverFals(); const A = grup(s)
     const elib = s.opreste('chat_members')

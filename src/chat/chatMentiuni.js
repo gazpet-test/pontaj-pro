@@ -67,8 +67,12 @@ export function impartePeMentiuni(text, membri) {
   return r
 }
 
-/** textul îl menționează pe uid (după lista de nume dată) */
-export const mentioneaza = (text, uid, membri) => uid != null && gasesteMentiuni(text, membri).some(m => String(m.user_id) === String(uid))
+/** textul îl menționează pe uid (după lista de nume dată); doi membri cu același nume sunt menționați amândoi */
+export function mentioneaza(text, uid, membri) {
+  if (uid == null) return false
+  const mele = new Set(numeMentionabile(membri).filter(m => String(m.user_id) === String(uid)).map(m => m.mic))
+  return mele.size > 0 && gasesteMentiuni(text, membri).some(m => mele.has(m.nume.toLowerCase()))
+}
 
 /** prenumele pentru notificare: profiles.name e „NUME PRENUME” → ce urmează după primul cuvânt (un singur cuvânt = el însuși) */
 export function prenume(nume) {
@@ -139,4 +143,10 @@ export function tiparLike(nume) {
   const n = normalizeazaNume(nume)
   if (!n) return null
   return '%@' + n.replace(/[\\%_]/g, x => '\\' + x).replace(/\*/g, '_') + '%'
+}
+
+/** Tiparul ILIKE pentru numele care ÎNCEP cu numele dat (suprapunerile: „Ion” / „Ion Pop”); spațiul = „%” (în profil pot fi mai multe) */
+export function tiparNumeMaiLungi(nume) {
+  const n = normalizeazaNume(nume)
+  return n ? n.replace(/[\\%_]/g, x => '\\' + x).replace(/\*/g, '_').replace(/ /g, '%') + '%' : null
 }

@@ -1,6 +1,6 @@
 // Mențiunile „@nume” (chatMentiuni.js): contractul din antet, cu valori scrise de mână (nume inventate).
 import { describe, it, expect } from 'vitest'
-import { gasesteMentiuni, impartePeMentiuni, mentioneaza, interogareActiva, filtreazaMembri, inlocuiesteMentiune, tiparLike, prenume, normalizeazaNume } from './chatMentiuni.js'
+import { gasesteMentiuni, impartePeMentiuni, mentioneaza, interogareActiva, filtreazaMembri, inlocuiesteMentiune, tiparLike, tiparNumeMaiLungi, prenume, normalizeazaNume } from './chatMentiuni.js'
 
 const ION = { user_id: 'u-ion', nume: 'Ion' }
 const ION_POP = { user_id: 'u-ionpop', nume: 'Ion Pop' }
@@ -101,5 +101,19 @@ describe('citirea „ai mențiuni necitite”', () => {
     expect(tiparLike('Ana Marin')).toBe('%@Ana Marin%')
     expect(tiparLike('Dan 50%_x\\y*')).toBe('%@Dan 50\\%\\_x\\\\y_%')
     expect(tiparLike('  ')).toBeNull()
+  })
+})
+
+describe('suprapuneri (Jak r1)', () => {
+  it('doi membri cu același nume sunt menționați amândoi; un nume mai lung din listă câștigă', () => {
+    const doi = [{ user_id: 'a', nume: 'ION POP' }, { user_id: 'b', nume: 'Ion Pop' }]
+    expect(mentioneaza('salut @ion pop', 'a', doi)).toBe(true)
+    expect(mentioneaza('salut @ion pop', 'b', doi)).toBe(true)
+    expect(mentioneaza('@Ion Pop', 'c', [{ user_id: 'c', nume: 'Ion' }, ...doi])).toBe(false)
+    expect(mentioneaza('@Ion Pop', 'c', [{ user_id: 'c', nume: 'Ion' }])).toBe(true)
+  })
+  it('tiparul numelor care încep cu al meu: caractere scăpate, spațiul prinde și spații multiple', () => {
+    expect(tiparNumeMaiLungi(' POP_A  50% ')).toBe('POP\\_A%50\\%%')
+    expect(tiparNumeMaiLungi('')).toBeNull()
   })
 })

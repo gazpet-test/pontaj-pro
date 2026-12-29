@@ -100,7 +100,7 @@ export function clientFals(s, uid) {
       delete: () => { f.op = 'delete'; return q },
       eq: (c, v) => { f.eq.push([c, v]); return q }, gte: (c, v) => { f.gte.push([c, v]); return q }, gt: (c, v) => { f.gt.push([c, v]); return q },
       neq: (c, v) => { f.neq.push([c, v]); return q }, ilike: (c, v) => { f.ilike = [c, v]; return q },
-      in: (c, v) => { f.in = [c, v]; return q }, or: x => { f.or = x; return q },
+      in: (c, v) => { if (f.in) f.in2 = [c, v]; else f.in = [c, v]; return q }, or: x => { f.or = x; return q },
       order: (c, o) => { f.ord.push([c, o?.ascending !== false]); return q }, limit: n => { f.lim = n; return q },
       single: () => { f.unul = 'single'; return q }, maybeSingle: () => { f.unul = 'maybe'; return q },
       abortSignal: () => q,
@@ -120,6 +120,7 @@ export function clientFals(s, uid) {
       r = r.filter(x => f.gte.every(([c, v]) => (c === 'created_at' ? microsDin(x[c]) >= microsDin(v) : x[c] >= v)))
       r = r.filter(x => f.gt.every(([c, v]) => (c === 'created_at' ? microsDin(x[c]) > microsDin(v) : Number(x[c]) > Number(v))))
       if (f.in) r = r.filter(x => f.in[1].map(String).includes(String(x[f.in[0]])))
+      if (f.in2) r = r.filter(x => f.in2[1].map(String).includes(String(x[f.in2[0]])))
       r = r.filter(x => f.neq.every(([c, v]) => String(x[c]) !== String(v)))
       if (f.ilike) { const re = likeRegex(f.ilike[1]); r = r.filter(x => re.test(String(x[f.ilike[0]] ?? ''))) }
       if (f.or) {

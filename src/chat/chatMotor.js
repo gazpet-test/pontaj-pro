@@ -29,7 +29,8 @@ import * as D from './chatDocumente.js'
 import * as M from './chatMentiuni.js'
 
 // ancora = cel mai nou rând adus din server FĂRĂ gol înaintea lui (citirea inițială, golul, fereastra); Realtime nu o mută
-export const CONV_GOALA = Object.freeze({ chatId: null, mesaje: [], incarcat: false, eroare: null, areMaiVechi: false, incarcaVechi: false, eroareVechi: null, citDinainte: null, ancora: null })
+// mentiuniVechi = mențiunile mele necitite mai vechi decât pagina încărcată ([{ id, created_at }]; null = necitite încă / nu e cazul)
+export const CONV_GOALA = Object.freeze({ chatId: null, mesaje: [], incarcat: false, eroare: null, areMaiVechi: false, incarcaVechi: false, eroareVechi: null, citDinainte: null, ancora: null, mentiuniVechi: null })
 export const STARE_GOALA = Object.freeze({
   chats: [], chatsIncarcat: false, chatsEroare: null, totalNecitite: 0,
   conv: CONV_GOALA, coada: [], imagini: [], urlImagini: {}, membri: [], membriChatId: null, membriEroare: null,
@@ -145,12 +146,13 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     set(patch)
     poateMarcaCitit()
     incarcaMentiuni(seq)
+    incarcaMentiuniVechi()
     return { error: null, status }
   }
 
   // ─── mențiunile necitite (semnul „@” din listă): o citire ușoară, prin politicile existente, la aceleași momente ca lista ───
   // Doar conversațiile cu necitite; doar mesajele altora mai noi decât citirea mea din fiecare conversație, care conțin „@<numele meu>”
-  // (ILIKE, caracterele speciale scăpate); apoi verificarea exactă după contract (chatMentiuni.js) pe numele cunoscute. Pagini keyset pe
+  // (ILIKE, caracterele speciale scăpate); apoi verificarea exactă după contract (chatMentiuni.js) pe numele membrilor. Pagini keyset pe
   // id, cu limita (200) sub plafonul serverului (1000): o pagină mai scurtă decât limita e chiar ultima. Eroarea: lista rămâne, semnul
   // rămâne cel știut (care oricum se vede doar cât conversația are necitite).
   const profilNume = new Map()           // user_id -> profiles.name (forma contractului), din membrii citiți
@@ -163,7 +165,22 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (numeMeu) profilNume.set(userId, numeMeu)
     return numeMeu
   }
-  const numeCunoscute = () => [...profilNume].map(([user_id, nume]) => ({ user_id, nume }))
+  // Numele care contează la recunoașterea mea, pe conversație: al meu + membrii ACELEI conversații al căror nume începe cu al meu
+  // („@Ion Pop” nu e pentru „Ion” dacă Ion Pop e în grup; un Ion Pop din alt grup nu contează). Se citește doar când un text chiar
+  // conține „@<numele meu>”; de obicei nu există niciun nume suprapus (o singură cerere mică). null = citirea a dat eroare.
+  async function numePeConversatii(chatIds) {
+    const eu = { user_id: userId, nume: numeMeu }
+    const harta = new Map(chatIds.map(id => [Number(id), [eu]]))
+    const p = await cuTimp(client.from('profiles').select('id, name').neq('id', userId).ilike('name', M.tiparNumeMaiLungi(numeMeu)))
+    if (!p || p.error) return null
+    const mici = numeMeu.toLowerCase()
+    const altii = new Map((p.data || []).map(x => [x.id, M.normalizeazaNume(x.name)]).filter(([, n]) => n.toLowerCase().startsWith(mici)))
+    if (!altii.size) return harta
+    const m = await cuTimp(client.from('chat_members').select('chat_id, user_id').in('chat_id', [...harta.keys()]).in('user_id', [...altii.keys()]))
+    if (!m || m.error) return null
+    for (const x of m.data || []) harta.get(Number(x.chat_id))?.push({ user_id: x.user_id, nume: altii.get(x.user_id) })
+    return harta
+  }
   const PAGINA_MENTIUNI = 200
   async function incarcaMentiuni(seq) {
     try { await citesteMentiuni(seq) } catch (e) { console.warn('chat: mențiuni', e) }   // nimic din ea nu strică lista
@@ -181,7 +198,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       const ts = L.isoCanonic(c.last_read_at)
       return ts ? `and(chat_id.eq.${c.id},created_at.gt."${ts}")` : `chat_id.eq.${c.id}`
     }).join(',')
-    const gasite = {}
+    const candidati = []
     let dupa = 0
     for (let pag = 0; pag < 50; pag++) {
       let q = client.from('chat_messages').select('id, chat_id, content, created_at').eq('deleted', false).neq('sender_id', userId)
@@ -194,12 +211,44 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       for (const m of randuri) {
         const cid = Number(m.chat_id), t = citit.get(cid)
         if (Number.isFinite(t) && !(L.microsDin(m.created_at) > t)) continue
-        if (M.mentioneaza(m.content, userId, numeCunoscute())) gasite[cid] = true
+        candidati.push([cid, m.content])
       }
-      if (randuri.length < PAGINA_MENTIUNI) { set({ mentiuni: gasite }); return }
+      if (randuri.length < PAGINA_MENTIUNI) {
+        const nume = candidati.length ? await numePeConversatii([...new Set(candidati.map(x => x[0]))]) : new Map()
+        if (oprit || seq !== seqChats || !nume) return
+        set({ mentiuni: Object.fromEntries(candidati.filter(([cid, t]) => M.mentioneaza(t, userId, nume.get(cid))).map(([cid]) => [cid, true])) })
+        return
+      }
       dupa = Number(randuri[randuri.length - 1].id)
     }
     console.warn('chat: mențiuni: prea multe rânduri, semnul rămâne cel știut')
+  }
+  // Mențiunile mele necitite rămase ÎNAINTEA paginii încărcate (peste 50 de necitite): butonul „@ N” le numără și le aduce la cerere.
+  // O dată pe deschidere, când se știe ultima citire; eroarea = se reia la următoarea citire a listei.
+  let genMentiuniVechi = null
+  async function incarcaMentiuniVechi() {
+    const c = st.conv, gen = genConv
+    if (oprit || c.chatId == null || !c.incarcat || c.mentiuniVechi || !c.areMaiVechi || genMentiuniVechi === gen) return
+    const cel = c.mesaje[0], ts = L.isoCanonic(c.citDinainte)
+    if (!cel || !ts || !(L.microsDin(cel.created_at) > L.microsDin(ts))) return
+    genMentiuniVechi = gen
+    let gata = false
+    try {
+      const nume = await asiguraNumeMeu()
+      if (oprit || gen !== genConv || nume === undefined) return
+      const gasite = []
+      if (nume) {
+        const r = await cuTimp(client.from('chat_messages').select('id, content, created_at').eq('chat_id', c.chatId).eq('deleted', false)
+          .neq('sender_id', userId).ilike('content', M.tiparLike(nume)).gt('created_at', ts).or(L.filtruMaiVechi(cel))
+          .order('created_at', { ascending: true }).order('id', { ascending: true }).limit(PAGINA_MENTIUNI))
+        if (oprit || gen !== genConv || !r || r.error) return
+        const harta = r.data?.length ? await numePeConversatii([c.chatId]) : new Map()
+        if (oprit || gen !== genConv || !harta) return
+        for (const m of r.data || []) if (M.mentioneaza(m.content, userId, harta.get(c.chatId))) gasite.push({ id: m.id, created_at: m.created_at })
+      }
+      gata = true
+      set({ conv: { ...st.conv, mentiuniVechi: gasite } })
+    } catch (e) { console.warn('chat: mențiuni vechi', e) } finally { if (!gata && genMentiuniVechi === gen) genMentiuniVechi = null }
   }
   let timerChats = null
   const programeazaChats = (ms = 400) => { if (timerChats || oprit) return; timerChats = sT(() => { timerChats = null; loadChats() }, ms) }
@@ -228,6 +277,20 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     asiguraUrlImagini(st.conv.mesaje.map(m => m.imagine_path))
     asiguraDocumente(st.conv.mesaje)
     poateMarcaCitit()
+    incarcaMentiuniVechi()
+  }
+  // aduce paginile mai vechi până apare mesajul cerut; false = nu s-a putut (eroare, conversație schimbată) sau nu mai există
+  async function incarcaPanaLa(id) {
+    const gen = genConv
+    for (let k = 0; k < 100 && !oprit && gen === genConv; k++) {
+      const c = st.conv
+      if (c.mesaje.some(m => String(m.id) === String(id))) return true
+      if (!c.areMaiVechi) return false
+      if (c.incarcaVechi) { await new Promise(ok => sT(ok, 100)); continue }
+      await incarcaMaiVechi()
+      if (st.conv.eroareVechi) return false
+    }
+    return false
   }
   async function incarcaMaiVechi() {
     const c = st.conv
@@ -1029,8 +1092,9 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (oprit) return
     // mesajul te menționează: „<prenume> te-a menționat în <chat>” (numele meu citit o dată; fără el, notificarea obișnuită)
     const eu = m.content && m.content.includes('@') ? await asiguraNumeMeu() : null
+    let mentiune = !!eu && M.mentioneaza(m.content, userId, [{ user_id: userId, nume: eu }])
+    if (mentiune) mentiune = M.mentioneaza(m.content, userId, (await numePeConversatii([chat.id]))?.get(chat.id))
     if (oprit) return
-    const mentiune = !!eu && M.mentioneaza(m.content, userId, numeCunoscute())
     emite({ tip: 'notificare', chatId: chat.id, mesajId: m.id, titlu: `${chat.avatar_emoji || '💬'} ${chat.name}`, mentiune,
       corp: (mentiune ? `${M.prenume(profilNume.get(m.sender_id) || nume)} te-a menționat în ${chat.name}\n${m.content}`
         : `${nume}: ${m.content || (m.imagine_path ? '🖼️ a trimis o poză' : '')}`).slice(0, 200) })
@@ -1154,7 +1218,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     aboneaza: f => { abonati.add(f); return () => { abonati.delete(f) } },
     laEveniment: f => { ascultatoriEv.add(f); return () => { ascultatoriEv.delete(f) } },
     porneste, opreste,
-    incarcaChats: loadChats, deschideConversatie, incarcaMaiVechi, sincronizeaza, reincarcaMembri,
+    incarcaChats: loadChats, deschideConversatie, incarcaMaiVechi, incarcaPanaLa, sincronizeaza, reincarcaMembri,
     trimiteText, trimiteImagine, reincearca, renunta, golesteCoada,
     trimiteDocument, anuleazaDocument, linkDocument, verificaDocumente, reincarcaDocumente,
     seteazaVizibil, poateMarcaCitit, asiguraUrlImagini, reinnoiesteUrl,

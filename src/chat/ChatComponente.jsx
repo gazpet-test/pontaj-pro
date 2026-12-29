@@ -348,16 +348,25 @@ export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschi
   const pentruMine = m => !m.local && m.sender_id !== uid && mentioneaza(m.content, uid, numeMentiuni)
   // „@ N”: mențiunile mele printre mesajele necitite la deschidere; butonul duce la prima, apoi la următoarea, și dispare după ultima
   const mentiuniNecitite = necitite.index < 0 ? [] : afisate.slice(necitite.index).filter(m => pentruMine(m) && microsDin(m.created_at) > microsDin(conv.citDinainte))
-  const [vazute, setVazute] = useState({ chatId: null, n: 0 })      // câte am parcurs, legat de conversație (alt chat = de la capăt)
-  const ramase = mentiuniNecitite.slice(vazute.chatId === conv.chatId ? vazute.n : 0)
-  const laMentiune = () => {
-    const tinta = ramase[0]
-    const el = ref.current
-    if (!tinta || !el) return
-    const nod = el.querySelector(`[data-mesaj-id="${String(tinta.id).replace(/[^\w:-]/g, '')}"]`)
-    if (nod) el.scrollTop = Math.max(0, nod.offsetTop - 80)
-    const chatId = conv.chatId
-    setVazute(v => ({ chatId, n: (v.chatId === chatId ? v.n : 0) + 1 }))
+  // + cele mai vechi decât pagina încărcată (motorul le știe din conv.mentiuniVechi și aduce paginile la apăsare)
+  const incarcate = new Set(afisate.map(m => String(m.id)))
+  const toateMentiunile = [...(conv.mentiuniVechi || []).map(m => String(m.id)).filter(id => !incarcate.has(id)), ...mentiuniNecitite.map(m => String(m.id))]
+  const [vazute, setVazute] = useState({ chatId: null, ids: [] })   // ce am parcurs, legat de conversație (alt chat = de la capăt)
+  const ramase = toateMentiunile.filter(id => vazute.chatId !== conv.chatId || !vazute.ids.includes(id))
+  const [cautMentiune, setCautMentiune] = useState(null)            // conversația în care se aduc paginile până la mențiune
+  const [saltLa, setSaltLa] = useState(null)                        // { chatId, id }: derularea se face după randarea mesajului
+  const laMentiune = async () => {
+    const id = ramase[0], chatId = conv.chatId
+    if (!id || cautMentiune === chatId) return
+    if (!incarcate.has(id)) {
+      setCautMentiune(chatId)
+      const gasit = await motor?.incarcaPanaLa(id)
+      setCautMentiune(null)
+      // eroare la aducere: butonul rămâne (se poate reapăsa); mesaj dispărut între timp: se trece peste el
+      if (!gasit && (motor?.stare().conv.chatId !== chatId || motor.stare().conv.eroareVechi)) return
+    }
+    setVazute(v => ({ chatId, ids: [...(v.chatId === chatId ? v.ids : []), id] }))
+    setSaltLa({ chatId, id })
   }
 
   useLayoutEffect(() => {
@@ -381,6 +390,14 @@ export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschi
     prev.current = { chatId: conv.chatId, incarcat: conv.incarcat, primul, ultim, inaltime: el.scrollHeight, sus: el.scrollTop, jos, vizibil: el.clientHeight }
     if (jos && departe) setDeparte(false)
   })
+  // după efectul de mai sus (care ține locul la aducerea paginilor vechi): derularea la mențiunea cerută
+  useLayoutEffect(() => {
+    if (!saltLa) return
+    const el = ref.current
+    const nod = saltLa.chatId === conv.chatId && el?.querySelector(`[data-mesaj-id="${saltLa.id.replace(/[^\w:-]/g, '')}"]`)
+    if (nod) { el.scrollTop = Math.max(0, nod.offsetTop - 80); prev.current = { ...prev.current, sus: el.scrollTop, jos: el.scrollHeight - el.scrollTop - el.clientHeight < 80 } }
+    setSaltLa(null)
+  }, [saltLa, conv.chatId])
   const laDerulare = () => {
     const el = ref.current
     if (!el) return
@@ -458,11 +475,11 @@ export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschi
         )}
       </div>
       {ramase.length > 0 && (
-        <button onClick={laMentiune} data-test="salt-mentiune" aria-label={`Mergi la mențiunea ta (${ramase.length} ${ramase.length === 1 ? 'rămasă' : 'rămase'})`}
+        <button onClick={laMentiune} disabled={cautMentiune === conv.chatId} data-test="salt-mentiune" aria-label={`Mergi la mențiunea ta (${ramase.length} ${ramase.length === 1 ? 'rămasă' : 'rămase'})`}
           title="Mergi la mesajul care te menționează"
           style={{ position: 'absolute', right: 18, bottom: departe || noiSub > 0 ? 66 : 14, minWidth: 44, height: 44, borderRadius: 22, border: 'none', background: T.badge,
             color: T.badgeText, fontSize: 14, fontWeight: 800, cursor: 'pointer', boxShadow: '0 2px 6px rgba(0,0,0,.25)', padding: '0 12px', fontFamily: 'inherit' }}>
-          @ {ramase.length}
+          {cautMentiune === conv.chatId ? '@ …' : `@ ${ramase.length}`}
         </button>
       )}
       {(departe || noiSub > 0) && (
@@ -640,7 +657,8 @@ export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus
           onChange={e => schimba(e.target.value, e.target)}
           onSelect={e => citesteCursor(e.target)} onCompositionEnd={e => citesteCursor(e.target)}
           onKeyDown={e => {
-            const compune = e.nativeEvent?.isComposing || e.keyCode === 229
+            const compune = !!e.nativeEvent?.isComposing
+            // (keyCode 229 singur nu înseamnă compunere: unele tastaturi Android îl trimit la orice tastă, inclusiv Enter)
             // cu lista deschisă: săgeți, Enter / Tab aleg (NU trimit), Esc închide
             if (listaDeschisa && !compune) {
               if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -652,7 +670,7 @@ export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus
               if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') { e.preventDefault(); alegeMentiune(propuse[sel]); return }
               if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setInchisLa(activa.start); return }
             }
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) { e.preventDefault(); trimite() }
+            if (e.key === 'Enter' && !e.shiftKey && !compune) { e.preventDefault(); trimite() }
           }}
           onPaste={e => {
             const item = [...(e.clipboardData?.items || [])].find(i => i.type?.startsWith('image/'))
