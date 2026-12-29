@@ -7,7 +7,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 import { useState, useRef, useEffect, useLayoutEffect, useId } from 'react'
 import { ramaneJos } from './zonaVizibila.js'
-import { mesajeAfisate, microsDin, LUNGIME_MAXIMA } from './chatLogica.js'
+import { mesajeAfisate, microsDin, LUNGIME_MAXIMA, potrivesteCautarea, MOTIV_COLEG_INACTIV } from './chatLogica.js'
 import { ACCEPT_DOCUMENTE, PREFIX_DOCUMENT, ePoza, imagineCaPoza, formatMarime, iconitaDocument } from './chatDocumente.js'
 import { impartePeMentiuni, mentioneaza, interogareActiva, filtreazaMembri, inlocuiesteMentiune } from './chatMentiuni.js'
 import { citesteLocatie } from './chatLocatie.js'
@@ -90,6 +90,8 @@ export function Avatar({ name, userId, size = 36, online, T = PALETA_INCHISA }) 
   )
 }
 export function AvatarChat({ chat, size = 46, T = PALETA_INCHISA }) {
+  // conversația în doi: inițialele colegului (ca o persoană, nu ca un grup)
+  if (chat?.direct) return <Avatar name={chat.name} userId={chat.celalalt || chat.id} size={size} T={T} />
   return <div style={{ width: size, height: size, borderRadius: '50%', background: chat?.is_general ? T.accent : T.purple + '33', display: 'flex', alignItems: 'center',
     justifyContent: 'center', fontSize: Math.round(size * 0.5), flexShrink: 0 }}>{chat?.avatar_emoji || '💬'}</div>
 }
@@ -99,9 +101,9 @@ export function AvatarChat({ chat, size = 46, T = PALETA_INCHISA }) {
 export function ListaConversatii({ st, activId, onAlege, mobil, T = PALETA_INCHISA, subCautare = null }) {
   const [cautare, setCautare] = useState('')
   const [filtru, setFiltru] = useState('toate')
-  const q = cautare.trim().toLowerCase()
+  // căutarea: fără diacritice și majuscule (ș = s, ț = t), pe numele afișat (în doi: numele colegului) și pe ultimul mesaj
   const vizibile = st.chats
-    .filter(c => !q || (c.name || '').toLowerCase().includes(q) || (c.last_message || '').toLowerCase().includes(q))
+    .filter(c => potrivesteCautarea(c.name, cautare) || potrivesteCautarea(c.last_message, cautare))
     .filter(c => filtru !== 'necitite' || (c.unread_count || 0) > 0)
     .sort((a, b) => new Date(b.last_message_at || b.created_at || 0) - new Date(a.last_message_at || a.created_at || 0))
   return (
@@ -880,6 +882,10 @@ export function CorpConversatie({ motor, st, uid, T = PALETA_INCHISA, mobil, inG
   const [raspuns, setRaspuns] = useState(null)
   const casetaRef = useRef(null)
   const chatId = st.conv.chatId
+  // conversația în doi (etapa 3): fără mențiuni sugerate; colegul inactiv / șters = doar citire
+  const chatInfo = st.chats.find(c => c.id === chatId) || null
+  const direct = !!chatInfo?.direct
+  const doarCitire = direct && chatInfo.poate_scrie === false
   const chatCurent = useRef(chatId)
   chatCurent.current = chatId
   useEffect(() => { setPoza(null); setPozaMare(null); setTrage(false); setEroare(null); setEroarePoza(null); setLocatie(false); setRaspuns(null) }, [chatId])
@@ -948,10 +954,19 @@ export function CorpConversatie({ motor, st, uid, T = PALETA_INCHISA, mobil, inG
       onDrop={e => { e.preventDefault(); setTrage(false); lasaFisiere([...(e.dataTransfer?.files || [])]) }}>
       <BandaStare st={st} T={T} />
       {eroare && <div role="alert" style={{ padding: '6px 14px', color: T.red, fontSize: 12.5, background: T.red + '12' }}>{eroare}</div>}
-      <MesajeConversatie motor={motor} st={st} uid={uid} T={T} inGrup={inGrup} onDeschidePoza={url => setPozaMare(url)} onRaspunde={raspundeLa} />
-      <Compozitor motor={motor} chatId={chatId} mobil={mobil} T={T} onPoza={alegePoza} onDocument={alegeDocument} docSuport={st.docSuport}
-        onLocatie={cuLocatie ? () => setLocatie(true) : null} membri={st.membriChatId === chatId ? st.membri : []} uid={uid}
-        raspuns={infoRaspuns} onRenuntaRaspuns={renuntaRaspuns} casetaRef={casetaRef} />
+      <MesajeConversatie motor={motor} st={st} uid={uid} T={T} inGrup={inGrup && !direct} onDeschidePoza={url => setPozaMare(url)} onRaspunde={doarCitire ? null : raspundeLa} />
+      {doarCitire ? (
+        // colegul nu mai are cont activ: conversația se citește, scrierea e refuzată de server; se spune clar, fără casetă
+        <div role="status" data-test="direct-doar-citire" style={{ padding: '12px 16px', paddingBottom: mobil ? 'calc(12px + env(safe-area-inset-bottom))' : 12,
+          background: T.antet, borderTop: `1px solid ${T.border}`, color: T.muted, fontSize: 13.5, textAlign: 'center', lineHeight: 1.45 }}>
+          {MOTIV_COLEG_INACTIV}
+        </div>
+      ) : (
+        // în doi: fără sugestii „@” (mențiunea nu ajută între doi; un „@” scris de mână rămâne text obișnuit)
+        <Compozitor motor={motor} chatId={chatId} mobil={mobil} T={T} onPoza={alegePoza} onDocument={alegeDocument} docSuport={st.docSuport}
+          onLocatie={cuLocatie ? () => setLocatie(true) : null} membri={!direct && st.membriChatId === chatId ? st.membri : []} uid={uid}
+          raspuns={infoRaspuns} onRenuntaRaspuns={renuntaRaspuns} casetaRef={casetaRef} />
+      )}
       {/* locația e un mesaj text: pleacă și ea ca răspuns (ia și consumă bara, ca textul / poza; refuzul local o repune) */}
       {locatie && chatId != null && <FereastraLocatie motor={motor} chatId={chatId} T={T} onInchide={inchideLocatie}
         raspuns={infoRaspuns} onRenuntaRaspuns={renuntaRaspuns} iaRaspuns={iaRaspuns} repuneRaspuns={repuneRaspuns} />}

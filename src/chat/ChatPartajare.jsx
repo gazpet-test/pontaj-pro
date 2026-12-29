@@ -15,7 +15,7 @@ import {
   renuntaPartajare, ruleazaExpediere, expediereNoua,
 } from './chatPartajare.js'
 import { verificaContinut, formatMarime, iconitaDocument, extensieDin, numeCurat } from './chatDocumente.js'
-import { verificaText, LUNGIME_MAXIMA } from './chatLogica.js'
+import { verificaText, LUNGIME_MAXIMA, potrivesteCautarea, dubluriDirecte } from './chatLogica.js'
 import { AvatarChat } from './ChatComponente.jsx'
 
 const MESAJE_STARE = {
@@ -78,6 +78,22 @@ export default function PaginaPartajare({ motor, st, uid, T, cautare: search = '
     return () => { activ = false }
   }, [id, uid, eroareSw]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // colegi cu ACELAȘI nume în conversații în doi: lista nu are funcție / șantier, așa că sub nume apare adresa contului (din profile),
+  // ca partajarea să nu plece la omul greșit; citită o singură dată, doar când există dubluri
+  const [adrese, setAdrese] = useState({})
+  const cheieDubluri = dubluriDirecte(st.chats).size > 0
+  useEffect(() => {
+    if (!cheieDubluri || !motor?.colegi) return undefined
+    let activ = true
+    motor.colegi().then(r => {
+      if (!activ || !r?.ok) return
+      const m = {}
+      for (const c of r.colegi || []) if (c.email) m[c.id] = c.email
+      setAdrese(m)
+    }, () => {})
+    return () => { activ = false }
+  }, [cheieDubluri, motor])
+
   // documentele sunt disponibile? (ca la agrafă)
   useEffect(() => { if (motor && st.docSuport !== true) motor.verificaDocumente?.() }, [motor]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -131,10 +147,13 @@ export default function PaginaPartajare({ motor, st, uid, T, cautare: search = '
   })
   const deTrimis = randuri.filter(r => !r.motiv)
   // țintele: azi conversațiile din listă; persoanele (conversații în doi) se adaugă aici ca alt `tip`, fără să schimbe restul ecranului
-  const toate = st.chats.map(c => ({ cheie: `chat-${c.id}`, tip: 'chat', id: c.id, nume: c.name || '', cand: new Date(c.last_message_at || c.created_at || 0).getTime() || 0, chat: c }))
-  const q = cauta.trim().toLowerCase()
-  const tinte = toate.filter(x => !q || x.nume.toLowerCase().includes(q)).sort((a, b) => b.cand - a.cand)
-  const tinta = toate.find(x => x.cheie === ales) || null
+  // conversațiile în doi poartă numele CELUILALT (chatMotor: aplicaDirecte); cele cu un coleg fără cont activ sunt doar de citit
+  // (serverul refuză oricum scrierea) și nu se pot alege
+  const toate = st.chats.map(c => ({ cheie: `chat-${c.id}`, tip: c.direct ? 'direct' : 'chat', id: c.id, nume: c.name || '', cand: new Date(c.last_message_at || c.created_at || 0).getTime() || 0, chat: c,
+    blocat: c.direct === true && c.poate_scrie === false }))
+  const dubluri = dubluriDirecte(st.chats)
+  const tinte = toate.filter(x => potrivesteCautarea(x.nume, cauta)).sort((a, b) => b.cand - a.cand)
+  const tinta = toate.find(x => x.cheie === ales && !x.blocat) || null
   const t = mesaj.trim()
   const peste = t.length > LUNGIME_MAXIMA
   const poateTrimite = !!tinta && !!motor && !lucreaza && !dupa && !peste && (!!t || deTrimis.length > 0)
@@ -227,13 +246,21 @@ export default function PaginaPartajare({ motor, st, uid, T, cautare: search = '
           {!st.chatsIncarcat && !st.chatsEroare && <div style={{ padding: 16, color: T.muted, fontSize: 13 }}>Se încarcă…</div>}
           {st.chatsIncarcat && !tinte.length && <div style={{ padding: 16, color: T.muted, fontSize: 13 }}>{toate.length ? 'Nicio conversație nu se potrivește.' : 'Niciun chat încă.'}</div>}
           {tinte.map(x => {
-            const sel = x.cheie === ales
+            const sel = x.cheie === ales && !x.blocat
             return (
-              <button key={x.cheie} type="button" role="radio" aria-checked={sel} data-tinta={x.cheie} disabled={lucreaza || !!dupa} onClick={() => setAles(x.cheie)}
+              <button key={x.cheie} type="button" role="radio" aria-checked={sel} data-tinta={x.cheie} disabled={lucreaza || !!dupa || x.blocat} onClick={() => setAles(x.cheie)}
                 style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 12, padding: '8px 14px', minHeight: 60, background: sel ? T.selectat : 'transparent', border: 'none',
                   borderLeft: `3px solid ${sel ? T.accent : 'transparent'}`, color: T.text, textAlign: 'left', cursor: 'pointer', fontFamily: 'inherit' }}>
                 <AvatarChat chat={x.chat} size={42} T={T} />
-                <span style={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: sel ? 800 : 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{x.nume}</span>
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{ display: 'block', fontSize: 15, fontWeight: sel ? 800 : 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{x.nume}</span>
+                  {x.tip === 'direct' && (
+                    <span data-test="tinta-direct" style={{ display: 'block', fontSize: 12, color: x.blocat ? T.red : T.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {x.blocat ? 'Cont inactiv: nu se mai poate trimite' : 'Conversație în doi'}
+                      {dubluri.has(x.cheie) && <span data-test="tinta-dublura">{adrese[x.chat.celalalt] ? ` · ${adrese[x.chat.celalalt]}` : ' · atenție, mai mulți colegi cu acest nume'}</span>}
+                    </span>
+                  )}
+                </span>
                 {sel && <span aria-hidden="true" style={{ color: T.accent, fontWeight: 800 }}>✓</span>}
               </button>
             )

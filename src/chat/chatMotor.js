@@ -48,6 +48,10 @@ export const STARE_GOALA = Object.freeze({
   // răspunsurile: originalele citate care NU sunt printre mesajele încărcate, aduse separat, doar din conversația deschisă
   // ({ [id]: rând | null }; null = serverul nu l-a dat: șters definitiv / fără drept); citateEroare = citirea a eșuat (se reia)
   citate: {}, citateEroare: {},
+  // etapa 3 (migrarea 20270327a): null = încă nu se știe, true = aplicată, false = neaplicată (fn_chat_directe_mele lipsește: butoanele
+  // noi nu apar și nu se mai întreabă până la reîncărcarea paginii). directe = conversațiile mele în doi ({ [chatId]: { celalalt, nume,
+  // poate_scrie } }); directeIncarcat = lista lor s-a citit cel puțin o dată (o eroare ulterioară păstrează ultima știută)
+  et3: null, directe: {}, directeIncarcat: false,
 })
 export const MARIME_MAXIMA_POZA = 8 * 1024 * 1024
 const BUCKET = 'chat-imagini'
@@ -143,7 +147,8 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (eEroareSesiune(error, status)) return { error, status }
     if (oprit || seq !== seqChats) return { error: null, status }
     if (error) { set({ chatsEroare: L.textEroare(error) }); return { error, status } }
-    const chats = (data || []).map(c => ({ ...c, id: Number(c.id) }))
+    // conversațiile în doi: numele celuilalt (ultima listă știută; se recitește mai jos), cele ale altora nu apar
+    const chats = L.aplicaDirecte((data || []).map(c => ({ ...c, id: Number(c.id) })), st.directe, st.directeIncarcat)
     const patch = { chats, chatsIncarcat: true, chatsEroare: null, totalNecitite: L.totalNecitite(chats) }
     // ultima citire de dinaintea deschiderii (pentru „mesaje necitite”), dacă lista a venit după deschidere
     if (st.conv.chatId != null && st.conv.citDinainte == null) {
@@ -154,7 +159,119 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     poateMarcaCitit()
     incarcaMentiuni(seq)
     incarcaMentiuniVechi()
+    // o dată la pornire (se află dacă etapa 3 e aplicată), apoi doar cât există conversații în doi (numele, „poate scrie”)
+    if (st.et3 === null || (st.et3 === true && chats.some(c => c.direct))) await incarcaDirecte()
     return { error: null, status }
+  }
+
+  // ─── conversațiile în doi (etapa 3) ───
+  // fn_chat_directe_mele: lipsa funcției (PGRST202 / 42883) = migrarea neaplicată → et3 = false, fără alte cereri până la reîncărcarea
+  // paginii (după aplicare, butoanele apar la următoarea încărcare, fără alt deploy). Eroarea (rețea, sesiune) păstrează ultima listă
+  // știută și se reia la următoarea citire a listei (L18: eroarea ≠ „nicio conversație în doi”).
+  let seqDirecte = 0
+  async function incarcaDirecte() {
+    if (oprit || st.et3 === false) return
+    const seq = ++seqDirecte
+    const r = await cuTimp(client.rpc('fn_chat_directe_mele'))
+    if (oprit || seq !== seqDirecte) return
+    if (L.eLipsaFunctie(r?.error, 'fn_chat_directe_mele')) { if (st.et3 !== false) set({ et3: false }); return }
+    if (!r || r.error) return
+    const directe = L.directeDinRanduri(r.data)
+    const era = st.et3
+    set({ et3: true, directe, directeIncarcat: true, chats: L.aplicaDirecte(st.chats, directe, true) })
+    // mesajele vocale citite înainte să se știe că etapa 3 e aplicată (documentele lor se cer cu marcajul vocal)
+    if (era !== true) asiguraDocumente(st.conv.mesaje)
+  }
+  /** chat în doi cu celălalt cont inactiv / șters: nimic nu se pune în coadă (serverul ar refuza oricum: PT409) */
+  const refuzDirect = id => {
+    const c = st.chats.find(x => x.id === id)
+    return c?.direct && c.poate_scrie === false ? { ok: false, motiv: L.MOTIV_COLEG_INACTIV } : null
+  }
+  /**
+   * Deschide (sau găsește) conversația în doi cu un coleg: fn_chat_direct_deschide e idempotentă și fără curse pe server (aceeași
+   * pereche = același chat, din orice filă). Aici: un dublu clic pe același coleg primește ACEEAȘI cerere. 55P03 (ocupat) se reia o dată.
+   * { ok, id } | { ok: false, motiv }. Rezultat necunoscut (rețea): se poate apăsa din nou fără risc (aceeași conversație).
+   */
+  const deschideriDirect = new Map()
+  function deschideDirect(altul) {
+    if (oprit) return Promise.resolve({ ok: false, motiv: 'Chat-ul s-a închis.' })
+    const u = String(altul ?? '').toLowerCase()
+    if (!UUID_CHEIE.test(u)) return Promise.resolve({ ok: false, motiv: 'Colegul ales nu e valid.' })
+    if (u === String(userId).toLowerCase()) return Promise.resolve({ ok: false, motiv: 'Nu poți deschide o conversație cu tine însuți.' })
+    if (st.et3 === false) return Promise.resolve({ ok: false, motiv: 'Conversațiile în doi nu sunt încă disponibile.' })
+    if (deschideriDirect.has(u)) return deschideriDirect.get(u)
+    const p = (async () => {
+      try {
+        let r = null
+        for (let k = 0; k < 2; k++) {
+          r = await cuTimp(client.rpc('fn_chat_direct_deschide', { p_user: u }))
+          if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
+          if (r?.error?.code !== '55P03' || k) break
+          await new Promise(ok => sT(ok, 400))
+        }
+        if (L.eLipsaFunctie(r?.error, 'fn_chat_direct_deschide')) { set({ et3: false }); return { ok: false, motiv: 'Conversațiile în doi nu sunt încă disponibile.' } }
+        const id = Number(r?.data)
+        if (r && !r.error && Number.isSafeInteger(id) && id > 0) {
+          await loadChats()                                   // conversația nouă apare în listă, cu numele colegului
+          if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
+          return { ok: true, id }
+        }
+        return { ok: false, motiv: textEroareDirect(r?.error, r?.status) }
+      } finally { deschideriDirect.delete(u) }
+    })()
+    deschideriDirect.set(u, p)
+    return p
+  }
+  function textEroareDirect(error, status) {
+    const m = String(error?.message ?? '').trim()
+    if (error?.code === 'PT409' && m === 'CHAT_DIRECT_CONT_INACTIV') return 'Colegul nu mai are cont activ; nu se poate începe o conversație nouă cu el.'
+    if (error?.code === 'PT400' && m === 'CHAT_DIRECT_INVALID') return 'Nu poți deschide o conversație cu tine însuți.'
+    if (error?.code === '42501') return 'Contul tău nu poate deschide conversații acum (ieși și intră din nou în cont).'
+    if (error?.code === '55P03') return 'Serverul e ocupat chiar acum; încearcă din nou.'
+    if (L.clasificaEroare(error, status) === 'necunoscut') return 'Conversația nu s-a putut deschide (fără internet?). Încearcă din nou.'
+    return `Conversația nu s-a putut deschide: ${L.textEroare(error)}`
+  }
+  /**
+   * colegii pentru „Mesaj nou”: profilurile cu nume (id, name, email), fără mine, pe pagini keyset pe id (L23: până la pagina goală,
+   * sub plafonul serverului). Dacă un cont e activ o știe doar serverul: un coleg inactiv e refuzat clar la deschidere (PT409).
+   */
+  async function colegi() {
+    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
+    const tot = []
+    let dupa = null
+    for (let pag = 0; ; pag++) {
+      if (pag >= 40) return { ok: false, motiv: 'Lista colegilor e neașteptat de lungă; încearcă din nou.' }
+      let q = client.from('profiles').select('id, name, email').neq('id', userId)
+      if (dupa) q = q.gt('id', dupa)
+      const r = await cuTimp(q.order('id', { ascending: true }).limit(500))
+      if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
+      if (!r || r.error) return { ok: false, motiv: `Lista colegilor nu s-a putut citi: ${L.textEroare(r?.error)}` }
+      const d = r.data || []
+      if (!d.length) break
+      const u = d[d.length - 1].id
+      if (typeof u !== 'string' || (dupa != null && !(u > dupa))) return { ok: false, motiv: 'Lista colegilor a venit în altă ordine; încearcă din nou.' }
+      tot.push(...d)
+      dupa = u
+    }
+    return { ok: true, colegi: L.colegiDinProfile(tot, userId) }
+  }
+  /**
+   * „Fără sunet” pe conversație (rândul MEU din chat_members; garda bazei lasă doar membrul însuși): CAS pe valoarea afișată (L01),
+   * 0 rânduri = schimbat între timp din altă fereastră → lista se recitește și omul vede starea reală. Eroarea se spune (nimic presupus).
+   */
+  async function seteazaFaraSunet(chatId, valoare) {
+    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
+    const id = Number(chatId)
+    const chat = st.chats.find(c => c.id === id)
+    if (!chat) return { ok: false, motiv: 'Conversația nu mai e în listă.' }
+    const vechi = chat.muted === true, nou = !!valoare
+    if (vechi === nou) return { ok: true }
+    const r = await cuTimp(client.from('chat_members').update({ muted: nou }).eq('chat_id', id).eq('user_id', userId).eq('muted', vechi).select('id'))
+    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
+    await loadChats()
+    if (!r || r.error) return { ok: false, motiv: `Setarea nu s-a salvat: ${L.textEroare(r?.error)}. Verifică starea afișată și încearcă din nou.` }
+    if (!(r.data || []).length) return { ok: false, motiv: 'Setarea s-a schimbat între timp (din altă fereastră); verifică starea afișată.' }
+    return { ok: true }
   }
 
   // ─── mențiunile necitite (semnul „@” din listă): o citire ușoară, prin politicile existente, la aceleași momente ca lista ───
@@ -546,6 +663,8 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (!(Number.isSafeInteger(id) && id > 0)) return { ok: false, motiv: 'Nicio conversație aleasă.' }
     const v = L.verificaText(text)
     if (!v.ok) return v
+    const rd = refuzDirect(id)
+    if (rd) return rd
     const k = cheieData(clientId, c => L.citesteCoada(stocare, userId).some(x => x.client_id === c))
     if (k.eroare) return k.eroare
     const cit = citatCerut(id, raspunsLa)
@@ -614,6 +733,15 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       if (g === undefined) return 'opreste'                            // citirea n-a mers: se reia
       // 23505 fără rândul cu cheia mea = altă unicitate a încălcat-o: refuz sigur
     } else if (tip === 'sesiune' || tip === 'necunoscut') return 'opreste'
+    else if (cuCheie && (notat.incercari || 0) > 1) {
+      // un refuz venit DUPĂ o încercare cu rezultat necunoscut (trigger-ele BEFORE INSERT, ex. colegul dezactivat între timp, rulează
+      // înaintea unicității): încercarea anterioară poate fi deja scrisă → întâi căutarea după cheie (L05), abia apoi „eșuat”
+      const g = await citesteDupaCheie(curent.client_id)
+      if (oprit) return 'opreste'
+      if (g) { confirma(curent.client_id, g); return 'ok' }
+      if (g === undefined) return 'opreste'
+    }
+    if (L.eColegInactiv(r.error)) programeazaChats()               // „poate scrie” s-a schimbat: lista (și caseta) se actualizează
     modificaElement(curent.client_id, x => (x.stare === 'asteptare' ? { ...x, stare: 'esuat', motiv: L.textEroare(r.error) } : x))
     return 'ok'
   }
@@ -735,6 +863,8 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (fisier.size > MARIME_MAXIMA_POZA) return { ok: false, motiv: 'Imaginea e prea mare (max. 8 MB).' }
     const t = String(text ?? '').trim()
     if (t.length > L.LUNGIME_MAXIMA) return { ok: false, motiv: `Textul are ${t.length} caractere; se pot trimite cel mult ${L.LUNGIME_MAXIMA}.` }
+    const rd = refuzDirect(id)
+    if (rd) return rd
     const k = cheieData(clientId, c => st.imagini.some(x => x.client_id === c))
     if (k.eroare) return k.eroare
     const cit = citatCerut(id, raspunsLa)
@@ -831,6 +961,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
           return 'opreste'
         }
         if (tip === 'sesiune' || tip === 'necunoscut') return 'opreste'
+        if (L.eColegInactiv(r.error)) programeazaChats()
         // refuz sigur: rândul NU s-a scris → fișierul încărcat se șterge; „incarcat” rămâne adevărat până când ștergerea e CONFIRMATĂ
         // (altfel „Șterge” / „Reîncearcă” trebuie să știe că fișierul e încă pe server)
         const sters = await stergeFisier(el.cale)
@@ -1001,6 +1132,8 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     const id = Number(chatId)
     if (!(Number.isSafeInteger(id) && id > 0)) return { ok: false, motiv: 'Nicio conversație aleasă.' }
     if (st.docSuport === false) return { ok: false, motiv: 'Documentele nu sunt încă disponibile.' }
+    const rd = refuzDirect(id)
+    if (rd) return rd
     const cit0 = citatCerut(id, raspunsLa)                 // verificat întâi aici (refuzul se vede imediat) și din nou după verificarea conținutului
     if (cit0.eroare) return cit0.eroare
     const v = D.verificaDocument(fisier)               // prea mare / tip nepermis: spus ÎNAINTE de încărcare
@@ -1183,6 +1316,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         if (el.rpcNecunoscut && !D.refuzDupaLacat(r?.error)) { actualizeazaDocument(cid, { faza: 'coada' }); return 'opreste' }
         // refuz sigur: mesajul NU s-a scris. Fișierul urcat rămâne pe server (clienții nu șterg fișiere din bucket; curățarea = serverul);
         // „Reîncearcă” refolosește același fișier, doar CHAT_DOC_NEINCARCAT (fișierul nu e acolo) cere o încărcare nouă
+        if (L.eColegInactiv(r?.error)) programeazaChats()
         const neincarcat = String(r?.error?.message || '').includes('CHAT_DOC_NEINCARCAT')
         actualizeazaDocument(cid, { stare: 'esuat', faza: 'coada', incarcat: neincarcat ? false : el.incarcat, rpcNecunoscut: false,
           progres: 0, motiv: D.textEroareDocument(r?.error) })
@@ -1339,7 +1473,9 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     let chat = st.chats.find(c => c.id === Number(m.chat_id))
     if (!chat) { await loadChats(); chat = st.chats.find(c => c.id === Number(m.chat_id)) }
     if (oprit) return
-    const ok = L.trebuieNotificat({ mesaj: m, chat, uid: userId, conversatieVizibila: st.vizibil && docVizibil(), chatDeschisId: st.conv.chatId, fereastraActiva: areFocus() })
+    // „fără sunet”: cu etapa 3 aplicată, o mențiune trece (ca notificarea push, fn_chat_push_destinatar); înainte de ea, nimic nu trece
+    const treceSunet = st.et3 === true && chat?.muted === true && !!m.content?.includes('@')
+    const ok = L.trebuieNotificat({ mesaj: m, chat, uid: userId, conversatieVizibila: st.vizibil && docVizibil(), chatDeschisId: st.conv.chatId, fereastraActiva: areFocus(), mentionat: treceSunet })
     if (!ok) return
     const nume = await numeUtilizator(m.sender_id)
     if (oprit) return
@@ -1348,8 +1484,9 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     let mentiune = !!eu && M.mentioneaza(m.content, userId, [{ user_id: userId, nume: eu }])
     if (mentiune) mentiune = M.mentioneaza(m.content, userId, (await numePeConversatii([chat.id]))?.get(chat.id))
     if (oprit) return
+    if (chat.muted === true && !(treceSunet && mentiune)) return
     emite({ tip: 'notificare', chatId: chat.id, mesajId: m.id, titlu: `${chat.avatar_emoji || '💬'} ${chat.name}`, mentiune,
-      corp: (mentiune ? `${M.prenume(profilNume.get(m.sender_id) || nume)} te-a menționat în ${chat.name}\n${m.content}`
+      corp: (mentiune ? `${M.prenume(profilNume.get(m.sender_id) || nume)} te-a menționat${chat.direct ? '' : ` în ${chat.name}`}\n${m.content}`
         : `${nume}: ${m.content || (m.imagine_path ? '🖼️ a trimis o poză' : '')}`).slice(0, 200) })
   }
   function laMesajNou(m) {
@@ -1494,6 +1631,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     trimiteDocument, anuleazaDocument, linkDocument, verificaDocumente, reincarcaDocumente, retrage, reincarcaCitate,
     seteazaVizibil, poateMarcaCitit, asiguraUrlImagini, reinnoiesteUrl,
     ciorna, scrieCiorna, creeazaChat,
+    incarcaDirecte, deschideDirect, colegi, seteazaFaraSunet,
     // doar pentru teste / diagnostic
     _intern: { tabId, laMesajNou, laMesajModificat, laStareCanal, laRevenire, laStocare, asiguraDocumente, asiguraCitate },
   }

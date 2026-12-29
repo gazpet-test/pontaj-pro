@@ -8,7 +8,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { useMatch, useNavigate, useLocation, Navigate } from 'react-router-dom'
 import { useMotorChat, usePrezenta } from './useMotorChat.js'
 import { ListaConversatii, CorpConversatie, AvatarChat, Avatar } from './ChatComponente.jsx'
-import { AdminChatModal, NewChatModal, ParticipantiModal } from './ChatModale.jsx'
+import { AdminChatModal, NewChatModal, ParticipantiModal, MesajNouModal } from './ChatModale.jsx'
 import { useInstalare, PasiInstalare, BandaInstalare, MesajGata } from './chatInstalare.jsx'
 import { legaturaErp } from './chatHost.js'
 import { Marca } from './chatTema.jsx'
@@ -72,6 +72,8 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
   const inchideParticipanti = useCallback(() => setParticipanti(false), [])
   useEffect(() => { setParticipanti(false) }, [idDeschis])   // altă conversație / înapoi la listă: fereastra se închide
   const [chatNou, setChatNou] = useState(false)
+  const [mesajNou, setMesajNou] = useState(false)
+  const inchideMesajNou = useCallback(() => setMesajNou(false), [])
   const [pasi, setPasi] = useState(false)
   const instalare = useInstalare()
   const zona = useZonaVizibila(mobil)   // telefon: deasupra tastaturii
@@ -158,6 +160,8 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
           borderRight: mobil ? 'none' : `1px solid ${T.border}`, minHeight: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '10px 10px 10px 14px', paddingTop: mobil ? 'calc(10px + env(safe-area-inset-top))' : 10, background: T.antet, borderBottom: `1px solid ${T.border}` }}>
             <div style={{ flex: 1, minWidth: 0 }}><Marca T={T} /></div>
+            {/* conversația în doi apare DOAR cu etapa 3 aplicată (fn_chat_directe_mele răspunde); înainte, nimic nou pe ecran */}
+            {st.et3 === true && <ButonIcon T={T} titlu="Mesaj nou (conversație în doi)" onClick={() => setMesajNou(true)}>✏️</ButonIcon>}
             <ButonIcon T={T} titlu="Chat nou" onClick={() => setChatNou(true)}>➕</ButonIcon>
             <ButonIcon T={T} titlu={pushActiv ? 'Notificări pornite' : 'Notificări'} onClick={deschidePanouPush} activ={pushActiv}>{pushActiv ? '🔔' : '🔕'}</ButonIcon>
             <ButonIcon T={T} titlu={tema === 'inchisa' ? 'Temă deschisă' : 'Temă închisă'} onClick={comutaTema}>{tema === 'inchisa' ? '☀️' : '🌙'}</ButonIcon>
@@ -193,14 +197,16 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
                   style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 12, background: 'transparent', border: 'none', padding: 0, textAlign: 'left', color: 'inherit', font: 'inherit', cursor: 'pointer' }}>
                 <AvatarChat chat={chatActiv} size={40} T={T} />
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 16, fontWeight: 700, color: T.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{chatActiv.name}</div>
+                  <div data-test="antet-nume" style={{ fontSize: 16, fontWeight: 700, color: T.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{chatActiv.name}</div>
                   <div style={{ fontSize: 12.5, color: T.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {membri.length ? membri.map(m => m.name).filter(Boolean).join(', ') : `${chatActiv.total_members || 0} membri`}
+                    {/* în doi: numele CELUILALT e titlul; dedesubt nu se mai repetă lista de membri */}
+                    {chatActiv.direct ? (chatActiv.poate_scrie === false ? 'Cont inactiv · doar citire' : 'Conversație în doi')
+                      : membri.length ? membri.map(m => m.name).filter(Boolean).join(', ') : `${chatActiv.total_members || 0} membri`}
                     {membri.some(m => m.user_id !== uid && onlineIds.has(m.user_id)) && <span style={{ color: T.green }}> · ● online</span>}
                   </div>
                 </div>
                 </button>
-                {chatActiv.muted && <span title="Fără sunet" style={{ color: T.dim }}>🔕</span>}
+                {chatActiv.muted && <span title={st.et3 === true ? 'Fără sunet (te anunță doar mențiunile cu @)' : 'Fără sunet'} style={{ color: T.dim }}>🔕</span>}
                 {chatActiv.my_role === 'admin' && <ButonIcon T={T} titlu="Membri și admini" onClick={() => setAdmin(true)}>⚙️</ButonIcon>}
               </div>
               <CorpConversatie motor={motor} st={st} uid={uid} T={T} mobil={mobil} inGrup={inGrup} cuLocatie />
@@ -244,7 +250,12 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
       {participanti && chatActiv && (
         <ParticipantiModal chat={chatActiv} membri={membri} eroare={st.membriEroare} uid={uid} onlineIds={onlineIds} T={T} onInchide={inchideParticipanti}
           onReincearca={() => motor?.reincarcaMembri()}
-          onModifica={chatActiv.my_role === 'admin' ? () => { setParticipanti(false); setAdmin(true) } : null} />
+          onModifica={chatActiv.my_role === 'admin' && !chatActiv.direct ? () => { setParticipanti(false); setAdmin(true) } : null}
+          faraSunet={motor ? { et3: st.et3, onSchimba: v => motor.seteazaFaraSunet(chatActiv.id, v) } : null} />
+      )}
+      {mesajNou && st.et3 === true && (
+        <MesajNouModal motor={motor} directe={st.directe} T={T} onInchide={inchideMesajNou}
+          onDeschis={id => { setMesajNou(false); navigate(`/c/${id}`) }} />
       )}
       {admin && chatActiv && (
         <AdminChatModal chat={chatActiv} members={membri} currentUserId={uid} onClose={() => setAdmin(false)}

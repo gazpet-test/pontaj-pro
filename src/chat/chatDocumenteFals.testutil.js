@@ -44,7 +44,10 @@ function trimiteFals(s, uid, a) {
   if (!f) return { data: null, error: { code: 'PT409', message: 'CHAT_DOC_NEINCARCAT' }, status: 409 }
   if (f.proprietar !== uid) return { data: null, error: { code: '42501', message: 'CHAT_ACCES_REFUZAT' }, status: 403 }
   if (s.chat_documente.some(x => x.cale === a.p_cale)) return { data: null, error: { code: '23505', message: 'CHAT_DOC_DEJA_TRIMIS' }, status: 409 }
-  // INSERT-ul mesajului: cheia străină a citatului (același chat), după lacăt și după căutarea cheii; 23503 = nimic scris
+  // INSERT-ul mesajului: întâi trigger-ul conversațiilor în doi (20270327a, PT409 dacă un cont e inactiv), apoi cheia străină a
+  // citatului (același chat), după lacăt și după căutarea cheii; ambele = nimic scris
+  const di = s.verificaDirectScriere ? s.verificaDirectScriere(a.p_chat_id, uid) : null
+  if (di) return { data: null, error: di, status: 409 }
   const fk = s.verificaCitat ? s.verificaCitat(a.p_chat_id, a.p_reply_to_id ?? null) : null
   if (fk) return { data: null, error: fk, status: 409 }
   const ext = a.p_cale.split('.').pop()
