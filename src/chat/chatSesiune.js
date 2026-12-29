@@ -16,9 +16,14 @@ export function laEvenimentAuthChat(ev, session, s = stocareImplicita()) {
   else if (session?.user?.id) curataChatLocalSigur(session.user.id, s)
 }
 
-/** înainte de ieșire: mesajele încă netrimise se pierd (coada e a contului) → omul confirmă; true = poate ieși */
-export function confirmaIesireChat(uid, confirma = t => window.confirm(t), s = stocareImplicita()) {
+/** înainte de ieșire: mesajele încă netrimise se pierd (coada e a contului) → omul confirmă; true = poate ieși.
+ *  partajari = expedierile „Partajare” (Chat Web) cu Trimite apăsat și neconfirmate, care se șterg tot la ieșire (chatPartajare.js) */
+export function confirmaIesireChat(uid, confirma = t => window.confirm(t), s = stocareImplicita(), partajari = 0) {
   const netrimise = numaraNetrimiseChat(uid, s)
-  if (netrimise <= 0) return true
-  return !!confirma(`Ai ${netrimise} ${netrimise === 1 ? 'mesaj netrimis' : 'mesaje netrimise'} în chat. Dacă ieși acum, se pierd. Ieși oricum?`)
+  const p = Number.isSafeInteger(partajari) && partajari > 0 ? partajari : 0
+  if (netrimise <= 0 && p <= 0) return true
+  const parti = []
+  if (netrimise > 0) parti.push(`${netrimise} ${netrimise === 1 ? 'mesaj netrimis' : 'mesaje netrimise'}`)
+  if (p > 0) parti.push(`${p} ${p === 1 ? 'partajare netrimisă' : 'partajări netrimise'} (din meniul Partajare al telefonului)`)
+  return !!confirma(`Ai ${parti.join(' și ')} în chat. Dacă ieși acum, se pierd. Ieși oricum?`)
 }

@@ -16,6 +16,8 @@ import { useZonaVizibila, stilZona } from './zonaVizibila.js'
 import { supabase } from '../lib/supabase.js'
 import { STARE as STARE_PUSH, mediu as mediuImplicit, etichetaChat, paginaPoateNotifica } from './chatPush.js'
 import { usePushChat, PanouNotificari } from './chatPushPanou.jsx'
+import PaginaPartajare from './ChatPartajare.jsx'
+import { reiaExpedieri, aboneazaExpirari, textExpirata } from './chatPartajare.js'
 
 export const LATIME_MOBIL = 760
 export const TITLU = 'Chat Web Gazpet'
@@ -54,6 +56,7 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
   const navigate = useNavigate()
   const potrivire = useMatch('/c/:id')
   const peRadacina = useMatch('/')
+  const pePartajare = useMatch('/partajare')     // după „Partajare” din telefon (ChatPartajare.jsx)
   const idRuta = potrivire ? idDinRuta(potrivire.params.id) : null
   const chatActiv = idRuta != null ? st.chats.find(c => c.id === idRuta) || null : null
   // conversația cerută nu există (sau omul nu mai e membru): se spune, nu se deschide nimic
@@ -72,6 +75,21 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
   const [pasi, setPasi] = useState(false)
   const instalare = useInstalare()
   const zona = useZonaVizibila(mobil)   // telefon: deasupra tastaturii
+
+  // „Partajare”: expedierile începute (Trimite apăsat) și neconfirmate se reiau cu același cont, în conversația aleasă, cu aceleași chei
+  // (la pornire, la revenirea internetului și a ferestrei); la 24 de ore elementele netrimise se retrag, depozitul se șterge și omul vede
+  // câte nu au fost confirmate (anunțul vine pe motor, și de la expedierea pornită din pagina de alegere)
+  const [partajariExpirate, setPartajariExpirate] = useState([])
+  useEffect(() => {
+    if (!motor) return undefined
+    let viu = true
+    const dezab = aboneazaExpirari(motor, x => { if (viu) setPartajariExpirate(l => (l.some(y => y.id === x.id) ? l : [...l, x])) })
+    const reia = () => { reiaExpedieri({ motor, uid }).catch(() => {}) }
+    reia()
+    window.addEventListener('online', reia)
+    window.addEventListener('focus', reia)
+    return () => { viu = false; dezab(); window.removeEventListener('online', reia); window.removeEventListener('focus', reia) }
+  }, [motor, uid])
 
   // motorul deschide doar o conversație care există în listă (răspunsurile întârziate ale celei părăsite le ignoră motorul)
   useEffect(() => { if (motor) motor.deschideConversatie(idDeschis) }, [motor, idDeschis])
@@ -115,7 +133,16 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
   // instalată (appinstalled / acceptată): pașii nu mai au rost, rămâne doar mesajul „Gata”
   useEffect(() => { if (instalare.gata) setPasi(false) }, [instalare.gata])
 
-  if (!potrivire && !peRadacina) return <Navigate to="/" replace />
+  if (!potrivire && !peRadacina && !pePartajare) return <Navigate to="/" replace />
+  if (pePartajare) {
+    return (
+      <div data-test="chat-web" data-tema={tema} style={{ height: '100dvh', display: 'flex', background: T.bg, color: T.text, overflow: 'hidden', ...(mobil ? stilZona(zona) : {}) }}>
+        {/* o partajare nouă (alt id) = pagină nouă: o trimitere încă în lucru a celei vechi nu mai schimbă ecranul (L24) */}
+        <PaginaPartajare key={locatie.search} motor={motor} st={st} uid={uid} T={T} cautare={locatie.search}
+          onDeschide={id => navigate(`/c/${id}`, { replace: true })} onInapoi={() => navigate('/', { replace: true })} />
+      </div>
+    )
+  }
 
   const membri = st.membriChatId === idDeschis ? st.membri : []
   const inGrup = !!chatActiv && (chatActiv.is_general || (chatActiv.total_members || 0) > 2)
@@ -136,6 +163,13 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
             <ButonIcon T={T} titlu={tema === 'inchisa' ? 'Temă deschisă' : 'Temă închisă'} onClick={comutaTema}>{tema === 'inchisa' ? '☀️' : '🌙'}</ButonIcon>
             {!instalare.instalata && <ButonIcon T={T} titlu="Instalează pe calculator / telefon" onClick={instaleaza}>📲</ButonIcon>}
           </div>
+          {partajariExpirate.map(x => (
+            <div key={x.id} role="alert" data-test="partajare-expirata" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '8px 12px', fontSize: 12.5, lineHeight: 1.45, color: T.text, background: T.red + '18', borderBottom: `1px solid ${T.border}` }}>
+              <div style={{ flex: 1 }}>{textExpirata({ trimis: x.trimis, numeChat: st.chats.find(c => c.id === x.chatId)?.name || '', ramase: x.ramase })}</div>
+              <button type="button" onClick={() => setPartajariExpirate(l => l.filter(y => y.id !== x.id))}
+                style={{ background: 'transparent', border: `1px solid ${T.border2}`, color: T.text, borderRadius: 6, padding: '2px 10px', cursor: 'pointer', fontFamily: 'inherit' }}>Am înțeles</button>
+            </div>
+          ))}
           <ListaConversatii st={st} activId={idDeschis} mobil={mobil} T={T} onAlege={id => navigate(`/c/${id}`)}
             subCautare={instalare.arataBanda ? <BandaInstalare T={T} onInstaleaza={instaleaza} onAmana={instalare.amana} /> : null} />
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', paddingBottom: mobil ? 'calc(8px + env(safe-area-inset-bottom))' : 8, borderTop: `1px solid ${T.border}`, background: T.antet }}>
@@ -169,7 +203,7 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
                 {chatActiv.muted && <span title="Fără sunet" style={{ color: T.dim }}>🔕</span>}
                 {chatActiv.my_role === 'admin' && <ButonIcon T={T} titlu="Membri și admini" onClick={() => setAdmin(true)}>⚙️</ButonIcon>}
               </div>
-              <CorpConversatie motor={motor} st={st} uid={uid} T={T} mobil={mobil} inGrup={inGrup} />
+              <CorpConversatie motor={motor} st={st} uid={uid} T={T} mobil={mobil} inGrup={inGrup} cuLocatie />
             </>
           ) : inexistenta ? (
             <div role="alert" data-test="conv-inexistenta" style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14, padding: 30, textAlign: 'center' }}>

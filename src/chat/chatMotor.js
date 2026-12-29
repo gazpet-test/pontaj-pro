@@ -43,8 +43,9 @@ export const STARE_GOALA = Object.freeze({
   // mențiunile necitite pe conversație ({ [chatId]: true }), citite odată cu lista; eroarea lor nu atinge lista (rămâne ultima știută)
   mentiuni: {},
 })
-const MARIME_MAXIMA_POZA = 8 * 1024 * 1024
+export const MARIME_MAXIMA_POZA = 8 * 1024 * 1024
 const BUCKET = 'chat-imagini'
+const UUID_CHEIE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /** stocare de rezervă în memorie (aceeași interfață ca localStorage) */
 export function stocareMemorie(initial = {}) {
@@ -489,13 +490,24 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
   // fila asta poate trimite mesajul: cu Web Locks oricare (una odată); fără ele doar al ei, sau oricare dacă serverul deosebește dublurile
   const poateTrimiteAici = x => lacateMerg || x.tab === tabId || st.suportClientId === true
 
-  function trimiteText(chatId, text) {
-    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
+  // clientId dat din afară (reluarea unei expedieri „Partajare”, chatPartajare.js): ACEEAȘI cheie la fiecare reluare → ce a ajuns deja
+  // se recunoaște pe server (sender_id + client_id; la poze / documente și calea unică, care iese din cheie); elementul deja în lucru
+  // aici nu se dublează. Fără el: cheie nouă, ca până acum. inchis: true = motorul oprit (nu e un refuz al elementului)
+  const cheieData = (clientId, exista) => {
+    if (clientId == null) return { cid: null }
+    const c = String(clientId).toLowerCase()
+    if (!UUID_CHEIE.test(c)) return { eroare: { ok: false, motiv: 'Cheie de trimitere invalidă.' } }
+    return exista(c) ? { eroare: { ok: true, client_id: c, exista: true } } : { cid: c }
+  }
+  function trimiteText(chatId, text, { clientId = null } = {}) {
+    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.', inchis: true }
     const id = Number(chatId)
     if (!(Number.isSafeInteger(id) && id > 0)) return { ok: false, motiv: 'Nicio conversație aleasă.' }
     const v = L.verificaText(text)
     if (!v.ok) return v
-    const el = { client_id: uuid(), chat_id: id, content: v.text, creat_local: isoAcum(), stare: 'asteptare', incercari: 0, tab: tabId }
+    const k = cheieData(clientId, c => L.citesteCoada(stocare, userId).some(x => x.client_id === c))
+    if (k.eroare) return k.eroare
+    const el = { client_id: k.cid || uuid(), chat_id: id, content: v.text, creat_local: isoAcum(), stare: 'asteptare', incercari: 0, tab: tabId }
     if (!puneElement(el)) return { ok: false, motiv: 'Mesajul nu s-a putut pune în coadă.' }   // întâi în coadă (cheia există înainte de orice cerere)
     golesteCoada()
     return { ok: true, client_id: el.client_id }
@@ -660,8 +672,8 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
   // ─── poze (în memoria filei: fișierul nu se păstrează după închidere) ───
   const inZbor = new Set()
   const actualizeazaImagine = (cid, patch) => set({ imagini: st.imagini.map(x => (x.client_id === cid ? { ...x, ...(typeof patch === 'function' ? patch(x) : patch) } : x)) })
-  function trimiteImagine(chatId, fisier, text = '') {
-    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
+  function trimiteImagine(chatId, fisier, text = '', { clientId = null } = {}) {
+    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.', inchis: true }
     const id = Number(chatId)
     if (!(Number.isSafeInteger(id) && id > 0)) return { ok: false, motiv: 'Nicio conversație aleasă.' }
     if (!fisier || !String(fisier.type || '').startsWith('image/')) return { ok: false, motiv: 'Se pot trimite doar imagini.' }
@@ -669,8 +681,11 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (fisier.size > MARIME_MAXIMA_POZA) return { ok: false, motiv: 'Imaginea e prea mare (max. 8 MB).' }
     const t = String(text ?? '').trim()
     if (t.length > L.LUNGIME_MAXIMA) return { ok: false, motiv: `Textul are ${t.length} caractere; se pot trimite cel mult ${L.LUNGIME_MAXIMA}.` }
-    const cid = uuid()
-    const el = { client_id: cid, chat_id: id, content: t, creat_local: isoAcum(), stare: 'asteptare', incercari: 0, imagine: true,
+    const k = cheieData(clientId, c => st.imagini.some(x => x.client_id === c))
+    if (k.eroare) return k.eroare
+    const cid = k.cid || uuid()
+    // reluare (cheie dată): poza poate fi deja pe server (fișier și / sau mesaj) → întâi căutarea după calea unică, ca la a doua încercare
+    const el = { client_id: cid, chat_id: id, content: t, creat_local: isoAcum(), stare: 'asteptare', incercari: 0, imagine: true, reluare: !!k.cid,
       fisier, cale: `${id}/${cid}.${L.extensiePoza(fisier)}`, incarcat: false, previzualizare: urlObiect.creeaza(fisier) }
     set({ imagini: [...st.imagini, el] })
     golesteCoada()
@@ -716,7 +731,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       let el = st.imagini.find(x => x.client_id === cid)
       if (!el || el.stare !== 'asteptare') return 'sari'
       if (nav?.onLine === false) return 'opreste'
-      if (el.incercari > 0 || el.incarcat) {
+      if (el.incercari > 0 || el.incarcat || el.reluare) {
         const g = await cautaDupaCale(el.cale)      // calea e unică (uuid): o poză deja trimisă se recunoaște și fără client_id
         if (oprit) return 'opreste'
         if (g === undefined) return 'opreste'
@@ -737,6 +752,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         const cuCheie = st.suportClientId !== false
         const rand = { chat_id: el.chat_id, sender_id: userId, content: el.content, imagine_path: el.cale }
         if (cuCheie) rand.client_id = el.client_id
+        actualizeazaImagine(cid, { mesajIncercat: true })        // de aici mesajul poate fi scris (retrage: nu se mai scoate fără lămurire)
         const r = await cuTimp(client.from('chat_messages').insert(rand).select(cuCheie ? L.COLOANE_CU_CLIENT : L.COLOANE).single())
         if (oprit) return 'opreste'
         if (!r.error && r.data) { if (cuCheie) seteazaSuport(true); confirmaImagine(cid, r.data); return 'ok' }
@@ -746,6 +762,11 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
           const g = await cautaDupaCale(el.cale)
           if (oprit) return 'opreste'
           if (g) { confirmaImagine(cid, g); return 'ok' }
+          // cheia (expeditor, client_id) e deja a unui mesaj al meu pe altă cale (aceeași partajare trimisă din altă filă fără Web Locks,
+          // altă conversație): mesajul există o dată, deci poza e trimisă; fișierul urcat aici rămâne nefolosit (ca la refuz)
+          const k = cuCheie ? await citesteDupaCheie(el.client_id) : undefined
+          if (oprit) return 'opreste'
+          if (k) { confirmaImagine(cid, k); return 'ok' }
           return 'opreste'
         }
         if (tip === 'sesiune' || tip === 'necunoscut') return 'opreste'
@@ -753,7 +774,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         // (altfel „Șterge” / „Reîncearcă” trebuie să știe că fișierul e încă pe server)
         const sters = await stergeFisier(el.cale)
         if (oprit) return 'opreste'
-        actualizeazaImagine(cid, { stare: 'esuat', incarcat: !sters, motiv: L.textEroare(r.error) })
+        actualizeazaImagine(cid, { stare: 'esuat', incarcat: !sters, mesajIncercat: false, motiv: L.textEroare(r.error) })
         return 'ok'
       }
       return 'opreste'
@@ -830,8 +851,8 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
   function reincarcaDocumente() { if (!oprit) return asiguraDocumente(st.conv.mesaje) }
 
   /** trimiterea unui document: verificările locale (tip, mărime, nume, conținut) ÎNAINTE de orice încărcare; apoi coada documentelor */
-  async function trimiteDocument(chatId, fisier) {
-    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
+  async function trimiteDocument(chatId, fisier, { clientId = null } = {}) {
+    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.', inchis: true }
     const id = Number(chatId)
     if (!(Number.isSafeInteger(id) && id > 0)) return { ok: false, motiv: 'Nicio conversație aleasă.' }
     if (st.docSuport === false) return { ok: false, motiv: 'Documentele nu sunt încă disponibile.' }
@@ -839,8 +860,11 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (!v.ok) return v
     const c = await D.verificaContinut(fisier, v.extensie)
     if (!c.ok) return c
-    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
-    const cid = String(uuid()).toLowerCase()
+    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.', inchis: true }
+    // reluarea cu aceeași cheie: fișierul deja urcat răspunde „există” (merge mai departe), iar fn_chatdoc_trimite întoarce același mesaj
+    const k = cheieData(clientId, c => st.documente.some(x => x.client_id === c))
+    if (k.eroare) return k.eroare
+    const cid = k.cid || String(uuid()).toLowerCase()
     const el = { client_id: cid, chat_id: id, content: D.continutDocument(v.nume), creat_local: isoAcum(), stare: 'asteptare', faza: 'coada',
       incercari: 0, document: true, fisier, cale: `${id}/${cid}.${v.extensie}`, nume: v.nume, extensie: v.extensie, mime: v.mime,
       marime: v.marime, incarcat: false, progres: 0, motiv: null, anulat: false, trimitereIncercata: false }
@@ -986,6 +1010,11 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         if (oprit) return 'opreste'
         if (g === undefined) { actualizeazaDocument(cid, { faza: 'coada' }); return 'opreste' }
         if (g) { await confirmaDocumentDinRand(cid, g); return 'ok' }
+        // cheia mea e deja a unui mesaj pe altă cale (aceeași partajare din altă filă, altă conversație): documentul e trimis o dată
+        const k = await citesteDupaCheie(el.client_id)
+        if (oprit) return 'opreste'
+        if (k === undefined) { actualizeazaDocument(cid, { faza: 'coada' }); return 'opreste' }
+        if (k) { confirmaDocument(cid, k); return 'ok' }
       }
       // după o încercare anterioară cu rezultat necunoscut (el = starea dinaintea acestui apel), doar un refuz al funcției de DUPĂ lacăt
       // e concludent; un refuz de dinaintea ei (schema veche PGRST202, drept, cale) lasă incertitudinea: documentul rămâne „Se verifică…”
@@ -1041,6 +1070,58 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (docZbor.has(cid)) return                             // între pași: trimiteUnDocument vede „anulat” înaintea trimiterii
     docZbor.add(cid)
     try { await curataAnulat(cid) } finally { docZbor.delete(cid) }
+  }
+
+  // ─── retragerea unui element (DOAR expirarea unei expedieri „Partajare”, chatPartajare.js; trimiterile obișnuite nu o folosesc) ───
+  // Scoate elementul din motor numai dacă nicio cerere de MESAJ n-a plecat pentru el și nu mai poate pleca. Răspuns:
+  // 'retras' (scos; nimic scris pe server și nimic nu-l mai trimite) | 'in_zbor' (o cerere e pe drum chiar acum) | 'necunoscut' (o cerere
+  // anterioară are rezultat neștiut, sau serverul nu s-a putut întreba: elementul rămâne și se lămurește prin reluarea cu aceeași cheie)
+  // | 'iesit' (mesajul cu cheia asta e pe server) | 'refuzat' (refuz sigur / fără cheie: e în conversație, decide omul).
+  // Textul stă în coada comună a filelor (localStorage): se retrage sub lacătul cozii (aceleași reguli ca golirea), ca nicio filă să nu-l
+  // trimită între citire și ștergere. Un element pe care motorul nu-l mai are se caută pe server după cheie.
+  async function dupaCheie(cid) {
+    const g = await citesteDupaCheie(cid)
+    if (oprit || g === undefined) return 'necunoscut'
+    return g ? 'iesit' : 'retras'
+  }
+  async function retrageText(cid) {
+    const x = L.citesteCoada(stocare, userId).find(e => e.client_id === cid)
+    if (!x) return dupaCheie(cid)
+    if (x.stare === 'esuat' || x.stare === 'necunoscut') return 'refuzat'
+    if (x.incercari > 0) return 'necunoscut'                   // încercarea se notează ÎNAINTEA cererii: poate a plecat
+    modificaElement(cid, e => (e.stare === 'asteptare' && !(e.incercari > 0) ? null : e))
+    return L.citesteCoada(stocare, userId).some(e => e.client_id === cid) ? 'necunoscut' : 'retras'
+  }
+  async function retrage(clientId, fel) {
+    if (oprit) return 'necunoscut'
+    const cid = String(clientId ?? '').toLowerCase()
+    if (!UUID_CHEIE.test(cid)) return 'necunoscut'
+    if (fel === 'text') {
+      const r = await cuLacat(() => retrageText(cid))
+      return r === 'ocupat' ? 'in_zbor' : r === 'opreste' ? 'necunoscut' : r
+    }
+    if (fel === 'poza') {
+      const img = st.imagini.find(x => x.client_id === cid)
+      if (!img) return dupaCheie(cid)
+      if (inZbor.has(cid)) return 'in_zbor'
+      if (img.stare === 'esuat') return 'refuzat'
+      if (img.mesajIncercat) return 'necunoscut'
+      urlObiect.elibereaza(img.previzualizare)
+      set({ imagini: st.imagini.filter(x => x.client_id !== cid) })
+      // fișierul poate fi deja urcat (fără mesaj): curățarea de pe drumul existent (fără drept de ștergere rămâne pe server)
+      if (img.incarcat || img.incercari > 0) stergeFisier(img.cale).then(ok => { if (!ok) console.warn('chat: fișierul pozei retrase nu s-a putut șterge de pe server') }, () => {})
+      return 'retras'
+    }
+    if (fel === 'document') {
+      const d = docEl(cid)
+      if (!d) return dupaCheie(cid)
+      if (docZbor.has(cid)) return 'in_zbor'
+      if (d.stare === 'esuat') return 'refuzat'
+      if (d.rpcNecunoscut) return 'necunoscut'
+      scoateDocument(cid)                                       // fișierul urcat rămâne pe server (clienții nu șterg; curățarea = serverul)
+      return 'retras'
+    }
+    return 'necunoscut'
   }
 
   /** legătură semnată SCURTĂ (2 min), cerută la apăsare; descarca = cu numele original (Content-Disposition: attachment) */
@@ -1227,10 +1308,10 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     stare: () => st,
     aboneaza: f => { abonati.add(f); return () => { abonati.delete(f) } },
     laEveniment: f => { ascultatoriEv.add(f); return () => { ascultatoriEv.delete(f) } },
-    porneste, opreste,
+    porneste, opreste, esteOprit: () => oprit,
     incarcaChats: loadChats, deschideConversatie, incarcaMaiVechi, incarcaPanaLa, sincronizeaza, reincarcaMembri,
     trimiteText, trimiteImagine, reincearca, renunta, golesteCoada,
-    trimiteDocument, anuleazaDocument, linkDocument, verificaDocumente, reincarcaDocumente,
+    trimiteDocument, anuleazaDocument, linkDocument, verificaDocumente, reincarcaDocumente, retrage,
     seteazaVizibil, poateMarcaCitit, asiguraUrlImagini, reinnoiesteUrl,
     ciorna, scrieCiorna, creeazaChat,
     // doar pentru teste / diagnostic

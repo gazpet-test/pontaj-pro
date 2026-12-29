@@ -14,5 +14,28 @@
     { "src": "/chat/icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "/chat/icon-512.png", "sizes": "512x512", "type": "image/png" },
     { "src": "/chat/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
-  ]
+  ],
+  "share_target": {
+    "action": "/chat/partajare-primire",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "titlu",
+      "text": "text",
+      "url": "url",
+      "files": [
+        {
+          "name": "fisiere",
+          "accept": [
+            ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".csv", ".txt", ".dwg", ".dxf", ".zip",
+            "application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-powerpoint",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/vnd.oasis.opendocument.text",
+            "application/vnd.oasis.opendocument.spreadsheet", "text/csv", "text/plain", "application/acad", "application/dxf", "application/zip",
+            "application/x-zip-compressed", "image/*"
+          ]
+        }
+      ]
+    }
+  }
 }

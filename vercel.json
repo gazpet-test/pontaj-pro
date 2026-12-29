@@ -47,6 +47,17 @@
   ],
   "redirects": [
     {
+      "source": "/chat/partajare-primire",
+      "has": [
+        {
+          "type": "host",
+          "value": "chat.gazpet.ro"
+        }
+      ],
+      "destination": "/chat/partajare?eroare=fara-sw",
+      "statusCode": 303
+    },
+    {
       "source": "/:path((?!redari/raspuns/[^/]+/?$|redari/informare/?$|assets/|icon-192\\.png$|icon-512\\.png$|icon-maskable-512\\.png$|apple-touch-icon\\.png$|manifest\\.webmanifest$|favicon\\.ico$).*)",
       "has": [
         {
