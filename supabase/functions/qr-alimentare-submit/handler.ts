@@ -14,6 +14,10 @@
 //                tronson (tronson_id sau tronson_nu_stiu) se refuză ÎNAINTEA oricărei scrieri (nici bon, nici poze, nici alimentare): 400
 //                TRONSON_BON_COMUN_NOU; tronsonul se completează din Logistică. Bonul comun nou + alimentarea nu sunt atomice (RPC separat = datorie
 //                separată), deci tronsonul nu are voie să poată pica alimentarea DUPĂ ce bonul s-a scris. Fără tronson: calea veche, neschimbată.
+// 29.12.2026 v13: CHEIA CERERII și la Rompetrol / Alte stații („individual” și „leagă de bon”): qr_cerere_id (UUID) scris la INSERT, pe
+//                coloana și indexul unic existente (logistica_alimentari_qr_cerere_id_key, 20270210b). Retrimiterea cu aceeași cheie: aceleași
+//                date = succes cu alimentarea existentă (deja: true), fără rând / fișier nou, fără limita pe oră; date diferite = 409 CERERE_ALTA.
+//                Fără cheie (pagini vechi) și „bon comun nou” (două scrieri netranzacționale): exact calea de dinainte. Rezervorul: neschimbat.
 // 02.07.2026 v10: protecție ore↔km — kilometraj introdus greșit în câmpul ore (vehicule cu plăcuță)
 //                se mută automat în km; valori peste plafonul BD nu mai pică pe constraint.
 // 07.06.2026 v9: prag auto-inchidere bon comun 0.5L → 5L
@@ -178,6 +182,40 @@ export async function uploadFotoPompaOscar(supabase: any, active_id: number, cer
   } catch (_) { return { eroare: "upload" }; }
 }
 
+// ── Cheia cererii la Rompetrol / Alte stații (v13, 29.12.2026) ──────────────────────────────────────────────────────────────────────────
+// Indexul unic al cheii (constrângerea din 20270210b): DOAR un 23505 pe el înseamnă „cheia există deja” (alt 23505 rămâne eroare).
+export const INDEX_CHEIE_CERERE = "logistica_alimentari_qr_cerere_id_key";
+// Coloanele rândului existent comparate cu cererea (utilaj, șofer, sursă, litri, șantier, bon, tronson, ore / km) + ce intră în răspuns
+export const COLOANE_CERERE_STATIE = "id, active_id, qr_sofer_id, qr_sursa, cantitate_litri, site_id, bon_comun_id, tronson_id, tronson_nu_stiu, " +
+  "ore_la_alimentare, km_la_alimentare, qr_status";
+// Cheia se aplică doar acolo unde alimentarea e UN singur INSERT; „bon comun nou” (bon + alimentare, netranzacțional) rămâne fără cheie.
+export const cheiaSeAplica = (sursa: unknown, mode: unknown) =>
+  (sursa === "rompetrol" || sursa === "benzinarie") && (mode === "individual" || mode === "leaga_bon");
+// numeric(10,2) în BD: două cantități cu aceeași valoare la 2 zecimale dau același rând
+const sutimi = (x: unknown) => Math.round(Number(x) * 100);
+const nrSauNull = (x: unknown) => (x == null ? null : Number(x));
+
+// Pozele cu cheia cererii: calea = <activ>/<sursa>_<cheie>_<tip>_<sha256 al conținutului>.<ext> → retrimiterea aceleiași poze (după un
+// rezultat necunoscut, înaintea INSERT-ului, sau cererea care pierde cursa) nu face un al doilea fișier: fișierul existent pe cale = același
+// conținut. Eșecul urcării = fără poză (null), exact ca uploadFoto (comportamentul de azi al acestor surse).
+// deno-lint-ignore no-explicit-any
+export async function uploadFotoCuCheie(supabase: any, active_id: number, sursa: string, cheie: string, tip: string, foto_base64: string): Promise<string | null> {
+  try {
+    const base64Clean = foto_base64.replace(/^data:image\/\w+;base64,/, "");
+    const binary = Uint8Array.from(atob(base64Clean), c => c.charCodeAt(0));
+    if (binary.length === 0 || binary.length > 5 * 1024 * 1024) return null;
+    const ext = foto_base64.includes("image/png") ? "png" : "jpg";
+    const sha = [...new Uint8Array(await crypto.subtle.digest("SHA-256", binary))].map(b => b.toString(16).padStart(2, "0")).join("");
+    const cale = `${active_id}/${sursa}_${cheie}_${tip}_${sha}.${ext}`;
+    const { error } = await supabase.storage.from("qr-bonuri").upload(cale, binary, {
+      contentType: ext === "png" ? "image/png" : "image/jpeg", upsert: false,
+    });
+    if (!error) return cale;
+    const exista = String(error.statusCode ?? "") === "409" || /already exists|duplicate/i.test(String(error.message ?? ""));
+    return exista ? cale : null;
+  } catch (_) { return null; }
+}
+
 // deno-lint-ignore no-explicit-any
 async function genCodBon(supabase: any): Promise<string> {
   for (let i = 0; i < 20; i++) {
@@ -279,6 +317,16 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     cerereDinPagina = cheieValida;
     cerereOscar = cheieValida ? String(qr_cerere_id).toLowerCase() : crypto.randomUUID();
   }
+  // v13: cheia la Rompetrol / Alte stații („individual” / „leagă de bon”). Lipsă (null / absentă) = pagina veche, calea de dinainte;
+  // prezentă dar nu UUID = 400, nimic citit / scris în afara jurnalului. La „bon comun nou” cheia NU se folosește (nici verificată).
+  let cheieStatie: string | null = null;
+  if (cheiaSeAplica(qr_sursa, mode) && qr_cerere_id != null) {
+    if (typeof qr_cerere_id !== "string" || !RE_UUID.test(qr_cerere_id)) {
+      await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "cheie: cerere invalida" });
+      return json({ error: "Pagina e veche — reîncarcă pagina și trimite din nou.", cod: "CERERE_INVALIDA" }, 400);
+    }
+    cheieStatie = qr_cerere_id.toLowerCase();
+  }
 
   const { data: utilaj, error: utilajErr } = await supabase
     .from("logistica_active")
@@ -286,9 +334,10 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     .eq("id", active_id).maybeSingle();
   // r4 (Jakarinos r3): la rezervor cu cheia paginii, o EROARE de citire (nu „utilaj inexistent”) e rezultat necunoscut, nu refuz:
   // cererea poate fi deja salvată; aceeași cheie la retrimitere
-  const reconciliere = qr_sursa === "oscar" && cerereDinPagina;
+  // v13: aceeași regulă pentru Rompetrol / Alte stații cu cheia paginii (cererea poate fi deja salvată → necunoscut, nu refuz sigur)
+  const reconciliere = (qr_sursa === "oscar" && cerereDinPagina) || cheieStatie != null;
   const necunoscutInainte = async (ce: string) => {
-    await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `oscar: ${ce} a picat` });
+    await logAudit(supabase, { active_id, pin, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `${cheieStatie ? "cheie" : "oscar"}: ${ce} a picat` });
     return json({ error: mesajRefuzOscar({}).mesaj, necunoscut: true }, 503);
   };
   if (utilajErr && reconciliere) return await necunoscutInainte("citirea utilajului");
@@ -366,6 +415,19 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     }
     cerereSalvata = !!ex;
   }
+  // v13: Rompetrol / Alte stații cu cheia paginii — căutarea rândului cheii DUPĂ PIN (nimic despre cererea existentă înaintea PIN-ului);
+  // citirea picată = necunoscut (503), nu „nesalvată” → nicio scriere oarbă
+  // deno-lint-ignore no-explicit-any
+  let existentaStatie: any = null;
+  if (cheieStatie) {
+    const { data: ex, error: exErr } = await supabase.from("logistica_alimentari").select(COLOANE_CERERE_STATIE).eq("qr_cerere_id", cheieStatie).maybeSingle();
+    if (exErr) {
+      await logAudit(supabase, { active_id, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "cheie: cautarea cererii a picat" });
+      return json({ error: mesajRefuzOscar({}).mesaj, necunoscut: true }, 503);
+    }
+    existentaStatie = ex ?? null;
+    cerereSalvata = !!ex;
+  }
   if (utilajInactiv && !cerereSalvata) return await refuzInactiv();
 
   const rl: { ok: boolean; count: number; eroare?: boolean } = cerereSalvata ? { ok: true, count: 0 } : await checkRateLimit(supabase, active_id, sofer.employee_id);
@@ -439,6 +501,75 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
         : `✅ Alimentare ${cantitate}L din ${r.statie}. Mulțumim, ${sofer.nume}!`,
     }, 200);
   }
+
+  // ── v13: Rompetrol / Alte stații cu cheia cererii ─────────────────────────────────────────────────────────────────────────────────────
+  // Închiderea automată a bonului comun (≤ 5 L rămași). Cu cheia: CAS pe „deschis” — reluarea (retrimitere / cursa pierdută) o completează
+  // dacă prima cerere a căzut între INSERT și închidere, fără să rescrie un bon deja închis. Fără cheie: exact actualizarea de dinainte.
+  const inchideBonDacaGol = async (bonId: number, doarDeschis: boolean) => {
+    const { data: bonStatus } = await supabase.from("v_bonuri_comune_status").select("litri_ramasi").eq("id", bonId).maybeSingle();
+    if (bonStatus && Number(bonStatus.litri_ramasi) <= PRAG_INCHIDERE_BON_LITRI) {
+      const upd = supabase.from("logistica_bonuri_comune").update({ status: "inchis", inchis_la: new Date().toISOString() }).eq("id", bonId);
+      await (doarDeschis ? upd.eq("status", "deschis") : upd);
+    }
+  };
+  const textBonRamas = async (bonId: number) => {
+    const { data: bs } = await supabase.from("v_bonuri_comune_status").select("litri_ramasi, total_litri_bon, nr_utilaje").eq("id", bonId).maybeSingle();
+    return bs ? ` ${Number(bs.litri_ramasi)}L rămași din ${Number(bs.total_litri_bon)}L (${bs.nr_utilaje} utilaje).` : "";
+  };
+  // „Aceeași cerere” = rândul cheii are aceleași date ca cererea: utilaj, șofer, sursă, litri (la 2 zecimale, ca în BD), șantier, ore / km
+  // (după protecția ore↔km de mai sus, ca la scriere), tronson, bon. Rândul altei surse (inclusiv rezervorul) / altui utilaj = „alta”.
+  // deno-lint-ignore no-explicit-any
+  const comparaCerereStatie = async (ex: any): Promise<"aceeasi" | "alta" | "eroare"> => {
+    const egale = nrSauNull(ex.active_id) === active_id && nrSauNull(ex.qr_sofer_id) === nrSauNull(sofer.employee_id) && ex.qr_sursa === qr_sursa
+      && sutimi(ex.cantitate_litri) === sutimi(cantitate) && nrSauNull(ex.site_id) === siteIdVal
+      && nrSauNull(ex.ore_la_alimentare) === oreVal && nrSauNull(ex.km_la_alimentare) === kmVal
+      && nrSauNull(ex.tronson_id) === tronson.id && (ex.tronson_nu_stiu === true) === tronson.nuStiu;
+    if (!egale) return "alta";
+    if (mode === "individual") return ex.bon_comun_id == null ? "aceeasi" : "alta";
+    // „leagă de bon”: același bon — id-ul are prioritate (ca la scriere); codul se compară pe bonul RÂNDULUI, oricare i-ar fi starea acum
+    // (chiar prima trimitere poate să-l fi închis), deci nu prin căutarea „bon deschis cu codul”
+    if (ex.bon_comun_id == null) return "alta";
+    if (bon_comun_id && Number.isInteger(bon_comun_id)) return nrSauNull(ex.bon_comun_id) === bon_comun_id ? "aceeasi" : "alta";
+    if (bon_cod && /^\d{3,6}$/.test(String(bon_cod))) {
+      const { data: b, error: bErr } = await supabase.from("logistica_bonuri_comune").select("cod_bon").eq("id", ex.bon_comun_id).maybeSingle();
+      if (bErr) return "eroare";
+      return b && String(b.cod_bon) === String(bon_cod) ? "aceeasi" : "alta";
+    }
+    return "alta";
+  };
+  // Răspunsul pentru cheia deja salvată (retrimitere sau cursa pierdută la INSERT): aceleași date = succesul alimentării EXISTENTE (fără rând /
+  // fișier nou; jurnalizat „deja…”, deci în afara limitei pe oră); date diferite = 409 CERERE_ALTA, fără nimic din rândul altei cereri.
+  // deno-lint-ignore no-explicit-any
+  const raspunsCerereExistenta = async (ex: any, cale: string) => {
+    const c = await comparaCerereStatie(ex);
+    if (c === "eroare") {
+      await logAudit(supabase, { active_id, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `cheie: compararea cererii a picat (${cale})` });
+      return json({ error: mesajRefuzOscar({}).mesaj, necunoscut: true }, 503);
+    }
+    if (c === "alta") {
+      await logAudit(supabase, { active_id, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `cheie: CERERE_ALTA (${cale})` });
+      return json({ error: mesajRefuzOscar({ cod: "CERERE_ALTA" }).mesaj, cod: "CERERE_ALTA" }, 409);
+    }
+    if (ex.bon_comun_id) await inchideBonDacaGol(Number(ex.bon_comun_id), true);
+    await logAudit(supabase, { active_id, sofer_id: sofer.employee_id, cantitate, qr_sursa, rezultat: "success", alimentare_id: ex.id, ip, ua,
+      geo_lat: geo_lat ?? null, geo_lng: geo_lng ?? null, error_msg: "deja inregistrata (aceeasi cerere)" });
+    const bonRamas = ex.bon_comun_id ? await textBonRamas(Number(ex.bon_comun_id)) : "";
+    return json({
+      success: true,
+      alimentare_id: ex.id,
+      sofer_nume: sofer.nume,
+      utilaj: `${utilaj.marca} ${utilaj.model} (${utilaj.nr_inmatriculare || utilaj.cod_intern})`,
+      cantitate_litri: cantitate,
+      sursa: qr_sursa,
+      status: ex.qr_status ?? null,
+      bon_comun_cod: null,
+      bon_mode: mode,
+      deja: true,
+      cu_cheie: true,
+      message: `✅ Alimentarea era deja înregistrată (nu s-a dublat): ${cantitate}L.${bonRamas}`,
+    }, 200);
+  };
+  if (cheieStatie && existentaStatie) return await raspunsCerereExistenta(existentaStatie, "retrimitere");
 
   // Tronsonul, Rompetrol / Alte stații (v12): verificat ÎNAINTEA oricărei scrieri (bonul comun, pozele), pe aceeași definiție ca pagina
   // (fn_tronsoane_santier, L19); garda din BD (trigger-ul) rămâne plasa finală la INSERT. Citirea picată = nimic scris, refuz sigur (503).
@@ -523,7 +654,11 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
 
   let fotoPath: string | null = null;
   let fotoPompaPath: string | null = null;
-  if (mode === "individual") {
+  if (mode === "individual" && cheieStatie) {
+    // v13: cu cheia, calea derivată din cheie + conținut (retrimiterea nu face un al doilea fișier); eșecul = fără poză, ca înainte
+    if (foto_base64) fotoPath = await uploadFotoCuCheie(supabase, active_id, qr_sursa, cheieStatie, "bon", String(foto_base64));
+    if (foto_pompa_base64) fotoPompaPath = await uploadFotoCuCheie(supabase, active_id, qr_sursa, cheieStatie, "pompa", String(foto_pompa_base64));
+  } else if (mode === "individual") {
     if (foto_base64) fotoPath = await uploadFoto(supabase, active_id, foto_base64, "bon");
     if (foto_pompa_base64) fotoPompaPath = await uploadFoto(supabase, active_id, foto_pompa_base64, "pompa");
   }
@@ -542,6 +677,8 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     observatii: `[QR] Șofer: ${sofer.nume}${bonComunId ? ` | bon comun` : ""}`,
   };
   if (cuTronson) { insertData.tronson_id = tronson.id; insertData.tronson_nu_stiu = tronson.nuStiu; }
+  // v13: cheia cererii (doar când pagina a trimis-o pe „individual” / „leagă de bon”); fără ea, INSERT-ul e cel de dinainte
+  if (cheieStatie) insertData.qr_cerere_id = cheieStatie;
 
   if (qr_sursa === "rompetrol") {
     insertData.statie_combustibil = bonComunId ? `Rompetrol (bon comun)` : "Rompetrol (pending QR match)";
@@ -565,26 +702,33 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     }
     return json({ error: MESAJ_TRONSON_INVALID, cod: "TRONSON_INVALID" }, 409);
   }
+  // v13: două cereri simultane cu aceeași cheie — indexul unic decide. 23505 PE INDEXUL CHEII = cealaltă cerere a scris rândul: se citește și
+  // se răspunde ca la retrimitere (aceleași date = „deja”, altele = CERERE_ALTA). Citirea picată / rândul negăsit = necunoscut (503).
+  if (alimErr && cheieStatie && alimErr.code === "23505" && String(alimErr.message ?? "").includes(`"${INDEX_CHEIE_CERERE}"`)) {
+    const { data: ex2, error: ex2Err } = await supabase.from("logistica_alimentari").select(COLOANE_CERERE_STATIE).eq("qr_cerere_id", cheieStatie).maybeSingle();
+    if (ex2Err || !ex2) {
+      await logAudit(supabase, { active_id, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: "cheie: recitirea dupa 23505 a picat" });
+      return json({ error: mesajRefuzOscar({}).mesaj, necunoscut: true }, 503);
+    }
+    return await raspunsCerereExistenta(ex2, "cursa");
+  }
+  // v13: cu cheia, orice altă eroare a INSERT-ului (rețea, timeout, 5xx, alt 23505) = rezultat NECUNOSCUT: retrimiterea cu aceeași cheie
+  // găsește rândul sau îl scrie o singură dată (L05)
+  if ((alimErr || !alim) && cheieStatie) {
+    await logAudit(supabase, { active_id, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: `cheie: insert ${alimErr?.code ?? "fara rand"}`.trim() });
+    return json({ error: mesajRefuzOscar({}).mesaj, necunoscut: true }, 500);
+  }
   if (alimErr || !alim) {
     await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: "error", error_msg: alimErr?.message || "insert failed" });
     return new Response(JSON.stringify({ error: "Eroare salvare. Încearcă din nou." }), { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
 
-  // Auto-închidere bon comun dacă rămân <= 5L după alimentare
-  if (bonComunId) {
-    const { data: bonStatus } = await supabase.from("v_bonuri_comune_status").select("litri_ramasi").eq("id", bonComunId).maybeSingle();
-    if (bonStatus && Number(bonStatus.litri_ramasi) <= PRAG_INCHIDERE_BON_LITRI) {
-      await supabase.from("logistica_bonuri_comune").update({ status: "inchis", inchis_la: new Date().toISOString() }).eq("id", bonComunId);
-    }
-  }
+  // Auto-închidere bon comun dacă rămân <= 5L după alimentare (v13: cu cheia, doar un bon încă deschis — vezi inchideBonDacaGol)
+  if (bonComunId) await inchideBonDacaGol(bonComunId, cheieStatie != null);
 
   await logAudit(supabase, { active_id, pin, sofer_id: sofer.employee_id, cantitate, qr_sursa, rezultat: "success", alimentare_id: alim.id, ip, ua, geo_lat: geo_lat ?? null, geo_lng: geo_lng ?? null });
 
-  let bonRamasMsg = "";
-  if (bonComunId) {
-    const { data: bs } = await supabase.from("v_bonuri_comune_status").select("litri_ramasi, total_litri_bon, nr_utilaje").eq("id", bonComunId).maybeSingle();
-    if (bs) bonRamasMsg = ` ${Number(bs.litri_ramasi)}L rămași din ${Number(bs.total_litri_bon)}L (${bs.nr_utilaje} utilaje).`;
-  }
+  const bonRamasMsg = bonComunId ? await textBonRamas(bonComunId) : "";
 
   return new Response(JSON.stringify({
     success: true,
@@ -596,6 +740,8 @@ export async function handler(req: Request, faDeps: () => Deps): Promise<Respons
     status: insertData.qr_status,
     bon_comun_cod: codBonNou || null,
     bon_mode: mode,
+    // v13: pagina află că retrimiterea acestei cereri e sigură (serverul a folosit cheia); fără cheie, răspunsul e cel de dinainte
+    ...(cheieStatie ? { deja: false, cu_cheie: true } : {}),
     message: mode === "creeaza_bon"
       ? `✅ Bon comun creat! COD: ${codBonNou}. Alimentare ${cantitate}L înregistrată.${bonRamasMsg}`
       : mode === "leaga_bon"
