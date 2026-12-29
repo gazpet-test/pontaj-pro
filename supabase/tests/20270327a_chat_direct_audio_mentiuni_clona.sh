@@ -57,8 +57,10 @@ istoric(){ q -c "SELECT count(*) FROM supabase_migrations.schema_migrations WHER
 aplicata(){ q -c "SELECT (to_regclass('public.chat_directe') IS NOT NULL)::text"; }
 stare(){ q -f "$F_STARE"; }
 # testul SQL in aceeasi sesiune cu marcajul clonei si vectorii comuni (setare de sesiune; testul pica daca lipsesc)
-testsql(){ psql -X -q -v ON_ERROR_STOP=1 -h "$H" -p "$P" -U postgres -d postgres -c "SET clona.da = 'da'" \
-    -c "SELECT set_config('clona.vectori_mentiuni', \$vec\$${VEC}\$vec\$, false)" -f "$T" > "$J/test_$1.out" 2>&1; local rc=$?
+# vectorii au text non-ASCII: prin fisier, nu prin argument (psql.exe pe Windows primeste argumentele in codepage-ul ANSI, nu UTF-8)
+testsql(){ printf "SELECT set_config('clona.vectori_mentiuni', \$vec\$%s\$vec\$, false);\n" "$VEC" > "$J/vectori_$1.sql" || return 1
+  psql -X -q -v ON_ERROR_STOP=1 -h "$H" -p "$P" -U postgres -d postgres -c "SET clona.da = 'da'" \
+    -f "$J/vectori_$1.sql" -f "$T" > "$J/test_$1.out" 2>&1; local rc=$?
   curat "$J/test_$1.out" | grep -E 'NOTICE:  NU ' >> "$LOG"; curat "$J/test_$1.out" | grep -E 'TEST 20270327a: verificari=' | tail -1 >> "$LOG"
   [ $rc -eq 0 ] && curat "$J/test_$1.out" | grep -qE 'TEST 20270327a: verificari=[0-9]+ esec=0$'; }
 
