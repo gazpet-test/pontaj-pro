@@ -13,7 +13,7 @@ import { impartePeMentiuni, mentioneaza, interogareActiva, filtreazaMembri, inlo
 import { citesteLocatie } from './chatLocatie.js'
 import { CardLocatie, FereastraLocatie } from './ChatLocatie.jsx'
 import { originalCitat, raspunsPermis, descrieCitat } from './chatRaspuns.js'
-import { useGlisareRaspuns, SageataGlisare, ButonRaspunde, CitatInBula, BaraCitat, useEvidentiere, miscareRedusa } from './ChatRaspuns.jsx'
+import { useGlisareRaspuns, SageataGlisare, ButonRaspunde, CitatInBula, BaraCitat, useEvidentiere, miscareRedusa, useDegetePagina } from './ChatRaspuns.jsx'
 
 // ─── teme ───────────────────────────────────────────────────────────────────
 const BAZA_INCHISA = {
@@ -365,6 +365,7 @@ export function primulNecitit(afisate, citDinainte, uid) {
 // ─── mesajele conversației (paginare în sus, derulare care nu sare, salt jos) ─
 // onRaspunde(mesaj): răspunsul la un mesaj confirmat (lipsă = fără răspunsuri, ca înainte)
 export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschidePoza, inGrup = true, onRaspunde = null }) {
+  useDegetePagina()                 // glisarea de răspuns: degetele se numără pe toată pagina (al doilea deget, oriunde, oprește gestul)
   const ref = useRef(null)
   const sepRef = useRef(null)
   const prev = useRef({ chatId: null, incarcat: false, primul: null, ultim: null, inaltime: 0, sus: 0, jos: true, vizibil: 0 })
@@ -951,7 +952,9 @@ export function CorpConversatie({ motor, st, uid, T = PALETA_INCHISA, mobil, inG
       <Compozitor motor={motor} chatId={chatId} mobil={mobil} T={T} onPoza={alegePoza} onDocument={alegeDocument} docSuport={st.docSuport}
         onLocatie={cuLocatie ? () => setLocatie(true) : null} membri={st.membriChatId === chatId ? st.membri : []} uid={uid}
         raspuns={infoRaspuns} onRenuntaRaspuns={renuntaRaspuns} casetaRef={casetaRef} />
-      {locatie && chatId != null && <FereastraLocatie motor={motor} chatId={chatId} T={T} onInchide={inchideLocatie} />}
+      {/* locația e un mesaj text: pleacă și ea ca răspuns (ia și consumă bara, ca textul / poza; refuzul local o repune) */}
+      {locatie && chatId != null && <FereastraLocatie motor={motor} chatId={chatId} T={T} onInchide={inchideLocatie}
+        raspuns={infoRaspuns} onRenuntaRaspuns={renuntaRaspuns} iaRaspuns={iaRaspuns} repuneRaspuns={repuneRaspuns} />}
       {trage && (
         <div data-test="zona-tragere" style={{ position: 'absolute', inset: 0, zIndex: 15, background: T.antet + 'ee', border: `3px dashed ${T.accent}`, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
           <div style={{ color: T.accent, fontSize: 18, fontWeight: 700 }}>Lasă fișierul aici</div>

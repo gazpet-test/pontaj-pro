@@ -18,16 +18,45 @@ export function miscareRedusa() {
 }
 
 // degetele de pe ecran (toată pagina) și gestul în curs: un singur mesaj odată; al doilea deget oprește gestul (ciupire / două degete)
+// Numărarea e la nivelul ferestrei (faza de captură, deci înaintea oricărui rând), cât e montat chat-ul (useDegetePagina): un deget pus
+// oriunde (fundal, caseta de scris, antet) se numără, iar al doilea anulează gestul în curs, oriunde ar fi. Curățare: degetul ridicat /
+// anulat oriunde, pierderea focusului ferestrei, fila ascunsă; un deget „principal” nou (isPrimary) înseamnă că nu mai e altul pe ecran.
 const degete = new Set()
 let gestActiv = null                 // { anuleaza } al rândului care glisează acum
-let ascultaFereastra = false
+let montari = 0, scoateAscultatori = null
+function degetPus(e) {
+  if (!e || e.pointerType === 'mouse') return
+  if (e.isPrimary === true) degete.clear()              // primul deget al unei atingeri noi: cele rămase nenumărate (pierdute) nu mai contează
+  degete.add(e.pointerId)
+  if (degete.size > 1 || e.isPrimary === false) gestActiv?.anuleaza()
+}
 function urmaresteDegete() {
-  if (ascultaFereastra || typeof window === 'undefined' || !window.addEventListener) return
-  ascultaFereastra = true
-  // degetul ridicat oriunde (și în afara bulei): nu rămâne numărat
+  if (scoateAscultatori || typeof window === 'undefined' || !window.addEventListener) return
   const scoate = e => { degete.delete(e.pointerId) }
+  const goleste = () => { degete.clear(); gestActiv?.anuleaza() }
+  const laVizibil = () => { if (globalThis.document?.visibilityState === 'hidden') goleste() }
+  window.addEventListener('pointerdown', degetPus, true)
   window.addEventListener('pointerup', scoate, true)
   window.addEventListener('pointercancel', scoate, true)
+  window.addEventListener('blur', goleste)
+  globalThis.document?.addEventListener?.('visibilitychange', laVizibil)
+  scoateAscultatori = () => {
+    window.removeEventListener('pointerdown', degetPus, true)
+    window.removeEventListener('pointerup', scoate, true)
+    window.removeEventListener('pointercancel', scoate, true)
+    window.removeEventListener('blur', goleste)
+    globalThis.document?.removeEventListener?.('visibilitychange', laVizibil)
+    scoateAscultatori = null
+    degete.clear()
+  }
+}
+/** cât e montat chat-ul (lista mesajelor): degetele se numără pe toată pagina; la demontarea ultimei liste ascultătorii se scot */
+export function useDegetePagina() {
+  useEffect(() => {
+    montari++
+    urmaresteDegete()
+    return () => { if (--montari <= 0) { montari = 0; scoateAscultatori?.() } }
+  }, [])
 }
 
 /** câmpuri în care apăsarea nu pornește glisarea (scrierea, alegerea) */
@@ -72,9 +101,9 @@ export function useGlisareRaspuns({ activ, onRaspunde, onAtinge }) {
   const onPointerDown = e => {
     ultimTip.current = e.pointerType || null
     if (e.pointerType === 'mouse') return
-    urmaresteDegete()
-    degete.add(e.pointerId)
-    if (degete.size > 1) { gestActiv?.anuleaza(); return }           // două degete: nicio glisare (nici cea începută)
+    // degetul e deja numărat de ascultătorul ferestrei (captură, pus de lista mesajelor); fără listă montată, îl numără doar rândul
+    if (!scoateAscultatori) degetPus(e)
+    if (degete.size > 1 || e.isPrimary === false) { gestActiv?.anuleaza(); return }   // două degete: nicio glisare (nici cea începută)
     if (!activ || gestActiv) return
     if (e.target?.closest?.(FARA_GLISARE)) return
     const g = incepeGest({ x: e.clientX, y: e.clientY, t: e.timeStamp, latime: window.innerWidth, pointeri: degete.size, tip: e.pointerType, selectie: textSelectat() })

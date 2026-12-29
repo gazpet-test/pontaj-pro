@@ -304,6 +304,120 @@ describe('citatele: originalele neîncărcate se cer în lot, doar din conversa�
     expect(m.stare().citate).toEqual({})
   })
 
+  // ─── runda 2 (jak r1): recitirea la sincronizare + ordinea pe fiecare id ───
+  const eCitat = q => q.tabel === 'chat_messages' && q.op === 'select' && q.cols === 'id, chat_id, sender_id, content, imagine_path, created_at, deleted'
+  const eroare503 = { data: null, error: { message: 'upstream', code: '' }, status: 503 }
+
+  it('sincronizarea recitește în lot și citatele DEJA știute: originalul șters / editat cât Realtime era oprit se vede', async () => {
+    const { s, A, vechi } = await scena(2)
+    s.adaugaMesaj({ chat_id: A, sender_id: U2, content: 'r0', reply_to_id: vechi[0].id })
+    s.adaugaMesaj({ chat_id: A, sender_id: U2, content: 'r1', reply_to_id: vechi[1].id })
+    const { m } = motor(s)
+    await m.deschideConversatie(A)
+    await pana(() => Object.keys(m.stare().citate).length === 2)
+    s.realtimeOprit = true                                             // fără evenimente: ștergerea și editarea nu vin pe canal
+    vechi[0].deleted = true
+    vechi[1].content = 'vechi 1 corectat'
+    const inainte = citiriCitate(s).length
+    await m.sincronizeaza()
+    await pana(() => m.stare().citate[vechi[0].id]?.deleted === true && m.stare().citate[vechi[1].id]?.content === 'vechi 1 corectat')
+    const noi = citiriCitate(s).slice(inainte)
+    expect(noi).toHaveLength(1)                                        // un lot, cu filtrul conversației
+    expect(noi[0].eq).toEqual([['chat_id', A]])
+    expect(noi[0].in).toEqual(['id', [vechi[0].id, vechi[1].id]])
+  })
+
+  it('recitirea eșuată NU face citatul „indisponibil” / „eroare” (rămâne ultima valoare), dar se reia la următoarea citire', async () => {
+    const { s, A, vechi } = await scena(1)
+    s.adaugaMesaj({ chat_id: A, sender_id: U2, content: 'r', reply_to_id: vechi[0].id })
+    const { m } = motor(s)
+    await m.deschideConversatie(A)
+    await pana(() => !!m.stare().citate[vechi[0].id])
+    s.realtimeOprit = true
+    vechi[0].deleted = true
+    s.esueaza = q => (eCitat(q) ? eroare503 : null)
+    const inainte = citiriCitate(s).length
+    await m.sincronizeaza()
+    await pana(() => citiriCitate(s).length > inainte)
+    await asteapta()
+    expect(m.stare().citate[vechi[0].id]).toMatchObject({ content: 'vechi 0', deleted: false })   // nu null, nu șters, nu eroare
+    expect(m.stare().citateEroare[vechi[0].id]).toBeUndefined()
+    s.esueaza = null
+    await m._intern.asiguraCitate()                                    // orice citire a citatelor de după (fără sincronizare) o reia
+    await pana(() => m.stare().citate[vechi[0].id]?.deleted === true)
+    // a reușit: nu se mai cere la fiecare citire
+    const dupa = citiriCitate(s).length
+    await m._intern.asiguraCitate()
+    expect(citiriCitate(s).length).toBe(dupa)
+  })
+
+  it('ștergerea venită prin Realtime cât citirea originalului e pe drum: răspunsul întârziat (viu) NU o suprascrie', async () => {
+    const { s, A, vechi } = await scena(1)
+    s.adaugaMesaj({ chat_id: A, sender_id: U2, content: 'r', reply_to_id: vechi[0].id })
+    let elib = null
+    s.laCerere = q => { if (eCitat(q) && !elib) elib = s.opreste('chat_messages') }
+    const { m } = motor(s)
+    await m.deschideConversatie(A)
+    await pana(() => !!elib)
+    // citirea a văzut originalul viu; ștergerea ajunge prin Realtime înaintea răspunsului
+    m._intern.laMesajModificat({ ...vechi[0], deleted: true })
+    expect(m.stare().citate[vechi[0].id].deleted).toBe(true)
+    s.laCerere = null
+    elib()
+    await asteapta()
+    expect(m.stare().citate[vechi[0].id].deleted).toBe(true)
+  })
+
+  it('editarea venită prin Realtime cât citirea originalului (încă neștiut) e pe drum: rămâne editarea', async () => {
+    const { s, A, vechi } = await scena(1)
+    s.adaugaMesaj({ chat_id: A, sender_id: U2, content: 'r', reply_to_id: vechi[0].id })
+    let elib = null
+    s.laCerere = q => { if (eCitat(q) && !elib) elib = s.opreste('chat_messages') }
+    const { m } = motor(s)
+    await m.deschideConversatie(A)
+    await pana(() => !!elib)
+    m._intern.laMesajModificat({ ...vechi[0], content: 'vechi 0 corectat', edited_at: s.ceas() })
+    s.laCerere = null
+    elib()
+    await asteapta()
+    expect(m.stare().citate[vechi[0].id].content).toBe('vechi 0 corectat')
+  })
+
+  it('recitirea pornită după ștergere, cu serverul încă arătând originalul viu: starea ștearsă nu revine la viu', async () => {
+    const { s, A, vechi } = await scena(1)
+    s.adaugaMesaj({ chat_id: A, sender_id: U2, content: 'r', reply_to_id: vechi[0].id })
+    const { m } = motor(s)
+    await m.deschideConversatie(A)
+    await pana(() => !!m.stare().citate[vechi[0].id])
+    m._intern.laMesajModificat({ ...vechi[0], deleted: true })       // serverul (fals) încă îl dă viu: citire dintr-o replică întârziată
+    const inainte = citiriCitate(s).length
+    await m.sincronizeaza()
+    await pana(() => citiriCitate(s).length > inainte)
+    await asteapta()
+    expect(m.stare().citate[vechi[0].id].deleted).toBe(true)
+  })
+
+  it('două citiri suprapuse pe același id: se aplică doar cea mai nouă', async () => {
+    const { s, A, vechi } = await scena(1)
+    s.adaugaMesaj({ chat_id: A, sender_id: U2, content: 'r', reply_to_id: vechi[0].id })
+    const { m } = motor(s)
+    await m.deschideConversatie(A)
+    await pana(() => !!m.stare().citate[vechi[0].id])
+    // prima recitire rămâne pe drum (vede „vechi 0”); între timp originalul se editează (fără Realtime) și o a doua recitire îl vede
+    let elib = null
+    s.laCerere = q => { if (eCitat(q) && !elib) elib = s.opreste('chat_messages') }
+    const p1 = m._intern.asiguraCitate({ recitire: true })
+    await pana(() => !!elib)
+    s.laCerere = null
+    const raspunsVechi = { ...vechi[0] }
+    vechi[0].content = 'vechi 0 nou'
+    await m._intern.asiguraCitate({ recitire: true })
+    expect(m.stare().citate[vechi[0].id].content).toBe('vechi 0 nou')
+    vechi[0].content = raspunsVechi.content                           // prima citire „vede” versiunea veche
+    elib(); await p1
+    expect(m.stare().citate[vechi[0].id].content).toBe('vechi 0 nou')
+  })
+
   it('răspunsul întârziat al conversației părăsite nu ajunge în conversația nouă (L24)', async () => {
     const { s, A, B, vechi } = await scena(1)
     s.adaugaMesaj({ chat_id: A, sender_id: U2, content: 'r', reply_to_id: vechi[0].id })

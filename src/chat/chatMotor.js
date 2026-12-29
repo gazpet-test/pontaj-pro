@@ -281,6 +281,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     // citatele sunt ale conversației deschise: la schimbare se golesc (nu se amestecă între conversații)
     set({ conv: { ...CONV_GOALA, chatId: id, citDinainte: chat ? (chat.last_read_at ?? null) : null }, membri: [], membriChatId: id, membriEroare: null,
       citate: {}, citateEroare: {} })
+    citateDeRecitit.clear()
     if (id === null) return
     incarcInCurs = gen
     incarcaMembri(id, gen)
@@ -338,6 +339,9 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (sincInCurs) { sincIar = true; return }
     sincInCurs = true
     const gen = genConv, chatId = st.conv.chatId
+    // citatele încărcate separat (originale în afara listei): recitite în lot la FIECARE sincronizare, independent de pașii de mai jos
+    // (o ștergere / editare din timpul golului nu vine prin Realtime); eșecul păstrează ultima valoare și se reia
+    asiguraCitate({ recitire: true })
     // ultimele PAGINA mesaje cunoscute ÎNAINTEA golului (editările / ștergerile lor se recitesc după id, la pasul 2)
     const cunoscuteInainte = st.conv.mesaje.slice(-L.PAGINA).map(m => m.id)
     // reîncărcarea de la capăt ÎNLOCUIEȘTE reconcilierea: consumă și reluarea deja cerută (un eveniment venit în timpul rundei), altfel
@@ -888,35 +892,70 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
   // pe bucăți de 100 de id-uri (sub plafonul serverului de 1000 de rânduri). Un id cerut care nu vine = indisponibil (null). Eroarea NU e
   // „indisponibil” (L18): id-urile rămase se notează în citateEroare și se cer din nou la sincronizare / Reîncearcă. L24: răspunsul se
   // aplică doar dacă e al conversației încă deschise (generație).
-  const citateInCurs = new Set()
-  async function asiguraCitate() {
+  // Ordinea pe fiecare id (marcajCitat): fiecare cerere și fiecare eveniment Realtime pe original primesc un marcaj nou; un răspuns se
+  // aplică pe un id DOAR dacă marcajul lui e încă al cererii (nicio cerere mai nouă, niciun eveniment venit între timp). Iar un original
+  // știut șters nu mai revine la viu dintr-o citire (ștergerea e definitivă pentru ecran).
+  // recitire = sincronizarea (după Realtime pierdut / internet revenit / periodic): se recitesc și originalele DEJA știute (o ștergere sau
+  // o editare din timpul golului n-a venit prin Realtime). Eșecul recitirii nu le face „indisponibile” (rămâne ultima valoare știută):
+  // ele stau în citateDeRecitit și se cer din nou la următoarea citire a citatelor / sincronizare / Reîncearcă.
+  const citateInCurs = new Map()         // `${gen}:${id}` → câte citiri sunt în curs (recitirea poate suprapune o citire)
+  const inCursCitat = (k, d) => { const n = (citateInCurs.get(k) || 0) + d; if (n > 0) citateInCurs.set(k, n); else citateInCurs.delete(k) }
+  const marcajCitat = new Map()          // id → ultimul marcaj (cerere sau eveniment)
+  let marcajUltim = 0
+  const citateDeRecitit = new Set()      // id-uri știute a căror recitire a eșuat (conversația deschisă; golit la schimbare)
+  const atingeCitat = id => { marcajCitat.set(String(id), ++marcajUltim) }
+  async function asiguraCitate({ recitire = false } = {}) {
     const c = st.conv, chatId = c.chatId, gen = genConv
     if (oprit || chatId == null || st.suportClientId === false) return
     const incarcate = new Set(c.mesaje.map(m => String(m.id)))
     const locale = [...st.coada, ...st.imagini, ...st.documente]
-    const ids = R.citateDeAdus([...c.mesaje, ...locale], { chatId, incarcate, cunoscute: st.citate })
-      .filter(id => !citateInCurs.has(`${gen}:${id}`))
+    const referite = R.citateDeAdus([...c.mesaje, ...locale], { chatId, incarcate, cunoscute: {} })
+    const ids = referite.filter(id => recitire || citateDeRecitit.has(String(id)) || !Object.prototype.hasOwnProperty.call(st.citate, String(id)))
+      // o citire în curs a acelorași id-uri ajunge, în afară de recitire (aceea poate porni după o ștergere pe care citirea veche n-o vede)
+      .filter(id => recitire || !citateInCurs.has(`${gen}:${id}`))
     if (!ids.length) return
-    ids.forEach(id => citateInCurs.add(`${gen}:${id}`))
+    ids.forEach(id => inCursCitat(`${gen}:${id}`, 1))
+    let sarite = false
     try {
       for (let i = 0; i < ids.length; i += 100) {
         const parte = ids.slice(i, i + 100)
+        const marcaj = ++marcajUltim
+        for (const id of parte) marcajCitat.set(String(id), marcaj)
         const r = await cuTimp(client.from('chat_messages').select(L.COLOANE_CITAT).eq('chat_id', chatId).in('id', parte))
         if (oprit || gen !== genConv) return
+        const alMeu = id => marcajCitat.get(String(id)) === marcaj
         if (!r || r.error) {
           const er = { ...st.citateEroare }
-          for (const id of ids.slice(i)) er[id] = true
+          for (const id of ids.slice(i)) {
+            const k = String(id)
+            if (parte.includes(id) && !alMeu(k)) continue                                       // o cerere / un eveniment mai nou decide
+            if (Object.prototype.hasOwnProperty.call(st.citate, k)) citateDeRecitit.add(k)   // știut: rămâne valoarea, se reia
+            else er[k] = true
+          }
           set({ citateEroare: er })
           return
         }
+        const venite = new Map()
+        for (const m of r.data || []) if (m && Number(m.chat_id) === chatId && parte.includes(Number(m.id))) venite.set(String(m.id), m)
         const adaug = {}
-        for (const id of parte) adaug[id] = null
-        for (const m of r.data || []) if (m && Number(m.chat_id) === chatId && parte.includes(Number(m.id))) adaug[Number(m.id)] = m
         const er = { ...st.citateEroare }
-        for (const id of parte) delete er[id]
+        for (const id of parte) {
+          const k = String(id)
+          if (!alMeu(k)) { sarite = true; continue }            // a venit între timp ceva mai nou (eveniment / altă cerere): rămâne acela
+          const v = venite.get(k) || null
+          const acum = st.citate[k]
+          // un original știut șters nu revine la viu dintr-o citire
+          adaug[k] = acum && acum.deleted === true && v && v.deleted !== true ? acum : v
+          delete er[k]
+          citateDeRecitit.delete(k)
+        }
         set({ citate: { ...st.citate, ...adaug }, citateEroare: er })
       }
-    } finally { ids.forEach(id => citateInCurs.delete(`${gen}:${id}`)) }
+    } finally {
+      ids.forEach(id => inCursCitat(`${gen}:${id}`, -1))
+      // un id sărit și încă neștiut (evenimentul nu l-a putut scrie): se cere din nou
+      if (sarite && !oprit && gen === genConv) asiguraCitate()
+    }
   }
   /** Reîncearcă (din ecran): citatele care nu s-au putut citi */
   function reincarcaCitate() { if (!oprit) return asiguraCitate() }   // cele eșuate nu sunt în `citate`: se cer din nou
@@ -1309,9 +1348,17 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (st.conv.chatId != null && Number(m.chat_id) === st.conv.chatId) {
       // citatele se citesc LIVE: originalul editat / șters se actualizează și când nu e printre mesajele încărcate (un original șters
       // iese din listă: rândul lui rămâne printre citate, ca răspunsurile să arate „Mesaj șters”)
+      // Evenimentul e mai nou decât orice citire a originalului pornită înaintea lui: marcajul nou face ca răspunsul ei să nu-l mai
+      // suprascrie (asiguraCitate); de aceea rândul se scrie printre citate și când originalul e doar citat (încă necitit)
       const k = String(m.id)
-      const citate = Object.prototype.hasOwnProperty.call(st.citate, k) || m.deleted === true
-        ? { citate: { ...st.citate, [k]: { ...(st.citate[k] || {}), ...m } } } : {}
+      atingeCitat(k)
+      const citat = st.conv.mesaje.some(x => x.reply_to_id != null && String(x.reply_to_id) === k)
+        || [...st.coada, ...st.imagini, ...st.documente].some(x => x.reply_to_id != null && String(x.reply_to_id) === k)
+      const acum = st.citate[k]
+      // ștergerea e definitivă pentru ecran: un eveniment mai vechi, livrat după ea, nu o anulează
+      const nou = acum && acum.deleted === true && m.deleted !== true ? acum : { ...(acum || {}), ...m }
+      const citate = Object.prototype.hasOwnProperty.call(st.citate, k) || m.deleted === true || citat
+        ? { citate: { ...st.citate, [k]: nou } } : {}
       set({ conv: { ...st.conv, mesaje: L.combinaMesaje(st.conv.mesaje, [m]) }, ...citate })
       asiguraCitate()
     }

@@ -79,6 +79,50 @@ domObligatoriu('Chat Web · „Trimite locația” (jsdom + react-dom)', () => {
     expect(u.d.querySelector('iframe')).toBeNull()             // fără hartă încărcată în chat
   })
 
+  it('cu bara de răspuns deschisă: locația pleacă CA RĂSPUNS (cu citatul) și închide bara; textul următor pleacă fără citat', async () => {
+    const s = serverFals(); const A = s.adaugaChat({ name: 'Șantier test' })
+    const orig = s.adaugaMesaj({ chat_id: A, sender_id: U2, content: 'unde sunteți?' })
+    const { u, geo, deschideLocatia } = await scena(s, `/c/${A}`)
+    const butonRaspunde = () => u.d.querySelector(`[data-mesaj-id="${orig.id}"] [data-test="buton-raspunde"]`)
+    const bare = () => [...u.d.querySelectorAll('[data-test="bara-citat"]')]
+    await u.pana(() => !!butonRaspunde())
+    await u.apasa(butonRaspunde())
+    expect(bare()).toHaveLength(1)
+    await deschideLocatia()
+    // fereastra acoperă caseta: bara se vede și în ea
+    expect(!!u.d.querySelector('[data-test="fereastra-locatie"] [data-test="bara-citat"]')).toBe(true)
+    await u.act(async () => { geo.raspunde({ latitude: 44.9465123, longitude: 26.0123449, accuracy: 12.4 }) })
+    await u.pana(() => !!u.d.querySelector('[data-test="pozitie-gasita"]'))
+    await u.apasa(u.buton('Trimite'))
+    await u.pana(() => s.chat_messages.length === 2)
+    const loc = s.chat_messages.find(m => m.content.startsWith(PIN))
+    expect(loc.reply_to_id).toBe(orig.id)
+    expect(u.d.querySelector('[data-test="fereastra-locatie"]')).toBeNull()
+    expect(bare()).toHaveLength(0)                               // bara consumată: nu trece la mesajul următor
+    const caseta = u.d.querySelector('textarea[aria-label="Mesaj"]')
+    await u.scrie(caseta, 'am plecat')
+    await u.act(async () => { caseta.dispatchEvent(new u.j.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+    await u.pana(() => s.chat_messages.some(m => m.content === 'am plecat'))
+    expect(s.chat_messages.find(m => m.content === 'am plecat').reply_to_id).toBeNull()
+  })
+
+  it('„Renunță” la răspuns din fereastra locației: locația pleacă fără citat', async () => {
+    const s = serverFals(); const A = s.adaugaChat({ name: 'Șantier test' })
+    const orig = s.adaugaMesaj({ chat_id: A, sender_id: U2, content: 'unde sunteți?' })
+    const { u, geo, deschideLocatia } = await scena(s, `/c/${A}`)
+    const butonRaspunde = () => u.d.querySelector(`[data-mesaj-id="${orig.id}"] [data-test="buton-raspunde"]`)
+    await u.pana(() => !!butonRaspunde())
+    await u.apasa(butonRaspunde())
+    await deschideLocatia()
+    await u.apasa(u.d.querySelector('[data-test="fereastra-locatie"] [data-test="renunta-raspuns"]'))
+    expect(u.d.querySelector('[data-test="bara-citat"]')).toBeNull()
+    await u.act(async () => { geo.raspunde({ latitude: 44.9465123, longitude: 26.0123449, accuracy: 12.4 }) })
+    await u.pana(() => !!u.d.querySelector('[data-test="pozitie-gasita"]'))
+    await u.apasa(u.buton('Trimite'))
+    await u.pana(() => s.chat_messages.length === 2)
+    expect(s.chat_messages.find(m => m.content.startsWith(PIN)).reply_to_id).toBeNull()
+  })
+
   it('refuzul permisiunii: mesaj clar cu ce e de făcut, nimic trimis; „Încearcă din nou” cere din nou; fără semnal / timp depășit au mesajul lor', async () => {
     const s = serverFals(); const A = s.adaugaChat({ name: 'Șantier test' })
     const { u, geo, deschideLocatia } = await scena(s, `/c/${A}`)
