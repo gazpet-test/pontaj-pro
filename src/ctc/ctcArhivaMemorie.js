@@ -1,9 +1,9 @@
 // ════════════════════════════════════════════════════════════════
 // ctcArhivaMemorie.js — TKT-2026-0424: CTC → Arhivă comenzi, „unde am rămas” și filtrul pe proiect.
 // Memoria stă DOAR în browserul de pe calculatorul respectiv (localStorage), pe UTILIZATOR + proiect (`_proiectCheie`):
-// lista id-urilor de documente puse deja într-un „ZIP calitate” (nu o dată: un document încărcat ulterior, cu dată veche,
-// tot apare ca nou). Fără utilizator cunoscut nu se citește și nu se scrie nimic. JSON stricat / storage indisponibil
-// = „nimic descărcat”, fără eroare. Nimic în BD. Testat în ctcArhivaMemorie.test.js.
+// câte o intrare pentru FIECARE document pus deja într-un „ZIP calitate” (nu o listă comună: două file deschise nu-și pot suprascrie
+// semnele; nu o dată: un document încărcat ulterior, cu dată veche, tot apare ca nou). Fără utilizator cunoscut nu se citește și nu se
+// scrie nimic. Storage indisponibil = „nimic descărcat”, fără eroare. Nimic în BD. Testat în ctcArhivaMemorie.test.js.
 // ════════════════════════════════════════════════════════════════
 
 const PREFIX_DESCARCATE = 'ctc_arhiva_calitate_descarcate_v1'
@@ -29,49 +29,35 @@ export function cheieDescarcate(utilizator, proiectCheie) {
 // cheia de comparare a unui id de document (numărul 12 și textul „12” sunt același document)
 export const cheieDoc = id => (typeof id === 'number' && Number.isFinite(id) ? String(id) : textNevid(id) ? id.trim() : null)
 
-// Set cu id-urile descărcate (ca text); orice problemă (fără utilizator, storage care aruncă, JSON stricat, formă greșită) = Set gol
-export function citesteDescarcate(utilizator, proiectCheie, storage) {
+const cheieDocument = (baza, id) => `${baza}:${id}`
+
+// Set cu id-urile (ca text) dintre `docs` descărcate deja; orice problemă (fără utilizator, storage care aruncă) = Set gol
+export function citesteDescarcate(utilizator, proiectCheie, docs, storage) {
   const k = cheieDescarcate(utilizator, proiectCheie)
   const st = depozit(storage)
-  if (!k || !st) return new Set()
-  return citesteSet(st, k) ?? new Set()
-}
-// null = storage-ul a aruncat la citire (nu știm ce e acolo); Set gol = nimic sau JSON stricat / formă greșită
-function citesteSet(st, k) {
-  let brut
-  try { brut = st.getItem(k) } catch { return null }
-  if (brut == null) return new Set()
+  const s = new Set()
+  if (!k || !st) return s
   try {
-    const o = JSON.parse(brut)
-    if (!o || !Array.isArray(o.ids)) return new Set()
-    return new Set(o.ids.map(cheieDoc).filter(Boolean))
+    for (const d of Array.isArray(docs) ? docs : []) {
+      const id = cheieDoc(d?.id)
+      if (id && st.getItem(cheieDocument(k, id)) != null) s.add(id)
+    }
+    return s
   } catch { return new Set() }
 }
 
-// Adaugă `ids` (doar cele puse EFECTIV în arhivă) la memoria utilizatorului pe proiect: recitește întâi (alt tab poate fi scris între timp),
-// apoi scrie reuniunea. Întoarce true dacă s-a scris, false altfel (fără utilizator / fără id-uri / storage indisponibil) — fără excepții.
-// Dacă citirea aruncă, NU scrie (n-ar ști ce e deja acolo și ar șterge memoria veche); JSON-ul stricat se înlocuiește.
+// Pune semnul pe `ids` (doar cele puse EFECTIV în arhivă). Fiecare document are cheia lui, deci scrierea nu citește și nu rescrie nimic
+// din ce au pus alte file (Jak r1–r2). Întoarce true dacă s-au scris toate, false altfel (fără utilizator / fără id-uri / storage
+// indisponibil sau plin) — fără excepții.
 export function marcheazaDescarcate(utilizator, proiectCheie, ids, storage) {
   const k = cheieDescarcate(utilizator, proiectCheie)
   const st = depozit(storage)
   const noi = (Array.isArray(ids) ? ids : []).map(cheieDoc).filter(Boolean)
   if (!k || !st || !noi.length) return false
   try {
-    const toate = citesteSet(st, k)
-    if (!toate) return false
-    for (const id of noi) toate.add(id)
-    st.setItem(k, JSON.stringify({ ids: [...toate] }))
+    for (const id of noi) st.setItem(cheieDocument(k, id), '1')
     return true
   } catch { return false }
-}
-
-// Ca marcheazaDescarcate, dar citirea + scrierea stau sub lacătul browserului (Web Locks), comun tuturor filelor (Jak r1): două ZIP-uri
-// terminate deodată în file diferite nu-și mai pierd id-urile. Fără Web Locks sau cu lacătul refuzat → scrierea obișnuită.
-export async function marcheazaDescarcateSigur(utilizator, proiectCheie, ids, storage, lacate = globalThis.navigator?.locks) {
-  const scrie = () => marcheazaDescarcate(utilizator, proiectCheie, ids, storage)
-  const k = cheieDescarcate(utilizator, proiectCheie)
-  if (!k || typeof lacate?.request !== 'function') return scrie()
-  try { return await lacate.request(k, async () => scrie()) } catch { return scrie() }
 }
 
 // schimbarea din alt tab (evenimentul `storage`) privește memoria descărcărilor? key null = localStorage golit cu totul

@@ -1,7 +1,7 @@
 // TKT-2026-0424 — memoria „unde am rămas” și filtrul pe proiect din CTC → Arhivă comenzi. Valori scrise de mână (L25), nume inventate.
 import { describe, it, expect, afterEach } from 'vitest'
 import {
-  cheieDescarcate, citesteDescarcate, marcheazaDescarcate, marcheazaDescarcateSigur, eMemorieDescarcate, documenteNoi, cheieDoc,
+  cheieDescarcate, citesteDescarcate, marcheazaDescarcate, eMemorieDescarcate, documenteNoi, cheieDoc,
   optiuniProiecte, proiectValid, cheieFiltruProiect, citesteFiltruProiect, salveazaFiltruProiect, TOATE_PROIECTELE,
 } from './ctcArhivaMemorie.js'
 
@@ -36,14 +36,14 @@ describe('cheia memoriei: utilizator + proiect', () => {
   })
 })
 
+const DOCS = [1, 2, 3].map(id => ({ id }))
 describe('marcheazaDescarcate / citesteDescarcate', () => {
   it('se marchează doar id-urile date (cele puse în arhivă); restul rămân noi', () => {
     const st = depozitFals()
-    const docs = [{ id: 1 }, { id: 2 }, { id: 3 }]
     expect(marcheazaDescarcate('u1', 'p1', [1, 3], st)).toBe(true)
-    expect([...citesteDescarcate('u1', 'p1', st)]).toEqual(['1', '3'])
-    expect(documenteNoi(docs, citesteDescarcate('u1', 'p1', st)).map(d => d.id)).toEqual([2])
-    expect(st.m.get(`${K}:u1:p1`)).toBe('{"ids":["1","3"]}')
+    expect([...citesteDescarcate('u1', 'p1', DOCS, st)]).toEqual(['1', '3'])
+    expect(documenteNoi(DOCS, citesteDescarcate('u1', 'p1', DOCS, st)).map(d => d.id)).toEqual([2])
+    expect([...st.m.entries()]).toEqual([[`${K}:u1:p1:1`, '1'], [`${K}:u1:p1:3`, '1']])
   })
   it('un document încărcat ulterior, cu dată veche, tot apare ca nou (memoria e pe id, nu pe dată)', () => {
     const st = depozitFals()
@@ -53,60 +53,59 @@ describe('marcheazaDescarcate / citesteDescarcate', () => {
       { id: 9, uploadat_la: '2020-01-01T08:00:00+00:00' },   // adăugat după descărcare, dar cu dată mai veche
       { id: 6, uploadat_la: '2026-12-21T10:00:00+00:00' },
     ]
-    expect(documenteNoi(docs, citesteDescarcate('u1', 'p1', st)).map(d => d.id)).toEqual([9])
+    expect(documenteNoi(docs, citesteDescarcate('u1', 'p1', docs, st)).map(d => d.id)).toEqual([9])
   })
-  it('a doua descărcare se adaugă la prima (reuniune, fără dubluri; „7” = 7)', () => {
+  it('a doua descărcare se adaugă la prima; „7” = 7', () => {
     const st = depozitFals()
     marcheazaDescarcate('u1', 'p1', [7], st)
     marcheazaDescarcate('u1', 'p1', ['7', 8], st)
-    expect([...citesteDescarcate('u1', 'p1', st)]).toEqual(['7', '8'])
+    expect([...citesteDescarcate('u1', 'p1', [{ id: '7' }, { id: 8 }, { id: 78 }], st)]).toEqual(['7', '8'])
+    expect(st.m.size).toBe(2)
+  })
+  it('două file deschise nu-și suprascriu semnele: scrierea nu citește și atinge doar cheile ei (Jak r1–r2)', () => {
+    const st = depozitFals({ initial: { [`${K}:u1:p1:2`]: '1' } })
+    expect(marcheazaDescarcate('u1', 'p1', [1], st)).toBe(true)
+    expect(st.apeluri).toEqual([['set', `${K}:u1:p1:1`]])
+    expect([...citesteDescarcate('u1', 'p1', DOCS, st)]).toEqual(['1', '2'])
   })
   it('utilizatori și proiecte separate', () => {
     const st = depozitFals()
     marcheazaDescarcate('u1', 'p1', [1], st)
     marcheazaDescarcate('u2', 'p2', [2], st)
-    expect([...citesteDescarcate('u1', 'p1', st)]).toEqual(['1'])
-    expect([...citesteDescarcate('u2', 'p1', st)]).toEqual([])
-    expect([...citesteDescarcate('u1', 'p2', st)]).toEqual([])
-    expect([...citesteDescarcate('u2', 'p2', st)]).toEqual(['2'])
+    expect([...citesteDescarcate('u1', 'p1', DOCS, st)]).toEqual(['1'])
+    expect([...citesteDescarcate('u2', 'p1', DOCS, st)]).toEqual([])
+    expect([...citesteDescarcate('u1', 'p2', DOCS, st)]).toEqual([])
+    expect([...citesteDescarcate('u2', 'p2', DOCS, st)]).toEqual(['2'])
   })
   it('fără utilizator: nu se citește și nu se scrie nimic', () => {
-    const st = depozitFals({ initial: { [`${K}:null:p1`]: '{"ids":["1"]}' } })
+    const st = depozitFals({ initial: { [`${K}:null:p1:1`]: '1' } })
     expect(marcheazaDescarcate(null, 'p1', [1], st)).toBe(false)
-    expect([...citesteDescarcate(null, 'p1', st)]).toEqual([])
+    expect([...citesteDescarcate(null, 'p1', DOCS, st)]).toEqual([])
     expect(marcheazaDescarcate('', 'p1', [1], st)).toBe(false)
     expect(st.apeluri).toEqual([])
   })
-  it('fără id-uri puse în arhivă → nu scrie nimic', () => {
+  it('fără id-uri puse în arhivă → nu scrie nimic; listă de documente lipsă → nimic', () => {
     const st = depozitFals()
     expect(marcheazaDescarcate('u1', 'p1', [], st)).toBe(false)
     expect(marcheazaDescarcate('u1', 'p1', [null, undefined], st)).toBe(false)
     expect(marcheazaDescarcate('u1', 'p1', undefined, st)).toBe(false)
+    expect([...citesteDescarcate('u1', 'p1', undefined, st)]).toEqual([])
+    expect([...citesteDescarcate('u1', 'p1', [null, {}], st)]).toEqual([])
     expect(st.apeluri).toEqual([])
   })
-  it('JSON stricat sau formă greșită = nimic descărcat; marcarea următoare îl înlocuiește', () => {
-    for (const brut of ['{nu e json', '[1,2]', 'null', '{"ids":"1"}', '42', '{"ids":[{"a":1},true,null]}']) {
-      const st = depozitFals({ initial: { [`${K}:u1:p1`]: brut } })
-      expect([...citesteDescarcate('u1', 'p1', st)]).toEqual([])
-    }
-    const st = depozitFals({ initial: { [`${K}:u1:p1`]: '{nu e json' } })
-    expect(marcheazaDescarcate('u1', 'p1', [4], st)).toBe(true)
-    expect(st.m.get(`${K}:u1:p1`)).toBe('{"ids":["4"]}')
-  })
-  it('storage care aruncă / lipsește → nimic descărcat, marcarea întoarce false, fără excepții', () => {
+  it('storage care aruncă / lipsește → nimic descărcat, fără excepții; scrierea imposibilă întoarce false', () => {
     for (const arunca of ['get', 'set', 'tot']) {
       const st = depozitFals({ arunca })
-      expect([...citesteDescarcate('u1', 'p1', st)]).toEqual([])
-      expect(marcheazaDescarcate('u1', 'p1', [1], st)).toBe(false)
+      expect([...citesteDescarcate('u1', 'p1', DOCS, st)]).toEqual([])
+      expect(marcheazaDescarcate('u1', 'p1', [1], st)).toBe(arunca === 'get')
     }
-    expect([...citesteDescarcate('u1', 'p1', null)]).toEqual([])
+    expect([...citesteDescarcate('u1', 'p1', DOCS, null)]).toEqual([])
     expect(marcheazaDescarcate('u1', 'p1', [1], null)).toBe(false)
   })
-  it('citirea aruncă (dar scrierea ar merge) → nu scrie peste memoria veche', () => {
-    const st = depozitFals({ arunca: 'get', initial: { [`${K}:u1:p1`]: '{"ids":["1","2"]}' } })
-    expect(marcheazaDescarcate('u1', 'p1', [3], st)).toBe(false)
-    expect(st.apeluri.filter(a => a[0] === 'set')).toEqual([])
-    expect(st.m.get(`${K}:u1:p1`)).toBe('{"ids":["1","2"]}')
+  it('evenimentul „storage”: doar cheile memoriei sau golirea completă', () => {
+    expect(eMemorieDescarcate(`${K}:u1:p1:1`)).toBe(true)
+    expect(eMemorieDescarcate(null)).toBe(true)
+    expect(eMemorieDescarcate('ctc_tab')).toBe(false)
   })
 })
 
@@ -160,32 +159,5 @@ describe('filtrul pe proiect', () => {
     expect(citesteFiltruProiect(null, st)).toBe('toate')
     expect(citesteFiltruProiect('u1', depozitFals({ arunca: 'get' }))).toBe('toate')
     expect(salveazaFiltruProiect('u1', 'p2', depozitFals({ arunca: 'set' }))).toBe(false)
-  })
-})
-
-describe('două file deschise (Jak r1)', () => {
-  // lacăt fals: cererile pe același nume rulează pe rând
-  const lacateFalse = () => {
-    const cozi = new Map(), nume = []
-    return { nume, request(n, f) { nume.push(n); const p = (cozi.get(n) ?? Promise.resolve()).then(f); cozi.set(n, p.catch(() => {})); return p } }
-  }
-  it('scrierile simultane trec prin lacătul comun și se adună', async () => {
-    const st = depozitFals(), l = lacateFalse()
-    const r = await Promise.all([marcheazaDescarcateSigur('u1', 'p1', [1], st, l), marcheazaDescarcateSigur('u1', 'p1', [2], st, l)])
-    expect(r).toEqual([true, true])
-    expect(st.m.get(`${K}:u1:p1`)).toBe('{"ids":["1","2"]}')
-    expect(l.nume).toEqual([`${K}:u1:p1`, `${K}:u1:p1`])
-  })
-  it('fără Web Locks sau cu lacătul refuzat → scrierea obișnuită; fără utilizator → false', async () => {
-    const st = depozitFals()
-    expect(await marcheazaDescarcateSigur('u1', 'p1', [1], st, null)).toBe(true)
-    expect(await marcheazaDescarcateSigur('u1', 'p1', [2], st, { request: async () => { throw new Error('SecurityError') } })).toBe(true)
-    expect(st.m.get(`${K}:u1:p1`)).toBe('{"ids":["1","2"]}')
-    expect(await marcheazaDescarcateSigur(null, 'p1', [3], st, null)).toBe(false)
-  })
-  it('evenimentul „storage”: doar cheile memoriei sau golirea completă', () => {
-    expect(eMemorieDescarcate(`${K}:u1:p1`)).toBe(true)
-    expect(eMemorieDescarcate(null)).toBe(true)
-    expect(eMemorieDescarcate('ctc_tab')).toBe(false)
   })
 })
