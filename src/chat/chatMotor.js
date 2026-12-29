@@ -30,6 +30,7 @@ import * as L from './chatLogica.js'
 import * as D from './chatDocumente.js'
 import * as M from './chatMentiuni.js'
 import * as R from './chatRaspuns.js'
+import * as V from './chatVocal.js'
 
 // ancora = cel mai nou rând adus din server FĂRĂ gol înaintea lui (citirea inițială, golul, fereastra); Realtime nu o mută
 // mentiuniVechi = mențiunile mele necitite mai vechi decât pagina încărcată ([{ id, created_at }]; null = necitite încă / nu e cazul)
@@ -1008,17 +1009,20 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     return verifInCurs
   }
 
-  /** rândurile chat_documente ale mesajelor „📎 …” (pe id; null = mesajul nu are document). Eroarea NU se notează ca „fără document” */
+  // coloanele rândului unui document; vocal / durata_s există doar cu etapa 3 aplicată (înainte: 42703)
+  const coloaneDoc = () => `mesaj_id, chat_id, cale, nume, extensie, mime, marime${st.et3 === true ? ', vocal, durata_s' : ''}`
+  /** rândurile chat_documente ale mesajelor „📎 …” / „🎤 Mesaj vocal (…)” (pe id; null = mesajul nu are document). Eroarea NU se notează
+   *  ca „fără document”. Vocalele se citesc DOAR cu etapa 3 știută (altfel marcajul vocal n-ar veni): până atunci rămân text */
   async function asiguraDocumente(mesaje) {
     if (oprit || st.docSuport === false) return
-    const ids = [...new Set((mesaje || []).filter(D.poateFiDocument).map(m => Number(m.id)))]
+    const ids = [...new Set((mesaje || []).filter(m => D.poateFiDocument(m) || (st.et3 === true && V.poateFiVocal(m))).map(m => Number(m.id)))]
       .filter(id => Number.isSafeInteger(id) && id > 0 && !(id in st.docInfo) && !docInfoInCurs.has(id))
     if (!ids.length) return
     ids.forEach(id => docInfoInCurs.add(id))
     try {
       for (let i = 0; i < ids.length; i += 100) {
         const parte = ids.slice(i, i + 100)
-        const r = await cuTimp(client.from('chat_documente').select('mesaj_id, chat_id, cale, nume, extensie, mime, marime').in('mesaj_id', parte))
+        const r = await cuTimp(client.from('chat_documente').select(coloaneDoc()).in('mesaj_id', parte))
         if (oprit) return
         if (D.eLipsaDocumente(r?.error)) { seteazaDocSuport(false); return }
         if (!r || r.error) {
@@ -1155,6 +1159,33 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     return { ok: true, client_id: cid }
   }
 
+  /**
+   * Mesajul VOCAL (etapa 3): aceeași coadă și aceleași garanții ca documentele (cheie client_id păstrată la reluare, încărcare cu tipul
+   * canonic, „există” la reîncărcare, rezultat necunoscut = reapel cu aceeași cheie, răspunsul la mesaj inclus), dar pe
+   * fn_chatdoc_trimite_vocal (numele „Mesaj vocal.<ext>” îl pune serverul; durata intră în amprenta cererii). inregistrare =
+   * { blob, durata_s, extensie, mime } (chatVocal.js). Fără etapa 3 aplicată: refuz, nimic urcat.
+   */
+  function trimiteVocal(chatId, inregistrare, { raspunsLa = null } = {}) {
+    if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.', inchis: true }
+    const id = Number(chatId)
+    if (!(Number.isSafeInteger(id) && id > 0)) return { ok: false, motiv: 'Nicio conversație aleasă.' }
+    if (st.et3 !== true) return { ok: false, motiv: 'Mesajele vocale nu sunt încă disponibile.' }
+    const rd = refuzDirect(id)
+    if (rd) return rd
+    const v = V.verificaVocal(inregistrare)
+    if (!v.ok) return v
+    const cit = citatCerut(id, raspunsLa)
+    if (cit.eroare) return cit.eroare
+    const cid = String(uuid()).toLowerCase()
+    const el = { client_id: cid, chat_id: id, content: V.continutVocal(v.durata_s), creat_local: isoAcum(), stare: 'asteptare', faza: 'coada',
+      incercari: 0, document: true, vocal: true, durata_s: v.durata_s, fisier: inregistrare.blob, cale: `${id}/${cid}.${v.extensie}`,
+      nume: `Mesaj vocal.${v.extensie}`, extensie: v.extensie, mime: v.mime, marime: v.marime, incarcat: false, progres: 0, motiv: null,
+      anulat: false, trimitereIncercata: false, reply_to_id: cit.id }
+    set({ documente: [...st.documente, el] })
+    trimiteDocumente()
+    return { ok: true, client_id: cid }
+  }
+
   async function trimiteDocumente() {
     if (oprit) return
     if (docInCurs) { docIar = true; return }
@@ -1274,9 +1305,11 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         // ajunsă la server și i-a văzut rezultatul. Un refuz de dinaintea funcției nu stinge incertitudinea (mai jos).
         actualizeazaDocument(cid, { faza: 'trimitere', trimitereIncercata: true, rpcNecunoscut: true })
         // citatul se trimite doar când există (fără el, apelul e exact cel de până acum)
-        const argumente = { p_chat_id: el.chat_id, p_cale: el.cale, p_nume: el.nume, p_client_id: el.client_id }
+        // vocalul: funcția lui (numele îl pune serverul, durata intră în amprentă); documentul: apelul de până acum, neschimbat
+        const argumente = el.vocal ? { p_chat_id: el.chat_id, p_cale: el.cale, p_durata_s: el.durata_s, p_client_id: el.client_id }
+          : { p_chat_id: el.chat_id, p_cale: el.cale, p_nume: el.nume, p_client_id: el.client_id }
         if (el.reply_to_id != null) argumente.p_reply_to_id = el.reply_to_id
-        const r = await cuTimp(client.rpc('fn_chatdoc_trimite', argumente))
+        const r = await cuTimp(client.rpc(el.vocal ? 'fn_chatdoc_trimite_vocal' : 'fn_chatdoc_trimite', argumente))
         if (oprit) return 'opreste'
         // 23503 pe citat: vine din INSERT-ul funcției, DUPĂ lacătul pe cale și după căutarea cheii (o cerere anterioară deja scrisă ar fi
         // întors același mesaj) → nimic scris, concludent: aceeași cheie, fără citat. O cerere veche încă pe drum, cu citat, găsește apoi
@@ -1288,7 +1321,8 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         const mid = Number(r?.data)
         if (r && !r.error && Number.isSafeInteger(mid) && mid > 0) {
           seteazaDocSuport(true)
-          set({ docInfo: { ...st.docInfo, [mid]: { mesaj_id: mid, chat_id: el.chat_id, cale: el.cale, nume: el.nume, extensie: el.extensie, mime: el.mime, marime: el.marime } } })
+          set({ docInfo: { ...st.docInfo, [mid]: { mesaj_id: mid, chat_id: el.chat_id, cale: el.cale, nume: el.nume, extensie: el.extensie, mime: el.mime, marime: el.marime,
+            ...(el.vocal ? { vocal: true, durata_s: el.durata_s } : {}) } } })
           const rand = await citesteDupaCheie(el.client_id)      // rândul mesajului (ora serverului); lipsa lui = se aduce la sincronizare
           if (oprit) return 'opreste'
           confirmaDocument(cid, rand || null)
@@ -1296,6 +1330,12 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         }
         const lipsa = D.eLipsaDocumente(r?.error)
         if (lipsa) seteazaDocSuport(false)
+        // funcția vocalelor lipsă (etapa 3 retrasă): refuz sigur de dinaintea funcției, doar vocalul (documentele rămân disponibile)
+        const lipsaVocal = !!el.vocal && D.eLipsaVocal(r?.error)
+        if (lipsaVocal && !el.rpcNecunoscut) {
+          actualizeazaDocument(cid, { stare: 'esuat', faza: 'coada', rpcNecunoscut: false, progres: 0, motiv: 'Mesajele vocale nu sunt disponibile acum pe server.' })
+          return 'ok'
+        }
         const tip = lipsa ? 'refuz' : L.clasificaEroare(r?.error, r?.status)
         if (tip === 'sesiune' || tip === 'necunoscut') { actualizeazaDocument(cid, { faza: 'coada' }); return 'opreste' }
         if (tip === 'duplicat') {
@@ -1327,7 +1367,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
 
   /** documentul trimis (rândul din chat_documente, căutat după calea unică) sau null; undefined = căutarea n-a mers */
   async function cautaDocDupaCale(cale) {
-    const r = await cuTimp(client.from('chat_documente').select('mesaj_id, chat_id, cale, nume, extensie, mime, marime').eq('cale', cale).limit(1))
+    const r = await cuTimp(client.from('chat_documente').select(coloaneDoc()).eq('cale', cale).limit(1))
     if (oprit || !r || r.error) return undefined
     const d = (r.data || [])[0] || null
     return d && d.mesaj_id != null ? d : null
@@ -1631,7 +1671,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     trimiteDocument, anuleazaDocument, linkDocument, verificaDocumente, reincarcaDocumente, retrage, reincarcaCitate,
     seteazaVizibil, poateMarcaCitit, asiguraUrlImagini, reinnoiesteUrl,
     ciorna, scrieCiorna, creeazaChat,
-    incarcaDirecte, deschideDirect, colegi, seteazaFaraSunet,
+    incarcaDirecte, deschideDirect, colegi, seteazaFaraSunet, trimiteVocal,
     // doar pentru teste / diagnostic
     _intern: { tabId, laMesajNou, laMesajModificat, laStareCanal, laRevenire, laStocare, asiguraDocumente, asiguraCitate },
   }
