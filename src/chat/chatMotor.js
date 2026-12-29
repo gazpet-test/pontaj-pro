@@ -271,6 +271,22 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
 
   // ─── conversația deschisă ───
   let genConv = 0, incarcInCurs = null
+  // id-urile conversației deschise ȘTIUTE șterse (eveniment Realtime sau citire): o citire pornită înaintea ștergerii și sosită după ea
+  // (pagină mai veche, recitire) nu le readuce în listă. Golit la fiecare deschidere / reîncărcare a conversației.
+  const stersi = new Set()
+  const faraStersi = lista => (stersi.size ? lista.filter(m => !stersi.has(String(m.id))) : lista)
+  const noteazaStersi = randuri => { for (const m of randuri || []) if (m && m.id != null && m.deleted === true) stersi.add(String(m.id)) }
+  const idCitate = () => new Set([...st.conv.mesaje, ...st.coada, ...st.imagini, ...st.documente].filter(m => m.reply_to_id != null).map(m => String(m.reply_to_id)))
+  // lista după o reconciliere: un original citat care a ieșit din ea (șters în timpul golului) nu mai arată valoarea veche din `citate`:
+  // se cere din nou (un original deja știut șters rămâne așa)
+  function puneLista(lista, inPlus = {}) {
+    const noua = faraStersi(lista), ramase = new Set(noua.map(m => String(m.id))), citate = idCitate()
+    const iesite = st.conv.mesaje.map(m => String(m.id)).filter(k => !ramase.has(k) && citate.has(k) && st.citate[k]?.deleted !== true)
+    const c = { ...st.citate }
+    for (const k of iesite) { atingeCitat(k); delete c[k]; citateDeRecitit.delete(k) }
+    set({ conv: { ...st.conv, mesaje: noua, ...inPlus }, ...(iesite.length ? { citate: c } : {}) })
+    if (iesite.length) asiguraCitate()
+  }
   async function deschideConversatie(chatId, { fortat = false } = {}) {
     const id = chatId == null || chatId === '' ? null : Number(chatId)
     if (id !== null && !(Number.isSafeInteger(id) && id > 0)) return
@@ -282,6 +298,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     set({ conv: { ...CONV_GOALA, chatId: id, citDinainte: chat ? (chat.last_read_at ?? null) : null }, membri: [], membriChatId: id, membriEroare: null,
       citate: {}, citateEroare: {} })
     citateDeRecitit.clear()
+    stersi.clear()
     if (id === null) return
     incarcInCurs = gen
     incarcaMembri(id, gen)
@@ -292,7 +309,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (r.error) { set({ conv: { ...st.conv, incarcat: false, eroare: L.textEroare(r.error) } }); return }
     const randuri = r.data || []
     // ce a adus Realtime cât se încărca rămâne (combinare, nu înlocuire); ancora = cel mai nou rând CITIT (nu cel venit prin Realtime)
-    set({ conv: { ...st.conv, mesaje: L.combinaMesaje(st.conv.mesaje, randuri), incarcat: true, eroare: null, areMaiVechi: randuri.length >= L.PAGINA, ancora: L.celMaiNou(randuri) } })
+    set({ conv: { ...st.conv, mesaje: faraStersi(L.combinaMesaje(st.conv.mesaje, randuri)), incarcat: true, eroare: null, areMaiVechi: randuri.length >= L.PAGINA, ancora: L.celMaiNou(randuri) } })
     asiguraUrlImagini(st.conv.mesaje.map(m => m.imagine_path))
     asiguraDocumente(st.conv.mesaje)
     asiguraCitate()
@@ -325,7 +342,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     if (oprit || gen !== genConv) return
     if (r.error) { set({ conv: { ...st.conv, incarcaVechi: false, eroareVechi: L.textEroare(r.error) } }); return }
     const randuri = r.data || []
-    set({ conv: { ...st.conv, mesaje: L.combinaMesaje(st.conv.mesaje, randuri), incarcaVechi: false, areMaiVechi: randuri.length >= L.PAGINA } })
+    set({ conv: { ...st.conv, mesaje: faraStersi(L.combinaMesaje(st.conv.mesaje, randuri)), incarcaVechi: false, areMaiVechi: randuri.length >= L.PAGINA } })
     asiguraUrlImagini(randuri.map(m => m.imagine_path))
     asiguraDocumente(randuri)
     asiguraCitate()
@@ -343,7 +360,9 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     // (o ștergere / editare din timpul golului nu vine prin Realtime); eșecul păstrează ultima valoare și se reia
     asiguraCitate({ recitire: true })
     // ultimele PAGINA mesaje cunoscute ÎNAINTEA golului (editările / ștergerile lor se recitesc după id, la pasul 2)
-    const cunoscuteInainte = st.conv.mesaje.slice(-L.PAGINA).map(m => m.id)
+    // + originalele citate încărcate prin derulare / salt, oricât de vechi: altfel citatul lor ar păstra conținutul de dinaintea golului
+    const citateAcum = idCitate()
+    const cunoscuteInainte = st.conv.mesaje.filter((m, i, l) => i >= l.length - L.PAGINA || citateAcum.has(String(m.id))).map(m => m.id)
     // reîncărcarea de la capăt ÎNLOCUIEȘTE reconcilierea: consumă și reluarea deja cerută (un eveniment venit în timpul rundei), altfel
     // finally ar porni imediat altă rundă și limita s-ar ocoli. Cât se reîncarcă, conversația nu e „încărcată” → nicio rundă paralelă.
     let reincarcat = false
@@ -362,15 +381,17 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         if (oprit || gen !== genConv || r.error) return
         const randuri = r.data || []
         if (!randuri.length) break
-        set({ conv: { ...st.conv, mesaje: L.combinaMesaje(st.conv.mesaje, randuri), ancora: L.celMaiNou(randuri) } })
+        set({ conv: { ...st.conv, mesaje: faraStersi(L.combinaMesaje(st.conv.mesaje, randuri)), ancora: L.celMaiNou(randuri) } })
         asiguraUrlImagini(randuri.map(m => m.imagine_path))
         asiguraDocumente(randuri)
       }
       // 2) mesajele cunoscute dinaintea golului, recitite după id (și cele șterse între timp): editări, ștergeri logice sau definitive
-      if (cunoscuteInainte.length) {
-        const r1 = await citesteMesaje(col => client.from('chat_messages').select(col).eq('chat_id', chatId).in('id', cunoscuteInainte))
+      for (let i = 0; i < cunoscuteInainte.length; i += 100) {
+        const parte = cunoscuteInainte.slice(i, i + 100)
+        const r1 = await citesteMesaje(col => client.from('chat_messages').select(col).eq('chat_id', chatId).in('id', parte))
         if (oprit || gen !== genConv || r1.error) return
-        set({ conv: { ...st.conv, mesaje: L.aplicaRecitire(st.conv.mesaje, cunoscuteInainte, r1.data) } })
+        noteazaStersi(r1.data)
+        puneLista(L.aplicaRecitire(st.conv.mesaje, parte, r1.data))
       }
       // 3) ultima fereastră: editări / ștergeri printre mesajele noi și rândurile care au ajuns în bază în altă ordine decât created_at
       const cunoscute = new Set(st.conv.mesaje.map(m => String(m.id)))
@@ -388,9 +409,9 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       // reîncarcă de la capăt (ultimele 50, continue prin construcție; restul prin „mesaje mai vechi”) și bucla se oprește
       if (!continua && ++reluariGol >= RELUARI_GOL_MAX) { reluariGol = 0; await reincarca(); return }
       if (continua) reluariGol = 0
-      set({ conv: { ...st.conv, mesaje: L.aplicaFereastra(st.conv.mesaje, f, { plin, cunoscuteLaCerere: cunoscute }),
+      puneLista(L.aplicaFereastra(st.conv.mesaje, f, { plin, cunoscuteLaCerere: cunoscute }), {
         ...(continua ? { ancora: L.celMaiNou(ancora ? [ancora] : [], f) } : {}),
-        ...(plin ? {} : { areMaiVechi: false }) } })
+        ...(plin ? {} : { areMaiVechi: false }) })
       if (!continua) sincIar = true
       asiguraUrlImagini(f.map(m => m.imagine_path))
       // toate mesajele încărcate (și cele mai vechi decât fereastra): cele deja știute se sar, cele necitite din cauza unei erori se reiau
@@ -536,7 +557,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
   function confirma(clientId, rand) {
     if (oprit) return
     if (clientId) modificaElement(clientId, () => null)
-    if (rand && st.conv.chatId != null && Number(rand.chat_id) === st.conv.chatId) set({ conv: { ...st.conv, mesaje: L.combinaMesaje(st.conv.mesaje, [rand]) } })
+    if (rand && st.conv.chatId != null && Number(rand.chat_id) === st.conv.chatId) set({ conv: { ...st.conv, mesaje: faraStersi(L.combinaMesaje(st.conv.mesaje, [rand])) } })
     programeazaChats()
   }
 
@@ -943,6 +964,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
           const k = String(id)
           if (!alMeu(k)) { sarite = true; continue }            // a venit între timp ceva mai nou (eveniment / altă cerere): rămâne acela
           const v = venite.get(k) || null
+          noteazaStersi([v])
           const acum = st.citate[k]
           // un original știut șters nu revine la viu dintr-o citire
           adaug[k] = acum && acum.deleted === true && v && v.deleted !== true ? acum : v
@@ -1334,7 +1356,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       if (st.documente.some(x => x.client_id === m.client_id) && !docZbor.has(m.client_id)) scoateDocument(m.client_id)
     }
     if (st.conv.chatId != null && Number(m.chat_id) === st.conv.chatId && !m.deleted) {
-      set({ conv: { ...st.conv, mesaje: L.combinaMesaje(st.conv.mesaje, [m]) } })
+      set({ conv: { ...st.conv, mesaje: faraStersi(L.combinaMesaje(st.conv.mesaje, [m])) } })
       if (m.imagine_path) asiguraUrlImagini([m.imagine_path])
       asiguraDocumente([m])
       asiguraCitate()
@@ -1352,6 +1374,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       // suprascrie (asiguraCitate); de aceea rândul se scrie printre citate și când originalul e doar citat (încă necitit)
       const k = String(m.id)
       atingeCitat(k)
+      noteazaStersi([m])
       const citat = st.conv.mesaje.some(x => x.reply_to_id != null && String(x.reply_to_id) === k)
         || [...st.coada, ...st.imagini, ...st.documente].some(x => x.reply_to_id != null && String(x.reply_to_id) === k)
       const acum = st.citate[k]
@@ -1359,7 +1382,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       const nou = acum && acum.deleted === true && m.deleted !== true ? acum : { ...(acum || {}), ...m }
       const citate = Object.prototype.hasOwnProperty.call(st.citate, k) || m.deleted === true || citat
         ? { citate: { ...st.citate, [k]: nou } } : {}
-      set({ conv: { ...st.conv, mesaje: L.combinaMesaje(st.conv.mesaje, [m]) }, ...citate })
+      set({ conv: { ...st.conv, mesaje: faraStersi(L.combinaMesaje(st.conv.mesaje, [m])) }, ...citate })
       asiguraCitate()
     }
     programeazaChats()
