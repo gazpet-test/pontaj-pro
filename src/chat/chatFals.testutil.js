@@ -34,7 +34,12 @@ function termeniChatCitit(or) {
   return r.length && p === or.length ? r : null
 }
 
-export function serverFals({ areClientId = true, areFnCreeaza = true, start = '2026-12-20T08:00:00.000000Z' } = {}) {
+// Etapa 3 (et3 = true: migrarea 20270327a APLICATĂ; implicit neaplicată = funcțiile lipsesc, PGRST202), după SQL-ul migrării:
+//   fn_chat_direct_deschide (42501 fără cont activ, PT400 CHAT_DIRECT_INVALID, găsește perechea ÎNAINTE de verificarea celuilalt,
+//   PT409 CHAT_DIRECT_CONT_INACTIV doar la creare, ocupatDirect = câte apeluri dau 55P03), fn_chat_directe_mele (numele celuilalt cu
+//   spațiile comprimate, „Coleg” fără nume, poate_scrie = ambii membri activi), trigger-ul mesajelor (PT409 pentru cei doi membri, înaintea
+//   politicii și a unicității), chat_members.muted modificabil doar de membrul însuși. inactivi = conturile dezactivate.
+export function serverFals({ areClientId = true, areFnCreeaza = true, start = '2026-12-20T08:00:00.000000Z', et3 = false } = {}) {
   let us = microsDin(start)
   const ceas = () => { us += 1000; return isoDinMicros(us) }
   const s = {
@@ -42,6 +47,22 @@ export function serverFals({ areClientId = true, areFnCreeaza = true, start = '2
     internal_chats: [], chat_members: [], chat_messages: [], profiles: [],
     fisiere: new Map(), semnate: 0, idMesaj: 1000, idChat: 10,
     canale: [], realtimeOprit: false, opriri: new Map(), cereri: [], rpc: [], stergeri: [],
+    et3, chat_directe: [], inactivi: new Set(), ocupatDirect: 0,
+  }
+  s.activ = u => !!u && !s.inactivi.has(u) && s.profiles.some(p => p.id === u)
+  s.eDirect = chatId => s.internal_chats.some(c => c.id === Number(chatId) && c.chat_type === 'direct')
+  s.directPoateScrie = chatId => !s.eDirect(chatId) || s.chat_members.filter(m => m.chat_id === Number(chatId) && s.activ(m.user_id)).length === 2
+  /** trigger-ul trg_chat_direct_mesaj (BEFORE INSERT, orice cale): null sau eroarea PT409, doar pentru membrii conversației */
+  s.verificaDirectScriere = (chatId, uid) => (s.et3 && !s.directPoateScrie(chatId) && s.membru(chatId, uid)
+    ? { code: 'PT409', message: 'CHAT_DIRECT_CONT_INACTIV', details: null, hint: null } : null)
+  /** o conversație în doi deja existentă (perechea ordonată, ca în chat_directe) */
+  s.adaugaDirect = (a, b) => {
+    const [mic, mare] = a < b ? [a, b] : [b, a]
+    const id = ++s.idChat
+    s.internal_chats.push({ id, name: 'Conversație în doi', description: null, chat_type: 'direct', is_general: false, avatar_emoji: '💬', created_by: a, archived: false, created_at: ceas(), updated_at: ceas() })
+    for (const u of [mic, mare]) s.chat_members.push({ id: s.chat_members.length + 1, chat_id: id, user_id: u, member_role: 'member', joined_at: ceas(), last_read_at: start, muted: false, notifications_enabled: true })
+    s.chat_directe.push({ user_mic: mic, user_mare: mare, chat_id: id })
+    return id
   }
   s.ceas = ceas
   s.ascAuth = new Set()
@@ -82,8 +103,11 @@ export function serverFals({ areClientId = true, areFnCreeaza = true, start = '2
   s.opreste = tabel => { let elib; const p = new Promise(r => { elib = r }); s.opriri.set(tabel, p); return () => elib() }
   s.deconecteaza = () => { s.realtimeOprit = true; for (const c of s.canale) if (c.abonat) c.cb?.('CHANNEL_ERROR') }
   s.reconecteaza = () => { s.realtimeOprit = false; for (const c of s.canale) if (c.abonat) c.cb?.('SUBSCRIBED') }
+  // vedeTot = un cont care vede prin politici și chat-urile în care NU e membru (ex. owner-ul): rândul vine cu my_role null
+  s.vedeTot = false
   s.vedereChats = uid => s.internal_chats.filter(c => !c.archived).map(c => {
     const cm = s.chat_members.find(m => m.chat_id === c.id && m.user_id === uid)
+      || (s.vedeTot ? { member_role: null, last_read_at: start, muted: false, notifications_enabled: true } : null)
     if (!cm) return null
     const vii = s.chat_messages.filter(m => m.chat_id === c.id && !m.deleted).sort((a, b) => microsDin(a.created_at) - microsDin(b.created_at))
     const ultim = vii[vii.length - 1]
@@ -132,7 +156,9 @@ export function clientFals(s, uid) {
     const filtreaza = rows => {
       let r = rows.filter(x => f.eq.every(([c, v]) => String(x[c]) === String(v)))
       r = r.filter(x => f.gte.every(([c, v]) => (c === 'created_at' ? microsDin(x[c]) >= microsDin(v) : x[c] >= v)))
-      r = r.filter(x => f.gt.every(([c, v]) => (c === 'created_at' ? microsDin(x[c]) > microsDin(v) : Number(x[c]) > Number(v))))
+      // id numeric (mesaje) = comparație numerică; uuid (profiles) = comparație de text, ca ordinea uuid din Postgres pe forma canonică
+      r = r.filter(x => f.gt.every(([c, v]) => (c === 'created_at' ? microsDin(x[c]) > microsDin(v)
+        : typeof x[c] === 'string' && !/^\d+$/.test(x[c]) ? x[c] > String(v) : Number(x[c]) > Number(v))))
       if (f.in) r = r.filter(x => f.in[1].map(String).includes(String(x[f.in[0]])))
       if (f.in2) r = r.filter(x => f.in2[1].map(String).includes(String(x[f.in2[0]])))
       r = r.filter(x => f.neq.every(([c, v]) => String(x[c]) !== String(v)))
@@ -173,7 +199,20 @@ export function clientFals(s, uid) {
         if (tabel === 'v_chat_list') return fin(s.vedereChats(uid))
         if (tabel === 'profiles') return fin(filtreaza(s.profiles))
         if (tabel === 'chat_members') {
-          if (f.op === 'insert') { s.chat_members.push({ id: s.chat_members.length + 1, last_read_at: s.ceas(), muted: false, notifications_enabled: true, joined_at: s.ceas(), ...f.rand }); return { data: null, error: null, status: 201 } }
+          if (f.op === 'insert') {
+            if (s.et3 && s.eDirect(f.rand.chat_id)) return { data: null, error: { code: '42501', message: 'CHAT_DIRECT_MEMBRI_FICSI' }, status: 403 }
+            s.chat_members.push({ id: s.chat_members.length + 1, last_read_at: s.ceas(), muted: false, notifications_enabled: true, joined_at: s.ceas(), ...f.rand }); return { data: null, error: null, status: 201 }
+          }
+          if (f.op === 'update') {
+            // politica: rândurile chat-urilor mele; garda: muted / notifications_enabled doar pe rândul meu (altfel 42501)
+            const tinte = filtreaza(s.chat_members.filter(m => s.membru(m.chat_id, uid)))
+            const chei = Object.keys(f.rand)
+            if (chei.some(k => !['muted', 'notifications_enabled'].includes(k))) throw new Error('fals: update chat_members doar pe setările proprii')
+            if (tinte.some(m => m.user_id !== uid)) return { data: null, error: { code: '42501', message: 'CHAT_SETARI_DOAR_ALE_TALE' }, status: 403 }
+            if (s.offline) return { data: null, error: { message: 'TypeError: Failed to fetch', code: '' }, status: 0 }
+            tinte.forEach(m => Object.assign(m, f.rand))
+            return { data: f.ret ? tinte.map(proiecteaza) : null, error: null, status: 200 }
+          }
           return fin(filtreaza(s.chat_members.filter(m => s.membru(m.chat_id, uid))))
         }
         if (tabel === 'internal_chats') {
@@ -185,6 +224,9 @@ export function clientFals(s, uid) {
           const r = f.rand
           if (!s.areClientId && 'client_id' in r) return { data: null, error: { code: 'PGRST204', message: "Could not find the 'client_id' column of 'chat_messages' in the schema cache" }, status: 400 }
           if (!s.areClientId && 'reply_to_id' in r) return { data: null, error: { code: 'PGRST204', message: "Could not find the 'reply_to_id' column of 'chat_messages' in the schema cache" }, status: 400 }
+          // trigger-ul BEFORE INSERT al conversațiilor în doi rulează înaintea politicii și a unicității (doar pentru membri)
+          const di = s.verificaDirectScriere(r.chat_id, uid)
+          if (di) return { data: null, error: di, status: 409 }
           if (r.sender_id !== uid || !s.membru(r.chat_id, uid)) return { data: null, error: { code: '42501', message: 'new row violates row-level security policy for table "chat_messages"' }, status: 403 }
           if (!(r.content.length <= 4000 && (r.content.length > 0 || r.imagine_path))) return { data: null, error: { code: '23514', message: 'violates check constraint "chat_messages_content_check"' }, status: 400 }
           if (r.client_id && s.chat_messages.some(m => m.sender_id === r.sender_id && m.client_id === r.client_id)) return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' }, status: 409 }
@@ -220,6 +262,28 @@ export function clientFals(s, uid) {
               if (!s.areFnCreeaza) return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.fn_chat_creeaza(p_descriere, p_emoji, p_membri, p_nume) in the schema cache' }, status: 404 }
               const id = s.adaugaChat({ name: args.p_nume, members: [uid, ...(args.p_membri || [])] })
               return { data: id, error: null, status: 200 }
+            }
+            if (s.et3 && fn === 'fn_chat_direct_deschide') {
+              const p = args?.p_user ?? null
+              if (!uid || !s.activ(uid)) return { data: null, error: { code: '42501', message: 'CHAT_ACCES_REFUZAT' }, status: 403 }
+              if (p == null || p === uid) return { data: null, error: { code: 'PT400', message: 'CHAT_DIRECT_INVALID' }, status: 400 }
+              if (s.ocupatDirect > 0) { s.ocupatDirect--; return { data: null, error: { code: '55P03', message: 'canceling statement due to lock timeout' }, status: 500 } }
+              const [mic, mare] = uid < p ? [uid, p] : [p, uid]
+              const gasit = s.chat_directe.find(d => d.user_mic === mic && d.user_mare === mare)
+              if (gasit) return { data: gasit.chat_id, error: null, status: 200 }
+              if (!s.activ(p)) return { data: null, error: { code: 'PT409', message: 'CHAT_DIRECT_CONT_INACTIV' }, status: 409 }
+              return { data: s.adaugaDirect(uid, p), error: null, status: 200 }
+            }
+            if (s.et3 && fn === 'fn_chat_directe_mele') {
+              if (!uid) return { data: null, error: { code: '42501', message: 'CHAT_ACCES_REFUZAT' }, status: 403 }
+              const randuri = s.chat_directe.filter(d => (d.user_mic === uid || d.user_mare === uid) && s.membru(d.chat_id, uid))
+                .sort((a, b) => a.chat_id - b.chat_id)
+                .map(d => {
+                  const c = d.user_mic === uid ? d.user_mare : d.user_mic
+                  const nume = String(s.profiles.find(x => x.id === c)?.name ?? '').replace(/\s+/g, ' ').trim() || 'Coleg'
+                  return { chat_id: d.chat_id, celalalt: c, nume, poate_scrie: s.directPoateScrie(d.chat_id) }
+                })
+              return { data: randuri, error: null, status: 200 }
             }
             return { data: null, error: { code: 'PGRST202', message: 'Could not find the function ' + fn }, status: 404 }
           })

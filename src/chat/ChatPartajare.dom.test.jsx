@@ -407,4 +407,30 @@ domObligatoriu('Chat Web · „Partajare” din telefon (jsdom + react-dom)', ()
       curataTot()
     }
   })
+
+  it('conversațiile în doi (etapa 3): numele colegului + „Conversație în doi”; nume identice = și adresa; coleg inactiv = nu se poate alege', async () => {
+    const s = cuDocumente(serverFals({ et3: true }))
+    const U3 = '00000000-0000-4000-8000-000000000003', U4 = '00000000-0000-4000-8000-000000000004'
+    s.profiles.push({ id: U1, name: 'TEST UNU', email: 'unu@exemplu.test' }, { id: U2, name: 'TEST DOI', email: 'doi@exemplu.test' },
+      { id: U3, name: 'ȘTEFĂNESCU MARIA', email: 'maria1@exemplu.test' }, { id: U4, name: 'STEFANESCU MARIA', email: 'maria2@exemplu.test' })
+    const D2 = s.adaugaDirect(U1, U2), D3 = s.adaugaDirect(U1, U3), D4 = s.adaugaDirect(U1, U4)
+    s.inactivi.add(U4)
+    const cs = cachesFals()
+    await depune(cs, { id: ID_A, cont: U1, text: 'Vezi devizul', fisiere: [] })
+    const { u, ruta, tinta, trimite } = await scena(s, { cale: `/partajare?id=${ID_A}`, cs })
+    await u.pana(() => !!tinta(D4) && tinta(D3).textContent.includes('maria1@exemplu.test'))
+    expect(tinta(D2).textContent).toContain('TEST DOI')
+    expect(tinta(D2).textContent).toContain('Conversație în doi')
+    expect(tinta(D4).textContent).toContain('maria2@exemplu.test')
+    expect(tinta(D4).disabled).toBe(true)
+    expect(tinta(D4).textContent).toContain('Cont inactiv')
+    // căutarea fără diacritice găsește ambele
+    await u.scrie(u.d.querySelector('input[aria-label="Caută conversația"]'), 'stefanescu')
+    expect([...u.d.querySelectorAll('[data-tinta]')].map(b => b.getAttribute('data-tinta')).sort()).toEqual([`chat-${D3}`, `chat-${D4}`].sort())
+    await u.scrie(u.d.querySelector('input[aria-label="Caută conversația"]'), '')
+    await u.apasa(tinta(D2))
+    await u.apasa(trimite())
+    await u.pana(() => ruta() === `/c/${D2}`)
+    await u.pana(() => s.chat_messages.some(m => m.chat_id === D2 && m.content === 'Vezi devizul'))
+  })
 })

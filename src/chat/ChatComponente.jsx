@@ -7,8 +7,10 @@
 // ════════════════════════════════════════════════════════════════════════════
 import { useState, useRef, useEffect, useLayoutEffect, useId } from 'react'
 import { ramaneJos } from './zonaVizibila.js'
-import { mesajeAfisate, microsDin, LUNGIME_MAXIMA } from './chatLogica.js'
+import { mesajeAfisate, microsDin, LUNGIME_MAXIMA, potrivesteCautarea, MOTIV_COLEG_INACTIV } from './chatLogica.js'
 import { ACCEPT_DOCUMENTE, PREFIX_DOCUMENT, ePoza, imagineCaPoza, formatMarime, iconitaDocument } from './chatDocumente.js'
+import { continutVocal, inregistrarePierduta } from './chatVocal.js'
+import { CardVocal, InregistrareVocala } from './ChatVocal.jsx'
 import { impartePeMentiuni, mentioneaza, interogareActiva, filtreazaMembri, inlocuiesteMentiune } from './chatMentiuni.js'
 import { citesteLocatie } from './chatLocatie.js'
 import { CardLocatie, FereastraLocatie } from './ChatLocatie.jsx'
@@ -90,6 +92,8 @@ export function Avatar({ name, userId, size = 36, online, T = PALETA_INCHISA }) 
   )
 }
 export function AvatarChat({ chat, size = 46, T = PALETA_INCHISA }) {
+  // conversația în doi: inițialele colegului (ca o persoană, nu ca un grup)
+  if (chat?.direct) return <Avatar name={chat.name} userId={chat.celalalt || chat.id} size={size} T={T} />
   return <div style={{ width: size, height: size, borderRadius: '50%', background: chat?.is_general ? T.accent : T.purple + '33', display: 'flex', alignItems: 'center',
     justifyContent: 'center', fontSize: Math.round(size * 0.5), flexShrink: 0 }}>{chat?.avatar_emoji || '💬'}</div>
 }
@@ -99,9 +103,9 @@ export function AvatarChat({ chat, size = 46, T = PALETA_INCHISA }) {
 export function ListaConversatii({ st, activId, onAlege, mobil, T = PALETA_INCHISA, subCautare = null }) {
   const [cautare, setCautare] = useState('')
   const [filtru, setFiltru] = useState('toate')
-  const q = cautare.trim().toLowerCase()
+  // căutarea: fără diacritice și majuscule (ș = s, ț = t), pe numele afișat (în doi: numele colegului) și pe ultimul mesaj
   const vizibile = st.chats
-    .filter(c => !q || (c.name || '').toLowerCase().includes(q) || (c.last_message || '').toLowerCase().includes(q))
+    .filter(c => potrivesteCautarea(c.name, cautare) || potrivesteCautarea(c.last_message, cautare))
     .filter(c => filtru !== 'necitite' || (c.unread_count || 0) > 0)
     .sort((a, b) => new Date(b.last_message_at || b.created_at || 0) - new Date(a.last_message_at || a.created_at || 0))
   return (
@@ -279,8 +283,8 @@ function TextCuMentiuni({ text, numeMentiuni, propriu, T }) {
 function Bula({ m, propriu, numeExpeditor, aratExpeditor, inGrup, url, doc, docEroare, motor, strain, T, onDeschidePoza, numeMentiuni, pentruTine, citat = null, bulaRef = null, langa = null }) {
   const sursaPoza = m.local ? m.previzualizare : url
   const arePoza = !doc && !!(m.imagine_path || m.imagine)
-  // textul „📎 nume” al documentului nu se mai repetă sub card
-  const text = doc && m.content === PREFIX_DOCUMENT + doc.nume ? '' : m.content
+  // textul „📎 nume” al documentului (și „🎤 Mesaj vocal (m:ss)” al vocalului) nu se mai repetă sub card
+  const text = doc && (m.content === PREFIX_DOCUMENT + doc.nume || (doc.vocal && m.content === continutVocal(doc.durata_s))) ? '' : m.content
   // un mesaj de locație (EXACT formatul contractului, chatLocatie.js) = card cu „Deschide harta”; orice altceva rămâne text
   const loc = !doc && !arePoza ? citesteLocatie(m.content) : null
   const areAtasament = arePoza || !!doc || !!loc
@@ -300,7 +304,7 @@ function Bula({ m, propriu, numeExpeditor, aratExpeditor, inGrup, url, doc, docE
           <div data-expeditor style={{ fontSize: 13, fontWeight: 700, color: culoareNume(m.sender_id, T), marginBottom: 2, padding: areAtasament ? '2px 5px 0' : 0 }}>{numeExpeditor}</div>
         )}
         {citat && <CitatInBula info={citat.info} culoare={citat.culoare} propriu={propriu} onApasa={citat.onApasa} onReincearca={citat.onReincearca} T={T} />}
-        {doc && <CardDocument doc={doc} local={!!m.local} motor={motor} T={T} />}
+        {doc && (doc.vocal ? <CardVocal doc={doc} local={!!m.local} motor={motor} T={T} /> : <CardDocument doc={doc} local={!!m.local} motor={motor} T={T} />)}
         {/* L18: citirea documentului a dat eroare (≠ mesaj fără document): se spune și se poate relua */}
         {!doc && docEroare && (
           <div role="alert" data-test="document-eroare" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, padding: '4px 5px 0', color: T.yellow }}>
@@ -626,10 +630,21 @@ function ListaMentiuni({ propuse, selectat, onAlege, idLista, T }) {
 // raspuns = { chatId, id, info, valid, culoare } (bara de citat) sau null; onRenuntaRaspuns(raspuns) o închide; casetaRef = caseta de scris
 // (focusul se pune pe ea chiar în gestul omului, ca telefonul să deschidă tastatura unde browserul permite)
 export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus = true, onPoza, onDocument, onLocatie = null, docSuport = null, membri = [], uid = null,
-  raspuns = null, onRenuntaRaspuns = null, casetaRef = null }) {
+  raspuns = null, onRenuntaRaspuns = null, casetaRef = null, vocal = false, mediuVocal = null }) {
   const [text, setText] = useState(() => (motor ? motor.ciorna(chatId) : ''))
   const [eroare, setEroare] = useState(null)
   const [meniu, setMeniu] = useState(false)
+  // mesajul vocal (etapa 3): bara de înregistrare înlocuiește caseta cât e deschisă; o înregistrare rămasă de la o filă închisă se spune
+  const [inregistrare, setInregistrare] = useState(false)
+  const [pierduta, setPierduta] = useState(null)
+  useEffect(() => { setInregistrare(false) }, [chatId])
+  useEffect(() => {
+    if (!uid) return
+    let stocare = null
+    try { stocare = globalThis.localStorage } catch { stocare = null }
+    const p = inregistrarePierduta(stocare, uid)
+    if (p) setPierduta(p)
+  }, [uid])
   // mențiuni: poziția cursorului (citită la fiecare schimbare / selecție, nu doar la taste: tastaturile de telefon compun cuvântul),
   // opțiunea evidențiată și „@”-ul închis cu Esc (lista revine doar la un „@” nou)
   const [cursor, setCursor] = useState(null)
@@ -717,9 +732,28 @@ export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus
   }
   const poateTrimite = !!text.trim()
   const peste = text.trim().length > LUNGIME_MAXIMA
+  // microfonul în locul lui „Trimite” cât caseta e goală (doar cu etapa 3 aplicată)
+  const microfon = !!vocal && !poateTrimite && !!motor
+  const ora = t => { try { return new Date(t).toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Bucharest' }) } catch { return '' } }
+  const bandaPierduta = pierduta && (
+    <div role="status" data-test="vocal-pierdut" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12.5, color: T.yellow, marginBottom: 6 }}>
+      <span style={{ flex: 1 }}>O înregistrare vocală{pierduta.inceput ? ` începută la ${ora(pierduta.inceput)}` : ''} nu s-a trimis: fila s-a închis și înregistrarea s-a pierdut.</span>
+      <button type="button" onClick={() => setPierduta(null)} aria-label="Am înțeles" style={{ background: 'transparent', border: 'none', color: T.muted, fontSize: 18, lineHeight: 1, cursor: 'pointer' }}>×</button>
+    </div>
+  )
+  if (inregistrare) {
+    return (
+      <div style={{ position: 'relative', padding: '8px 12px', paddingBottom: mobil ? 'calc(8px + env(safe-area-inset-bottom))' : 8, background: T.antet, borderTop: `1px solid ${T.border}` }}>
+        {raspunsId != null && <BaraCitat info={raspuns.info} valid={raspuns.valid} culoare={raspuns.culoare} onRenunta={() => onRenuntaRaspuns?.(raspuns)} T={T} />}
+        <InregistrareVocala motor={motor} chatId={chatId} uid={uid} raspuns={raspuns} onRenuntaRaspuns={onRenuntaRaspuns} T={T} mediu={mediuVocal}
+          onInchide={() => { setInregistrare(false); setTimeout(() => inputRef.current?.focus(), 0) }} />
+      </div>
+    )
+  }
   return (
     <div style={{ position: 'relative', padding: '8px 12px', paddingBottom: mobil ? 'calc(8px + env(safe-area-inset-bottom))' : 8, background: T.antet, borderTop: `1px solid ${T.border}` }}>
       {listaDeschisa && <ListaMentiuni propuse={propuse} selectat={sel} onAlege={alegeMentiune} idLista={idLista} T={T} />}
+      {bandaPierduta}
       {raspunsId != null && <BaraCitat info={raspuns.info} valid={raspuns.valid} culoare={raspuns.culoare} onRenunta={() => { onRenuntaRaspuns?.(raspuns); inputRef.current?.focus() }} T={T} />}
       {(eroare || peste) && <div role="alert" style={{ color: T.red, fontSize: 12.5, marginBottom: 6 }}>{eroare || `Mesajul are ${text.trim().length} caractere; se pot trimite cel mult ${LUNGIME_MAXIMA}.`}</div>}
       <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
@@ -768,9 +802,15 @@ export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus
           placeholder="Scrie un mesaj" rows={1}
           style={{ flex: 1, background: T.caseta, border: `1px solid ${T.border}`, color: T.text, borderRadius: 10, padding: '10px 14px', fontSize: 15, fontFamily: 'inherit',
             resize: 'none', minHeight: 42, maxHeight: 150, outline: 'none', lineHeight: 1.4, boxSizing: 'border-box' }} />
-        <button onClick={trimite} disabled={!poateTrimite} aria-label="Trimite" title="Trimite (Enter)"
-          style={{ background: poateTrimite ? T.accent : T.border, color: T.accentText, border: 'none', borderRadius: '50%', width: 42, height: 42, fontSize: 18, fontWeight: 800,
-            cursor: poateTrimite ? 'pointer' : 'default', flexShrink: 0 }}>➤</button>
+        {microfon ? (
+          // microfonul se cere DOAR la această apăsare (bara de înregistrare pornește înregistrarea)
+          <button onClick={() => { setEroare(null); setMeniu(false); setInregistrare(true) }} aria-label="Înregistrează un mesaj vocal" title="Mesaj vocal" data-test="buton-microfon"
+            style={{ background: T.accent, color: T.accentText, border: 'none', borderRadius: '50%', width: 42, height: 42, fontSize: 19, cursor: 'pointer', flexShrink: 0 }}>🎤</button>
+        ) : (
+          <button onClick={trimite} disabled={!poateTrimite} aria-label="Trimite" title="Trimite (Enter)"
+            style={{ background: poateTrimite ? T.accent : T.border, color: T.accentText, border: 'none', borderRadius: '50%', width: 42, height: 42, fontSize: 18, fontWeight: 800,
+              cursor: poateTrimite ? 'pointer' : 'default', flexShrink: 0 }}>➤</button>
+        )}
       </div>
     </div>
   )
@@ -880,6 +920,10 @@ export function CorpConversatie({ motor, st, uid, T = PALETA_INCHISA, mobil, inG
   const [raspuns, setRaspuns] = useState(null)
   const casetaRef = useRef(null)
   const chatId = st.conv.chatId
+  // conversația în doi (etapa 3): fără mențiuni sugerate; colegul inactiv / șters = doar citire
+  const chatInfo = st.chats.find(c => c.id === chatId) || null
+  const direct = !!chatInfo?.direct
+  const doarCitire = direct && chatInfo.poate_scrie === false
   const chatCurent = useRef(chatId)
   chatCurent.current = chatId
   useEffect(() => { setPoza(null); setPozaMare(null); setTrage(false); setEroare(null); setEroarePoza(null); setLocatie(false); setRaspuns(null) }, [chatId])
@@ -948,10 +992,19 @@ export function CorpConversatie({ motor, st, uid, T = PALETA_INCHISA, mobil, inG
       onDrop={e => { e.preventDefault(); setTrage(false); lasaFisiere([...(e.dataTransfer?.files || [])]) }}>
       <BandaStare st={st} T={T} />
       {eroare && <div role="alert" style={{ padding: '6px 14px', color: T.red, fontSize: 12.5, background: T.red + '12' }}>{eroare}</div>}
-      <MesajeConversatie motor={motor} st={st} uid={uid} T={T} inGrup={inGrup} onDeschidePoza={url => setPozaMare(url)} onRaspunde={raspundeLa} />
-      <Compozitor motor={motor} chatId={chatId} mobil={mobil} T={T} onPoza={alegePoza} onDocument={alegeDocument} docSuport={st.docSuport}
-        onLocatie={cuLocatie ? () => setLocatie(true) : null} membri={st.membriChatId === chatId ? st.membri : []} uid={uid}
-        raspuns={infoRaspuns} onRenuntaRaspuns={renuntaRaspuns} casetaRef={casetaRef} />
+      <MesajeConversatie motor={motor} st={st} uid={uid} T={T} inGrup={inGrup && !direct} onDeschidePoza={url => setPozaMare(url)} onRaspunde={doarCitire ? null : raspundeLa} />
+      {doarCitire ? (
+        // colegul nu mai are cont activ: conversația se citește, scrierea e refuzată de server; se spune clar, fără casetă
+        <div role="status" data-test="direct-doar-citire" style={{ padding: '12px 16px', paddingBottom: mobil ? 'calc(12px + env(safe-area-inset-bottom))' : 12,
+          background: T.antet, borderTop: `1px solid ${T.border}`, color: T.muted, fontSize: 13.5, textAlign: 'center', lineHeight: 1.45 }}>
+          {MOTIV_COLEG_INACTIV}
+        </div>
+      ) : (
+        // în doi: fără sugestii „@” (mențiunea nu ajută între doi; un „@” scris de mână rămâne text obișnuit)
+        <Compozitor motor={motor} chatId={chatId} mobil={mobil} T={T} onPoza={alegePoza} onDocument={alegeDocument} docSuport={st.docSuport}
+          onLocatie={cuLocatie ? () => setLocatie(true) : null} membri={!direct && st.membriChatId === chatId ? st.membri : []} uid={uid}
+          raspuns={infoRaspuns} onRenuntaRaspuns={renuntaRaspuns} casetaRef={casetaRef} vocal={st.et3 === true} />
+      )}
       {/* locația e un mesaj text: pleacă și ea ca răspuns (ia și consumă bara, ca textul / poza; refuzul local o repune) */}
       {locatie && chatId != null && <FereastraLocatie motor={motor} chatId={chatId} T={T} onInchide={inchideLocatie}
         raspuns={infoRaspuns} onRenuntaRaspuns={renuntaRaspuns} iaRaspuns={iaRaspuns} repuneRaspuns={repuneRaspuns} />}
