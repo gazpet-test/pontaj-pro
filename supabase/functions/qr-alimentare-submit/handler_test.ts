@@ -42,6 +42,11 @@ type Config = {
   bonRand?: Record<string, unknown> | null;
   bonRandEroare?: boolean;
   bonRamasi?: number;
+  // r2 (jak #1554 r1 P2): rândul cheii la a n-a citire (0 = căutarea de după PIN, 1 = recitirea înaintea unui refuz / după 23505…; ultima
+  // valoare se repetă; "eroare" = citirea pică) — cursa: prima cerere salvează între citirile celei de-a doua. bonInchis = bonul nu mai e
+  // „deschis” (căutarea cu status = deschis întoarce nimic), ca după închiderea făcută de prima cerere.
+  randCheieSecventa?: Array<Record<string, unknown> | null | "eroare">;
+  bonInchis?: boolean;
 };
 const UTILAJ = { id: 101, marca: "MARCA_T", model: "EXCAVATOR_T", nr_inmatriculare: null, cod_intern: "UT_T_101", deep_sleep: false, vandut: false, non_motor: false };
 const AUTO = { ...UTILAJ, id: 102, model: "AUTO_T", nr_inmatriculare: "XX00AAA" };
@@ -57,6 +62,7 @@ function bazaFalsa(cfg: Config = {}) {
   let idLog = 7000;
   const ordine: string[] = [];   // r3: ordinea rezervării față de verificarea PIN-ului ("rezervare", "rpc:<nume>")
   let inserturiFacute = 0;
+  let cautariFacute = 0;
   // deno-lint-ignore no-explicit-any
   const rezultat = (op: Op, mod: "multi" | "single" | "maybe"): any => {
     if (op.tabel === "logistica_qr_submit_log" && op.tip === "select") {
@@ -89,6 +95,11 @@ function bazaFalsa(cfg: Config = {}) {
     }
     if (op.tabel === "logistica_alimentari" && op.tip === "select") {
       ordine.push("cautare");
+      const n = cautariFacute++;
+      if (cfg.randCheieSecventa) {
+        const v = cfg.randCheieSecventa[Math.min(n, cfg.randCheieSecventa.length - 1)];
+        return v === "eroare" ? { data: null, error: { code: "57014", message: "timeout" } } : { data: v, error: null };
+      }
       const dupaInsert = inserturiFacute > 0;
       if (dupaInsert && cfg.recitireEroare) return { data: null, error: { code: "57014", message: "timeout" } };
       if (!dupaInsert && cfg.cautareEroare) return { data: null, error: { code: "57014", message: "timeout" } };
@@ -102,6 +113,7 @@ function bazaFalsa(cfg: Config = {}) {
       if (op.filtre.some(f => f[1] === "id")) return cfg.bonRandEroare ? { data: null, error: { code: "57014", message: "timeout" } } : { data: cfg.bonRand ?? null, error: null };
       return { data: null, error: null };
     }
+    if (op.tabel === "v_bonuri_comune_status" && cfg.bonInchis && op.filtre.some(f => f[1] === "status" && f[2] === "deschis")) return { data: null, error: null };
     if (op.tabel === "v_bonuri_comune_status") return { data: { id: 77, litri_ramasi: cfg.bonRamasi ?? 400, total_litri_bon: 500, nr_utilaje: 1 }, error: null };
     return { data: mod === "multi" ? [] : null, error: null };
   };
@@ -1048,6 +1060,84 @@ Deno.test("v13 rezervorul neschimbat: răspunsul fără cu_cheie, cheia nu se ca
   assertEquals(cautariCheie(r.ops).map(o => o.filtre), [[["eq", "qr_cerere_id", K]]]);
 });
 
+// ── r2 (jak #1554 r1 P2): cursa a doua cerere identică — cheia citită liberă, apoi prima cerere salvează (și închide bonul / consumă litrii /
+// ultima trimitere din limita pe oră); refuzul celei de-a doua se bazează pe starea schimbată chiar de prima → recitirea cheii întâi.
+const TR_BD = { code: "23514", message: "TRONSON_INVALID: tronsonul 1003 nu este al proiectului santierului 4" };
+const MESAJ_TR_INVALID = "Tronsonul ales nu mai e în lista șantierului (nimic înregistrat). Reîncarcă pagina și alege din nou tronsonul sau «nu știu».";
+Deno.test("r2 cursa: orice refuz de după citirea cheii recitește cheia — rândul primei cereri (aceleași date) = „deja”, nu 404 / 400 / 429 / 409", async () => {
+  const cazuri: Array<[string, Record<string, unknown>, Config]> = [
+    ["bon închis (id)", st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheieSecventa: [null, RAND({ bon_comun_id: 77 })], bonInchis: true }],
+    ["bon închis (cod)", st({ bon_mode: "leaga_bon", bon_cod: "4821" }), { randCheieSecventa: [null, RAND({ bon_comun_id: 77 })], bonInchis: true, bonRand: { cod_bon: "4821" } }],
+    ["bon fără litri (id)", st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheieSecventa: [null, RAND({ bon_comun_id: 77 })], bonRamasi: 20 }],
+    ["bon fără litri (cod)", st({ bon_mode: "leaga_bon", bon_cod: "4821" }), { randCheieSecventa: [null, RAND({ bon_comun_id: 77 })], bonRamasi: 20, bonRand: { cod_bon: "4821" } }],
+    ["limita pe oră atinsă", st(), { randCheieSecventa: [null, RAND()], rateCount: 5 }],
+    ["limita pe oră indisponibilă", st(), { randCheieSecventa: [null, RAND()], limitaOraEroare: true }],
+    ["utilaj scos din uz", st(), { randCheieSecventa: [null, RAND()], utilaj: { ...UTILAJ, deep_sleep: true } }],
+    ["tronson scos din listă", st({ tronson_id: 1003 }), { randCheieSecventa: [null, RAND({ tronson_id: 1003 })] }],
+    ["tronson: lista indisponibilă", st({ tronson_id: 1001 }), { randCheieSecventa: [null, RAND({ tronson_id: 1001 })], rpcTronsoane: () => ({ data: null, error: { code: "57014", message: "timeout" } }) }],
+    ["tronson refuzat de BD la INSERT", st({ tronson_id: 1001 }), { randCheieSecventa: [null, RAND({ tronson_id: 1001 })], insertAlimEroare: TR_BD }],
+  ];
+  for (const [nume, corp, cfg] of cazuri) {
+    const r = await trimite(corp, cfg);
+    assertEquals(r.status, 200, nume);
+    assertEquals([r.corp.success, r.corp.deja, r.corp.cu_cheie, r.corp.alimentare_id], [true, true, true, 4300], nume);
+    assertMatch(r.corp.message, /^✅ Alimentarea era deja înregistrată \(nu s-a dublat\): 50L\./, nume);
+    assertEquals(cautariCheie(r.ops).length, 2, nume);
+    assertEquals(r.uploaduri.length, 0, nume);
+    assertEquals(r.ops.some(o => o.tabel === "logistica_bonuri_comune" && o.tip === "insert"), false, nume);
+    const j = jurnal(r.ops);
+    assertEquals(j.map(x => [x.rezultat, x.alimentare_id, x.error_msg]), [["success", 4300, "deja inregistrata (aceeasi cerere)"]], nume);
+  }
+  // fără INSERT pe toate căile, în afară de cea în care refuzul vine chiar de la INSERT (garda BD)
+  assertEquals(inserturiAlim((await trimite(cazuri[0][1], cazuri[0][2])).ops).length, 0);
+  // rândul găsit la recitire are ALTE date = CERERE_ALTA (fără datele lui), nu refuzul bonului
+  const alta = await trimite(st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheieSecventa: [null, RAND({ bon_comun_id: 77, cantitate_litri: 60 })], bonInchis: true });
+  assertEquals([alta.status, alta.corp.cod, Object.keys(alta.corp).sort()], [409, "CERERE_ALTA", ["cod", "error"]]);
+  assertEquals(jurnal(alta.ops).map(x => x.error_msg), ["cheie: CERERE_ALTA (recitire: bon inchis)"]);
+  // recitirea picată = necunoscut (503, „nu se dublează”), nu refuzul sigur al bonului; nimic scris
+  const pic = await trimite(st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheieSecventa: [null, "eroare"], bonInchis: true });
+  assertEquals([pic.status, pic.corp.necunoscut], [503, true]);
+  assertMatch(pic.corp.error, /nu se dublează/);
+  assertEquals(inserturiAlim(pic.ops).length, 0);
+  assertEquals(jurnal(pic.ops).map(x => x.error_msg), ["cheie: recitirea inaintea refuzului (bon inchis) a picat"]);
+});
+
+Deno.test("r2 cursa: cheia tot liberă la recitire = refuzul de dinainte (același mesaj); fără cheie = fără recitire", async () => {
+  const cazuri: Array<[string, Record<string, unknown>, Config, number, string]> = [
+    ["bon închis", st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { bonInchis: true }, 404, "Bon inexistent sau închis"],
+    ["bon închis (cod)", st({ bon_mode: "leaga_bon", bon_cod: "4821" }), { bonInchis: true }, 404, "Bon inexistent sau închis. Verifică codul."],
+    ["bon fără litri", st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { bonRamasi: 20 }, 400, "Bonul mai are doar 20L disponibili (ceri 50L)"],
+    ["bon lipsă", st({ bon_mode: "leaga_bon" }), {}, 400, "Specificați bon_comun_id sau bon_cod"],
+    ["limita pe oră", st(), { rateCount: 5 }, 429, "Prea multe submituri. Așteaptă 60 min sau contactează biroul."],
+    ["utilaj inactiv", st(), { utilaj: { ...UTILAJ, vandut: true } }, 403, "Utilajul nu mai e activ - contactează biroul"],
+    ["tronson străin", st({ tronson_id: 1003 }), {}, 409, MESAJ_TR_INVALID],
+    ["tronson refuzat de BD", st({ tronson_id: 1001 }), { insertAlimEroare: TR_BD }, 409, MESAJ_TR_INVALID],
+  ];
+  for (const [nume, corp, cfg, status, mesaj] of cazuri) {
+    const cu = await trimite(corp, { ...cfg, randCheieSecventa: [null] });
+    assertEquals([cu.status, cu.corp.error], [status, mesaj], `cu cheia: ${nume}`);
+    assertEquals(cautariCheie(cu.ops).length, 2, `cu cheia: ${nume}`);
+    assertEquals(inserturiAlim(cu.ops).length, nume === "tronson refuzat de BD" ? 1 : 0, nume);
+    const fara = await trimite({ ...corp, qr_cerere_id: undefined }, cfg);
+    assertEquals([fara.status, fara.corp.error], [status, mesaj], `fără cheie: ${nume}`);
+    assertEquals(cautariCheie(fara.ops).length, 0, `fără cheie: ${nume}`);
+  }
+});
+
+// Decizia coordonatorului (29.12.2026): pozele NU sunt în identitatea cererii — după reîncărcare șoferul refotografiază același bon.
+const POZA2 = "data:image/jpeg;base64," + btoa("alta-poza-a-aceluiasi-bon");
+Deno.test("r2 poze: altă poză, aceleași date = „deja” — poza rândului rămâne (nicio scriere pe rând), nicio urcare nouă", async () => {
+  for (const corp of [st({ foto_base64: POZA2 }), st({ foto_pompa_base64: POZA2 }), st({ foto_base64: POZA2, foto_pompa_base64: POZA })]) {
+    const r = await trimite(corp, { randCheie: RAND() });
+    assertEquals([r.status, r.corp.deja, r.corp.cu_cheie, r.corp.alimentare_id], [200, true, true, 4300]);
+    assertEquals(r.uploaduri, []);
+    assertEquals(r.ops.filter(o => o.tabel === "logistica_alimentari" && o.tip !== "select").length, 0);   // fără INSERT, fără UPDATE pe rând
+  }
+  // fără poză la retrimitere (poza primei trimiteri a urcat) = tot „deja”
+  const fara = await trimite(st(), { randCheie: RAND() });
+  assertEquals([fara.status, fara.corp.deja], [200, true]);
+});
+
 // Mutanții gărzilor v13: handler.ts cu O schimbare, încărcat dinamic; fiecare prins pe proba PROPRIE; martorul (sursa curată) = toate probele false.
 Deno.test({ name: "v13: mutanți pe gărzile cheii — fiecare prins pe propria probă; martorul curat", ignore: !PERM, fn: async () => {
   const src = Deno.readTextFileSync(new URL("./handler.ts", import.meta.url)).replace(/\r\n/g, "\n");
@@ -1057,7 +1147,8 @@ Deno.test({ name: "v13: mutanți pe gărzile cheii — fiecare prins pe propria 
     cheieInvalida: async (h) => (await trimiteCu(h, st({ qr_cerere_id: "nu-e-uuid" }))).status !== 400,
     bonNouFaraCheie: async (h) => "qr_cerere_id" in ((inserturiAlim((await trimiteCu(h, st({ bon_mode: "creeaza_bon", total_litri_bon: 500 }), { randCheie: null })).ops)[0]?.date ?? {}) as Record<string, unknown>),
     dejaFaraInsert: async (h) => inserturiAlim((await trimiteCu(h, st(), { randCheie: RAND() })).ops).length > 0,
-    dejaPesteLimita: async (h) => (await trimiteCu(h, st(), { randCheie: RAND(), rateCount: 5 })).status !== 200,
+    // r2: refuzDupaCheie ar salva oricum răspunsul (recitire → „deja”), deci proba cere direct ca limita pe oră să NU fie citită
+    dejaPesteLimita: async (h) => { const r = await trimiteCu(h, st(), { randCheie: RAND(), rateCount: 5 }); return r.status !== 200 || citireLimitaOra(r.ops); },
     altSofer: async (h) => (await trimiteCu(h, st(), { randCheie: RAND({ qr_sofer_id: 501 }) })).status !== 409,
     altBon: async (h) => (await trimiteCu(h, st(), { randCheie: RAND({ bon_comun_id: 77 }) })).status !== 409,
     altTronson: async (h) => (await trimiteCu(h, st({ tronson_id: 1002 }), { randCheie: RAND({ tronson_id: 1001 }) })).status !== 409,
@@ -1069,17 +1160,33 @@ Deno.test({ name: "v13: mutanți pe gărzile cheii — fiecare prins pe propria 
     bonCas: async (h) => !actualizariBon((await trimiteCu(h, st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheie: RAND({ bon_comun_id: 77 }), bonRamasi: 3 })).ops)
       .every(o => o.filtre.some(f => f[1] === "status" && f[2] === "deschis")) ,
     bonCompletat: async (h) => actualizariBon((await trimiteCu(h, st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheie: RAND({ bon_comun_id: 77 }), bonRamasi: 3 })).ops).length !== 1,
+    // r2: a doua cerere din cursă — refuzul bazat pe starea schimbată de prima = „deja” după recitire
+    cursaBonInchis: async (h) => (await trimiteCu(h, st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheieSecventa: [null, RAND({ bon_comun_id: 77 })], bonInchis: true })).corp.deja !== true,
+    recitireRefuzPicata: async (h) => (await trimiteCu(h, st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheieSecventa: [null, "eroare"], bonInchis: true })).corp.necunoscut !== true,
+    cursaBonLitri: async (h) => (await trimiteCu(h, st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheieSecventa: [null, RAND({ bon_comun_id: 77 })], bonRamasi: 20 })).corp.deja !== true,
+    cursaLimitaOra: async (h) => (await trimiteCu(h, st(), { randCheieSecventa: [null, RAND()], rateCount: 5 })).corp.deja !== true,
+    cursaTronsonBD: async (h) => (await trimiteCu(h, st({ tronson_id: 1001 }), { randCheieSecventa: [null, RAND({ tronson_id: 1001 })], insertAlimEroare: TR_BD })).corp.deja !== true,
+    pozaNuEIdentitate: async (h) => { const r = await trimiteCu(h, st({ foto_base64: POZA2 }), { randCheie: RAND() }); return r.corp.deja !== true || r.uploaduri.length > 0; },
   };
   const mutanti: Array<[string, string, string]> = [
     ["cheia nu se scrie la INSERT", inl("  if (cheieStatie) insertData.qr_cerere_id = cheieStatie;\n", ""), "cheiaScrisa"],
     ["cheia nevalidată (orice text)", inl('if (typeof qr_cerere_id !== "string" || !RE_UUID.test(qr_cerere_id)) {', 'if (typeof qr_cerere_id !== "string") {'), "cheieInvalida"],
     ["cheia și la bon comun nou", inl('(mode === "individual" || mode === "leaga_bon")', '(mode !== "")'), "bonNouFaraCheie"],
     ["rândul găsit ignorat (insert orb)", inl("  if (cheieStatie && existentaStatie) return await raspunsCerereExistenta(existentaStatie, \"retrimitere\");\n", ""), "dejaFaraInsert"],
-    ["„deja” consumă limita pe oră", inl("    existentaStatie = ex ?? null;\n    cerereSalvata = !!ex;\n", "    existentaStatie = ex ?? null;\n"), "dejaPesteLimita"],
+    ["„deja” consumă limita pe oră", inl("    existentaStatie = r.ex;\n    cerereSalvata = !!r.ex;\n", "    existentaStatie = r.ex;\n"), "dejaPesteLimita"],
     ["comparația fără șofer", inl("nrSauNull(ex.qr_sofer_id) === nrSauNull(sofer.employee_id) && ", ""), "altSofer"],
     ["comparația fără bon (individual)", inl('if (mode === "individual") return ex.bon_comun_id == null ? "aceeasi" : "alta";', 'if (mode === "individual") return "aceeasi";'), "altBon"],
     ["comparația fără tronson", inl("&& nrSauNull(ex.tronson_id) === tronson.id ", ""), "altTronson"],
-    ["citirea picată = nesalvată", inl("    if (exErr) {\n      await logAudit(supabase, { active_id, sofer_id: sofer.employee_id, ip, ua, cantitate, qr_sursa, rezultat: \"error\", error_msg: \"cheie: cautarea cererii a picat\" });\n      return json({ error: mesajRefuzOscar({}).mesaj, necunoscut: true }, 503);\n    }\n", ""), "citirePicata"],
+    ["citirea picată = nesalvată", inl("    if (r.eroare) return await necunoscutCheie(\"cautarea cererii\");\n", ""), "citirePicata"],
+    // r2 (jak #1554 r1 P2 + decizia pozelor)
+    ["refuzul fără recitirea cheii", inl("    if (!cheieStatie) return await refuz();\n", "    return await refuz();\n"), "cursaBonInchis"],
+    ["recitirea picată = cheie liberă", inl("    if (r.eroare) return await necunoscutCheie(`recitirea inaintea refuzului (${ce})`);\n", ""), "recitireRefuzPicata"],
+    ["„litri insuficienți” ocolește recitirea", inl("if (cantitate > ramasi + 0.5) return await refuzBon(400, `Bonul mai are doar ${ramasi}L",
+      "if (cantitate > ramasi + 0.5) return new Response(JSON.stringify({ error: \"x\" }), { status: 400 }); if (cantitate > ramasi + 0.5) return await refuzBon(400, `Bonul mai are doar ${ramasi}L"), "cursaBonLitri"],
+    ["429 ocolește recitirea", inl("  if (!rl.ok) {\n    return await refuzDupaCheie(async () => {", "  if (!rl.ok) {\n    return await (async (f: () => Promise<Response>, _c: string) => await f())(async () => {"), "cursaLimitaOra"],
+    ["garda BD (23514) ocolește recitirea", inl("    if (cheieStatie && !codBonNou) {", "    if (false) {"), "cursaTronsonBD"],
+    ["poza intră în identitatea cererii", inl("  if (cheieStatie && existentaStatie) return await raspunsCerereExistenta(existentaStatie, \"retrimitere\");",
+      "  if (cheieStatie && existentaStatie && !foto_base64) return await raspunsCerereExistenta(existentaStatie, \"retrimitere\");"), "pozaNuEIdentitate"],
     ["reconcilierea doar la rezervor", inl("|| cheieStatie != null;", "|| false;"), "pinBlocatNecunoscut"],
     ["orice 23505 = cheia", inl('.includes(`"${INDEX_CHEIE_CERERE}"`)', '.includes("duplicate key")'), "alt23505"],
     ["23505 pe cheie tratat ca eroare", inl('alimErr && cheieStatie && alimErr.code === "23505"', 'alimErr && cheieStatie && alimErr.code === "x23505"'), "cursaDeja"],
@@ -1103,5 +1210,5 @@ Deno.test({ name: "v13: mutanți pe gărzile cheii — fiecare prins pe propria 
     assert(prins, `${nume}: NEPRINS pe proba ${proba}`);
     prinsi.push(nume);
   }
-  assertEquals(prinsi.length, 15);
+  assertEquals(prinsi.length, 21);
 } });
