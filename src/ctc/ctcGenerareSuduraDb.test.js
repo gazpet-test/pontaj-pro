@@ -4,7 +4,7 @@
 // nimic șters la rezultat necunoscut, ciorna veche scoasă DOAR după rândul confirmat, documentul unui om nu se atinge.
 import { describe, it, expect } from 'vitest'
 import { dreptGenerare, citesteFotografie, citesteFotografieVt, ataseazaCiorna, esecCert } from './ctcGenerareSuduraDb.js'
-import { caleCiorna, construiesteRanduriVt } from './ctcGenerareSudura.js'
+import { caleCiorna, construiesteRanduriVt, randuriBuletinVt } from './ctcGenerareSudura.js'
 
 function clientFals({ rpc = {}, tabele = {}, update = null, upload = null } = {}) {
   const jurnal = { rpc: [], citiri: [], update: [], upload: [], remove: [] }
@@ -150,6 +150,19 @@ describe('citesteFotografieVt (buletinul VT pe macheta CTC)', () => {
     expect(f.ndt.eliminate.map(e => e.id)).toEqual([1])
     // de aici, logica: S1 anulată, S4 eliminată → rămân S2, S3 în ordinea de pe traseu
     expect(construiesteRanduriVt(f).randuri.map(r => r.cod)).toEqual(['T3S2', 'T3S3'])
+  })
+  it('sudura „respins” pe buletinul VT al ALTUI tronson nu primește „ADMIS”; alte metode / alt proiect / neconfirmate nu contează', async () => {
+    const rand = (id, buletin_id, nr, o = {}) => ({ id, buletin_id, stare_cod: 'ok', tronson_nr: 3, nr, sufix: '', refacuta: false, remediere: 0, rezultat: 'respins', data_inspectie: '2026-01-02', ...o })
+    const bul = (id, o = {}) => ({ id, proiect_id: 5, tronson_id: 8, stare: 'confirmat', metoda: 'VT', numar: `B${id}`, data_buletin: '2026-01-02', ...o })
+    const t = { ...tabele(), sud_suduri_eliminate: [],
+      sud_buletine: [bul(20), bul(21, { metoda: 'PM' }), bul(22, { proiect_id: 6 }), bul(23, { stare: 'ciorna' })],
+      sud_buletin_randuri: [rand(1, 20, 2), rand(2, 20, 3, { tronson_nr: 1 }), rand(3, 21, 3), rand(4, 22, 3), rand(5, 23, 3)] }
+    const f = await citesteFotografieVt(clientFals({ rpc: rpc(), tabele: t }), { carte: CARTE, tronson: TR })
+    expect(f.ndt.buletine.map(b => b.id)).toEqual([20])
+    const rez = randuriBuletinVt(construiesteRanduriVt(f), { admis: true, normativ: 'N' })
+    // S1 e anulată în Izometrie; S2 e respinsă pe buletinul altui tronson
+    expect(rez.randuri.map(r => [r.cod, r.rezultat])).toEqual([['T3S2', ''], ['T3S3', 'ADMIS'], ['T3S4', 'ADMIS']])
+    expect(rez.respinse).toEqual(['T3S2'])
   })
   it('arhiva NDT fără drept = nu se citește nimic din sud_* (nici sudurile eliminate), starea „fara_drept”; cu eroare = „eroare”', async () => {
     const c = clientFals({ rpc: rpc({ fn_sud_drept: () => ({ data: false, error: null }) }), tabele: tabele() })

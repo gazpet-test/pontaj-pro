@@ -309,7 +309,7 @@ export const TEXTE_VT = Object.freeze({
   admis: 'ADMIS',
 })
 const codPachet = (v) => (v === null || v === undefined ? '' : String(v)).trim()
-const esteVtMetoda = (m) => { const x = normalizeazaMetoda(m); return x === 'VT' || x === null }   // metodă lipsă = poate fi VT (conservator)
+export const esteVtMetoda = (m) => { const x = normalizeazaMetoda(m); return x === 'VT' || x === null }   // metodă lipsă = poate fi VT (conservator)
 
 /**
  * f = { tronson, tevi (ordonate, ctcGenerareIzolatieDb.citesteTeviTronson), suduri (fn_ctc_sudori_propune), ndt: { stare, mesaj, buletine, randuri, eliminate } }
