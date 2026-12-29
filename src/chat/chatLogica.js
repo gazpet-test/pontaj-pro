@@ -13,7 +13,10 @@
 export const PAGINA = 50
 export const LUNGIME_MAXIMA = 4000          // CHECK chat_messages_content_check: length(content) <= 4000
 export const COLOANE = 'id, chat_id, sender_id, content, imagine_path, created_at, edited_at, deleted'
-export const COLOANE_CU_CLIENT = COLOANE + ', client_id'
+// client_id și reply_to_id vin din aceeași migrare (20270312a): fără ea, citirea se face fără amândouă
+export const COLOANE_CU_CLIENT = COLOANE + ', client_id, reply_to_id'
+/** originalul unui citat: doar ce se arată (autor, conținut, poză, ștergere); citit fără filtrul „deleted” */
+export const COLOANE_CITAT = 'id, chat_id, sender_id, content, imagine_path, created_at, deleted'
 export const PREFIX_STOCARE = 'gazpet_chat_'
 /** prefixul cheilor cozii unui utilizator; un mesaj = cheieCoada(uid) + client_id */
 export const cheieCoada = uid => `${PREFIX_STOCARE}coada:${uid}:`
@@ -183,6 +186,8 @@ export function elementCoadaValid(x) {
     && typeof x.content === 'string' && x.content.trim().length > 0 && x.content.length <= LUNGIME_MAXIMA
     && STARI_COADA.includes(x.stare) && Number.isFinite(microsDin(x.creat_local))
     && (x.tab == null || typeof x.tab === 'string')
+    // răspunsul la un mesaj (opțional): un element vechi fără câmp merge ca până acum; o valoare stricată nu se trimite
+    && (x.reply_to_id == null || (Number.isSafeInteger(x.reply_to_id) && x.reply_to_id > 0))
 }
 /** cheile stocării (copie: lista se poate schimba cât o parcurgem) */
 function cheiStocare(stocare) {

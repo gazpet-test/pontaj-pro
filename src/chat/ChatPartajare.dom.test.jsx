@@ -334,6 +334,32 @@ domObligatoriu('Chat Web · „Partajare” din telefon (jsdom + react-dom)', ()
     expect(s.chat_messages.filter(m => m.chat_id === B)).toHaveLength(0)
   })
 
+  it('o partajare reluată cât bara de răspuns e deschisă: NU preia citatul și NU îl consumă (textul scris apoi e răspunsul)', async () => {
+    const { s, A } = server()
+    const orig = s.chat_messages.find(m => m.chat_id === A)
+    const cs = cachesFals()
+    const { u } = await scena(s, { cale: `/c/${A}`, cs })
+    const butonRaspunde = () => u.d.querySelector(`[data-mesaj-id="${orig.id}"] [data-test="buton-raspunde"]`)
+    const bara = () => u.d.querySelector('[data-test="bara-citat"]')
+    await u.pana(() => !!butonRaspunde())
+    await u.apasa(butonRaspunde())
+    expect(!!bara()).toBe(true)
+    // partajarea (Trimite apăsat în pagina de alegere, neconfirmată) se reia în fundal, în aceeași conversație
+    await depune(cs, { id: ID_A, cont: U1, text: 'din telefon' })
+    const exp = await expediereNoua(ID_A, { uid: U1, chatId: A, text: 'din telefon' })
+    await (await cs.open('gazpet-partajare-d-' + ID_A)).put('/chat/__partajare/expediere', new Response(JSON.stringify(exp)))
+    await u.act(async () => { window.dispatchEvent(new window.Event('focus')) })
+    await u.pana(() => s.chat_messages.some(m => m.content === 'din telefon'))
+    expect(s.chat_messages.find(m => m.content === 'din telefon').reply_to_id).toBeNull()
+    await u.pana(() => cs.depozite().length === 0)
+    expect(!!bara()).toBe(true)                                   // bara rămâne a omului
+    const caseta = u.d.querySelector('textarea[aria-label="Mesaj"]')
+    await u.scrie(caseta, 'răspunsul meu')
+    await u.act(async () => { caseta.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+    await u.pana(() => s.chat_messages.some(m => m.content === 'răspunsul meu'))
+    expect(s.chat_messages.find(m => m.content === 'răspunsul meu').reply_to_id).toBe(orig.id)
+  })
+
   it('text / link fără fișier: mesaj text editabil, trimis cum l-a lăsat omul', async () => {
     const { s, A } = server()
     const cs = cachesFals()

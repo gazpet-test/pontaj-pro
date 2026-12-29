@@ -6,6 +6,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { textLocatie, metriPrecizie, textEroareLocatie, PIN } from './chatLocatie.js'
+import { BaraCitat } from './ChatRaspuns.jsx'
 
 export const OPTIUNI_POZITIE = Object.freeze({ enableHighAccuracy: true, timeout: 20000, maximumAge: 0 })
 
@@ -27,7 +28,9 @@ export function CardLocatie({ loc, propriu, T }) {
 // geolocația ferestrei (citită la apel: testele o pun pe fereastra jsdom)
 const geoImplicit = () => { try { return globalThis.window?.navigator?.geolocation || null } catch { return null } }
 
-export function FereastraLocatie({ motor, chatId, T, onInchide, geo = null }) {
+// raspuns / iaRaspuns / repuneRaspuns: bara de citat a conversației (ChatComponente → CorpConversatie). Locația e un mesaj text, deci
+// pleacă ca răspuns la fel ca textul: la Trimite ia citatul (și închide bara), la refuzul local îl repune. Fără ele: fără citat.
+export function FereastraLocatie({ motor, chatId, T, onInchide, geo = null, raspuns = null, onRenuntaRaspuns = null, iaRaspuns = null, repuneRaspuns = null }) {
   const [stare, setStare] = useState({ faza: 'cere' })        // cere | gata { lat, lng, precizie } | eroare { motiv }
   const [eroareTrimitere, setEroareTrimitere] = useState(null)
   // L24: fiecare cerere are generația ei; un răspuns venit după închidere / o cerere nouă nu mai schimbă nimic
@@ -62,8 +65,10 @@ export function FereastraLocatie({ motor, chatId, T, onInchide, geo = null }) {
     const text = textLocatie(stare.lat, stare.lng, stare.precizie)
     if (!text) return
     trimis.current = true                       // dublu-clic: o singură trimitere
-    const r = motor.trimiteText(chatId, text)
+    const x = iaRaspuns ? iaRaspuns() : null
+    const r = motor.trimiteText(chatId, text, x?.raspunsLa != null ? { raspunsLa: x.raspunsLa } : {})
     if (r?.ok) { onInchide(); return }
+    repuneRaspuns?.(x)
     trimis.current = false
     setEroareTrimitere(r?.motiv || 'Locația nu s-a putut trimite.')
   }
@@ -86,6 +91,8 @@ export function FereastraLocatie({ motor, chatId, T, onInchide, geo = null }) {
             <div style={{ fontSize: 12, color: T.dim }}>Se trimite o singură poziție (nu urmărire), ca link spre hartă.</div>
           </div>
         )}
+        {/* fereastra acoperă caseta: bara de citat se vede și aici (locația pleacă ca răspuns) */}
+        {raspuns && <BaraCitat info={raspuns.info} valid={raspuns.valid} culoare={raspuns.culoare} onRenunta={() => onRenuntaRaspuns?.(raspuns)} T={T} />}
         {eroareTrimitere && <div role="alert" style={{ fontSize: 13, color: T.red, marginBottom: 10 }}>{eroareTrimitere}</div>}
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
           <button type="button" onClick={onInchide} style={{ ...btn, background: 'transparent', color: T.text, border: `1px solid ${T.border2}` }}>Renunță</button>
