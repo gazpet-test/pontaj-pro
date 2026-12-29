@@ -3,8 +3,8 @@
 // RPC-urile de listă se citesc pe pagini până la pagina goală; ciorna: CAS pe starea citită, fișierul nou scos la conflict / refuz cert,
 // nimic șters la rezultat necunoscut, ciorna veche scoasă DOAR după rândul confirmat, documentul unui om nu se atinge.
 import { describe, it, expect } from 'vitest'
-import { dreptGenerare, citesteFotografie, ataseazaCiorna, esecCert } from './ctcGenerareSuduraDb.js'
-import { caleCiorna } from './ctcGenerareSudura.js'
+import { dreptGenerare, citesteFotografie, citesteFotografieVt, ataseazaCiorna, esecCert } from './ctcGenerareSuduraDb.js'
+import { caleCiorna, construiesteRanduriVt, randuriBuletinVt } from './ctcGenerareSudura.js'
 
 function clientFals({ rpc = {}, tabele = {}, update = null, upload = null } = {}) {
   const jurnal = { rpc: [], citiri: [], update: [], upload: [], remove: [] }
@@ -118,6 +118,66 @@ describe('citesteFotografie', () => {
   it('un răspuns cu sudura altui tronson = eroare (nu intră tăcut)', async () => {
     const c = clientFals({ rpc: baza({ fn_ctc_sudori_propune: pagini([{ sudura_id: 1, tronson_id: 8 }], 'sudura_id') }) })
     await expect(citesteFotografie(c, { carte: CARTE, tronson: TR })).rejects.toThrow('nu e pe tronsonul ales')
+  })
+})
+
+describe('citesteFotografieVt (buletinul VT pe macheta CTC)', () => {
+  const CARTE = { id: 2, proiect_id: 5 }, TR = { id: 7, cod: 'T3', proiect_id: 5 }
+  const tabele = () => ({
+    // două pachete: cel cu km mai mic e AL DOILEA ca id → ordinea de pe traseu e după km, apoi poziția în pachet (nu după id)
+    executie_pachete_lansare: [{ id: 11, proiect_id: 5, tronson_id: 7, km_start_m: 500 }, { id: 12, proiect_id: 5, tronson_id: 7, km_start_m: 100 }, { id: 13, proiect_id: 5, tronson_id: 8, km_start_m: 0 }],
+    executie_tevi: [
+      { id: 1, pachet_id: 11, poz_in_pachet: 2, tip_rand: 'teava', sudura_cod: 'T3S4' },
+      { id: 2, pachet_id: 11, poz_in_pachet: 1, tip_rand: 'teava', sudura_cod: 'T3S3' },
+      { id: 3, pachet_id: 12, poz_in_pachet: 2, tip_rand: 'teava', sudura_cod: 'T3S2' },
+      { id: 4, pachet_id: 12, poz_in_pachet: 1, tip_rand: 'teava', sudura_cod: 'T3S1' },
+      { id: 5, pachet_id: 13, poz_in_pachet: 1, tip_rand: 'teava', sudura_cod: 'T1S1' },
+    ],
+    sud_buletine: [{ id: 9, proiect_id: 5, tronson_id: 7, stare: 'confirmat', metoda: 'VT' }, { id: 10, proiect_id: 5, tronson_id: 7, stare: 'ciorna', metoda: 'VT' }],
+    sud_buletin_randuri: [{ id: 1, buletin_id: 9 }, { id: 2, buletin_id: 10 }],
+    sud_suduri_eliminate: [{ id: 1, tronson_id: 7, cheie: 'T3S4', activ: true }, { id: 2, tronson_id: 7, cheie: 'T3S3', activ: false }],
+  })
+  const rpc = (o = {}) => ({ fn_ctc_sudori_propune: pagini([{ sudura_id: 1, tronson_id: 7, nr: 1, sufix: '', stare_sudura: 'anulata' }], 'sudura_id'),
+    fn_sud_drept: () => ({ data: true, error: null }), ...o })
+  it('pachetele tronsonului în ordinea de pe traseu; sudurile Izometriei; arhiva NDT confirmată + sudurile eliminate ACTIVE', async () => {
+    const c = clientFals({ rpc: rpc(), tabele: tabele() })
+    const f = await citesteFotografieVt(c, { carte: CARTE, tronson: TR, acum: 3 })
+    expect(f.tevi.map(t => t.sudura_cod)).toEqual(['T3S1', 'T3S2', 'T3S3', 'T3S4'])
+    expect(f.suduri.map(s => s.stare_sudura)).toEqual(['anulata'])
+    expect(f.ndt.stare).toBe('ok')
+    expect(f.ndt.buletine.map(b => b.id)).toEqual([9])
+    expect(f.ndt.randuri.map(r => r.id)).toEqual([1])
+    expect(f.ndt.eliminate.map(e => e.id)).toEqual([1])
+    // de aici, logica: S1 anulată, S4 eliminată → rămân S2, S3 în ordinea de pe traseu
+    expect(construiesteRanduriVt(f).randuri.map(r => r.cod)).toEqual(['T3S2', 'T3S3'])
+  })
+  it('sudura „respins” pe buletinul VT al ALTUI tronson nu primește „ADMIS”; alte metode / alt proiect / neconfirmate nu contează', async () => {
+    const rand = (id, buletin_id, nr, o = {}) => ({ id, buletin_id, stare_cod: 'ok', tronson_nr: 3, nr, sufix: '', refacuta: false, remediere: 0, rezultat: 'respins', data_inspectie: '2026-01-02', ...o })
+    const bul = (id, o = {}) => ({ id, proiect_id: 5, tronson_id: 8, stare: 'confirmat', metoda: 'VT', numar: `B${id}`, data_buletin: '2026-01-02', ...o })
+    const t = { ...tabele(), sud_suduri_eliminate: [],
+      sud_buletine: [bul(20), bul(21, { metoda: 'PM' }), bul(22, { proiect_id: 6 }), bul(23, { stare: 'ciorna' })],
+      sud_buletin_randuri: [rand(1, 20, 2), rand(2, 20, 3, { tronson_nr: 1 }), rand(3, 21, 3), rand(4, 22, 3), rand(5, 23, 3)] }
+    const f = await citesteFotografieVt(clientFals({ rpc: rpc(), tabele: t }), { carte: CARTE, tronson: TR })
+    expect(f.ndt.buletine.map(b => b.id)).toEqual([20])
+    const rez = randuriBuletinVt(construiesteRanduriVt(f), { admis: true, normativ: 'N' })
+    // S1 e anulată în Izometrie; S2 e respinsă pe buletinul altui tronson
+    expect(rez.randuri.map(r => [r.cod, r.rezultat])).toEqual([['T3S2', ''], ['T3S3', 'ADMIS'], ['T3S4', 'ADMIS']])
+    expect(rez.respinse).toEqual(['T3S2'])
+  })
+  it('arhiva NDT fără drept = nu se citește nimic din sud_* (nici sudurile eliminate), starea „fara_drept”; cu eroare = „eroare”', async () => {
+    const c = clientFals({ rpc: rpc({ fn_sud_drept: () => ({ data: false, error: null }) }), tabele: tabele() })
+    const f = await citesteFotografieVt(c, { carte: CARTE, tronson: TR })
+    expect(f.ndt).toEqual({ stare: 'fara_drept' })
+    expect(c.jurnal.citiri.some(x => x.tabel.startsWith('sud_'))).toBe(false)
+    const e = await citesteFotografieVt(clientFals({ rpc: rpc({ fn_sud_drept: () => ({ data: null, error: { message: 'Failed to fetch' } }) }), tabele: tabele() }), { carte: CARTE, tronson: TR })
+    expect(e.ndt).toEqual({ stare: 'eroare', mesaj: 'Failed to fetch' })
+  })
+  it('sursele obligatorii care pică opresc citirea; tronsonul altui proiect = refuz înainte de orice citire', async () => {
+    await expect(citesteFotografieVt(clientFals({ rpc: rpc({ fn_ctc_sudori_propune: () => ({ data: null, error: { code: '42501', message: 'fără drept' } }) }), tabele: tabele() }),
+      { carte: CARTE, tronson: TR })).rejects.toMatchObject({ code: '42501' })
+    const c = clientFals({ rpc: rpc(), tabele: tabele() })
+    await expect(citesteFotografieVt(c, { carte: CARTE, tronson: { id: 8, cod: 'T1', proiect_id: 6 } })).rejects.toThrow('nu e al proiectului')
+    expect(c.jurnal.rpc.length + c.jurnal.citiri.length).toBe(0)
   })
 })
 

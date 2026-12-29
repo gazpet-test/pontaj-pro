@@ -4,8 +4,9 @@
 // Rubricile de semnătură sunt GOALE (decizia owner-ului 07.12.2026: se semnează pe hârtie); fără semnături desenate, fără ștampile, fără mențiuni despre
 // cum a fost produs documentul. Celulele fără date în ERP rămân goale (nu „—”, nu „necunoscut”): se completează de mână.
 // Paginarea se face după ÎNĂLȚIMEA REALĂ a rândurilor (măsurată în pagină): un rând nu se taie și nu dispare; un rând care nu încape singur pe o pagină = eroare.
+// Buletinul VT are, din 29.12.2026, macheta responsabilului CTC (paginaVtHtml); tabelul de execuție rămâne neschimbat (amprentă în test).
 // ════════════════════════════════════════════════════════════════
-import { TIPURI_GENERARE } from './ctcGenerareSudura.js'
+import { TIPURI_GENERARE, TEXTE_VT } from './ctcGenerareSudura.js'
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 const LINIE = '____________________'
@@ -33,13 +34,13 @@ export const COLOANE_PDF = {
     ['Remedieri', 6, r => val(r.remedieri)],
     ['Observații', 5, () => ''],
   ],
+  // macheta responsabilului CTC (29.12.2026): rândurile = randuriBuletinVt(...).randuri ({ cod, defecte, normativ, rezultat })
   buletin_vt: [
-    ['Nr. crt.', 6, (r, i) => String(i + 1)],
-    ['Indicativ sudură', 18, r => val(r.indicativ)],
-    ['Data execuției', 14, r => val(r.data)],
-    ['Defecte constatate', 26, () => ''],
-    ['Rezultat', 14, r => (r.vt ? esc(r.vt.rezultat) : '')],
-    ['Observații', 22, r => (r.vt?.buletin ? esc(`buletin VT ${r.vt.buletin}`) : '')],
+    ['Nr. crt.', 8, (r, i) => String(i + 1)],
+    ['Număr de ordine al sudurii', 22, r => val(r.cod)],
+    ['Defecte constatate conform SR EN ISO 6520', 26, r => val(r.defecte)],
+    ['Normativ de interpretare', 24, r => val(r.normativ)],
+    ['Rezultatul examinării admis/respins', 20, r => val(r.rezultat)],
   ],
 }
 
@@ -79,7 +80,7 @@ function semnaturaHtml(rol) {
 }
 export const ROLURI_SEMNATURA = {
   tabel_sudura: ['Întocmit (CTC)', 'Verificat (RTE)', 'Diriginte de șantier / Reprezentant beneficiar'],
-  buletin_vt: ['Examinator VT', 'Responsabil CTC', 'Diriginte de șantier / Reprezentant beneficiar'],
+  buletin_vt: ['ȘEF ȘANTIER', 'V.T.'],
 }
 function subsolHtml(tip) {
   const concluzie = tip === 'buletin_vt' ? `<div style="margin-bottom:12px"><b>Concluzie:</b> ${LINIE}${LINIE}${LINIE}</div>` : ''
@@ -87,8 +88,49 @@ function subsolHtml(tip) {
     <div style="display:flex;gap:24px">${ROLURI_SEMNATURA[tip].map(semnaturaHtml).join('')}</div></div>`
 }
 
-// O pagină completă (HTML). `pagina` = { start, end, subsol }, index / total pentru numerotare.
+// ── Buletinul VT pe macheta responsabilului CTC (29.12.2026): titlu cu numărul, 4 rânduri de antet, fraza fixă, tabelul cu 5 coloane (capul repetat pe
+// fiecare pagină, celulele centrate și pe verticală), dedesubt cele două rânduri de semnătură într-un bloc care nu se rupe. Textul omului e scăpat (esc).
+const stilCelVt = 'border:1px solid #000;padding:5px 6px;vertical-align:middle;text-align:center;overflow-wrap:anywhere;word-break:break-word'
+const rubricaVt = (v, linie = LINIE) => (v ? esc(v) : linie)
+function tabelVtHtml(randuri, start) {
+  const col = COLOANE_PDF.buletin_vt
+  return `<table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:11px;line-height:1.3">
+    <colgroup>${col.map(c => `<col style="width:${c[1]}%">`).join('')}</colgroup>
+    <thead><tr style="background:#eee">${col.map(c => `<th style="${stilCelVt};font-weight:700">${esc(c[0])}</th>`).join('')}</tr></thead>
+    <tbody>${randuri.map((r, k) => `<tr data-rand="1">${col.map(c => `<td style="${stilCelVt}">${c[2](r, start + k)}</td>`).join('')}</tr>`).join('')}</tbody>
+  </table>`
+}
+function antetVtHtml(d) {
+  return `<div style="text-align:center;font-size:15px;font-weight:800;margin:4px 0 16px">${esc(TEXTE_VT.titlu(d.nr ?? ''))}</div>
+    <div style="font-size:12px;line-height:20px;margin-bottom:12px">
+      <div><b>Produsul:</b> ${rubricaVt(d.produs)}</div>
+      <div><b>Poziția de montaj:</b> ${rubricaVt(d.pozitie)}</div>
+      <div><b>Număr proiect de montaj:</b> ${rubricaVt(d.proiectMontaj)}</div>
+      <div><b>Număr schemă izometrică:</b> pag. ${rubricaVt(d.schemaPag, '__________')}</div>
+    </div>
+    <div style="font-size:12px;margin-bottom:8px">${esc(TEXTE_VT.fraza)}</div>`
+}
+function subsolVtHtml(d) {
+  const [sef, vt] = ROLURI_SEMNATURA.buletin_vt
+  const rand = (rol, nume) => `<div style="margin-top:16px">${esc(rol)} - ${rubricaVt(nume)} - semnătura ${LINIE}</div>`
+  return `<div data-subsol="1" style="margin-top:10px;font-size:12px;break-inside:avoid">${rand(sef, d.sefSantier)}${rand(vt, d.examinatorVt)}</div>`
+}
+// O pagină a buletinului VT. `date` = dateDocumentVt(...) (gol = null → linie de completat), `randuri` = randuriBuletinVt(...).randuri.
+export function paginaVtHtml({ date, randuri, pagina, index, total }) {
+  const fmt = FORMAT.buletin_vt
+  const d = date || {}
+  const bucata = randuri.slice(pagina.start, pagina.end)
+  const numerotare = total > 1 ? `<div style="position:absolute;top:8px;right:28px;font-size:9px;color:#555">Buletin nr. ${esc(d.nr ?? '')} — pagina ${index + 1}/${total}</div>` : ''
+  return `<div data-pagina="1" style="width:${fmt.latime}px;height:${fmt.inaltime}px;padding:30px 40px 18px;box-sizing:border-box;background:#fff;color:#000;font-family:Arial,Helvetica,sans-serif;position:relative;overflow:hidden">
+    ${numerotare}${index === 0 ? antetVtHtml(d) : ''}
+    ${bucata.length || index === 0 ? tabelVtHtml(bucata, pagina.start) : ''}
+    ${pagina.subsol ? subsolVtHtml(d) : ''}
+  </div>`
+}
+
+// O pagină completă (HTML). `pagina` = { start, end, subsol }, index / total pentru numerotare. Buletinul VT are macheta lui (paginaVtHtml, `antet` = datele lui).
 export function paginaHtml({ tip, antet, randuri, situatie, pagina, index, total }) {
+  if (tip === 'buletin_vt') return paginaVtHtml({ date: antet, randuri, pagina, index, total })
   const fmt = FORMAT[tip]
   const numerotare = total ? `<div style="position:absolute;top:8px;right:24px;font-size:9px;color:#555">${esc(TIPURI_GENERARE[tip].titlu)} — tronson ${esc(antet.tronson || '')} — pagina ${index + 1}/${total}</div>` : ''
   return `<div data-pagina="1" style="width:${fmt.latime}px;height:${fmt.inaltime}px;padding:26px 24px 18px;box-sizing:border-box;background:#fff;color:#000;font-family:Arial,Helvetica,sans-serif;position:relative;overflow:hidden">
@@ -100,7 +142,9 @@ export function paginaHtml({ tip, antet, randuri, situatie, pagina, index, total
 
 // Paginarea greedy: încape(pagina, prima) → boolean. Rândurile umplu paginile în ordine; subsolul (semnăturile) pe ultima pagină sau pe una nouă.
 // Un rând care nu încape singur pe o pagină = eroare explicită (nu se taie, L12).
-export function imparteInPagini(n, incape) {
+// `cuUltimulRand` (buletinul VT): când semnăturile nu mai încap pe ultima pagină, coboară împreună cu ultimul rând al tabelului (nu stau singure pe o
+// pagină fără tabel), dacă pagina rămâne cu cel puțin un rând; altfel, ca la tabel, pagină nouă doar cu ele.
+export function imparteInPagini(n, incape, { cuUltimulRand = false } = {}) {
   const pagini = []
   let i = 0
   while (i < n) {
@@ -113,7 +157,10 @@ export function imparteInPagini(n, incape) {
   }
   const u = pagini[pagini.length - 1]
   if (u && incape({ ...u, subsol: true }, pagini.length === 1)) u.subsol = true
-  else {
+  else if (cuUltimulRand && u && u.end - u.start > 1 && incape({ start: n - 1, end: n, subsol: true }, false)) {
+    u.end = n - 1
+    pagini.push({ start: n - 1, end: n, subsol: true })
+  } else {
     if (!incape({ start: n, end: n, subsol: true }, pagini.length === 0)) throw new Error('Antetul și rubricile de semnătură nu încap pe o pagină.')
     pagini.push({ start: n, end: n, subsol: true })
   }
@@ -143,7 +190,7 @@ export async function genereazaPdfSudura({ tip, antet, randuri, situatie }) {
   try {
     const masura = document.createElement('div')
     host.appendChild(masura)
-    const pagini = imparteInPagini(randuri.length, masuratorDom(masura, { tip, antet, randuri, situatie }))
+    const pagini = imparteInPagini(randuri.length, masuratorDom(masura, { tip, antet, randuri, situatie }), { cuUltimulRand: tip === 'buletin_vt' })
     host.removeChild(masura)
     host.innerHTML = pagini.map((pagina, index) => paginaHtml({ tip, antet, randuri, situatie, pagina, index, total: pagini.length })).join('')
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))

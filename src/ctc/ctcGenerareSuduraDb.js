@@ -10,7 +10,8 @@
 // ════════════════════════════════════════════════════════════════
 import { paginareKeyset } from '../hrDeciziiUtil.js'
 import { bucatiChei } from './ctcRegistru.js'
-import { decizieCiorna, caleCiorna, numeCiorna, esteCiornaGenerata, tipGenerare } from './ctcGenerareSudura.js'
+import { decizieCiorna, caleCiorna, numeCiorna, esteCiornaGenerata, tipGenerare, esteVtMetoda } from './ctcGenerareSudura.js'
+import { citesteTeviTronson } from './ctcGenerareIzolatieDb.js'
 
 export const BUCKET_CTC = 'ctc-documente'
 const BUCATA = 100
@@ -130,6 +131,40 @@ export async function citesteFotografie(sb, { carte, tronson, acum = Date.now() 
     return { buletine, randuri }
   })
   return { citit_la: acum, tronson, suduri, executii, verificare, sudori, poansoane, proceduri, izo, ndt }
+}
+
+/**
+ * Fotografia pentru „Buletin de examinare vizuală” (macheta CTC, 29.12.2026), citită O DATĂ: pachetele de lansare ale tronsonului + rândurile lor ordonate
+ * (OBLIGATORII, aceeași citire ca PV-ul de izolație), sudurile Izometriei (OBLIGATORII, fn_ctc_sudori_propune: stările „anulata”) și, OPȚIONAL, arhiva NDT
+ * (buletinele VT CONFIRMATE ale proiectului + rândurile lor + sudurile eliminate prin tăiere active), cu dreptul ei (fn_sud_drept citire): necitit ≠ gol (L18).
+ * @returns {Promise<object>} { citit_la, tronson, pachete, tevi, suduri, ndt: { stare, mesaj?, buletine, randuri, eliminate } } — aruncă pe sursele obligatorii
+ */
+export async function citesteFotografieVt(sb, { carte, tronson, acum = Date.now() }) {
+  if (!carte?.id || carte.proiect_id == null) throw new Error('Cartea nu are proiect în Execuție: sudurile nu se pot citi.')
+  if (!tronson?.id) throw new Error('Alege tronsonul din Execuție.')
+  if (tronson.proiect_id != null && tronson.proiect_id !== carte.proiect_id) throw new Error('Tronsonul ales nu e al proiectului cărții.')
+  const proiect = carte.proiect_id
+  const [pach, suduri] = await Promise.all([
+    citesteTeviTronson(sb, { carte, tronson, acum }),
+    toatePaginile(sb, 'fn_ctc_sudori_propune', { p_carte: carte.id, p_tronson: tronson.id }, ['sudura_id'], ['p_dupa']),
+  ])
+  for (const s of suduri) if (s.tronson_id !== tronson.id) throw new Error(`sudura ${s.sudura_id} nu e pe tronsonul ales`)
+  const ndt = await sursaOptionala(sb, 'fn_sud_drept', { p_proiect: proiect, p_nivel: 'citire' }, async () => {
+    // buletinele de pe TOT proiectul, nu doar cele cu antetul pe tronson: o sudură a tronsonului poate fi „respins” pe buletinul altuia (tronsonul
+    // rândului decide, în ndtPeTronson); rândurile se citesc doar pentru metoda VT (sau metodă lipsă)
+    const [toateBul, eliminate] = await Promise.all([
+      toate(sb, 'sud_buletine', 'id, proiect_id, tronson_id, metoda, numar, data_buletin, stare',
+        q => q.eq('proiect_id', proiect).eq('stare', 'confirmat')),
+      toate(sb, 'sud_suduri_eliminate', 'id, tronson_id, cheie, activ', q => q.eq('tronson_id', tronson.id).eq('activ', true)),
+    ])
+    for (const b of toateBul) if (b.proiect_id !== proiect || b.stare !== 'confirmat') throw new Error(`buletinul ${b.id} nu e confirmat pe proiectul cărții`)
+    for (const e of eliminate) if (e.tronson_id !== tronson.id || e.activ !== true) throw new Error(`sudura eliminată ${e.id} nu e activă pe tronsonul ales`)
+    const buletine = toateBul.filter(b => esteVtMetoda(b.metoda))
+    const randuri = await toatePeIds(sb, 'sud_buletin_randuri', 'id, buletin_id, stare_cod, tronson_nr, nr, sufix, refacuta, remediere, rezultat, data_inspectie',
+      'buletin_id', buletine.map(b => b.id))
+    return { buletine, randuri, eliminate }
+  })
+  return { citit_la: acum, tronson, pachete: pach.pachete, tevi: pach.randuri, suduri, ndt }
 }
 
 /**
