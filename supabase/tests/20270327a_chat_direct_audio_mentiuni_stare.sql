@@ -1,7 +1,7 @@
 -- Starea comparata de proba pe clona 20270327a (supabase/tests/20270327a_chat_direct_audio_mentiuni_clona.sh): UN singur SELECT, doar citire, un
 -- md5 pe tot perimetrul atins de migrare: (1) TOATE politicile pe cele 3 tabele ale chat-ului, chat_documente, chat_directe (daca exista),
 -- storage.objects / storage.buckets (comanda, permisiva, rolurile, USING, WITH CHECK); (2) functiile public fn_chat_* / fn_is_chat_* / trg_chat_* /
--- fn_chatdoc_* si fn_is_app_owner: definitia completa, proprietar, ACL; (3) trigger-ele proprii de pe cele 3 tabele (definitie + stare);
+-- fn_chatdoc_* si fn_is_app_owner: definitia completa, proprietar, ACL (r3: prin prefix intra si functia interna fn_chat_direct_creeaza); (3) trigger-ele proprii de pe cele 3 tabele (definitie + stare);
 -- (4) relatiile chat_documente, chat_directe (daca exista), storage.objects / storage.buckets: proprietar, RLS, ACL; coloanele si constrangerile
 -- lui chat_documente; (5) randul COMPLET al bucket-ului chat-documente; (6) comentariile: portile Izometrie, fn_chat_creeaza (amprenta 20270312a),
 -- chat_push_coada (20270313a), chat_documente (20270314a); (7) datele: randurile complete din cele 3 tabele ale chat-ului, documentele, obiectele

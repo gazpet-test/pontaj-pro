@@ -5,7 +5,8 @@
 // 20270327a prin runner (marcajul legat de txid).
 //   t1  aplicarea + testul supabase/tests/20270327a_chat_direct_audio_mentiuni.test.sql (esec=0, cu vectorii comuni); testul nu lasa nimic;
 //       datele de azi neatinse; testele 20270312a / 20270313a / 20270314a rulate DUPA 20270327a: doar esecurile declarate (forma schimbata
-//       intentionat: politicile owner-ului, bucket-ul cu audio), restul verde
+//       intentionat: politicile owner-ului, bucket-ul cu audio), restul verde; (r3) controlul 0e = fisierul runner-ului (scripts/control_0e.sql)
+//       pe toata baza: 0 randuri; forma r2 (set_config in fn_chat_direct_deschide) = exact un rand, prins
 //   t2  revenirea = starea de dinainte (inclusiv amprentele 20270312a / 13a / 14a, iar exacte); a doua revenire refuzata; reaplicare = prima
 //       aplicare; a doua aplicare / fara marcaj refuzate; revenirea refuza cu date noi (conversatie in doi, document / fisier audio) si la deriva;
 //       ordinea revenirilor: 14a / 13a / 12a refuza cat 20270327a e aplicata; lantul 27a -> 14a -> 13a -> 12a trece; PRE-ul refuza
@@ -86,6 +87,21 @@ async function testSql(db, text = TEST, tag = '20270327a') {
 const asteaptaRefuz = async (p, re, m) => { try { await p; ok(false, m + ' (a trecut)') } catch (e) { ok(re.test(e.message), m + ' -> ' + e.message.slice(0, 140)) } }
 const stareClona = async db => { await db.exec('RESET ROLE'); return (await db.query(citeste('supabase/tests/20270327a_chat_direct_audio_mentiuni_stare.sql'))).rows[0].stare_327a }
 const COM_327 = `SELECT obj_description('public.chat_directe'::regclass, 'pg_class') AS c`
+// corpul unei functii din migrare, ca CREATE OR REPLACE (pentru mutanti)
+const fn = nume => {
+  let a = MIG.indexOf(`CREATE FUNCTION public.${nume}(`)
+  if (a < 0) a = MIG.indexOf(`CREATE OR REPLACE FUNCTION public.${nume}(`)
+  if (a < 0) throw new Error('functie lipsa ' + nume)
+  const b = MIG.indexOf('$fn$;', a); return MIG.slice(a, b + 5).replace(/^CREATE FUNCTION/, 'CREATE OR REPLACE FUNCTION')
+}
+// inlocuirea cu functie: textul nou se pune EXACT (fara tiparele speciale ale lui replace, ex. $' sau $$)
+const inloc = (t, vechi, nou) => { const k = t.split(vechi).length - 1; if (k !== 1) throw new Error(`mutant: "${vechi.slice(0, 60)}" apare de ${k} ori`); return t.replace(vechi, () => nou) }
+// r3: controlul 0e al runner-ului, fisierul exact (scripts/control_0e.sql), ca postgres
+const C0E = citeste('scripts/control_0e.sql')
+const control0e = async db => { await db.exec('RESET ROLE'); return (await db.query(C0E)).rows }
+// r3: forma r2 a functiei publice (set_config pentru asteptarea de 200 ms, inainte de scriere) = defectul prins de 0e pe clona
+const MUTANT_0E = () => inloc(fn('fn_chat_direct_deschide'), '  RETURN public.fn_chat_direct_creeaza(v_mic, v_mare);',
+  "  PERFORM set_config('lock_timeout', '200ms', true);\n  RETURN public.fn_chat_direct_creeaza(v_mic, v_mare);")
 
 if (ruleaza('t1')) {
   console.log('--- t1: aplicare + test SQL; datele de azi; testele etapelor 1-2 dupa 20270327a')
@@ -105,6 +121,16 @@ if (ruleaza('t1')) {
   if (r.eroare) console.log('    eroare: ' + r.eroare)
   ok(!r.eroare && r.esecuri === 0 && r.verificari >= 150, `t1 testul SQL: verificari=${r.verificari} esec=${r.esecuri}`)
   ok(egalStare(await stare(db), dupa), 't1 testul nu lasa nimic (ROLLBACK)')
+  // r3: controlul 0e = FISIERUL runner-ului (scripts/control_0e.sql), pe toata baza; apoi forma r2 (set_config in functia publica) = prinsa
+  const z = await control0e(db)
+  for (const x of z) console.log('    0e: ' + x.functie + ' -> ' + x.motive)
+  ok(z.length === 0, `t1 controlul 0e (scripts/control_0e.sql) dupa aplicare: ${z.length} randuri`)
+  await db.exec('BEGIN'); await db.exec(MUTANT_0E())
+  const zm = await control0e(db)
+  await db.exec('ROLLBACK')
+  ok(zm.length === 1 && /^(public\.)?fn_chat_direct_deschide\(uuid\)$/.test(zm[0].functie) && zm[0].motive.split(',').includes('set_config'),
+    't1 controlul 0e prinde set_config readus in fn_chat_direct_deschide (forma r2): ' + zm.map(x => x.functie + ' ' + x.motive).join(' | '))
+  ok(egalStare(await stare(db), dupa), 't1 proba 0e nu lasa nimic')
   // testele etapelor anterioare, pe forma noua: esecurile asteptate sunt EXACT cele declarate (schimbari intentionate ale contractului)
   for (const [tag, f, astept] of [
     ['20270312a', 'supabase/tests/20270312a_chat_web.test.sql', []],
@@ -227,15 +253,7 @@ if (ruleaza('t2')) {
   }
 }
 
-// mutantii: fiecare slabeste O regula peste starea migrata; testul SQL trebuie sa pice
-const fn = nume => {
-  let a = MIG.indexOf(`CREATE FUNCTION public.${nume}(`)
-  if (a < 0) a = MIG.indexOf(`CREATE OR REPLACE FUNCTION public.${nume}(`)
-  if (a < 0) throw new Error('functie lipsa ' + nume)
-  const b = MIG.indexOf('$fn$;', a); return MIG.slice(a, b + 5).replace(/^CREATE FUNCTION/, 'CREATE OR REPLACE FUNCTION')
-}
-// inlocuirea cu functie: textul nou se pune EXACT (fara tiparele speciale ale lui replace, ex. $' sau $$)
-const inloc = (t, vechi, nou) => { const k = t.split(vechi).length - 1; if (k !== 1) throw new Error(`mutant: "${vechi.slice(0, 60)}" apare de ${k} ori`); return t.replace(vechi, () => nou) }
+// mutantii: fiecare slabeste O regula peste starea migrata; testul SQL trebuie sa pice (fn / inloc / MUTANT_0E: sus, folosite si in t1)
 const OWNER = 'public.fn_is_app_owner(auth.uid())'
 const MUTANTI = [
   ['regula owner-ului fara exceptia conversatiilor in doi', () => inloc(fn('fn_chat_owner_peste'), ' AND NOT public.fn_chat_e_direct(p_chat_id)', '')],
@@ -249,11 +267,23 @@ const MUTANTI = [
   ['documentele (Storage) cu owner-ul vechi', () => inloc(fn('fn_chatdoc_permis'), 'coalesce(public.fn_chat_owner_peste(v_chat, v_uid), false)', 'coalesce(public.fn_is_app_owner(v_uid), false)')],
   ['deschiderea fara lacatul perechii', () => inloc(fn('fn_chat_direct_deschide'), "  PERFORM pg_advisory_xact_lock(hashtextextended('chat.direct:' || v_mic::text || ':' || v_mare::text, 0));\n", '')],
   ['deschiderea fara ordonarea perechii', () => inloc(inloc(fn('fn_chat_direct_deschide'), 'v_mic := least(v_uid, p_user);', 'v_mic := v_uid;'), 'v_mare := greatest(v_uid, p_user);', 'v_mare := p_user;')
-    + '; ALTER TABLE public.chat_directe DROP CONSTRAINT chat_directe_ordine'],
-  ['deschiderea fara verificarea celuilalt cont', () => inloc(fn('fn_chat_direct_deschide'), 'IF public.fn_chat_utilizator_activ(p_user) IS NOT TRUE THEN', 'IF false THEN')],
+    + '; ' + inloc(fn('fn_chat_direct_creeaza'), ' OR p_mic >= p_mare', '') + '; ALTER TABLE public.chat_directe DROP CONSTRAINT chat_directe_ordine'],
+  ['deschiderea fara verificarea celuilalt cont', () => inloc(fn('fn_chat_direct_deschide'), 'IF public.fn_chat_utilizator_activ(p_user) IS NOT TRUE THEN', 'IF false THEN')
+    + '; ' + inloc(fn('fn_chat_direct_creeaza'), 'IF public.fn_chat_utilizator_activ(p_mic) IS NOT TRUE OR public.fn_chat_utilizator_activ(p_mare) IS NOT TRUE THEN', 'IF false THEN')],
   ['deschiderea fara verificarea apelantului activ', () => inloc(fn('fn_chat_direct_deschide'), 'IF v_uid IS NULL OR public.fn_chat_utilizator_activ(v_uid) IS NOT TRUE THEN', 'IF v_uid IS NULL THEN')],
-  ['deschiderea cu membri admin', () => inloc(fn('fn_chat_direct_deschide'), "(v_chat, v_mic, 'member'), (v_chat, v_mare, 'member')", "(v_chat, v_mic, 'admin'), (v_chat, v_mare, 'admin')")],
-  ['deschiderea cu numele altcuiva in chat', () => inloc(fn('fn_chat_direct_deschide'), "VALUES ('Conversație în doi', 'direct', false, v_uid)", "VALUES ((SELECT name FROM public.profiles WHERE id = p_user), 'direct', false, v_uid)")],
+  ['deschiderea cu membri admin', () => inloc(fn('fn_chat_direct_creeaza'), "(v_chat, p_mic, 'member'), (v_chat, p_mare, 'member')", "(v_chat, p_mic, 'admin'), (v_chat, p_mare, 'admin')")],
+  ['deschiderea cu numele altcuiva in chat', () => inloc(fn('fn_chat_direct_creeaza'), "VALUES ('Conversație în doi', 'direct', false, v_uid)", "VALUES ((SELECT name FROM public.profiles WHERE id = p_mare), 'direct', false, v_uid)")],
+  // r3: controlul 0e si functia interna (fiecare reverificare a ei, drepturile, clauza de 200 ms)
+  ['0e: set_config readus in functia publica (forma r2)', () => MUTANT_0E()],
+  ['interna: fara verificarea lacatului perechii', () => inloc(fn('fn_chat_direct_creeaza'), "    RAISE EXCEPTION 'CHAT_DIRECT_FARA_LACAT' USING ERRCODE = '55000';\n", '')],
+  ['interna: apelantul poate lipsi din pereche', () => inloc(fn('fn_chat_direct_creeaza'), ' OR v_uid NOT IN (p_mic, p_mare)', '')],
+  ['interna: perechea neordonata acceptata', () => inloc(fn('fn_chat_direct_creeaza'), ' OR p_mic >= p_mare', '')],
+  ['interna: fara verificarea conturilor active', () => inloc(fn('fn_chat_direct_creeaza'), 'IF public.fn_chat_utilizator_activ(p_mic) IS NOT TRUE OR public.fn_chat_utilizator_activ(p_mare) IS NOT TRUE THEN', 'IF false THEN')],
+  ['interna: apelantul dezactivat acceptat', () => inloc(fn('fn_chat_direct_creeaza'), 'IF v_uid IS NULL OR public.fn_chat_utilizator_activ(v_uid) IS NOT TRUE THEN', 'IF v_uid IS NULL THEN')],
+  ['interna: identitatea din argumente', () => inloc(fn('fn_chat_direct_creeaza'), 'v_uid uuid := auth.uid();', 'v_uid uuid := p_mic;')],
+  ['interna: fara clauza de 200 ms', () => inloc(fn('fn_chat_direct_creeaza'), " SET lock_timeout = '200ms'", '')],
+  ['interna: clientii o cheama', () => 'GRANT EXECUTE ON FUNCTION public.fn_chat_direct_creeaza(uuid, uuid) TO authenticated'],
+  ['interna: service_role o cheama', () => 'GRANT EXECUTE ON FUNCTION public.fn_chat_direct_creeaza(uuid, uuid) TO service_role'],
   ['fara garda chat-urilor', () => 'DROP TRIGGER tg_chat_direct_chats ON public.internal_chats'],
   ['garda chat-urilor: tipul imuabil doar pentru clienti', () => inloc(inloc(fn('trg_chat_direct_chats'), "  IF TG_OP = 'UPDATE' AND NEW.chat_type IS DISTINCT FROM OLD.chat_type THEN\n    RAISE EXCEPTION 'CHAT_TIP_IMUABIL' USING ERRCODE = '42501';\n  END IF;\n", ''),
     "  IF TG_OP = 'INSERT' THEN", "  IF TG_OP = 'UPDATE' AND NEW.chat_type IS DISTINCT FROM OLD.chat_type THEN\n    RAISE EXCEPTION 'CHAT_TIP_IMUABIL' USING ERRCODE = '42501';\n  END IF;\n  IF TG_OP = 'INSERT' THEN")],
@@ -434,6 +464,9 @@ if (ruleaza('t6')) {
     if (r.eroare) console.log('    eroare: ' + r.eroare)
     ok(!r.eroare && r.esecuri === 0 && r.verificari >= 150, `t6 testul SQL pe ICU: verificari=${r.verificari} esec=${r.esecuri}`)
     ok(egalStare(await stare(db), dupa), 't6 testul nu lasa nimic')
+    const z6 = await control0e(db)
+    for (const x of z6) console.log('    0e: ' + x.functie + ' -> ' + x.motive)
+    ok(z6.length === 0, `t6 controlul 0e (scripts/control_0e.sql) pe ICU dupa aplicare: ${z6.length} randuri`)
     await revino(db)
     ok(egalStare(await stare(db), inainte), 't6 revenirea pe ICU = starea de dinainte' + (egalStare(await stare(db), inainte) ? '' : ' (difera: ' + difera(await stare(db), inainte) + ')'))
     ok(await stareClona(db) === sc0, 't6 starea scriptului de clona: aceeasi dupa revenire')

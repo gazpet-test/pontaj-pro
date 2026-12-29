@@ -381,6 +381,7 @@ END $bucket$;
 DROP TABLE public.chat_directe;
 DROP FUNCTION public.fn_chat_directe_mele();
 DROP FUNCTION public.fn_chat_direct_deschide(uuid);
+DROP FUNCTION public.fn_chat_direct_creeaza(uuid, uuid);
 DROP FUNCTION public.trg_chat_direct_mesaj();
 DROP FUNCTION public.trg_chat_direct_membri();
 DROP FUNCTION public.trg_chat_direct_chats();
@@ -413,7 +414,7 @@ BEGIN
                   AND p.proname IN ('fn_chat_e_direct', 'fn_chat_owner_peste', 'fn_chat_direct_deschide', 'fn_chat_directe_mele', 'fn_chat_direct_poate_scrie',
                                     'trg_chat_direct_chats', 'trg_chat_direct_membri', 'trg_chat_direct_mesaj', 'fn_chat_nume_mentiune', 'fn_chat_mentiune_cuvant',
                                     'fn_chat_mentionati_lista', 'fn_chat_mentionati', 'fn_chatdoc_audio', 'fn_chatdoc_scrie', 'fn_chatdoc_trimite_vocal',
-                                    'fn_chat_membri_vizibili'))
+                                    'fn_chat_membri_vizibili', 'fn_chat_direct_creeaza'))
      OR to_regprocedure('public.fn_chat_push_destinatar(bigint,uuid,uuid,boolean)') IS NOT NULL THEN
     RAISE EXCEPTION '20270327a revenire post: a ramas un obiect al migrarii';
   END IF;

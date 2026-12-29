@@ -219,6 +219,12 @@ pana la aplicare functiile lipsesc (`PGRST202` / `42883`) si ecranul arata „in
 
 - `fn_chat_direct_deschide`: idempotenta si fara curse (lacat pe pereche): doua deschideri simultane, de la oricare dintre cei doi, dau acelasi id.
   Conversatia existenta se deschide si cand celalalt cont e inactiv (de citit).
+- (r3) Crearea efectiva (chat, cei doi membri, perechea) e in functia INTERNA `fn_chat_direct_creeaza(p_mic, p_mare)`: nu o poate chema niciun
+  client si nici `service_role` (o cheama doar `fn_chat_direct_deschide`, dupa lacatul perechii si cautare). Asteptarea de cel mult 200 ms pe
+  lacatele de cheie e clauza ei (`SET lock_timeout = '200ms'`, ca `fn_chat_creeaza`), deci functia publica nu mai contine `set_config`
+  (controlul 0e al runner-ului, `scripts/control_0e.sql`, o refuza la o functie executabila de clienti). Functia interna nu se bazeaza pe
+  apelant: reverifica identitatea (`auth.uid()`), perechea ordonata (doua conturi diferite), ca apelantul e unul dintre cei doi, conturile
+  active, ca lacatul perechii e tinut de tranzactie si ca perechea nu exista. Pentru ecran nu se schimba nimic (acelasi RPC, aceleasi erori).
 - `fn_chatdoc_trimite_vocal`: numele documentului il pune serverul (`Mesaj vocal.<ext>`); textul mesajului = `🎤 Mesaj vocal (m:ss)` (asa apare
   in lista, in notificari si la clientii vechi). Reluarea cu aceeasi cheie si aceeasi cerere (inclusiv durata) = acelasi mesaj; alta durata
   cu aceeasi cheie = `23505 CHAT_CHEIE_REFOLOSITA`.
@@ -266,7 +272,10 @@ pana la aplicare functiile lipsesc (`PGRST202` / `42883`) si ecranul arata „in
   anulata): `supabase/tests/20270327a_chat_direct_audio_mentiuni.test.sql`, cu `SET clona.da = 'da'` si vectorii in `clona.vectori_mentiuni`.
 - Proba locala (PGlite): `node supabase/tests/pglite/20270327a_chat_direct_audio_mentiuni_local.mjs` (aplicare + test + testele 12a / 13a / 14a
   dupa 27a, revenire = starea de dinainte, refuzuri, reaplicare, revenirea in lant, mutanti, paritatea vectorilor, masuratoare pe grup de 30;
-  r2: t6 = acelasi lucru pe o baza cu colatia ICU en-US, unde forma r1 e refuzata; t7 = plafonul tranzactiei la aplicare si la revenire).
+  r2: t6 = acelasi lucru pe o baza cu colatia ICU en-US, unde forma r1 e refuzata; t7 = plafonul tranzactiei la aplicare si la revenire;
+  r3: controlul 0e = fisierul runner-ului `scripts/control_0e.sql` rulat dupa aplicare, pe colatia C si pe ICU: 0 randuri; forma r2
+  (`set_config` in functia publica) e prinsa ca mutant, de 0e si de testul SQL, sectiunea Z, care contine aceeasi interogare, verificata
+  octet cu octet de testul static).
 - Statice: `npx vitest run supabase/tests/20270327a_chat_direct_audio_mentiuni_migrare.test.js`.
 - Clona prin runner: `CHAT327A_CLONA=da supabase/tests/20270327a_chat_direct_audio_mentiuni_clona.sh <dosar_jurnal> <system_identifier> [host] [port]`
   (aplicare, test, a doua aplicare refuzata, revenire = starea de pornire, reaplicare, doua deschideri simultane din doua sesiuni = acelasi chat,
@@ -291,8 +300,10 @@ bash scripts/livrare_migrare.sh --migrare supabase/revenire/20270327a_chat_direc
 - **De ce 15000** (nu 5000): ritualul portilor Izometrie (verificarea „inainte” + POST, ~2,6 s pe apel pe productie, ca la 20270308a /
   20270311a) + pasul „dupa” al runner-ului + cele 5 stampile nu incap in 5 s. Fara amprenta globala (valoarea e intre 100 si 600000).
 - **Cat sta chat-ul blocat**: verificarile care nu cer lacatul (garda, plafonul, portile „inainte”) se fac INAINTEA lui `LOCK TABLE`; sub lacat
-  raman amprentele, schimbarile si POST-ul (poarta reala). Migrarea scrie la final `NOTICE LOCK_CHAT_MS <n>` (ms de la lacat la sfarsitul
-  POST-ului): pe clona se citeste din jurnal; estimat 5-8 s pe productie. Revenirea: lacatele `NOWAIT` (ocupat = refuz imediat, se reia).
+  raman amprentele, schimbarile si POST-ul (poarta reala). Migrarea scrie la final `NOTICE LOCK_CHAT_MS <n>` (r3: ms de la CEREREA lacatului,
+  inainte de `LOCK TABLE`, deci cu asteptarea lui, pana la sfarsitul POST-ului): pe clona se citeste din jurnal; estimat 5-8 s pe productie.
+  **Nu e durata completa**: dupa el urmeaza garda portilor din runner si inregistrarea; durata completa a tranzactiei = `NOTICE LIVRARE_TIMP`
+  al runner-ului. Revenirea: lacatele `NOWAIT` (ocupat = refuz imediat, se reia).
 - Proba pe clona (`..._clona.sh`) da aceleasi argumente runner-ului.
 
 ### Ordinea

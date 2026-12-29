@@ -9,7 +9,9 @@
 #      e-mailuri si numele aplicatiei sesiunilor; zero urme cu RUN; apoi se armeaza curatarea.
 #   1. aplicare -> testul SQL (esec=0, cu vectorii comuni ai mentiunilor) -> a doua aplicare refuzata (11) -> revenire (cod 0 + starea de pornire)
 #      -> curatarea istoricului -> reaplicare -> testul SQL. Runner-ul primeste --plafon-tranzactie-ms 15000 (r2) la aplicare si la revenire;
-#      durata cu lacatul chat-ului apare in jurnal (NOTICE LOCK_CHAT_MS).
+#      durata cu lacatul chat-ului apare in jurnal (NOTICE LOCK_CHAT_MS: partial, de la cererea lacatului pana la sfarsitul POST; durata
+#      completa a tranzactiei = NOTICE LIVRARE_TIMP al runner-ului). Controlul 0e al runner-ului ruleaza dupa fiecare aplicare (r3: trebuie verde;
+#      testul SQL contine aceeasi interogare, sectiunea Z).
 #   2. concurenta reala (doua sesiuni psql), fixture SINTETIC comis (3 conturi + profiluri); B asteapta lacatul consultativ al perechii
 #      (wait_event advisory) cat A isi tine tranzactia:
 #      2a. A deschide conversatia cu B si tine; B o deschide cu A -> asteapta; A comite -> B primeste ACELASI id; un singur chat, un singur rand

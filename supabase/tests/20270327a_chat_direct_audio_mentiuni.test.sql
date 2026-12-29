@@ -11,6 +11,9 @@
 --   R  fn_chat_direct_deschide: anon / fara JWT / service_role / cont inactiv = 42501; NULL / tu insuti = PT400; celalalt inactiv sau inexistent =
 --      PT409; idempotenta (oricare dintre cei doi = acelasi id), forma chat-ului (direct, nume neutru, 2 membri 'member'), lacatul perechii;
 --      fn_chat_directe_mele (numele celuilalt, poate_scrie); cont dezactivat: conversatia ramane citibila, scrierea = PT409;
+--   I  (r3) functia interna fn_chat_direct_creeaza: fara EXECUTE pentru clienti / service_role; chemata direct reverifica identitatea
+--      (auth.uid()), perechea ordonata, apelantul in pereche, conturile active, lacatul perechii, perechea noua; 200 ms = clauza ei;
+--   Z  (r3) controlul 0e (interogarea exacta din scripts/control_0e.sql) pe functiile chat-ului: nimic; nicio functie fn_chat_* cu set_config;
 --   F  structura fixa: nici membrii, nici owner-ul nu redenumesc / arhiveaza / sterg / adauga / scot membri / schimba roluri sau tipul;
 --      fiecare isi schimba doar sunetul / notificarile / citirea; tipul chat-ului e imuabil pentru ORICE rol;
 --   C  confidentialitate: owner-ul nemembru NU vede si NU atinge conversatiile in doi (chat, membri, mesaje, lista, poze, documente, fisiere);
@@ -203,6 +206,58 @@ SELECT pg_temp.egal(pg_temp.v(format('SELECT public.fn_chat_direct_deschide(%L):
 SELECT pg_temp.ca(NULL, 'postgres');
 SELECT pg_temp.egal(pg_temp.st(format('INSERT INTO public.chat_messages (chat_id, sender_id, content) VALUES (%s, %L, %L)', pg_temp.g('di'), pg_temp.u('A'), 'server')), 'PT409',
   'R regula de scriere se aplica si pe caile server');
+
+-- ================================================================ I: functia interna fn_chat_direct_creeaza (r3) ===================================
+-- Fara EXECUTE pentru clienti / service_role; chemata direct (ca postgres, singurul cu EXECUTE), nu are incredere in argumente: identitatea din
+--   auth.uid(), perechea ordonata (conturi diferite), apelantul in pereche, conturile active, lacatul perechii tinut, perechea noua.
+--   Fiecare apel ruleaza intr-un sub-bloc anulat (pg_temp.v / st prind eroarea; o creare reusita ar ramane -> verificata prin numarare).
+CREATE FUNCTION pg_temp.cr(p_k text, p_mic text, p_mare text, p_lacat boolean) RETURNS text LANGUAGE plpgsql AS $f$
+DECLARE r text; v_mic uuid := pg_temp.u(p_mic); v_mare uuid := pg_temp.u(p_mare);
+BEGIN
+  PERFORM set_config('request.jwt.claim.sub', coalesce(pg_temp.u(p_k)::text, ''), true);
+  PERFORM set_config('request.jwt.claims', CASE WHEN p_k IS NULL THEN '' ELSE jsonb_build_object('sub', pg_temp.u(p_k), 'role', 'authenticated')::text END, true);
+  BEGIN
+    IF p_lacat THEN
+      PERFORM pg_advisory_xact_lock(hashtextextended('chat.direct:' || least(v_mic, v_mare)::text || ':' || greatest(v_mic, v_mare)::text, 0));
+    END IF;
+    r := public.fn_chat_direct_creeaza(v_mic, v_mare)::text;
+    RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'CREAT ' || r;
+  EXCEPTION WHEN OTHERS THEN
+    r := CASE WHEN SQLERRM LIKE 'CREAT %' THEN 'CREAT' ELSE 'EROARE ' || SQLSTATE END;
+  END;
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config('request.jwt.claims', '', true);
+  RETURN r;
+END $f$;
+SELECT pg_temp.ca(NULL, 'postgres');
+SELECT pg_temp.tine('u_mic_AC', least(pg_temp.u('A'), pg_temp.u('C'))::text), pg_temp.tine('u_mare_AC', greatest(pg_temp.u('A'), pg_temp.u('C'))::text);
+SELECT pg_temp.tine('u_mic_BC', least(pg_temp.u('B'), pg_temp.u('C'))::text), pg_temp.tine('u_mare_BC', greatest(pg_temp.u('B'), pg_temp.u('C'))::text);
+SELECT pg_temp.tine('u_mic_BI', least(pg_temp.u('B'), pg_temp.u('I'))::text), pg_temp.tine('u_mare_BI', greatest(pg_temp.u('B'), pg_temp.u('I'))::text);
+SELECT pg_temp.tine('u_mic_AB', least(pg_temp.u('A'), pg_temp.u('B'))::text), pg_temp.tine('u_mare_AB', greatest(pg_temp.u('A'), pg_temp.u('B'))::text);
+SELECT pg_temp.tine('nr_directe', (SELECT count(*)::text FROM public.chat_directe));
+SELECT pg_temp.egal(pg_temp.cr('A', 'mic_AC', 'mare_AC', true), 'CREAT', 'I control: cererea corecta (A, pereche A-C ordonata, lacatul tinut) creeaza');
+SELECT pg_temp.egal(pg_temp.cr(NULL, 'mic_AC', 'mare_AC', true), 'EROARE 42501', 'I fara JWT = 42501 (identitatea din auth.uid(), nu din argumente)');
+SELECT pg_temp.egal(pg_temp.cr('I', 'mic_BI', 'mare_BI', true), 'EROARE 42501', 'I apelantul dezactivat = 42501');
+SELECT pg_temp.egal(pg_temp.cr('A', 'mare_AC', 'mic_AC', true), 'EROARE PT400', 'I perechea in ordine inversa = PT400');
+SELECT pg_temp.egal(pg_temp.cr('A', 'A', 'A', true), 'EROARE PT400', 'I acelasi cont de doua ori = PT400');
+SELECT pg_temp.egal(pg_temp.cr('A', 'mic_AC', NULL, true), 'EROARE PT400', 'I pereche incompleta = PT400');
+SELECT pg_temp.egal(pg_temp.cr('A', 'mic_BC', 'mare_BC', true), 'EROARE PT400', 'I apelantul nu e in pereche (A pentru B-C) = PT400');
+SELECT pg_temp.egal(pg_temp.cr('B', 'mic_BI', 'mare_BI', true), 'EROARE PT409', 'I celalalt cont dezactivat = PT409');
+SELECT pg_temp.egal(pg_temp.cr('A', 'mic_AC', 'mare_AC', false), 'EROARE 55000', 'I fara lacatul perechii = 55000 (nu scrie in afara cautarii sub lacat)');
+SELECT pg_temp.egal(pg_temp.cr('A', 'mic_AB', 'mare_AB', true), 'EROARE 23505', 'I perechea exista deja = 23505');
+SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_directe), pg_temp.g('nr_directe'), 'I nicio pereche ramasa din apelurile directe');
+SELECT pg_temp.egal((SELECT array_to_string(p.proconfig, ';') || '|' || p.prosecdef::text || '|' || pg_get_userbyid(p.proowner) FROM pg_proc p
+  WHERE p.oid = 'public.fn_chat_direct_creeaza(uuid,uuid)'::regprocedure), 'search_path=public, pg_temp;lock_timeout=200ms|true|postgres',
+  'I asteptarea de 200 ms = clauza functiei interne (DEFINER, search_path fix, postgres)');
+SELECT pg_temp.egal((SELECT array_to_string(p.proconfig, ';') FROM pg_proc p WHERE p.oid = 'public.fn_chat_direct_deschide(uuid)'::regprocedure),
+  'search_path=public, pg_temp;lock_timeout=2s', 'I functia publica: lacatul perechii 2 s (clauza)');
+SELECT pg_temp.ca(pg_temp.u('A'), 'service_role');
+SELECT pg_temp.egal(pg_temp.st(format('SELECT public.fn_chat_direct_creeaza(%L, %L)', pg_temp.g('u_mic_AC'), pg_temp.g('u_mare_AC'))), '42501', 'I service_role nu cheama functia interna');
+SELECT pg_temp.cu('A');
+SELECT pg_temp.egal(pg_temp.st(format('SELECT public.fn_chat_direct_creeaza(%L, %L)', pg_temp.g('u_mic_AC'), pg_temp.g('u_mare_AC'))), '42501', 'I authenticated nu cheama functia interna');
+SELECT pg_temp.ca(NULL, 'anon');
+SELECT pg_temp.egal(pg_temp.st(format('SELECT public.fn_chat_direct_creeaza(%L, %L)', pg_temp.g('u_mic_AC'), pg_temp.g('u_mare_AC'))), '42501', 'I anon nu cheama functia interna');
+SELECT pg_temp.ca(NULL, 'postgres');
 
 -- ================================================================ F: structura fixa ==============================================================
 SELECT pg_temp.cu('A');
@@ -484,7 +539,8 @@ SELECT pg_temp.ca(NULL, 'postgres');
 SELECT pg_temp.egal((SELECT string_agg(r || ':' || p.proname, ',' ORDER BY r COLLATE "C", p.proname COLLATE "C") FROM pg_proc p, unnest(ARRAY['anon', 'authenticated', 'service_role']) r
   WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_chat_e_direct', 'fn_chat_owner_peste', 'fn_chat_direct_poate_scrie', 'fn_chat_direct_deschide',
     'fn_chat_directe_mele', 'trg_chat_direct_chats', 'trg_chat_direct_membri', 'trg_chat_direct_mesaj', 'fn_chat_nume_mentiune', 'fn_chat_mentiune_cuvant',
-    'fn_chat_mentionati_lista', 'fn_chat_mentionati', 'fn_chatdoc_audio', 'fn_chatdoc_scrie', 'fn_chatdoc_trimite_vocal', 'fn_chat_membri_vizibili')
+    'fn_chat_mentionati_lista', 'fn_chat_mentionati', 'fn_chatdoc_audio', 'fn_chatdoc_scrie', 'fn_chatdoc_trimite_vocal', 'fn_chat_membri_vizibili',
+    'fn_chat_direct_creeaza')
     AND has_function_privilege(r, p.oid, 'EXECUTE')),
   'authenticated:fn_chat_direct_deschide,authenticated:fn_chat_directe_mele,authenticated:fn_chat_e_direct,authenticated:fn_chat_owner_peste,authenticated:fn_chatdoc_trimite_vocal',
   'G EXECUTE pe functiile noi: exact cele 5 pentru authenticated, nimic pentru anon / service_role');
@@ -582,6 +638,54 @@ SELECT pg_temp.egal((SELECT count(*)::text FROM public.chat_directe WHERE chat_i
 SELECT pg_temp.cu('A');
 SELECT pg_temp.egal(pg_temp.cate(format('public.internal_chats WHERE id = %s', pg_temp.g('dn'))), '1', 'S cont sters: A vede in continuare conversatia');
 SELECT pg_temp.egal(pg_temp.scrie('dn', 'mai e cineva?'), 'EROARE PT409', 'S cont sters: A nu mai scrie (PT409)');
+
+-- ================================================================ Z: controlul 0e (r3) ===========================================================
+-- Interogarea EXACTA din scripts/control_0e.sql (poarta runner-ului dupa livrare; testul static o compara octet cu octet): nicio functie a
+--   chat-ului executabila de clienti nu scrie GUC-uri (set_config), nu are proconfig de identitate, nu interpreteaza SQL. Defectul din r2
+--   (set_config in fn_chat_direct_deschide) ar aparea aici.
+SELECT pg_temp.ca(NULL, 'postgres');
+SELECT pg_temp.egal((SELECT string_agg(z.functie || ':' || z.motive, ' | ' ORDER BY z.functie COLLATE "C") FROM (
+-- >>> CONTROL_0E
+WITH f AS (
+  SELECT p.oid, p.oid::regprocedure::text AS functie, p.prosecdef, md5(p.prosrc) AS md5_src,
+         EXISTS (SELECT 1 FROM unnest(p.proconfig) c WHERE c ~* '^(role|session_authorization|request\.jwt[^=]*)=') AS cfg,
+         CASE WHEN p.prosqlbody IS NULL THEN p.prosrc ELSE pg_get_function_sqlbody(p.oid) END
+           || E'\n ; ' || pg_get_function_arguments(p.oid) AS def
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname IN ('public', 'graphql_public') AND p.prokind IN ('f', 'p', 'w')
+     AND (has_function_privilege('authenticated', p.oid, 'EXECUTE') OR has_function_privilege('anon', p.oid, 'EXECUTE'))
+), t AS (
+  SELECT f.*,
+         lower(replace(regexp_replace(regexp_replace(regexp_replace(f.def, '/\*.*?\*/', ' ', 'g'), '/\*.*?\*/', ' ', 'g'), '--[^\n]*', ' ', 'g'), '"', ''))
+           || ' ; ' || lower(replace(f.def, '"', '')) AS txt
+    FROM f
+), m AS (
+  SELECT t.functie, t.prosecdef, array_remove(ARRAY[
+           CASE WHEN t.def IS NULL THEN 'corp necitibil' END,
+           CASE WHEN t.cfg THEN 'proconfig' END,
+           CASE WHEN t.txt ~ 'set_config' THEN 'set_config' END,
+           CASE WHEN t.txt ~ 'request(\s|/\*([^*]|\*+[^*/])*\*+/|--[^\n]*\n)*\.(\s|/\*([^*]|\*+[^*/])*\*+/|--[^\n]*\n)*jwt' THEN 'request.jwt' END,
+           CASE WHEN t.txt ~ 'session(_|\s|/\*([^*]|\*+[^*/])*\*+/|--[^\n]*\n)+authorization' THEN 'session_authorization' END,
+           CASE WHEN t.txt ~ '(^|;|>>|\m(begin|then|else|loop|atomic)\M)(\s|/\*([^*]|\*+[^*/])*\*+/|--[^\n]*\n)*(set|reset)\M(\s|/\*([^*]|\*+[^*/])*\*+/|--[^\n]*\n)*((session|local)\M(\s|/\*([^*]|\*+[^*/])*\*+/|--[^\n]*\n)*)?role\M' THEN 'set/reset role' END,
+           CASE WHEN t.txt ~ '\mu&' THEN 'u&' END,
+           CASE WHEN t.txt ~ '/\*([^*]|\*+[^*/])*/\*' THEN 'comentariu imbricat' END,
+           CASE WHEN t.txt ~ '\m(query_to_xml|query_to_xmlschema|query_to_xml_and_xmlschema|cursor_to_xml|cursor_to_xmlschema|table_to_xml|table_to_xmlschema|table_to_xml_and_xmlschema|schema_to_xml|schema_to_xmlschema|schema_to_xml_and_xmlschema|database_to_xml|database_to_xmlschema|database_to_xml_and_xmlschema|ts_stat|ts_rewrite|crosstab|crosstab2|crosstab3|crosstab4|connectby|dblink|dblink_exec|dblink_open|dblink_send_query|xpath_table)\M' THEN 'interpretor SQL' END,
+           CASE WHEN t.txt ~ '\mexecute\M' AND NOT EXISTS (
+                  SELECT 1 FROM (VALUES ('public.fn_completare_aplica(bigint,boolean)', '47a7542895c0ce71cb0e44d2c26d0609')) AS w(semnatura, md5_prosrc)
+                   WHERE t.prosecdef AND t.oid = to_regprocedure(w.semnatura) AND t.md5_src = w.md5_prosrc) THEN 'execute' END
+         ], NULL) AS motive
+    FROM t
+)
+SELECT m.functie, m.prosecdef, array_to_string(m.motive, ',') AS motive
+  FROM m
+ WHERE cardinality(m.motive) > 0
+ ORDER BY 1
+-- <<< CONTROL_0E
+) z WHERE split_part(regexp_replace(z.functie, '^public[.]', ''), '(', 1) ~ '^(fn_chat_|fn_is_chat_|trg_chat_|fn_chatdoc_|fn_is_app_owner$)'), NULL,
+  'Z controlul 0e: nicio functie a chat-ului executabila de clienti cu set_config / proconfig de identitate / SQL interpretat');
+SELECT pg_temp.egal((SELECT string_agg(p.proname, ',' ORDER BY p.proname COLLATE "C") FROM pg_proc p
+  WHERE p.pronamespace = 'public'::regnamespace AND left(p.proname, 8) = 'fn_chat_' AND strpos(p.prosrc, 'set_config') > 0), NULL,
+  'Z nicio functie fn_chat_* (executabila sau nu) nu scrie GUC-uri: asteptarile sunt clauze ale functiei');
 
 -- ================================================================ verdict =======================================================================
 DO $verdict$

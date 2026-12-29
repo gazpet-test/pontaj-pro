@@ -3,7 +3,9 @@
 --   = nimic aplicat (ceasul tranzactiei armat de runner + garda lui finala). De ce 15000: ritualul portilor Izometrie (PRE + POST, ~2,6 s / apel pe
 --   productie, ca la 20270308a / 20270311a) + pasul "dupa" al garzii portilor din runner + cele 5 stampile nu incap in 5000 ms. Lacatul exclusiv
 --   e luat DUPA verificarea "inainte" a portilor (nu cere lacatul chat-ului; POST-ul, sub lacat, ramane poarta reala), deci chat-ul sta blocat
---   doar pe amprente + schimbari + POST (estimat ~5-8 s pe productie, de masurat pe clona: NOTICE LOCK_CHAT_MS la final).
+--   doar pe amprente + schimbari + POST (estimat ~5-8 s pe productie, de masurat pe clona: NOTICE LOCK_CHAT_MS la final). (r3) LOCK_CHAT_MS
+--   masoara de la CEREREA lacatului (inainte de LOCK TABLE, cu asteptarea lui) pana la sfarsitul POST: e o parte, NU durata completa (lipsesc
+--   garda portilor din runner si inregistrarea); durata completa a tranzactiei = NOTICE LIVRARE_TIMP al runner-ului.
 -- 20270327a - Chat Web Gazpet, etapa 3: conversatii in doi (direct), mesaje audio / vocale, notificarea la mentiune. Doc: docs/chat/CHAT_WEB.md
 --   (sectiunea "Etapa 3") si docs/chat/CHAT_PUSH.md. Se aplica DUPA 20270312a, 20270313a si 20270314a (toate trei); PRE le cere exact in forma
 --   lasata de ele (amprentele salvate de 13a / 14a + forma completa a chat-ului).
@@ -12,7 +14,10 @@
 --      1. chat_directe: perechea (user_mic < user_mare) UNICA -> un singur chat pe pereche, oricine il deschide si oricate cereri simultane.
 --         Fara drepturi pentru clienti (RLS fara politici); doar functiile.
 --      2. fn_chat_direct_deschide(p_user) -> id-ul chat-ului (idempotent: acelasi id pentru aceeasi pereche); fn_chat_directe_mele() -> lista mea
---         (chat, celalalt, numele lui, poate_scrie). Doi membri, amandoi 'member'.
+--         (chat, celalalt, numele lui, poate_scrie). Doi membri, amandoi 'member'. (r3) Scrierea (chat, membri, perechea) e in functia INTERNA
+--         fn_chat_direct_creeaza (fara EXECUTE pentru clienti / service_role), cu asteptarea de 200 ms ca CLAUZA a functiei (SET lock_timeout,
+--         ca fn_chat_creeaza): functia publica nu mai contine set_config (controlul 0e, scripts/control_0e.sql). Interna nu are incredere in
+--         apelant: reverifica identitatea, perechea ordonata, conturile active si lacatul perechii.
 --      3. Garzi (trigger-e): niciun client nu creeaza un chat in doi direct, nu il redenumeste / arhiveaza / sterge, nu adauga / scoate membri,
 --         nu schimba roluri; chat_type nu se mai schimba pentru NIMENI (grup <-> direct). Fiecare isi schimba doar randul lui (citit, sunet,
 --         notificari), ca azi. Mesaj nou intr-un chat in doi = doar cat AMBELE conturi sunt active (altfel PT409 CHAT_DIRECT_CONT_INACTIV;
@@ -39,8 +44,9 @@
 -- Identitate (L08): auth.uid() (NULL = refuz); p_user din fn_chat_direct_deschide e CELALALT, nu identitatea apelantului.
 -- Ordinea lock-urilor (L06): migrarea: chat_messages -> chat_members -> internal_chats -> chat_documente (ACCESS EXCLUSIVE) -> randul bucket-ului
 --   chat-documente (UPDATE cu CAS). Revenirea: aceleasi, NOWAIT, + storage.objects (SHARE) + chat_directe. fn_chat_direct_deschide: lacatul
---   consultativ al perechii (asteptat, lock_timeout 2 s; tranzactia nu tine nimic inainte) -> internal_chats (rand nou) -> chat_members (randuri
---   noi, user_id crescator) -> chat_directe (rand nou); lacatele de cheie pe conturi: cel mult 200 ms (ca fn_chat_creeaza).
+--   consultativ al perechii (asteptat, lock_timeout 2 s; tranzactia nu tine nimic inainte) -> fn_chat_direct_creeaza: internal_chats (rand nou)
+--   -> chat_members (randuri noi, user_id crescator) -> chat_directe (rand nou); lacatele de cheie pe conturi: cel mult 200 ms (clauza functiei
+--   interne, ca fn_chat_creeaza).
 -- Revenire: supabase/revenire/20270327a_chat_direct_audio_mentiuni_ROLLBACK.sql (refuza la orice conversatie in doi, document / fisier audio =
 --   date scrise dupa aplicare, si la orice deriva). Reface EXACT definitiile de dinainte (salvate la aplicare, pg_get_functiondef) si politicile;
 --   dupa ea, amprentele 12a / 13a / 14a sunt iar cele salvate de ele. Ordinea revenirilor: 20270327a -> 20270314a -> 20270313a -> 20270312a
@@ -76,6 +82,8 @@ BEGIN
     RAISE EXCEPTION '20270327a: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();
   END IF;
   PERFORM set_config('lock_timeout', '2000ms', true);
+  -- (r3) inceputul masurarii LOCK_CHAT_MS: imediat INAINTEA cererii lacatului (asteptarea lui intra in masurare); NOTICE la sfarsitul POST
+  PERFORM set_config('gazpet.et3_lock_la', extract(epoch FROM clock_timestamp())::text, true);
 END $garda$;
 SET LOCAL search_path = public, pg_temp;
 -- L14 / L06: lock-urile INAINTEA verificarilor de chat, in ordinea fixa, tinute pana la COMMIT
@@ -341,8 +349,6 @@ DECLARE
     "vedere": "51733810e94c6c6625404cd9fea687a3 # security_invoker=on"}';
   -- C_INAINTE sfarsit
 BEGIN
-  -- momentul in care lacatul exclusiv al chat-ului e tinut (diagnostic: NOTICE LOCK_CHAT_MS la final)
-  PERFORM set_config('gazpet.et3_lock_la', extract(epoch FROM clock_timestamp())::text, true);
   IF to_regclass('public.internal_chats') IS NULL OR to_regclass('public.chat_members') IS NULL OR to_regclass('public.chat_messages') IS NULL
      OR to_regclass('public.v_chat_list') IS NULL OR to_regclass('public.profiles') IS NULL OR to_regclass('auth.users') IS NULL
      OR to_regclass('storage.objects') IS NULL OR to_regclass('storage.buckets') IS NULL OR to_regprocedure('auth.uid()') IS NULL
@@ -366,7 +372,7 @@ BEGIN
                   AND (p.proname IN ('fn_chat_e_direct', 'fn_chat_owner_peste', 'fn_chat_direct_deschide', 'fn_chat_directe_mele', 'fn_chat_direct_poate_scrie',
                                      'trg_chat_direct_chats', 'trg_chat_direct_membri', 'trg_chat_direct_mesaj', 'fn_chat_nume_mentiune', 'fn_chat_mentiune_cuvant',
                                      'fn_chat_mentionati_lista', 'fn_chat_mentionati', 'fn_chatdoc_audio', 'fn_chatdoc_scrie', 'fn_chatdoc_trimite_vocal',
-                                     'fn_chat_membri_vizibili')
+                                     'fn_chat_membri_vizibili', 'fn_chat_direct_creeaza')
                        OR p.oid = to_regprocedure('public.fn_chat_push_destinatar(bigint,uuid,uuid,boolean)')))
      OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = 'public.chat_documente'::regclass AND a.attname IN ('vocal', 'durata_s') AND NOT a.attisdropped) THEN
     RAISE EXCEPTION '20270327a: obiectele etapei 3 exista deja (aplicata?)';
@@ -570,11 +576,48 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
       OR (SELECT count(*) FROM public.chat_members cm WHERE cm.chat_id = p_chat_id AND public.fn_chat_utilizator_activ(cm.user_id) IS TRUE) = 2
 $fn$;
 
+-- (r3) Scrierea unei conversatii in doi NOI - INTERNA: fara EXECUTE pentru PUBLIC / anon / authenticated / service_role; o cheama doar
+--   fn_chat_direct_deschide (ca proprietar). Separata ca asteptarea de 200 ms pe lacatele de cheie sa fie CLAUZA functiei (SET lock_timeout,
+--   ca fn_chat_creeaza; la iesire revine valoarea apelantului), nu set_config intr-o functie executabila de clienti (controlul 0e).
+-- Nu are incredere in apelant (nici in numele ei): identitatea din auth.uid() (L08), apelantul e unul dintre cei doi, perechea e ordonata
+--   (p_mic < p_mare, deci conturi diferite), ambele conturi active, lacatul perechii TINUT deja de tranzactie (cautarea apelantului s-a facut
+--   sub el), perechea nu exista. Erori: 42501 CHAT_ACCES_REFUZAT; PT400 CHAT_DIRECT_INVALID; PT409 CHAT_DIRECT_CONT_INACTIV; 55000
+--   CHAT_DIRECT_FARA_LACAT; 23505 CHAT_DIRECT_EXISTA. Ordinea (L06): chat-ul nou -> membrii (user_id crescator) -> perechea.
+CREATE FUNCTION public.fn_chat_direct_creeaza(p_mic uuid, p_mare uuid) RETURNS bigint
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '200ms' AS $fn$
+DECLARE v_uid uuid := auth.uid(); v_k bigint; v_chat bigint;
+BEGIN
+  IF v_uid IS NULL OR public.fn_chat_utilizator_activ(v_uid) IS NOT TRUE THEN
+    RAISE EXCEPTION 'CHAT_ACCES_REFUZAT' USING ERRCODE = '42501';
+  END IF;
+  IF p_mic IS NULL OR p_mare IS NULL OR p_mic >= p_mare OR v_uid NOT IN (p_mic, p_mare) THEN
+    RAISE EXCEPTION 'CHAT_DIRECT_INVALID' USING ERRCODE = 'PT400';
+  END IF;
+  IF public.fn_chat_utilizator_activ(p_mic) IS NOT TRUE OR public.fn_chat_utilizator_activ(p_mare) IS NOT TRUE THEN
+    RAISE EXCEPTION 'CHAT_DIRECT_CONT_INACTIV' USING ERRCODE = 'PT409';
+  END IF;
+  v_k := hashtextextended('chat.direct:' || p_mic::text || ':' || p_mare::text, 0);
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_locks l WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.granted AND l.objsubid = 1
+                   AND l.classid::bigint = ((v_k >> 32) & 4294967295) AND l.objid::bigint = (v_k & 4294967295)) THEN
+    RAISE EXCEPTION 'CHAT_DIRECT_FARA_LACAT' USING ERRCODE = '55000';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.chat_directe d WHERE d.user_mic = p_mic AND d.user_mare = p_mare) THEN
+    RAISE EXCEPTION 'CHAT_DIRECT_EXISTA' USING ERRCODE = '23505';
+  END IF;
+  INSERT INTO public.internal_chats (name, chat_type, is_general, created_by)
+  VALUES ('Conversație în doi', 'direct', false, v_uid)
+  RETURNING id INTO v_chat;
+  INSERT INTO public.chat_members (chat_id, user_id, member_role) VALUES (v_chat, p_mic, 'member'), (v_chat, p_mare, 'member');
+  INSERT INTO public.chat_directe (user_mic, user_mare, chat_id) VALUES (p_mic, p_mare, v_chat);
+  RETURN v_chat;
+END $fn$;
+
 -- Deschiderea (sau gasirea) conversatiei cu p_user. Contract: fn_chat_direct_deschide(p_user uuid) -> id-ul chat-ului.
 -- Erori: 42501 CHAT_ACCES_REFUZAT (fara JWT / contul tau inactiv); PT400 CHAT_DIRECT_INVALID (p_user lipsa sau tu insuti); PT409
---   CHAT_DIRECT_CONT_INACTIV (celalalt cont nu e activ si conversatia nu exista inca); 55P03 (ocupat > 2 s, nimic scris).
--- L01 / L04: lacatul consultativ al PERECHII, apoi cautarea (instantaneu nou dupa lacat, READ COMMITTED), apoi crearea; cheia primara a perechii
---   prinde orice alta cale. Doua deschideri simultane (oricare dintre cei doi) = acelasi id.
+--   CHAT_DIRECT_CONT_INACTIV (celalalt cont nu e activ si conversatia nu exista inca); 55P03 (ocupat: lacatul perechii > 2 s sau un lacat de
+--   cheie > 200 ms in functia interna; nimic scris).
+-- L01 / L04: lacatul consultativ al PERECHII, apoi cautarea (instantaneu nou dupa lacat, READ COMMITTED), apoi crearea (fn_chat_direct_creeaza,
+--   sub acelasi lacat); cheia primara a perechii prinde orice alta cale. Doua deschideri simultane (oricare dintre cei doi) = acelasi id.
 CREATE FUNCTION public.fn_chat_direct_deschide(p_user uuid) RETURNS bigint
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '2s' AS $fn$
 DECLARE v_uid uuid := auth.uid(); v_mic uuid; v_mare uuid; v_chat bigint;
@@ -595,14 +638,7 @@ BEGIN
   IF public.fn_chat_utilizator_activ(p_user) IS NOT TRUE THEN
     RAISE EXCEPTION 'CHAT_DIRECT_CONT_INACTIV' USING ERRCODE = 'PT409';
   END IF;
-  -- L06: chat-ul nou -> membrii (user_id crescator) -> perechea; lacatele de cheie pe conturi: fara asteptare peste 200 ms (ca fn_chat_creeaza)
-  PERFORM set_config('lock_timeout', '200ms', true);
-  INSERT INTO public.internal_chats (name, chat_type, is_general, created_by)
-  VALUES ('Conversație în doi', 'direct', false, v_uid)
-  RETURNING id INTO v_chat;
-  INSERT INTO public.chat_members (chat_id, user_id, member_role) VALUES (v_chat, v_mic, 'member'), (v_chat, v_mare, 'member');
-  INSERT INTO public.chat_directe (user_mic, user_mare, chat_id) VALUES (v_mic, v_mare, v_chat);
-  RETURN v_chat;
+  RETURN public.fn_chat_direct_creeaza(v_mic, v_mare);
 END $fn$;
 
 -- Conversatiile mele in doi (ecranul arata numele celuilalt, nu numele chat-ului): chat, celalalt, numele lui (forma profilului, spatii
@@ -1021,7 +1057,7 @@ REVOKE ALL ON FUNCTION public.fn_chat_e_direct(bigint), public.fn_chat_owner_pes
   public.fn_chat_mentionati_lista(text, uuid[], text[]), public.fn_chat_mentionati(bigint, text),
   public.fn_chat_push_destinatar(bigint, uuid, uuid, boolean), public.fn_chatdoc_audio(text),
   public.fn_chatdoc_scrie(bigint, text, text, uuid, bigint, integer), public.fn_chatdoc_trimite_vocal(bigint, text, integer, uuid, bigint),
-  public.fn_chat_membri_vizibili(bigint, uuid)
+  public.fn_chat_membri_vizibili(bigint, uuid), public.fn_chat_direct_creeaza(uuid, uuid)
   FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.fn_chat_direct_deschide(uuid), public.fn_chat_directe_mele(),
   public.fn_chatdoc_trimite_vocal(bigint, text, integer, uuid, bigint) TO authenticated;
@@ -1036,7 +1072,7 @@ DECLARE
   c_dupa CONSTANT jsonb := '{"bucket": "chat-imagini:false:8388608:{image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,image/avif}",
     "coloane": "chat_members.chat_id:bigint:true:-,chat_members.id:bigint:true:nextval(''chat_members_id_seq''::regclass),chat_members.joined_at:timestamp with time zone:true:now(),chat_members.last_read_at:timestamp with time zone:true:now(),chat_members.member_role:text:true:''member''::text,chat_members.muted:boolean:true:false,chat_members.notifications_enabled:boolean:true:true,chat_members.user_id:uuid:true:-,chat_messages.chat_id:bigint:true:-,chat_messages.client_id:uuid:false:-,chat_messages.content:text:true:-,chat_messages.created_at:timestamp with time zone:true:now(),chat_messages.deleted:boolean:true:false,chat_messages.edited_at:timestamp with time zone:false:-,chat_messages.id:bigint:true:nextval(''chat_messages_id_seq''::regclass),chat_messages.imagine_path:text:false:-,chat_messages.reply_to_id:bigint:false:-,chat_messages.sender_id:uuid:true:-,internal_chats.archived:boolean:true:false,internal_chats.avatar_emoji:text:false:''💬''::text,internal_chats.chat_type:text:true:''group''::text,internal_chats.created_at:timestamp with time zone:true:now(),internal_chats.created_by:uuid:false:-,internal_chats.description:text:false:-,internal_chats.id:bigint:true:nextval(''internal_chats_id_seq''::regclass),internal_chats.is_general:boolean:true:false,internal_chats.name:text:true:-,internal_chats.updated_at:timestamp with time zone:true:now()",
     "constrangeri": "chat_members.chat_members_chat_id_fkey:FOREIGN KEY (chat_id) REFERENCES internal_chats(id) ON DELETE CASCADE,chat_members.chat_members_chat_id_user_id_key:UNIQUE (chat_id, user_id),chat_members.chat_members_member_role_check:CHECK ((member_role = ANY (ARRAY[''admin''::text, ''member''::text]))),chat_members.chat_members_pkey:PRIMARY KEY (id),chat_members.chat_members_user_id_fkey:FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE,chat_messages.chat_messages_chat_id_fkey:FOREIGN KEY (chat_id) REFERENCES internal_chats(id) ON DELETE CASCADE,chat_messages.chat_messages_chat_id_id_key:UNIQUE (chat_id, id),chat_messages.chat_messages_content_check:CHECK (((length(content) <= 4000) AND ((length(content) > 0) OR (imagine_path IS NOT NULL)))),chat_messages.chat_messages_pkey:PRIMARY KEY (id),chat_messages.chat_messages_reply_to_fkey:FOREIGN KEY (chat_id, reply_to_id) REFERENCES chat_messages(chat_id, id) ON DELETE SET NULL (reply_to_id),chat_messages.chat_messages_sender_client_key:UNIQUE (sender_id, client_id),chat_messages.chat_messages_sender_id_fkey:FOREIGN KEY (sender_id) REFERENCES auth.users(id) ON DELETE CASCADE,internal_chats.internal_chats_chat_type_check:CHECK ((chat_type = ANY (ARRAY[''group''::text, ''direct''::text]))),internal_chats.internal_chats_created_by_fkey:FOREIGN KEY (created_by) REFERENCES auth.users(id) ON DELETE SET NULL,internal_chats.internal_chats_pkey:PRIMARY KEY (id)",
-    "functii": "fn_chat_creeaza(text,text,text,uuid[]):eff9b4dc8b13c3f7845f14b29710e3bf:plpgsql:true:v:search_path=public, pg_temp;lock_timeout=200ms,fn_chat_direct_deschide(uuid):f48e22fdd2fd9b4149252adcedc02c8b:plpgsql:true:v:search_path=public, pg_temp;lock_timeout=2s,fn_chat_direct_poate_scrie(bigint):83f98a59aa44a319e83c459e1ee6cd09:sql:true:s:search_path=public, pg_temp,fn_chat_directe_mele():016a15f9c363f4da9cbcf5c02bb9022a:plpgsql:true:s:search_path=public, pg_temp,fn_chat_e_direct(bigint):04734e787fa51a9f298d0c71474d1740:sql:true:s:search_path=public, pg_temp,fn_chat_imagine_permis(text,text,text):64660c0fefa8765d5c5e3e8bec9f4b10:plpgsql:true:s:search_path=public, pg_temp,fn_chat_mark_read(bigint):8f542ab1fd92867c074f95f7b429502a:plpgsql:true:v:search_path=public, pg_temp,fn_chat_membri_vizibili(bigint,uuid):ee2c8052e05acaa3b732d9c249e3ae70:sql:true:s:search_path=public, pg_temp,fn_chat_membru_nou_verifica(bigint,uuid):a30d30f620aded77e6c93d02202a0764:plpgsql:true:v:search_path=public, pg_temp,fn_chat_mentionati(bigint,text):6350ede2a084103a1678c5c72cecdcf1:plpgsql:true:s:search_path=public, pg_temp,fn_chat_mentionati_lista(text,uuid[],text[]):fdbca4a03157f7951584eb555145f7a8:plpgsql:false:i:search_path=public, pg_temp,fn_chat_mentiune_cuvant(text):dcac252c3eb3def60b9867341e156e5e:sql:false:i:search_path=public, pg_temp,fn_chat_nume_mentiune(text):e9611f64770a2a42fb0aab4da40db1a5:sql:false:i:search_path=public, pg_temp,fn_chat_owner_peste(bigint,uuid):12704054676c8b9db8dab638c5114677:sql:true:s:search_path=public, pg_temp,fn_chat_push_aboneaza(text,text,text,text):9dbcce78fcfcfe2d6fed333b5e61c03e:plpgsql:true:v:search_path=public, pg_temp;lock_timeout=2s,fn_chat_push_cheama(text):100126dae0cef9fb69ba603b7301f9c5:plpgsql:true:v:search_path=public, pg_temp,fn_chat_push_continut(bigint,uuid):533858109b2f56df2b35dc63d764a941:sql:true:s:search_path=public, pg_temp,fn_chat_push_destinatar(bigint,uuid,uuid):18e931494f07cf4080fe9c0592d5c550:sql:true:s:search_path=public, pg_temp,fn_chat_push_destinatar(bigint,uuid,uuid,boolean):6e8fe829cef08b185f1c2beddc7ecbae:sql:true:s:search_path=public, pg_temp,fn_chat_push_motiv(bigint,text):3876de366543fb9bf458b18902ee1459:sql:true:s:search_path=public, pg_temp,fn_chat_push_necitite(uuid):026554325fad70eb7744bfecc107385a:sql:true:s:search_path=public, pg_temp,fn_chat_push_plasa():a1f6ad0d1faabdd2d4139de5867e3f08:plpgsql:true:v:search_path=public, pg_temp;lock_timeout=200ms,fn_chat_push_preia(uuid,integer,text):b3c20ebe35f8f88c24b6fd1eec511f3f:plpgsql:true:v:search_path=public, pg_temp,fn_chat_push_prenume(text):b14434d0038a2fe3bbd07a9be3f20f07:sql:false:i:search_path=public, pg_temp,fn_chat_push_proba(text):bb8002e8a9e9a369fe163fc26c11af0e:plpgsql:true:v:search_path=public, pg_temp,fn_chat_push_proba_expirat(bigint,timestamp with time zone):a2e2eb7f4c4176eea2fc29093a75d7dd:plpgsql:true:v:search_path=public, pg_temp;lock_timeout=2s,fn_chat_push_rezultate(uuid,jsonb):2eb9a30bcdb69ba5fcd854b80afd1483:plpgsql:true:v:search_path=public, pg_temp,fn_chat_push_setari(boolean):6cbf43b565c4f3b6e65bb5f730cb01cf:plpgsql:true:v:search_path=public, pg_temp,fn_chat_push_verifica(uuid,bigint,text):166bc5cdc13672090c598f3eb54519a2:plpgsql:true:v:search_path=public, pg_temp,fn_chat_total_unread():fff032de23e6d23816101a0de32ef9cc:sql:true:s:search_path=public, pg_temp,fn_chat_touch_on_message():1c55aad6c55f759be8f02abff36ad327:plpgsql:true:v:search_path=public, pg_temp,fn_chat_utilizator_activ(uuid):392c96a801182fd996fc2f6d29ed2b16:sql:true:s:search_path=public, pg_temp,fn_enforce_max_3_admins():defb661b0127e22e498e3a08ca167aae:plpgsql:true:v:search_path=public, pg_temp,fn_is_app_owner(uuid):8d335ed3fe345d3bf95ef0f1b2f8850a:sql:true:s:search_path=public, pg_temp,fn_is_chat_admin(bigint,uuid):416f5584cba9f2712d31cd9505eb082d:sql:true:s:search_path=public, pg_temp,fn_is_chat_member(bigint,uuid):d205a08d6ece1f2266fb904cc72dec9a:sql:true:s:search_path=public, pg_temp,trg_chat_direct_chats():574bef7ae8ce57fed028dffabbdffcfe:plpgsql:false:v:search_path=public, pg_temp,trg_chat_direct_membri():852a15a130a8ac3f4a9740aefc3a67ba:plpgsql:false:v:search_path=public, pg_temp,trg_chat_direct_mesaj():e7e7d8fbe8ece6e24418558e2a02961c:plpgsql:true:v:search_path=public, pg_temp,trg_chat_members_garda():10fad038b1798240c57d26e82bb9b9fa:plpgsql:false:v:search_path=public, pg_temp,trg_chat_messages_garda():0dd33495d07e1807039404b5d975caaa:plpgsql:false:v:search_path=public, pg_temp,trg_chat_push_mesaj_nou():b9a1e4c1eee5b4afd4988cad2d0d126a:plpgsql:true:v:search_path=public, pg_temp;lock_timeout=200ms",
+    "functii": "fn_chat_creeaza(text,text,text,uuid[]):eff9b4dc8b13c3f7845f14b29710e3bf:plpgsql:true:v:search_path=public, pg_temp;lock_timeout=200ms,fn_chat_direct_creeaza(uuid,uuid):229898ac38242cb419a18d131fe2a94f:plpgsql:true:v:search_path=public, pg_temp;lock_timeout=200ms,fn_chat_direct_deschide(uuid):3e85325bbd6b644b8bcfea3b9eb5c816:plpgsql:true:v:search_path=public, pg_temp;lock_timeout=2s,fn_chat_direct_poate_scrie(bigint):83f98a59aa44a319e83c459e1ee6cd09:sql:true:s:search_path=public, pg_temp,fn_chat_directe_mele():016a15f9c363f4da9cbcf5c02bb9022a:plpgsql:true:s:search_path=public, pg_temp,fn_chat_e_direct(bigint):04734e787fa51a9f298d0c71474d1740:sql:true:s:search_path=public, pg_temp,fn_chat_imagine_permis(text,text,text):64660c0fefa8765d5c5e3e8bec9f4b10:plpgsql:true:s:search_path=public, pg_temp,fn_chat_mark_read(bigint):8f542ab1fd92867c074f95f7b429502a:plpgsql:true:v:search_path=public, pg_temp,fn_chat_membri_vizibili(bigint,uuid):ee2c8052e05acaa3b732d9c249e3ae70:sql:true:s:search_path=public, pg_temp,fn_chat_membru_nou_verifica(bigint,uuid):a30d30f620aded77e6c93d02202a0764:plpgsql:true:v:search_path=public, pg_temp,fn_chat_mentionati(bigint,text):6350ede2a084103a1678c5c72cecdcf1:plpgsql:true:s:search_path=public, pg_temp,fn_chat_mentionati_lista(text,uuid[],text[]):fdbca4a03157f7951584eb555145f7a8:plpgsql:false:i:search_path=public, pg_temp,fn_chat_mentiune_cuvant(text):dcac252c3eb3def60b9867341e156e5e:sql:false:i:search_path=public, pg_temp,fn_chat_nume_mentiune(text):e9611f64770a2a42fb0aab4da40db1a5:sql:false:i:search_path=public, pg_temp,fn_chat_owner_peste(bigint,uuid):12704054676c8b9db8dab638c5114677:sql:true:s:search_path=public, pg_temp,fn_chat_push_aboneaza(text,text,text,text):9dbcce78fcfcfe2d6fed333b5e61c03e:plpgsql:true:v:search_path=public, pg_temp;lock_timeout=2s,fn_chat_push_cheama(text):100126dae0cef9fb69ba603b7301f9c5:plpgsql:true:v:search_path=public, pg_temp,fn_chat_push_continut(bigint,uuid):533858109b2f56df2b35dc63d764a941:sql:true:s:search_path=public, pg_temp,fn_chat_push_destinatar(bigint,uuid,uuid):18e931494f07cf4080fe9c0592d5c550:sql:true:s:search_path=public, pg_temp,fn_chat_push_destinatar(bigint,uuid,uuid,boolean):6e8fe829cef08b185f1c2beddc7ecbae:sql:true:s:search_path=public, pg_temp,fn_chat_push_motiv(bigint,text):3876de366543fb9bf458b18902ee1459:sql:true:s:search_path=public, pg_temp,fn_chat_push_necitite(uuid):026554325fad70eb7744bfecc107385a:sql:true:s:search_path=public, pg_temp,fn_chat_push_plasa():a1f6ad0d1faabdd2d4139de5867e3f08:plpgsql:true:v:search_path=public, pg_temp;lock_timeout=200ms,fn_chat_push_preia(uuid,integer,text):b3c20ebe35f8f88c24b6fd1eec511f3f:plpgsql:true:v:search_path=public, pg_temp,fn_chat_push_prenume(text):b14434d0038a2fe3bbd07a9be3f20f07:sql:false:i:search_path=public, pg_temp,fn_chat_push_proba(text):bb8002e8a9e9a369fe163fc26c11af0e:plpgsql:true:v:search_path=public, pg_temp,fn_chat_push_proba_expirat(bigint,timestamp with time zone):a2e2eb7f4c4176eea2fc29093a75d7dd:plpgsql:true:v:search_path=public, pg_temp;lock_timeout=2s,fn_chat_push_rezultate(uuid,jsonb):2eb9a30bcdb69ba5fcd854b80afd1483:plpgsql:true:v:search_path=public, pg_temp,fn_chat_push_setari(boolean):6cbf43b565c4f3b6e65bb5f730cb01cf:plpgsql:true:v:search_path=public, pg_temp,fn_chat_push_verifica(uuid,bigint,text):166bc5cdc13672090c598f3eb54519a2:plpgsql:true:v:search_path=public, pg_temp,fn_chat_total_unread():fff032de23e6d23816101a0de32ef9cc:sql:true:s:search_path=public, pg_temp,fn_chat_touch_on_message():1c55aad6c55f759be8f02abff36ad327:plpgsql:true:v:search_path=public, pg_temp,fn_chat_utilizator_activ(uuid):392c96a801182fd996fc2f6d29ed2b16:sql:true:s:search_path=public, pg_temp,fn_enforce_max_3_admins():defb661b0127e22e498e3a08ca167aae:plpgsql:true:v:search_path=public, pg_temp,fn_is_app_owner(uuid):8d335ed3fe345d3bf95ef0f1b2f8850a:sql:true:s:search_path=public, pg_temp,fn_is_chat_admin(bigint,uuid):416f5584cba9f2712d31cd9505eb082d:sql:true:s:search_path=public, pg_temp,fn_is_chat_member(bigint,uuid):d205a08d6ece1f2266fb904cc72dec9a:sql:true:s:search_path=public, pg_temp,trg_chat_direct_chats():574bef7ae8ce57fed028dffabbdffcfe:plpgsql:false:v:search_path=public, pg_temp,trg_chat_direct_membri():852a15a130a8ac3f4a9740aefc3a67ba:plpgsql:false:v:search_path=public, pg_temp,trg_chat_direct_mesaj():e7e7d8fbe8ece6e24418558e2a02961c:plpgsql:true:v:search_path=public, pg_temp,trg_chat_members_garda():10fad038b1798240c57d26e82bb9b9fa:plpgsql:false:v:search_path=public, pg_temp,trg_chat_messages_garda():0dd33495d07e1807039404b5d975caaa:plpgsql:false:v:search_path=public, pg_temp,trg_chat_push_mesaj_nou():b9a1e4c1eee5b4afd4988cad2d0d126a:plpgsql:true:v:search_path=public, pg_temp;lock_timeout=200ms",
     "indecsi": "CREATE INDEX idx_chat_members_chat_role ON public.chat_members USING btree (chat_id, member_role),CREATE INDEX idx_chat_members_user ON public.chat_members USING btree (user_id, chat_id),CREATE INDEX idx_chat_messages_chat_created_id ON public.chat_messages USING btree (chat_id, created_at DESC, id DESC),CREATE INDEX idx_chat_messages_reply_to ON public.chat_messages USING btree (chat_id, reply_to_id) WHERE (reply_to_id IS NOT NULL),CREATE INDEX idx_chat_messages_sender ON public.chat_messages USING btree (sender_id),CREATE INDEX idx_internal_chats_active ON public.internal_chats USING btree (archived, created_at DESC) WHERE (archived = false),CREATE UNIQUE INDEX chat_members_chat_id_user_id_key ON public.chat_members USING btree (chat_id, user_id),CREATE UNIQUE INDEX chat_members_pkey ON public.chat_members USING btree (id),CREATE UNIQUE INDEX chat_messages_chat_id_id_key ON public.chat_messages USING btree (chat_id, id),CREATE UNIQUE INDEX chat_messages_pkey ON public.chat_messages USING btree (id),CREATE UNIQUE INDEX chat_messages_sender_client_key ON public.chat_messages USING btree (sender_id, client_id),CREATE UNIQUE INDEX internal_chats_pkey ON public.internal_chats USING btree (id)",
     "politici": "chat_members.chat_members_delete_admin:d:true:authenticated:((user_id = auth.uid()) OR fn_is_chat_admin(chat_id, auth.uid()) OR fn_chat_owner_peste(chat_id, auth.uid())):- | chat_members.chat_members_insert_admin:a:true:authenticated:-:(fn_is_chat_admin(chat_id, auth.uid()) OR fn_chat_owner_peste(chat_id, auth.uid())) | chat_members.chat_members_select_if_member:r:true:authenticated:(fn_is_chat_member(chat_id, auth.uid()) OR fn_chat_owner_peste(chat_id, auth.uid())):- | chat_members.chat_members_update_own_or_admin:w:true:authenticated:((user_id = auth.uid()) OR fn_is_chat_admin(chat_id, auth.uid()) OR fn_chat_owner_peste(chat_id, auth.uid())):- | chat_messages.chat_messages_delete_own_or_owner:d:true:authenticated:((sender_id = auth.uid()) OR fn_chat_owner_peste(chat_id, auth.uid())):- | chat_messages.chat_messages_insert_member:a:true:authenticated:-:((sender_id = auth.uid()) AND fn_is_chat_member(chat_id, auth.uid())) | chat_messages.chat_messages_select_member:r:true:authenticated:(fn_is_chat_member(chat_id, auth.uid()) OR fn_chat_owner_peste(chat_id, auth.uid())):- | chat_messages.chat_messages_update_own:w:true:authenticated:((sender_id = auth.uid()) OR fn_chat_owner_peste(chat_id, auth.uid())):((sender_id = auth.uid()) OR fn_chat_owner_peste(chat_id, auth.uid())) | internal_chats.chats_delete_owner:d:true:authenticated:fn_chat_owner_peste(id, auth.uid()):- | internal_chats.chats_insert_owner:a:true:authenticated:-:(fn_is_app_owner(auth.uid()) AND (created_by = auth.uid())) | internal_chats.chats_select_member:r:true:authenticated:(fn_is_chat_member(id, auth.uid()) OR fn_chat_owner_peste(id, auth.uid())):- | internal_chats.chats_update_admin_or_owner:w:true:authenticated:(fn_is_chat_admin(id, auth.uid()) OR fn_chat_owner_peste(id, auth.uid())):- | storage.objects.chat_imagini_citire:r:true:authenticated:((bucket_id = ''chat-imagini''::text) AND fn_chat_imagine_permis(name, owner_id, ''select''::text)):- | storage.objects.chat_imagini_incarcare:a:true:authenticated:-:((bucket_id = ''chat-imagini''::text) AND fn_chat_imagine_permis(name, owner_id, ''insert''::text)) | storage.objects.chat_imagini_r_citire:r:false:anon+authenticated:((bucket_id IS DISTINCT FROM ''chat-imagini''::text) OR fn_chat_imagine_permis(name, owner_id, ''select''::text)):- | storage.objects.chat_imagini_r_incarcare:a:false:anon+authenticated:-:((bucket_id IS DISTINCT FROM ''chat-imagini''::text) OR fn_chat_imagine_permis(name, owner_id, ''insert''::text)) | storage.objects.chat_imagini_r_modificare:w:false:anon+authenticated:(bucket_id IS DISTINCT FROM ''chat-imagini''::text):(bucket_id IS DISTINCT FROM ''chat-imagini''::text) | storage.objects.chat_imagini_r_stergere:d:false:anon+authenticated:((bucket_id IS DISTINCT FROM ''chat-imagini''::text) OR fn_chat_imagine_permis(name, owner_id, ''delete''::text)):- | storage.objects.chat_imagini_stergere:d:true:authenticated:((bucket_id = ''chat-imagini''::text) AND fn_chat_imagine_permis(name, owner_id, ''delete''::text)):-",
     "triggere": "chat_members.tg_chat_direct_membri:O:CREATE TRIGGER tg_chat_direct_membri BEFORE INSERT OR DELETE OR UPDATE ON public.chat_members FOR EACH ROW EXECUTE FUNCTION trg_chat_direct_membri(),chat_members.tg_chat_members_garda:O:CREATE TRIGGER tg_chat_members_garda BEFORE INSERT OR UPDATE ON public.chat_members FOR EACH ROW EXECUTE FUNCTION trg_chat_members_garda(),chat_members.tg_max_3_admins:O:CREATE TRIGGER tg_max_3_admins BEFORE INSERT OR UPDATE ON public.chat_members FOR EACH ROW EXECUTE FUNCTION fn_enforce_max_3_admins(),chat_messages.tg_chat_direct_mesaj:O:CREATE TRIGGER tg_chat_direct_mesaj BEFORE INSERT ON public.chat_messages FOR EACH ROW EXECUTE FUNCTION trg_chat_direct_mesaj(),chat_messages.tg_chat_messages_garda:O:CREATE TRIGGER tg_chat_messages_garda BEFORE UPDATE ON public.chat_messages FOR EACH ROW EXECUTE FUNCTION trg_chat_messages_garda(),chat_messages.tg_chat_push_mesaj_nou:O:CREATE TRIGGER tg_chat_push_mesaj_nou AFTER INSERT ON public.chat_messages REFERENCING NEW TABLE AS noi FOR EACH STATEMENT EXECUTE FUNCTION trg_chat_push_mesaj_nou(),chat_messages.tg_chat_touch_on_message:O:CREATE TRIGGER tg_chat_touch_on_message AFTER INSERT ON public.chat_messages FOR EACH ROW EXECUTE FUNCTION fn_chat_touch_on_message(),internal_chats.tg_chat_direct_chats:O:CREATE TRIGGER tg_chat_direct_chats BEFORE INSERT OR DELETE OR UPDATE ON public.internal_chats FOR EACH ROW EXECUTE FUNCTION trg_chat_direct_chats()",
@@ -1067,7 +1103,8 @@ BEGIN
                                'public.fn_chat_mentiune_cuvant(text)', 'public.fn_chat_mentionati_lista(text, uuid[], text[])',
                                'public.fn_chat_mentionati(bigint, text)', 'public.fn_chat_push_destinatar(bigint, uuid, uuid, boolean)',
                                'public.fn_chatdoc_audio(text)', 'public.fn_chatdoc_scrie(bigint, text, text, uuid, bigint, integer)',
-                               'public.fn_chatdoc_trimite_vocal(bigint, text, integer, uuid, bigint)', 'public.fn_chat_membri_vizibili(bigint, uuid)']) LOOP
+                               'public.fn_chatdoc_trimite_vocal(bigint, text, integer, uuid, bigint)', 'public.fn_chat_membri_vizibili(bigint, uuid)',
+                               'public.fn_chat_direct_creeaza(uuid, uuid)']) LOOP
     SELECT array_agg(q.x ORDER BY q.x COLLATE "C") INTO v_acl FROM (
       SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type AS x
         FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
@@ -1126,7 +1163,7 @@ BEGIN
   IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
     RAISE EXCEPTION '20270327a post: portile Izometrie nu sunt verzi dupa: %', public.fn_izo_porti_lipsa();
   END IF;
-  RAISE NOTICE 'LOCK_CHAT_MS % (de la lacatul chat-ului pana la sfarsitul POST; urmeaza garda portilor din runner + inregistrarea)',
+  RAISE NOTICE 'LOCK_CHAT_MS % (partial: de la cererea lacatului chat-ului, cu asteptarea, pana la sfarsitul POST; NU e durata completa - lipsesc garda portilor din runner si inregistrarea; durata completa = LIVRARE_TIMP)',
     round((extract(epoch FROM clock_timestamp()) - current_setting('gazpet.et3_lock_la', true)::numeric) * 1000);
   PERFORM set_config('gazpet.et3_lock_la', '', true);
 END $post$;

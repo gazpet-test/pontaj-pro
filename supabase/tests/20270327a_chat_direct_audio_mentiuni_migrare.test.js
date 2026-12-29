@@ -127,11 +127,21 @@ describe('20270327a: forma pentru runner', () => {
       expect(t.lastIndexOf('public.fn_izo_porti_lipsa() IS DISTINCT FROM')).toBeGreaterThan(t.indexOf('DO $post$'))
     })
   }
-  it('r2: migrarea masoara durata cu lacatul chat-ului (NOTICE LOCK_CHAT_MS), marcajul pus imediat dupa lacat', () => {
-    const pre = MIG.indexOf('DO $pre$')
-    expect(MIG.indexOf("PERFORM set_config('gazpet.et3_lock_la', extract(epoch FROM clock_timestamp())::text, true);")).toBeGreaterThan(pre)
-    expect(MIG.indexOf("PERFORM set_config('gazpet.et3_lock_la', extract(epoch FROM clock_timestamp())::text, true);")).toBeLessThan(MIG.indexOf('v := pg_temp.chat_et3_forma();', pre))
-    expect(MIG).toContain("RAISE NOTICE 'LOCK_CHAT_MS %")
+  it('r3: LOCK_CHAT_MS porneste INAINTEA cererii lacatului (cu asteptarea lui) si spune ca nu e durata completa (LIVRARE_TIMP)', () => {
+    const marcaj = "PERFORM set_config('gazpet.et3_lock_la', extract(epoch FROM clock_timestamp())::text, true);"
+    expect(MIG.split(marcaj).length - 1).toBe(1)
+    const m = MIG.indexOf(marcaj), lock = MIG.indexOf(NL + 'LOCK TABLE ')
+    expect(m).toBeGreaterThan(MIG.indexOf('DO $garda$'))
+    expect(m).toBeGreaterThan(MIG.indexOf('public.fn_izo_porti_lipsa() IS DISTINCT FROM')) // dupa verificarile garzii (un refuz nu masoara nimic)
+    expect(m).toBeLessThan(MIG.indexOf('END $garda$'))
+    expect(m).toBeLessThan(lock)
+    // intre marcaj si primul LOCK TABLE: doar sfarsitul garzii si SET LOCAL (nimic care sa consume timp nemasurat)
+    expect(MIG.slice(m + marcaj.length, lock).split(NL).map(l => l.trim()).filter(l => l && !l.startsWith('--'))).toEqual(['END $garda$;', 'SET LOCAL search_path = public, pg_temp;'])
+    const notice = MIG.slice(MIG.indexOf("RAISE NOTICE 'LOCK_CHAT_MS %"), MIG.indexOf("PERFORM set_config('gazpet.et3_lock_la', '', true);"))
+    expect(notice).toContain('NU e durata completa')
+    expect(notice).toContain('LIVRARE_TIMP')
+    expect(notice).toContain('cererea lacatului')
+    expect(MIG.split(NL).slice(0, 12).join(NL)).toContain('NOTICE LIVRARE_TIMP al runner-ului')
   })
   it('L14 / L06: lock-urile inaintea verificarilor; revenirea cu NOWAIT', () => {
     const lockMig = MIG.indexOf('LOCK TABLE public.chat_messages, public.chat_members, public.internal_chats IN ACCESS EXCLUSIVE MODE;')
@@ -272,6 +282,42 @@ describe('20270327a: drepturile, revenirea, identitatea', () => {
     expect(d.indexOf('v_mic := least(v_uid, p_user);')).toBeLessThan(d.indexOf(lacat))
     expect(d.indexOf(lacat)).toBeLessThan(d.indexOf('FROM public.chat_directe d'))
     expect(d).toMatch(/LANGUAGE plpgsql VOLATILE SECURITY DEFINER/)
+  })
+  it('r3 (0e): nicio functie creata / rescrisa de migrare nu contine set_config; asteptarile sunt clauze SET ale functiilor', () => {
+    const corpuri = [...MIG.matchAll(/^CREATE (?:OR REPLACE )?FUNCTION public\.(\w+)\([\s\S]*?\$fn\$;/gm)]
+    expect(corpuri.length).toBe(noi.length + rescrise.length)
+    for (const c of corpuri) expect(`${c[1]}: ${c[0].includes('set_config')}`).toBe(`${c[1]}: false`)
+    const d = corp(MIG, 'CREATE FUNCTION public.fn_chat_direct_deschide(')
+    expect(d).toContain("SET search_path = public, pg_temp SET lock_timeout = '2s' AS $fn$")
+    // scrierea doar in functia interna, chemata DUPA lacatul perechii si cautare
+    expect(d).not.toMatch(/INSERT INTO/)
+    const apel = 'RETURN public.fn_chat_direct_creeaza(v_mic, v_mare);'
+    expect(d.split(apel).length - 1).toBe(1)
+    expect(d.indexOf(apel)).toBeGreaterThan(d.indexOf('FROM public.chat_directe d'))
+    expect(d.indexOf(apel)).toBeGreaterThan(d.indexOf('pg_advisory_xact_lock('))
+  })
+  it('r3: functia interna fn_chat_direct_creeaza: DEFINER, search_path fix, clauza de 200 ms, fara EXECUTE pentru clienti; reverifica tot', () => {
+    const c = corp(MIG, 'CREATE FUNCTION public.fn_chat_direct_creeaza(')
+    expect(c).toContain("LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '200ms' AS $fn$")
+    expect(c).toContain('v_uid uuid := auth.uid();')
+    expect(c).toContain('IF p_mic IS NULL OR p_mare IS NULL OR p_mic >= p_mare OR v_uid NOT IN (p_mic, p_mare) THEN')
+    expect(c).toContain('IF public.fn_chat_utilizator_activ(p_mic) IS NOT TRUE OR public.fn_chat_utilizator_activ(p_mare) IS NOT TRUE THEN')
+    expect(c).toMatch(/FROM pg_catalog\.pg_locks l WHERE l\.locktype = 'advisory' AND l\.pid = pg_backend_pid\(\) AND l\.granted/)
+    expect(c).toContain("v_k := hashtextextended('chat.direct:' || p_mic::text || ':' || p_mare::text, 0);") // aceeasi cheie ca lacatul din deschidere
+    expect(c.indexOf('pg_locks')).toBeLessThan(c.indexOf('INSERT INTO'))
+    expect(c).not.toContain('pg_advisory_xact_lock(') // nu ia lacatul: cere sa fie deja tinut (cautarea apelantului s-a facut sub el)
+    const rev = sql.match(/REVOKE ALL ON FUNCTION ([\s\S]*?) FROM PUBLIC, anon, authenticated, service_role;/)[1]
+    expect(rev).toContain('public.fn_chat_direct_creeaza(uuid, uuid)')
+    for (const g of sql.matchAll(/GRANT EXECUTE ON FUNCTION ([\s\S]*?) TO (\w+);/g)) expect(g[1]).not.toContain('fn_chat_direct_creeaza')
+    expect(constanta(MIG, 'c_dupa').functii).toMatch(/fn_chat_direct_creeaza\(uuid,uuid\):[0-9a-f]{32}:plpgsql:true:v:search_path=public, pg_temp;lock_timeout=200ms,/)
+    expect(REV).toContain('DROP FUNCTION public.fn_chat_direct_creeaza(uuid, uuid);')
+  })
+  it('r3: testul SQL contine interogarea EXACTA din scripts/control_0e.sql (poarta runner-ului)', () => {
+    const c0e = brut('scripts/control_0e.sql').replace(/\r/g, '')
+    const q = c0e.slice(c0e.indexOf('WITH f AS ('), c0e.lastIndexOf(' ORDER BY 1;') + ' ORDER BY 1'.length)
+    expect(q.length).toBeGreaterThan(2000)
+    const T = brut('supabase/tests/20270327a_chat_direct_audio_mentiuni.test.sql').replace(/\r/g, '')
+    expect(bloc(T, 'CONTROL_0E').slice(1)).toBe(q + NL)
   })
 })
 
