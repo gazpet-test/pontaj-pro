@@ -4,11 +4,15 @@
 // opțional (textul / linkul partajat, editabil), căutarea și lista conversațiilor (cele recente primele). Omul alege O conversație;
 // confirmarea e apăsarea pe Trimite, niciodată trimitere automată. Trimiterea = căile existente ale motorului (trimiteText,
 // trimiteImagine, trimiteDocument: validare, 25 MB, progres, reluare), apoi se deschide conversația. Renunță = depozitul se șterge.
-// Dublu-clic / reîncărcare: partajarea se notează „folosită” ÎNAINTEA primei trimiteri (chatPartajare.js), deci nu pleacă de două ori.
+// Trimite = întâi EXPEDIEREA scrisă în depozit (conversația, textul, cheile stabile), apoi motorul (chatPartajare.js: ruleazaExpediere);
+// depozitul rămâne până la confirmarea serverului, iar o reîncărcare / închidere o reia cu aceleași chei (fără dublură). Dublu-clic,
+// a doua filă, reîncărcarea după Trimite: expedierea există deja → „deja trimisă”, nimic nu pleacă a doua oară. Conversația o alege
+// DOAR omul: nimic din adresă sau din conținutul partajat nu o preselectează.
 // ════════════════════════════════════════════════════════════════════════════
 import { useState, useEffect, useRef } from 'react'
 import {
-  citestePartajare, stergePartajare, textPropus, clasificaFisier, marcheazaFolosita, eFolosita, partajareValabila, idPartajareValid, PARTAJARE_MAX_FISIERE,
+  citestePartajare, textPropus, clasificaFisier, partajareValabila, idPartajareValid, PARTAJARE_MAX_FISIERE,
+  renuntaPartajare, ruleazaExpediere, expediereNoua,
 } from './chatPartajare.js'
 import { verificaContinut, formatMarime, iconitaDocument, extensieDin, numeCurat } from './chatDocumente.js'
 import { verificaText, LUNGIME_MAXIMA } from './chatLogica.js'
@@ -23,12 +27,15 @@ const MESAJE_STARE = {
   incomplet: 'Partajarea nu a ajuns întreagă. Încearcă din nou din meniul Partajare.',
   eroare: 'Fișierele partajate nu s-au putut citi pe acest dispozitiv. Încearcă din nou din meniul Partajare.',
   cadru: 'Pagina aceasta nu se poate folosi în interiorul altui site.',
+  deja: 'Ce ai partajat a fost deja trimis (din altă fereastră a aplicației). Nu se trimite a doua oară.',
+  strain: 'Partajarea nu a venit din meniul Partajare al telefonului, așa că nu s-a păstrat nimic. Partajează din nou din aplicația în care e fișierul.',
 }
 
 const inAltSite = () => { try { return window.top !== window.self } catch { return true } }
 
 export default function PaginaPartajare({ motor, st, uid, T, cautare: search = '', onDeschide, onInapoi, mediu = {} }) {
   const caches = mediu.caches !== undefined ? mediu.caches : globalThis.caches
+  const locks = mediu.locks !== undefined ? mediu.locks : undefined           // undefined = Web Locks ale browserului (chatPartajare.js)
   const params = new URLSearchParams(search)
   const id = String(params.get('id') || '').toLowerCase()
   const eroareSw = params.get('eroare')
@@ -52,7 +59,6 @@ export default function PaginaPartajare({ motor, st, uid, T, cautare: search = '
     if (inAltSite()) { setDep({ stare: 'cadru' }); return undefined }
     if (eroareSw) { setDep({ stare: Object.prototype.hasOwnProperty.call(MESAJE_STARE, eroareSw) ? eroareSw : 'citire' }); return undefined }
     if (!idPartajareValid(id)) { setDep({ stare: 'lipsa' }); return undefined }
-    if (eFolosita(id)) { stergePartajare(id, caches); setDep({ stare: 'lipsa' }); return undefined }
     setDep({ stare: 'incarca' })
     citestePartajare(id, uid, { caches, acum: Date.now() }).then(async r => {
       if (!activ) return
@@ -92,12 +98,21 @@ export default function PaginaPartajare({ motor, st, uid, T, cautare: search = '
     </div>
   )
 
+  const numeChat = cid => st.chats.find(c => c.id === cid)?.name || ''
   if (dep.stare !== 'ok') {
     return (
       <div data-test="partajare" style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, background: T.fundalConv, color: T.text }}>
         {antet}
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 16, padding: 30, textAlign: 'center' }}>
-          {dep.stare === 'incarca' ? <div role="status" style={{ color: T.muted }}>Se încarcă…</div> : (
+          {dep.stare === 'incarca' ? <div role="status" style={{ color: T.muted }}>Se încarcă…</div> : dep.stare === 'trimisa' ? (
+            // Trimite a fost deja apăsat (reîncărcare / altă filă): expedierea se reia singură, cu aceleași chei; aici nu se mai trimite nimic
+            <>
+              <div role="status" data-test="partajare-mesaj" style={{ fontSize: 15, maxWidth: 440, lineHeight: 1.5 }}>
+                Ce ai partajat a fost trimis{numeChat(dep.chatId) ? ` în „${numeChat(dep.chatId)}”` : ''} (sau se trimite încă). Nu se trimite a doua oară.
+              </div>
+              <button type="button" onClick={() => onDeschide(dep.chatId)} style={{ ...btn, background: T.accent, color: T.accentText }}>Deschide conversația</button>
+            </>
+          ) : (
             <>
               <div role="alert" data-test="partajare-mesaj" style={{ fontSize: 15, maxWidth: 440, lineHeight: 1.5 }}>{MESAJE_STARE[dep.stare] || MESAJE_STARE.citire}</div>
               <button type="button" onClick={onInapoi} style={{ ...btn, background: T.accent, color: T.accentText }}>La conversații</button>
@@ -122,40 +137,51 @@ export default function PaginaPartajare({ motor, st, uid, T, cautare: search = '
   const peste = t.length > LUNGIME_MAXIMA
   const poateTrimite = !!tinta && !!motor && !lucreaza && !dupa && !peste && (!!t || deTrimis.length > 0)
 
+  // Renunță: doar înainte de Trimite (o expediere deja scrisă, din altă filă, NU se șterge: „deja trimisă”)
   const renunta = async () => {
     if (blocat.current) return
     blocat.current = true
-    marcheazaFolosita(id)
-    await stergePartajare(id, caches)
-    if (viu.current) onInapoi()
+    const r = await renuntaPartajare(id, { caches, locks })
+    if (!viu.current) return
+    if (r === 'deja' || r === 'ocupat') { setDep({ stare: 'deja' }); return }
+    onInapoi()
   }
   const trimite = async () => {
     if (blocat.current || !poateTrimite) return
     const vt = t ? verificaText(t) : null
     if (vt && !vt.ok) { setEroare(vt.motiv); return }
+    blocat.current = true                          // dublu-clic: al doilea apel se oprește aici (și lacătul / expedierea scrisă, între file)
     if (!partajareValabila(dep.creat, Date.now())) {
-      blocat.current = true
-      marcheazaFolosita(id); await stergePartajare(id, caches)
-      if (viu.current) setDep({ stare: 'expirat' })
+      const r = await renuntaPartajare(id, { caches, locks })
+      if (viu.current) setDep({ stare: r === 'deja' || r === 'ocupat' ? 'deja' : 'expirat' })
       return
     }
-    blocat.current = true                          // dublu-clic: al doilea apel se oprește aici
     setLucreaza(true); setEroare(null)
-    marcheazaFolosita(id)                          // ÎNAINTEA oricărei trimiteri: o reîncărcare nu mai trimite nimic
     const chatId = tinta.id
-    const picate = {}
-    let eroareText = null
-    if (t) { const r = motor.trimiteText(chatId, t); if (!r?.ok) eroareText = r?.motiv || 'Mesajul nu s-a putut trimite.' }
-    for (const r of deTrimis) {
-      const rez = r.c.fel === 'poza' ? motor.trimiteImagine(chatId, r.c.fisier, '') : await motor.trimiteDocument(chatId, r.c.fisier)
-      if (!rez?.ok) picate[r.el.n] = rez?.motiv || 'Nu s-a putut trimite.'
+    let noua = null
+    try { noua = await expediereNoua(id, { uid, chatId, text: t, fisiere: deTrimis.map(r => ({ n: r.el.n, fel: r.c.fel })) }) } catch { noua = null }
+    if (!noua) {
+      blocat.current = false
+      if (viu.current) { setLucreaza(false); setEroare('Browserul acestui telefon nu poate pregăti trimiterea în siguranță. Actualizează Chrome și încearcă din nou.') }
+      return
     }
-    await stergePartajare(id, caches)
+    // întâi expedierea în depozit (o singură dată pe partajare), apoi motorul; până la confirmarea serverului depozitul rămâne și o
+    // reîncărcare / închidere o reia cu aceleași chei. Așteptăm doar înscrierea în motor, nu trimiterea (merge și fără internet)
+    const inscris = await new Promise(res => {
+      ruleazaExpediere({ motor, uid, id, noua, caches, locks, laInscriere: x => res(x) }).then(rez => res({ rez }), () => res({ rez: 'eroare' }))
+    })
     if (!viu.current) return
-    if (!eroareText && !Object.keys(picate).length) { onDeschide(chatId); return }
+    if (inscris.rez) {                             // nimic înscris aici
+      if (inscris.rez === 'deja' || inscris.rez === 'ocupat') { setDep({ stare: 'deja' }); return }
+      if (inscris.rez === 'lipsa') { setDep({ stare: 'lipsa' }); return }
+      blocat.current = false
+      setLucreaza(false); setEroare('Nu s-a putut trimite. Încearcă din nou.')
+      return
+    }
+    if (!inscris.eroareText && !Object.keys(inscris.picate).length) { onDeschide(chatId); return }
     // unele n-au plecat: motivul rămâne pe rândul lor; restul sunt deja în conversație
-    setMotive(m => ({ ...m, ...picate }))
-    if (eroareText) setEroare(eroareText)
+    setMotive(m => ({ ...m, ...inscris.picate }))
+    if (inscris.eroareText) setEroare(inscris.eroareText)
     setDupa({ chatId }); setLucreaza(false)
   }
 

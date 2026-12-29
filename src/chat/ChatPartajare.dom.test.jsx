@@ -1,22 +1,27 @@
 // „Partajare” din telefon pe ECRAN: ChatWebApp + pagina /partajare REALE în jsdom, cu serverul Supabase FALS (chatFals + chatDocumenteFals,
 // date inventate) și Cache Storage-ul fals (partajareFals.testutil.js), în care depozitul e pus exact cum îl pune service worker-ul.
 // Alegere → trimis în conversația aleasă (text + poză + document, pe căile motorului) → conversația deschisă; Renunță; neintrat în cont
-// (întâi intrarea) și alt cont; fișier nepermis lângă unul bun; dublu-clic; reîncărcarea înainte / după Trimite; text fără fișier;
+// (întâi intrarea) și alt cont; fișier nepermis lângă unul bun; dublu-clic; reîncărcarea înainte / după Trimite; offline la Trimite →
+// reîncărcare → internet revenit; două file; expedierea de peste 24 de ore; ieșirea din cont cu o partajare netrimisă; text fără fișier;
 // pagina „fără service worker”; fraza din fereastra de instalare doar pe Android.
 // Fără jsdom suita PICĂ explicit (REDARI_JSDOM_DIR=<folder cu jsdom>).
-import { afterEach, it, expect, vi } from 'vitest'
+import { afterEach, beforeEach, it, expect, vi } from 'vitest'
 vi.mock('../lib/supabase.js', () => ({ supabase: {} }))
 import './domTimpuriu.testutil.js'          // PRIMUL: react-router-dom încarcă react-dom, care trebuie să vadă un DOM
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { stocareMemorie } from './chatMotor.js'
 import ChatWebApp from './ChatWebApp.jsx'
 import { domObligatoriu, monteaza, curataTot } from '../restDecontat/restDecontat.testutil.jsx'
-import { serverFals, clientFals, U1, U2 } from './chatFals.testutil.js'
+import { serverFals, clientFals, lacateComune, U1, U2 } from './chatFals.testutil.js'
 import { AGRAFA, cuDocumente, clientDoc, xhrFals, pdfFals } from './chatDocumenteFals.testutil.js'
 import { cachesFals, depune, ID_A } from './partajareFals.testutil.js'
+import { expediereNoua } from './chatPartajare.js'
 
 const vechi = { xhr: globalThis.XMLHttpRequest, caches: globalThis.caches }
-afterEach(() => { curataTot(); globalThis.XMLHttpRequest = vechi.xhr; globalThis.caches = vechi.caches })
+// Web Locks: un set nou pe fiecare test (cele ale Node sunt comune procesului: expedierea unui test trecut, cu motorul oprit, ține
+// lacătul până la următorul ei control); în același test toate „filele” îl împart, ca în browser
+beforeEach(() => { Object.defineProperty(globalThis.navigator, 'locks', { value: lacateComune(), configurable: true }) })
+afterEach(() => { curataTot(); globalThis.XMLHttpRequest = vechi.xhr; globalThis.caches = vechi.caches; delete globalThis.navigator.locks })
 
 const UA_ANDROID = 'Mozilla/5.0 (Linux; Android 14; SM-A546B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36'
 const UA_IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1'
@@ -181,7 +186,7 @@ domObligatoriu('Chat Web · „Partajare” din telefon (jsdom + react-dom)', ()
     expect(s.xhr).toHaveLength(1)
   })
 
-  it('reîncărcarea: înainte de Trimite arată din nou alegerea; după Trimite nu mai trimite nimic (chiar dacă ștergerea depozitului n-a apucat)', async () => {
+  it('reîncărcarea: înainte de Trimite arată din nou alegerea; după Trimite arată „trimis”, nu mai trimite nimic (chiar dacă ștergerea depozitului n-a apucat)', async () => {
     const { s, B } = server()
     const cs = cachesFals()
     const stergeReal = cs.delete
@@ -201,11 +206,103 @@ domObligatoriu('Chat Web · „Partajare” din telefon (jsdom + react-dom)', ()
     cs.delete = stergeReal
     const p3 = await scena(s, { cale: `/partajare?id=${ID_A}`, cs, stocare })
     await p3.u.pana(() => !!p3.u.d.querySelector('[data-test="partajare-mesaj"]'))
-    expect(p3.u.d.querySelector('[data-test="partajare-mesaj"]').textContent).toMatch(/^Nu mai e nimic de trimis/)
-    await p3.u.asteapta(10)
+    expect(p3.u.d.querySelector('[data-test="partajare-mesaj"]').textContent).toBe('Ce ai partajat a fost trimis în „Birou test” (sau se trimite încă). Nu se trimite a doua oară.')
+    expect(p3.trimite()).toBeNull()                           // nicio alegere, niciun Trimite
+    await p3.u.pana(() => cs.depozite().length === 0)         // reluarea găsește totul confirmat pe server și închide depozitul
     expect(s.chat_messages.filter(m => m.content === 'după reîncărcare')).toHaveLength(1)   // …dar nu s-a trimis a doua oară
     expect(s.chat_documente).toHaveLength(1)
-    expect(cs.depozite()).toEqual([])                         // și acum se șterge
+    await p3.u.apasa(p3.u.buton('Deschide conversația'))
+    await p3.u.pana(() => p3.ruta() === `/c/${B}`)
+  })
+
+  it('offline la Trimite → conversația se deschide, nimic pe server → „reîncărcare” → internetul revine: text, poză și document ajung o dată', async () => {
+    const { s, B } = server()
+    const cs = cachesFals()
+    await depune(cs, { id: ID_A, cont: U1, text: 'trimis fără semnal', fisiere: [pdfFals('Fără semnal.pdf'), jpg()] })
+    const stocare = stocareMemorie()
+    const p1 = await scena(s, { cale: `/partajare?id=${ID_A}`, cs, stocare })
+    await p1.u.pana(() => p1.randuri().length === 2 && !!p1.tinta(B))
+    s.offline = true
+    await p1.u.apasa(p1.tinta(B))
+    await p1.u.apasa(p1.trimite())
+    await p1.u.pana(() => p1.ruta() === `/c/${B}`)            // omul a apăsat Trimite: conversația se deschide, elementele „în așteptare”
+    await p1.u.asteapta(10)
+    expect(s.chat_messages.filter(m => m.chat_id === B)).toHaveLength(0)
+    expect(cs.depozite()).toHaveLength(1)                     // depozitul rămâne: fișierele nu se pierd
+    curataTot()                                               // Android închide aplicația / reîncărcare
+    const p2 = await scena(s, { cale: '/', cs, stocare })
+    await p2.u.asteapta(10)
+    expect(s.chat_messages.filter(m => m.chat_id === B)).toHaveLength(0)
+    s.offline = false
+    await p2.u.act(async () => { window.dispatchEvent(new window.Event('online')) })
+    await p2.u.pana(() => cs.depozite().length === 0)
+    const inB = s.chat_messages.filter(m => m.chat_id === B)
+    expect(inB.map(m => (m.imagine_path ? 'poza' : m.content)).sort()).toEqual([AGRAFA + 'Fără semnal.pdf', 'poza', 'trimis fără semnal'].sort())
+    expect(new Set(inB.map(m => m.client_id)).size).toBe(3)
+    expect(s.chat_documente).toHaveLength(1)
+  })
+
+  it('expedierea neconfirmată în 24 de ore: la pornire se șterge și omul vede că nu s-a trimis', async () => {
+    const { s, B } = server()
+    const cs = cachesFals()
+    await depune(cs, { id: ID_A, cont: U1, fisiere: [pdfFals('Vechi.pdf')] })
+    const exp = await expediereNoua(ID_A, { uid: U1, chatId: B, text: 'de ieri', fisiere: [{ n: 0, fel: 'document' }], acum: Date.now() - 25 * 3600000 })
+    await (await cs.open('gazpet-partajare-d-' + ID_A)).put('/chat/__partajare/expediere', new Response(JSON.stringify(exp)))
+    const { u } = await scena(s, { cale: '/', cs })
+    await u.pana(() => !!u.d.querySelector('[data-test="partajare-expirata"]'))
+    expect(u.d.querySelector('[data-test="partajare-expirata"]').textContent).toMatch(/^Partajarea din \d\d\.\d\d, \d\d:\d\d în „Birou test” nu s-a putut trimite în 24 de ore \(2 elemente\) și s-a șters de pe telefon\./)
+    expect(cs.depozite()).toEqual([])
+    await u.asteapta(10)
+    expect(s.chat_messages.filter(m => m.chat_id === B)).toHaveLength(0)
+    await u.apasa(u.buton('Am înțeles'))
+    expect(u.d.querySelector('[data-test="partajare-expirata"]')).toBeNull()
+  })
+
+  it('ieșirea din cont cu o partajare netrimisă: omul e întrebat; „nu” = rămâne totul; „da” = se șterge', async () => {
+    const { s, B } = server()
+    const cs = cachesFals()
+    await depune(cs, { id: ID_A, cont: U1, fisiere: [pdfFals('Netrimis.pdf')] })
+    const exp = await expediereNoua(ID_A, { uid: U1, chatId: B, fisiere: [{ n: 0, fel: 'document' }] })
+    await (await cs.open('gazpet-partajare-d-' + ID_A)).put('/chat/__partajare/expediere', new Response(JSON.stringify(exp)))
+    s.offline = true                                          // nu poate pleca: rămâne netrimisă
+    const { u } = await scena(s, { cale: '/', cs })
+    await u.asteapta(10)
+    const intrebari = []
+    window.confirm = t => { intrebari.push(t); return false }
+    await u.apasa(u.d.querySelector('button[aria-label="Ieși din cont"]'))
+    await u.pana(() => intrebari.length === 1)
+    expect(intrebari[0]).toBe('Ai 1 partajare netrimisă (din meniul Partajare al telefonului) în chat. Dacă ieși acum, se pierd. Ieși oricum?')
+    expect(cs.depozite()).toHaveLength(1)
+    expect(!!u.d.querySelector('button[aria-label="Ieși din cont"]')).toBe(true)
+    window.confirm = t => { intrebari.push(t); return true }
+    await u.apasa(u.d.querySelector('button[aria-label="Ieși din cont"]'))
+    await u.pana(() => cs.nume().length === 0)
+  })
+
+  it('două file cu aceeași partajare, ambele cu alegerea pe ecran: Trimite în prima, apoi în a doua (altă conversație) → a doua spune „deja trimis”', async () => {
+    const { s, A, B } = server()
+    const cs = cachesFals()
+    await depune(cs, { id: ID_A, cont: U1, text: 'o singură dată', fisiere: [pdfFals('Unic.pdf')] })
+    const stocare = stocareMemorie()
+    const p1 = await scena(s, { cale: `/partajare?id=${ID_A}`, cs, stocare })
+    await p1.u.pana(() => p1.randuri().length === 1 && !!p1.tinta(B))
+    const p2 = await scena(s, { cale: `/partajare?id=${ID_A}`, cs, stocare })
+    await p2.u.pana(() => p2.randuri().length === 1 && !!p2.tinta(A))
+    s.offline = true                                          // prima filă trimite, dar elementele stau „în așteptare”
+    await p1.u.apasa(p1.tinta(B))
+    await p1.u.apasa(p1.trimite())
+    await p1.u.pana(() => p1.ruta() === `/c/${B}`)
+    await p2.u.apasa(p2.tinta(A))
+    await p2.u.apasa(p2.trimite())
+    await p2.u.pana(() => !!p2.u.d.querySelector('[data-test="partajare-mesaj"]'))
+    expect(p2.u.d.querySelector('[data-test="partajare-mesaj"]').textContent).toBe('Ce ai partajat a fost deja trimis (din altă fereastră a aplicației). Nu se trimite a doua oară.')
+    s.offline = false
+    curataTot()                                               // ambele file se închid; la redeschidere, expedierea primei se reia
+    const p3 = await scena(s, { cale: '/', cs, stocare })
+    await p3.u.pana(() => cs.depozite().length === 0)
+    expect(s.chat_messages.filter(m => m.content === 'o singură dată').map(m => m.chat_id)).toEqual([B])
+    expect(s.chat_documente.map(d => d.chat_id)).toEqual([B])
+    expect(s.chat_messages.filter(m => m.chat_id === A).map(m => m.content)).toEqual(['ultimul mesaj'])
   })
 
   it('text / link fără fișier: mesaj text editabil, trimis cum l-a lăsat omul', async () => {

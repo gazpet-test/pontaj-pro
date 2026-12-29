@@ -4,14 +4,21 @@
 // local temporar (Cache Storage, un cache pe partajare, id aleator) → 303 spre /chat/partajare?id=<id> → pagina de alegere
 // (ChatPartajare.jsx) citește depozitul de aici, omul alege O conversație și apasă Trimite (căile existente ale motorului).
 // Numele și limitele sunt ACELEAȘI cu ale service worker-ului (testul de paritate din sw.test.js le compară).
-// Siguranța: depozitul se șterge după trimitere, la Renunță, la ieșirea din cont și după o oră; contul logat la partajare e notat în
-// depozit (marcajul scris aici de pagină), iar alt cont nu-l vede (se șterge). O partajare folosită (Trimite / Renunță) e notată ÎNAINTEA
-// oricărei trimiteri: reîncărcarea paginii nu mai poate trimite a doua oară.
+// EXPEDIEREA (după Trimite, L04 / L05): întâi se scrie în depozit contul, conversația aleasă, textul final și câte un client_id STABIL pentru
+// text și pentru fiecare fișier (derivate din id-ul partajării: aceleași în orice filă și la orice reîncărcare). Abia apoi elementele intră
+// în motor, cu ACELE chei. Depozitul rămâne până când fiecare element e confirmat de server (sau refuzat sigur / scos de om); la pornirea
+// chat-ului cu același cont, expedierile neterminate se reiau în conversația aleasă, cu aceleași chei: ce a ajuns deja se recunoaște
+// pe server (sender_id + client_id, calea unică), nu se dublează. O expediere se ține 24 de ore, apoi se șterge și omul e anunțat.
+// O singură filă lucrează pe o partajare (Web Locks); fără Web Locks, cheile comune fac serverul să oprească dublura.
+// Siguranța: depozitul neales se șterge la Renunță, la ieșirea din cont și după o oră (cel mult 3 nealese, service worker-ul); contul
+// logat la partajare e notat în depozit (marcajul scris aici de pagină), iar alt cont nu-l vede.
 // iPhone-ul nu are „share_target”: nimic de aici nu se arată acolo.
 // ════════════════════════════════════════════════════════════════════════════
 import { TIPURI_DOCUMENT, MARIME_MAXIMA_DOCUMENT, verificaDocument, imagineCaPoza, formatMarime } from './chatDocumente.js'
 import { MARIME_MAXIMA_POZA } from './chatMotor.js'
+import { uuidNou } from './chatLogica.js'
 
+export const PARTAJARE_PREFIX = 'gazpet-partajare-'          // toate cache-urile „Partajare” (depozitele + marcajul contului)
 export const PARTAJARE_PRIMIRE = '/chat/partajare-primire'
 export const PARTAJARE_PAGINA = '/chat/partajare'
 export const PARTAJARE_DEPOZIT = 'gazpet-partajare-d-'
@@ -19,11 +26,14 @@ export const PARTAJARE_CONT = 'gazpet-partajare-cont'
 export const PARTAJARE_CHEIE_DATE = '/chat/__partajare/date'
 export const PARTAJARE_CHEIE_FISIER = '/chat/__partajare/f/'
 export const PARTAJARE_CHEIE_CONT = '/chat/__partajare/cont'
+export const PARTAJARE_CHEIE_EXPEDIERE = '/chat/__partajare/expediere'
 export const PARTAJARE_MAX_FISIERE = 10
 export const PARTAJARE_MAX_OCTETI = 26214400
 export const PARTAJARE_MAX_TEXT = 4000
-export const PARTAJARE_DURATA_MS = 3600000
-export const CHEIE_FOLOSITE = 'gazpetChatPartajariFolosite'   // localStorage: { id: momentul folosirii }
+export const PARTAJARE_DURATA_MS = 3600000                    // partajarea nealeasă: o oră
+export const PARTAJARE_EXPEDIERE_MS = 86400000                // expedierea neterminată (după Trimite): 24 de ore, apoi mesaj + ștergere
+export const PARTAJARE_PASTRARE_MS = 604800000                // plafonul service worker-ului pentru o expediere nereluată (7 zile)
+export const PARTAJARE_MAX_NEALESE = 3
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 // tipurile primite la Partajare (manifestul): documentele agrafei (extensii + tipuri, ca ACCEPT_DOCUMENTE) + orice imagine
@@ -36,13 +46,18 @@ export const ACCEPT_PARTAJARE = Object.freeze([
 
 export const idPartajareValid = id => typeof id === 'string' && UUID.test(id)
 const cachesImplicit = () => { try { return globalThis.caches || null } catch { return null } }
+const locksImplicit = () => { try { const l = globalThis.navigator?.locks; return l && typeof l.request === 'function' ? l : null } catch { return null } }
+const json = async (c, k) => { const r = await c.match(k); return r ? r.json() : null }
+const scrieJson = (c, k, v) => c.put(k, new Response(JSON.stringify(v), { headers: { 'content-type': 'application/json' } }))
+const contDin = uid => String(uid || '').toLowerCase()
+export const lacatPartajare = id => `gazpet-partajare:${id}`
 
 /** marcajul contului logat (citit de service worker la partajare); fără Cache Storage = nimic */
 export async function marcheazaCont(uid, caches = cachesImplicit()) {
-  if (!caches || !idPartajareValid(String(uid || '').toLowerCase())) return false
+  if (!caches || !idPartajareValid(contDin(uid))) return false
   try {
     const c = await caches.open(PARTAJARE_CONT)
-    await c.put(PARTAJARE_CHEIE_CONT, new Response(JSON.stringify({ cont: String(uid).toLowerCase() }), { headers: { 'content-type': 'application/json' } }))
+    await scrieJson(c, PARTAJARE_CHEIE_CONT, { cont: contDin(uid) })
     return true
   } catch { return false }
 }
@@ -50,7 +65,7 @@ export async function stergeMarcajCont(caches = cachesImplicit()) {
   if (!caches) return
   try { await caches.delete(PARTAJARE_CONT) } catch { /* nimic */ }
 }
-/** ieșirea din cont: toate depozitele + marcajul */
+/** ieșirea din cont: toate depozitele (și expedierile netrimise; omul a fost întrebat înainte) + marcajul */
 export async function stergeToatePartajarile(caches = cachesImplicit()) {
   if (!caches) return
   try {
@@ -64,12 +79,63 @@ export async function stergePartajare(id, caches = cachesImplicit()) {
 
 /** o partajare e încă valabilă la `acum`: creată acum mai puțin de o oră (nu din viitor) — aceeași regulă ca în service worker */
 export const partajareValabila = (creat, acum) => Number.isSafeInteger(creat) && creat <= acum + 60000 && acum - creat < PARTAJARE_DURATA_MS
+/** expedierea începută la `trimis` se mai reia la `acum` (sub 24 de ore, nu din viitor) */
+export const expediereValabila = (trimis, acum) => Number.isSafeInteger(trimis) && trimis <= acum + 60000 && acum - trimis < PARTAJARE_EXPEDIERE_MS
+
+/** forma completă a expedierii scrise la Trimite (altceva = nu se reia și nu se arată) */
+export function expediereValida(e) {
+  if (!e || typeof e !== 'object' || e.v !== 1) return false
+  if (!idPartajareValid(e.cont) || !(Number.isSafeInteger(e.chatId) && e.chatId > 0) || !Number.isSafeInteger(e.trimis)) return false
+  if (e.text !== null && !(e.text && idPartajareValid(e.text.cid) && typeof e.text.continut === 'string' && e.text.continut.trim())) return false
+  if (!Array.isArray(e.fisiere) || e.fisiere.length > PARTAJARE_MAX_FISIERE) return false
+  if (!e.fisiere.every(f => f && Number.isSafeInteger(f.n) && f.n >= 0 && (f.fel === 'poza' || f.fel === 'document') && idPartajareValid(f.cid))) return false
+  return !!e.gata && typeof e.gata === 'object' && !Array.isArray(e.gata)
+}
 
 /**
- * Citește depozitul unei partajări pentru contul `uid`. Fișierele se copiază în memorie (File), ca trimiterea să nu depindă de depozit.
+ * client_id-ul unui element al partajării: SHA-256 din id-ul ei aleator (neghicibil) + eticheta elementului ('text', 'f/<n>'), în forma unui
+ * UUID. Stabilit O SINGURĂ dată pe partajare, fără nicio scriere: orice filă și orice reîncărcare obțin aceeași cheie, deci serverul
+ * oprește dublura chiar și fără Web Locks. Fără SHA-256 în browser = eroare (nu se trimite nimic).
+ */
+export async function clientIdPartajare(id, eticheta, subtle = globalThis.crypto?.subtle) {
+  if (!idPartajareValid(id) || !subtle) throw new Error('chei de trimitere indisponibile')
+  const h = new Uint8Array(await subtle.digest('SHA-256', new TextEncoder().encode(`gazpet-partajare|${id}|${eticheta}`))).slice(0, 16)
+  h[6] = (h[6] & 15) | 64; h[8] = (h[8] & 63) | 128
+  const x = Array.from(h, b => b.toString(16).padStart(2, '0')).join('')
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`
+}
+
+/** expedierea de scris la Trimite: contul, conversația aleasă, textul final, cheile; fisiere = [{ n, fel: 'poza' | 'document' }] */
+export async function expediereNoua(id, { uid, chatId, text = '', fisiere = [], acum = Date.now() }) {
+  return {
+    v: 1, cont: contDin(uid), chatId, trimis: acum, semn: uuidNou(),
+    text: text ? { cid: await clientIdPartajare(id, 'text'), continut: text } : null,
+    fisiere: await Promise.all(fisiere.map(async f => ({ n: f.n, fel: f.fel, cid: await clientIdPartajare(id, 'f/' + f.n) }))),
+    gata: {},
+  }
+}
+
+// fișierele depozitului, copiate în memorie (File)
+async function fisiereDin(c, d) {
+  const fisiere = []
+  for (const el of d.fisiere.slice(0, PARTAJARE_MAX_FISIERE)) {
+    const marime = Number(el?.marime)
+    const x = { n: Number(el?.n), nume: String(el?.nume ?? ''), tip: String(el?.tip ?? ''), marime: Number.isFinite(marime) ? marime : 0, fisier: null }
+    if (el?.salvat === true) {
+      const rf = await c.match(PARTAJARE_CHEIE_FISIER + x.n)
+      if (rf) x.fisier = new File([await rf.arrayBuffer()], x.nume, { type: x.tip })
+    }
+    fisiere.push(x)
+  }
+  return fisiere
+}
+
+/**
+ * Citește depozitul unei partajări pentru contul `uid`. Fișierele se copiază în memorie (File).
  * { stare: 'ok', creat, titlu, text, url, fisiere: [{ n, nume, tip, marime, fisier: File | null }], peste }
+ * | { stare: 'trimisa', chatId } (Trimite a fost deja apăsat de acest cont: expedierea se reia singură)
  * | { stare: 'lipsa' } (id greșit / inexistent / alt cont) | { stare: 'expirat' } | { stare: 'incomplet' } | { stare: 'eroare' } (Cache Storage indisponibil / citire eșuată)
- * Expirat, incomplet, alt cont: depozitul se șterge.
+ * Expirat, incomplet, alt cont (înainte de Trimite): depozitul se șterge. O expediere a altui cont nu se arată și nu se atinge.
  */
 export async function citestePartajare(id, uid, { caches = cachesImplicit(), acum = Date.now() } = {}) {
   if (!idPartajareValid(id)) return { stare: 'lipsa' }
@@ -78,26 +144,17 @@ export async function citestePartajare(id, uid, { caches = cachesImplicit(), acu
   try {
     if (!(await caches.has(nume))) return { stare: 'lipsa' }
     const c = await caches.open(nume)
-    const r = await c.match(PARTAJARE_CHEIE_DATE)
-    const d = r ? await r.json() : null
+    const exp = await json(c, PARTAJARE_CHEIE_EXPEDIERE)
+    if (exp != null) return expediereValida(exp) && exp.cont === contDin(uid) ? { stare: 'trimisa', chatId: exp.chatId } : { stare: 'lipsa' }
+    const d = await json(c, PARTAJARE_CHEIE_DATE)
     const sterge = async stare => { await caches.delete(nume).catch(() => {}); return { stare } }
     if (!d || typeof d !== 'object' || d.v !== 1) return sterge('incomplet')
     if (!partajareValabila(d.creat, acum)) return sterge('expirat')
     // contul de la partajare (dacă era cunoscut) trebuie să fie cel logat acum; altfel nu se arată nimic (și nu se spune de ce)
-    if (d.cont != null && String(d.cont).toLowerCase() !== String(uid || '').toLowerCase()) return sterge('lipsa')
+    if (d.cont != null && String(d.cont).toLowerCase() !== contDin(uid)) return sterge('lipsa')
     if (d.complet !== true || !Array.isArray(d.fisiere)) return sterge('incomplet')
-    const fisiere = []
-    for (const el of d.fisiere.slice(0, PARTAJARE_MAX_FISIERE)) {
-      const marime = Number(el?.marime)
-      const x = { n: Number(el?.n), nume: String(el?.nume ?? ''), tip: String(el?.tip ?? ''), marime: Number.isFinite(marime) ? marime : 0, fisier: null }
-      if (el?.salvat === true) {
-        const rf = await c.match(PARTAJARE_CHEIE_FISIER + x.n)
-        if (rf) x.fisier = new File([await rf.arrayBuffer()], x.nume, { type: x.tip })
-      }
-      fisiere.push(x)
-    }
     const text = v => (typeof v === 'string' ? v.slice(0, PARTAJARE_MAX_TEXT) : '')
-    return { stare: 'ok', creat: d.creat, titlu: text(d.titlu), text: text(d.text), url: text(d.url), fisiere, peste: Number.isSafeInteger(d.peste) && d.peste > 0 ? d.peste : 0 }
+    return { stare: 'ok', creat: d.creat, titlu: text(d.titlu), text: text(d.text), url: text(d.url), fisiere: await fisiereDin(c, d), peste: Number.isSafeInteger(d.peste) && d.peste > 0 ? d.peste : 0 }
   } catch { return { stare: 'eroare' } }
 }
 
@@ -137,25 +194,191 @@ export function clasificaFisier(el, { docSuport = null } = {}) {
   return { ok: true, fel: 'document', fisier: el.fisier }
 }
 
-// ─── partajările folosite (Trimite / Renunță): notate ÎNAINTEA trimiterii, ca reîncărcarea să nu retrimită ───
-const folositeInMemorie = new Set()           // fără localStorage: cel puțin cât e deschisă pagina
-const stocareImplicita = () => { try { return globalThis.localStorage || null } catch { return null } }
-function citesteFolosite(stocare) {
-  try { const o = JSON.parse(stocare?.getItem(CHEIE_FOLOSITE) || '{}'); return o && typeof o === 'object' && !Array.isArray(o) ? o : {} } catch { return {} }
-}
-/** notează partajarea ca folosită; true = notată și pe dispozitiv (rezistă la reîncărcare) */
-export function marcheazaFolosita(id, { stocare = stocareImplicita(), acum = Date.now() } = {}) {
-  let ok = false
-  if (stocare) {
-    try {
-      const o = citesteFolosite(stocare)
-      for (const k of Object.keys(o)) if (!(Number.isFinite(o[k]) && acum - o[k] < 2 * PARTAJARE_DURATA_MS)) delete o[k]   // după 2 ore nu mai contează
-      o[id] = acum
-      stocare.setItem(CHEIE_FOLOSITE, JSON.stringify(o))
-      ok = citesteFolosite(stocare)[id] === acum
-    } catch { ok = false }
+// ─── o singură filă pe o partajare: Web Locks („ifAvailable”: ocupat = altă filă lucrează pe ea). Fără Web Locks: direct (cheile comune
+// fac serverul să oprească dublura) ───
+async function cuLacat(locks, id, fn) {
+  if (!locks) return fn()
+  let pornit = false
+  try {
+    return await locks.request(lacatPartajare(id), { ifAvailable: true }, l => { if (!l) return 'ocupat'; pornit = true; return fn() })
+  } catch (e) {
+    if (pornit) throw e
+    return fn()                                   // lacătele nu merg în acest context
   }
-  if (!ok) folositeInMemorie.add(id)       // stocarea refuză (navigare privată): plasa rămâne cât e deschisă pagina
-  return ok
 }
-export const eFolosita = (id, stocare = stocareImplicita()) => folositeInMemorie.has(id) || Object.prototype.hasOwnProperty.call(citesteFolosite(stocare), id)
+
+/** Renunță (înainte de Trimite): depozitul se șterge; dacă Trimite a fost deja apăsat (altă filă) → 'deja', nimic șters */
+export async function renuntaPartajare(id, { caches = cachesImplicit(), locks = locksImplicit() } = {}) {
+  if (!caches || !idPartajareValid(id)) return 'lipsa'
+  try {
+    return await cuLacat(locks, id, async () => {
+      const nume = PARTAJARE_DEPOZIT + id
+      if (!(await caches.has(nume))) return 'lipsa'
+      if ((await json(await caches.open(nume), PARTAJARE_CHEIE_EXPEDIERE)) != null) return 'deja'
+      await caches.delete(nume)
+      return 'ok'
+    })
+  } catch { return 'eroare' }
+}
+
+// starea unui element în motor: null = încă în lucru; 'iesit' = nu mai e acolo (confirmat de server sau scos de om);
+// 'refuzat' = refuz sigur (eșuat) / rezultat pe care îl decide omul în conversație (necunoscut, fără client_id)
+function stareElement(st, cid, fel) {
+  const x = (fel === 'text' ? st.coada : fel === 'poza' ? st.imagini : st.documente).find(e => e.client_id === cid)
+  if (!x) return 'iesit'
+  return x.stare === 'esuat' || x.stare === 'necunoscut' ? 'refuzat' : null
+}
+function asteaptaTerminare(motor, asteptate, laTerminat, ceas) {
+  const sI = ceas.setInterval || ((f, ms) => setInterval(f, ms)), cI = ceas.clearInterval || (t => clearInterval(t))
+  return new Promise(res => {
+    const ramase = new Map(asteptate.map(x => [x.cid, x.fel]))
+    let terminat = false, dezab = null, t = null
+    const fin = r => { if (terminat) return; terminat = true; try { dezab?.() } catch { /* nimic */ } if (t != null) cI(t); res(r) }
+    const verifica = () => {
+      if (terminat) return
+      if (motor.esteOprit?.()) { fin('oprit'); return }        // ieșire din cont / pagină închisă: se reia la următoarea pornire
+      const st = motor.stare()
+      for (const [cid, fel] of [...ramase]) { const s = stareElement(st, cid, fel); if (s) { ramase.delete(cid); laTerminat(cid, s) } }
+      if (!ramase.size) fin('gata')
+    }
+    dezab = motor.aboneaza(verifica)
+    t = sI(verifica, 1000)
+    verifica()
+  })
+}
+
+async function expediaza({ motor, uid, id, noua, caches, laInscriere, ceas }) {
+  const nume = PARTAJARE_DEPOZIT + id
+  if (!(await caches.has(nume))) return 'lipsa'
+  // același obiect până la capăt: o scriere de după ștergerea depozitului (ieșire din cont) nu-l mai reînvie sub nume
+  const c = await caches.open(nume)
+  const d = await json(c, PARTAJARE_CHEIE_DATE)
+  let exp = await json(c, PARTAJARE_CHEIE_EXPEDIERE)
+  if (noua) {
+    // prima scriere câștigă: cu lacătul ținut, o expediere existentă = deja trimisă (altă filă / dublu-clic)
+    if (exp != null) return 'deja'
+    if (!d || d.complet !== true) return 'lipsa'
+    await scrieJson(c, PARTAJARE_CHEIE_EXPEDIERE, noua)
+    exp = await json(c, PARTAJARE_CHEIE_EXPEDIERE)
+    if (!exp || exp.semn !== noua.semn) return 'deja'           // fără Web Locks: altă filă a scris între timp
+  }
+  if (!expediereValida(exp) || exp.cont !== uid || !d || d.complet !== true || !Array.isArray(d.fisiere)) return 'lipsa'
+  const gata = { ...exp.gata }
+  let scriere = Promise.resolve()
+  const noteaza = (cid, cum) => {
+    gata[cid] = cum
+    const e = { ...exp, gata: { ...gata } }
+    scriere = scriere.then(() => scrieJson(c, PARTAJARE_CHEIE_EXPEDIERE, e)).catch(() => {})
+  }
+  // înscrierea în motor cu ACELEAȘI chei (ce e deja în motor nu se dublează; ce a ajuns pe server se recunoaște acolo)
+  const asteptate = [], picate = {}
+  let eroareText = null
+  if (exp.text && !gata[exp.text.cid]) {
+    const r = motor.trimiteText(exp.chatId, exp.text.continut, { clientId: exp.text.cid })
+    if (r?.inchis) return 'oprit'
+    if (r?.ok) asteptate.push({ cid: exp.text.cid, fel: 'text' })
+    else { eroareText = r?.motiv || 'Mesajul nu s-a putut trimite.'; noteaza(exp.text.cid, 'refuzat') }
+  }
+  const lista = exp.fisiere.some(f => !gata[f.cid]) ? await fisiereDin(c, d) : []
+  for (const f of exp.fisiere) {
+    if (gata[f.cid]) continue
+    const el = lista.find(x => x.n === f.n)
+    const cl = el ? clasificaFisier(el) : { ok: false, motiv: 'Fișierul nu mai e pe telefon; partajează-l din nou.' }
+    let r
+    if (!cl.ok || cl.fel !== f.fel) r = { ok: false, motiv: cl.motiv || 'Nu s-a putut trimite.' }
+    else if (f.fel === 'poza') r = motor.trimiteImagine(exp.chatId, cl.fisier, '', { clientId: f.cid })
+    else r = await motor.trimiteDocument(exp.chatId, cl.fisier, { clientId: f.cid })
+    if (r?.inchis) return 'oprit'
+    if (r?.ok) asteptate.push({ cid: f.cid, fel: f.fel })
+    else { picate[f.n] = r?.motiv || 'Nu s-a putut trimite.'; noteaza(f.cid, 'refuzat') }
+  }
+  try { laInscriere?.({ chatId: exp.chatId, picate, eroareText }) } catch { /* ecranul a plecat */ }
+  // depozitul rămâne până când FIECARE element e confirmat de server (sau refuzat sigur / scos de om)
+  const rez = await asteaptaTerminare(motor, asteptate, noteaza, ceas)
+  await scriere
+  if (rez !== 'gata') return rez
+  await caches.delete(nume)
+  return 'gata'
+}
+
+const inCurs = new WeakMap()                 // motor → id-urile expediate acum în fila asta (o expediere nu pornește de două ori aici)
+/**
+ * Expedierea unei partajări: `noua` (de la Trimite) se scrie întâi în depozit, apoi elementele intră în motor; fără `noua` = reluarea
+ * expedierii deja scrise. Rezultat: 'gata' (toate confirmate, depozitul șters) | 'deja' (Trimite apăsat deja, altă filă / dublu-clic) |
+ * 'ocupat' (altă filă lucrează pe ea) | 'lipsa' (nimic de expediat pentru acest cont) | 'oprit' (motorul s-a oprit: se reia la pornire) | 'eroare'.
+ * laInscriere({ chatId, picate: { n: motiv }, eroareText }) se cheamă după înscrierea în motor (ecranul deschide conversația).
+ */
+export async function ruleazaExpediere({ motor, uid, id, noua = null, caches = cachesImplicit(), locks = locksImplicit(), laInscriere = null, ceas = {} }) {
+  const u = contDin(uid)
+  if (!motor || !caches || !idPartajareValid(id) || !idPartajareValid(u)) return 'eroare'
+  let aici = inCurs.get(motor)
+  if (!aici) { aici = new Set(); inCurs.set(motor, aici) }
+  if (aici.has(id)) return 'ocupat'
+  aici.add(id)
+  try {
+    return await cuLacat(locks, id, () => expediaza({ motor, uid: u, id, noua, caches, laInscriere, ceas }))
+  } catch (e) {
+    console.warn('chat: partajare', e)
+    return 'eroare'
+  } finally { aici.delete(id) }
+}
+
+/**
+ * La pornirea chat-ului (și la revenirea internetului / a ferestrei): expedierile neterminate ale contului se reiau în fundal;
+ * cele de peste 24 de ore se șterg și se întorc în `expirate` ({ id, chatId, trimis, ramase }), ca omul să afle că nu s-au trimis.
+ * Partajările nealese și expedierile altui cont nu se ating.
+ */
+export async function reiaExpedieri({ motor, uid, caches = cachesImplicit(), locks = locksImplicit(), acum = Date.now(), ceas = {} }) {
+  const expirate = []
+  const u = contDin(uid)
+  if (!motor || !caches || !idPartajareValid(u)) return { expirate }
+  let nume = []
+  try { nume = (await caches.keys()).filter(k => k.startsWith(PARTAJARE_DEPOZIT)) } catch { return { expirate } }
+  for (const n of nume) {
+    const id = n.slice(PARTAJARE_DEPOZIT.length)
+    if (!idPartajareValid(id)) continue
+    let exp = null
+    try { exp = await json(await caches.open(n), PARTAJARE_CHEIE_EXPEDIERE) } catch { continue }
+    if (!expediereValida(exp) || exp.cont !== u) continue
+    if (!expediereValabila(exp.trimis, acum)) {
+      const ramase = (exp.text && !exp.gata[exp.text.cid] ? 1 : 0) + exp.fisiere.filter(f => !exp.gata[f.cid]).length
+      await caches.delete(n).catch(() => {})
+      if (ramase > 0) expirate.push({ id, chatId: exp.chatId, trimis: exp.trimis, ramase })
+      continue
+    }
+    reiaInFundal({ motor, uid: u, id, caches, locks, ceas })            // în fundal; rezultatul se vede în conversație
+  }
+  return { expirate }
+}
+
+// „ocupat” = altă filă (sau fila închisă de curând, care eliberează lacătul la următorul control, sub 1 s) lucrează pe ea:
+// se reîncearcă rar (2 s, apoi dublat până la 1 min) cât motorul acestei file merge; lacătul cerut „ifAvailable” nu așteaptă pe nimeni
+function reiaInFundal(x, pauza = 2000) {
+  ruleazaExpediere(x).then(rez => {
+    if (rez !== 'ocupat' || x.motor.esteOprit?.()) return
+    const sT = x.ceas.setTimeout || ((f, ms) => setTimeout(f, ms))
+    sT(() => { if (!x.motor.esteOprit?.()) reiaInFundal(x, Math.min(pauza * 2, 60000)) }, pauza)
+  }, () => {})
+}
+
+/** câte expedieri netrimise are contul pe acest dispozitiv (întrebarea de la ieșirea din cont) */
+export async function numaraExpedieri(uid, caches = cachesImplicit()) {
+  const u = contDin(uid)
+  if (!caches || !idPartajareValid(u)) return 0
+  let n = 0
+  try {
+    for (const k of await caches.keys()) {
+      if (!k.startsWith(PARTAJARE_DEPOZIT)) continue
+      const exp = await json(await caches.open(k), PARTAJARE_CHEIE_EXPEDIERE).catch(() => null)
+      if (expediereValida(exp) && exp.cont === u) n++
+    }
+  } catch { return n }
+  return n
+}
+
+/** mesajul pentru o expediere ștearsă după 24 de ore (ora României) */
+export function textExpirata({ trimis, numeChat, ramase }) {
+  const cand = new Intl.DateTimeFormat('ro-RO', { timeZone: 'Europe/Bucharest', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(trimis))
+  const ce = ramase === 1 ? 'un element' : `${ramase} elemente`
+  return `Partajarea din ${cand}${numeChat ? ` în „${numeChat}”` : ''} nu s-a putut trimite în 24 de ore (${ce}) și s-a șters de pe telefon. Verifică în conversație ce a ajuns și partajează din nou ce lipsește.`
+}

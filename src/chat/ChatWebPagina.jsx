@@ -17,6 +17,7 @@ import { supabase } from '../lib/supabase.js'
 import { STARE as STARE_PUSH, mediu as mediuImplicit, etichetaChat, paginaPoateNotifica } from './chatPush.js'
 import { usePushChat, PanouNotificari } from './chatPushPanou.jsx'
 import PaginaPartajare from './ChatPartajare.jsx'
+import { reiaExpedieri, textExpirata } from './chatPartajare.js'
 
 export const LATIME_MOBIL = 760
 export const TITLU = 'Chat Web Gazpet'
@@ -74,6 +75,21 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
   const [pasi, setPasi] = useState(false)
   const instalare = useInstalare()
   const zona = useZonaVizibila(mobil)   // telefon: deasupra tastaturii
+
+  // „Partajare”: expedierile începute (Trimite apăsat) și neconfirmate se reiau cu același cont, în conversația aleasă, cu aceleași chei
+  // (la pornire, la revenirea internetului și a ferestrei); cele de peste 24 de ore se șterg și omul vede ce nu s-a trimis
+  const [partajariExpirate, setPartajariExpirate] = useState([])
+  useEffect(() => {
+    if (!motor) return undefined
+    let viu = true
+    const reia = () => {
+      reiaExpedieri({ motor, uid }).then(r => { if (viu && r.expirate.length) setPartajariExpirate(l => [...l, ...r.expirate.filter(x => !l.some(y => y.id === x.id))]) }, () => {})
+    }
+    reia()
+    window.addEventListener('online', reia)
+    window.addEventListener('focus', reia)
+    return () => { viu = false; window.removeEventListener('online', reia); window.removeEventListener('focus', reia) }
+  }, [motor, uid])
 
   // motorul deschide doar o conversație care există în listă (răspunsurile întârziate ale celei părăsite le ignoră motorul)
   useEffect(() => { if (motor) motor.deschideConversatie(idDeschis) }, [motor, idDeschis])
@@ -147,6 +163,13 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
             <ButonIcon T={T} titlu={tema === 'inchisa' ? 'Temă deschisă' : 'Temă închisă'} onClick={comutaTema}>{tema === 'inchisa' ? '☀️' : '🌙'}</ButonIcon>
             {!instalare.instalata && <ButonIcon T={T} titlu="Instalează pe calculator / telefon" onClick={instaleaza}>📲</ButonIcon>}
           </div>
+          {partajariExpirate.map(x => (
+            <div key={x.id} role="alert" data-test="partajare-expirata" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '8px 12px', fontSize: 12.5, lineHeight: 1.45, color: T.text, background: T.red + '18', borderBottom: `1px solid ${T.border}` }}>
+              <div style={{ flex: 1 }}>{textExpirata({ trimis: x.trimis, numeChat: st.chats.find(c => c.id === x.chatId)?.name || '', ramase: x.ramase })}</div>
+              <button type="button" onClick={() => setPartajariExpirate(l => l.filter(y => y.id !== x.id))}
+                style={{ background: 'transparent', border: `1px solid ${T.border2}`, color: T.text, borderRadius: 6, padding: '2px 10px', cursor: 'pointer', fontFamily: 'inherit' }}>Am înțeles</button>
+            </div>
+          ))}
           <ListaConversatii st={st} activId={idDeschis} mobil={mobil} T={T} onAlege={id => navigate(`/c/${id}`)}
             subCautare={instalare.arataBanda ? <BandaInstalare T={T} onInstaleaza={instaleaza} onAmana={instalare.amana} /> : null} />
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', paddingBottom: mobil ? 'calc(8px + env(safe-area-inset-bottom))' : 8, borderTop: `1px solid ${T.border}`, background: T.antet }}>

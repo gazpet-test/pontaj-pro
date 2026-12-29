@@ -13,6 +13,15 @@ const COD = readFileSync(resolve(process.cwd(), 'public/sw.js'), 'utf8')
 const ORIGINE = 'https://erp.exemplu.test'
 // amprenta părții de cache a sw.js (LF), aceeași ca înainte de notificările push (origin/main 141a7f59): o schimbare voită o actualizează aici
 const AMPRENTA_CACHE = '729b9b105a739aaabc046dbd7cba0cee669ba818c04a73e819f593ada8c606e7'
+// singura schimbare voită a părții de sus („Partajare” r2): activarea NU mai șterge cache-urile „gazpet-partajare-” (depozitele omului).
+// Amprentele de mai jos se verifică pe textul cu schimbarea scoasă înapoi: altceva schimbat sus = amprentă greșită.
+const LINIE_PREFIX = "const PARTAJARE_PREFIX = 'gazpet-partajare-'             // depozitele „Partajare” + marcajul contului (mai jos): date ale omului, nu cache de versiune\n"
+const ACTIVARE_NOUA = '.then(ks => Promise.all(ks.filter(k => k !== VER && !k.startsWith(PARTAJARE_PREFIX)).map(k => caches.delete(k))))'
+const ACTIVARE_VECHE = '.then(ks => Promise.all(ks.filter(k => k !== VER).map(k => caches.delete(k))))'
+function faraSchimbareaActivarii(cod) {
+  expect([cod.split(LINIE_PREFIX).length, cod.split(ACTIVARE_NOUA).length]).toEqual([2, 2])     // exact o dată fiecare
+  return cod.replace(LINIE_PREFIX, '').replace(ACTIVARE_NOUA, ACTIVARE_VECHE)
+}
 
 class Raspuns {
   constructor(corp, { status = 200, tip = 'text/html', type = 'basic', redirected = false } = {}) {
@@ -139,7 +148,7 @@ describe('service worker (public/sw.js)', () => {
   })
   it('notificările push NU schimbă cache-ul: partea de cache e identică cu cea dinainte (amprentă), versiunea rămâne pontajpro-v2', () => {
     // aplicațiile deja instalate nu-și pierd cache-ul la actualizare: VER neschimbat, iar regulile de mai sus au aceeași amprentă
-    const cache = COD.replace(/\r\n/g, '\n').split('// ─── Chat Web Gazpet: notificări cu aplicația închisă')[0].trimEnd()
+    const cache = faraSchimbareaActivarii(COD.replace(/\r\n/g, '\n')).split('// ─── Chat Web Gazpet: notificări cu aplicația închisă')[0].trimEnd()
     expect(createHash('sha256').update(cache).digest('hex')).toBe(AMPRENTA_CACHE)
   })
 })
@@ -287,16 +296,18 @@ function mediuPartajare({ cadePut = null } = {}) {
   vm.runInNewContext(COD, { self, caches: cs, fetch: () => Promise.reject(new TypeError('Failed to fetch')), location: new URL(ORIGINE), URL, Response, Promise, console,
     Date: Data, setTimeout, clearTimeout, Uint8Array })
   /** o cerere ca a browserului (Node nu construiește Request cu mode „navigate”) */
-  const cere = async (cale, { metoda = 'POST', mode = 'navigate', destination = 'document', date = null, formular = null, origine = ORIGINE } = {}) => {
+  // referrer: partajarea reală (navigare pornită de browser) vine fără referrer = '' (Request.referrer pentru „no-referrer”)
+  const cere = async (cale, { metoda = 'POST', mode = 'navigate', destination = 'document', date = null, formular = null, origine = ORIGINE, referrer = '' } = {}) => {
     let raspuns = null
     const asteptari = []
-    const request = { url: origine + cale, method: metoda, mode, destination, formData: formular || (async () => date) }
+    const request = { url: origine + cale, method: metoda, mode, destination, referrer, formData: formular || (async () => date) }
     ascult.fetch({ request, respondWith: p => { raspuns = Promise.resolve(p) }, waitUntil: p => asteptari.push(p) })
     const r = raspuns ? await raspuns : undefined
     await Promise.all(asteptari)
     return { r, interceptat: !!raspuns }
   }
-  return { cs, ceas, cere }
+  const activeaza = async () => { let p = null; ascult.activate({ waitUntil: x => { p = x } }); await p }
+  return { cs, ceas, cere, activeaza }
 }
 const fd = (campuri = {}, fisiere = []) => { const f = new FormData(); for (const [k, v] of Object.entries(campuri)) f.append(k, v); for (const x of fisiere) f.append('fisiere', x); return f }
 const pdf = (nume = 'Deviz lot 2.pdf') => new File(['%PDF-1.7 continut de proba'], nume, { type: 'application/pdf' })
@@ -398,18 +409,73 @@ describe('service worker: „Partajare” din telefon (Web Share Target)', () =>
     expect((await citestePartajare(id2, UB, { caches: m.cs, acum: T0 })).stare).toBe('ok')
   })
 
-  it('notificările push și cache-ul rămân neatinse: tot ce e înaintea părții de partajare e identic cu sw.js din origin/main (b1382ea2)', () => {
+  it('activarea unei versiuni noi a service worker-ului: depozitele (și cu expediere) și marcajul contului rămân; cache-urile vechi pleacă', async () => {
+    const m = mediuPartajare()
+    await marcheazaCont(UA, m.cs)
+    const id = idDin((await m.cere('/chat/partajare-primire', { date: fd({ text: 'în lucru' }, [pdf()]) })).r)
+    const id2 = idDin((await m.cere('/chat/partajare-primire', { date: fd({ text: 'trimisă' }) })).r)
+    await (await m.cs.open('gazpet-partajare-d-' + id2)).put('/chat/__partajare/expediere', new Response(JSON.stringify({ v: 1, trimis: T0 })))
+    for (const n of ['pontajpro-v1', 'pontajpro-v2', 'altceva', 'gazpet-altceva']) await m.cs.open(n)
+    await m.activeaza()
+    expect(m.cs.nume()).toEqual(['gazpet-partajare-cont', `gazpet-partajare-d-${id}`, `gazpet-partajare-d-${id2}`, 'pontajpro-v2'].sort())
+    const d = await citestePartajare(id, UA, { caches: m.cs, acum: T0 + 1000 })
+    expect([d.stare, d.text, await d.fisiere[0].fisier.text()]).toEqual(['ok', 'în lucru', '%PDF-1.7 continut de proba'])
+  })
+
+  it('POST cu referrer de ALTĂ origine: refuz (303 cu mesaj), formularul nici nu se citește; fără referrer / aceeași origine: primit', async () => {
+    const m = mediuPartajare()
+    let citiri = 0
+    const formular = async () => { citiri++; return fd({ text: 'din altă parte' }, [pdf()]) }
+    for (const referrer of ['https://alt.exemplu.test/pagina', 'http://erp.exemplu.test/chat/', 'https://erp.exemplu.test.alt.test/', 'nu e adresă']) {
+      const { r, interceptat } = await m.cere('/chat/partajare-primire', { formular, referrer })
+      expect([referrer, interceptat, r.status, r.headers.get('location')]).toEqual([referrer, true, 303, ORIGINE + '/chat/partajare?eroare=strain'])
+    }
+    expect(citiri).toBe(0)
+    expect(m.cs.depozite()).toEqual([])
+    for (const referrer of ['', 'about:client', ORIGINE + '/chat/']) expect(idDin((await m.cere('/chat/partajare-primire', { formular, referrer })).r)).not.toBeNull()
+    expect(citiri).toBe(3)
+  })
+
+  it('cel mult 3 partajări nealese (cele mai noi); o expediere (Trimite apăsat) nu intră la număr și rămâne 7 zile', async () => {
+    const m = mediuPartajare()
+    const ids = []
+    for (let i = 0; i < 4; i++) { m.ceas.t = T0 + i * 60000; ids.push(idDin((await m.cere('/chat/partajare-primire', { date: fd({ text: 'p' + i }) })).r)) }
+    const dep = l => l.map(x => 'gazpet-partajare-d-' + x).sort()
+    expect(m.cs.depozite().sort()).toEqual(dep(ids.slice(1)))
+    // ids[1] trimisă (expedierea scrisă de pagină): după 2 ore nealesele vechi pleacă, ea rămâne
+    await (await m.cs.open('gazpet-partajare-d-' + ids[1])).put('/chat/__partajare/expediere', new Response(JSON.stringify({ v: 1, trimis: T0 + 60000 })))
+    m.ceas.t = T0 + 2 * 3600000
+    const nou = idDin((await m.cere('/chat/partajare-primire', { date: fd({ text: 'nou' }) })).r)
+    expect(m.cs.depozite().sort()).toEqual(dep([ids[1], nou]))
+    // încă 3 nealese peste ea: expedierea nu ia locul niciuneia
+    const alte = []
+    for (let i = 0; i < 3; i++) { m.ceas.t = T0 + 2 * 3600000 + (i + 1) * 1000; alte.push(idDin((await m.cere('/chat/partajare-primire', { date: fd({ text: 'a' + i }) })).r)) }
+    expect(m.cs.depozite().sort()).toEqual(dep([ids[1], ...alte]))
+    // 7 zile după Trimite (chat-ul nedeschis): se șterge și ea
+    m.ceas.t = T0 + 60000 + 604800000 - 1
+    const x1 = idDin((await m.cere('/chat/partajare-primire', { date: fd({ text: 'x1' }) })).r)
+    expect(m.cs.depozite()).toContain('gazpet-partajare-d-' + ids[1])
+    m.ceas.t = T0 + 60000 + 604800000
+    const x2 = idDin((await m.cere('/chat/partajare-primire', { date: fd({ text: 'x2' }) })).r)
+    expect(m.cs.depozite().sort()).toEqual(dep([x1, x2]))
+  })
+
+  it('notificările push și cache-ul rămân neatinse: tot ce e înaintea părții de partajare e identic cu sw.js din origin/main (b1382ea2), în afara activării', () => {
     // amprenta (LF, fără rândul gol final) a fișierului întreg de pe origin/main, calculată separat cu git show | tr -d '\r' | sha256sum
-    const inainte = COD.replace(/\r\n/g, '\n').split('// ─── Chat Web Gazpet: „Partajare” din telefon')[0].trimEnd()
+    const inainte = faraSchimbareaActivarii(COD.replace(/\r\n/g, '\n')).split('// ─── Chat Web Gazpet: „Partajare” din telefon')[0].trimEnd()
     expect(createHash('sha256').update(inainte).digest('hex')).toBe('e64900e1e6ecb755d77a609ec46effe62933c48f34a8e20359b546d3c1e061a3')
   })
 
   it('paritate: numele și limitele din sw.js sunt aceleași cu ale paginii (chatPartajare.js)', () => {
     const dinSw = Object.fromEntries([...COD.matchAll(/^const (PARTAJARE_[A-Z_]+) = ('[^'\r\n]*'|\d+)(?=[ \r\n])/gm)].map(([, k, v]) => [k, v.startsWith("'") ? v.slice(1, -1) : Number(v)]))
-    expect(Object.keys(dinSw).sort()).toEqual(['PARTAJARE_CHEIE_CONT', 'PARTAJARE_CHEIE_DATE', 'PARTAJARE_CHEIE_FISIER', 'PARTAJARE_CONT', 'PARTAJARE_DEPOZIT',
-      'PARTAJARE_DURATA_MS', 'PARTAJARE_MAX_FISIERE', 'PARTAJARE_MAX_OCTETI', 'PARTAJARE_MAX_TEXT', 'PARTAJARE_PAGINA', 'PARTAJARE_PRIMIRE'])
+    expect(Object.keys(dinSw).sort()).toEqual(['PARTAJARE_CHEIE_CONT', 'PARTAJARE_CHEIE_DATE', 'PARTAJARE_CHEIE_EXPEDIERE', 'PARTAJARE_CHEIE_FISIER', 'PARTAJARE_CONT',
+      'PARTAJARE_DEPOZIT', 'PARTAJARE_DURATA_MS', 'PARTAJARE_MAX_FISIERE', 'PARTAJARE_MAX_NEALESE', 'PARTAJARE_MAX_OCTETI', 'PARTAJARE_MAX_TEXT', 'PARTAJARE_PAGINA',
+      'PARTAJARE_PASTRARE_MS', 'PARTAJARE_PREFIX', 'PARTAJARE_PRIMIRE'])
     for (const [k, v] of Object.entries(dinSw)) expect([k, P[k]]).toEqual([k, v])
-    // valorile scrise de mână (contractul): 10 fișiere, 25 MB, 4000 de caractere, o oră
-    expect([P.PARTAJARE_MAX_FISIERE, P.PARTAJARE_MAX_OCTETI, P.PARTAJARE_MAX_TEXT, P.PARTAJARE_DURATA_MS]).toEqual([10, 26214400, 4000, 3600000])
+    // valorile scrise de mână (contractul): 10 fișiere, 25 MB, 4000 de caractere, o oră, 3 nealese, 24 de ore (pagina), 7 zile (service worker)
+    expect([P.PARTAJARE_MAX_FISIERE, P.PARTAJARE_MAX_OCTETI, P.PARTAJARE_MAX_TEXT, P.PARTAJARE_DURATA_MS, P.PARTAJARE_MAX_NEALESE, P.PARTAJARE_EXPEDIERE_MS, P.PARTAJARE_PASTRARE_MS])
+      .toEqual([10, 26214400, 4000, 3600000, 3, 86400000, 604800000])
+    // depozitele și marcajul contului poartă prefixul păstrat la activare
+    expect([P.PARTAJARE_DEPOZIT, P.PARTAJARE_CONT].every(n => n.startsWith(P.PARTAJARE_PREFIX))).toBe(true)
   })
 })

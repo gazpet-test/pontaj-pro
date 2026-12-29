@@ -4,6 +4,7 @@
 // Se păstrează DOAR răspunsurile reușite, ale noastre, nedirecționate (un 404 / 500 / pagină de eroare nu devine „shell” offline).
 // Două shell-uri: /chat.html pentru /chat și /chat/... (Chat Web Gazpet), /index.html pentru restul (ERP).
 const VER = 'pontajpro-v2'
+const PARTAJARE_PREFIX = 'gazpet-partajare-'             // depozitele „Partajare” + marcajul contului (mai jos): date ale omului, nu cache de versiune
 const SHELL_ERP = '/index.html'
 const SHELL_CHAT = '/chat.html'
 
@@ -18,7 +19,7 @@ self.addEventListener('install', () => { self.skipWaiting() })
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys()
-      .then(ks => Promise.all(ks.filter(k => k !== VER).map(k => caches.delete(k))))
+      .then(ks => Promise.all(ks.filter(k => k !== VER && !k.startsWith(PARTAJARE_PREFIX)).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   )
 })
@@ -163,12 +164,14 @@ self.addEventListener('notificationclick', (e) => {
 })
 
 // ─── Chat Web Gazpet: „Partajare” din telefon (Web Share Target; share_target din /chat/manifest.webmanifest) ───
-// Tot ce e mai sus (cache, notificări) rămâne neschimbat: aici un ascultător SEPARAT prinde DOAR POST-ul pe /chat/partajare-primire venit
-// ca navigare de pagină (meniul Partajare al telefonului deschide aplicația instalată). Fișierele (cel mult 10) și textul se pun într-un
-// depozit local temporar (Cache Storage: un cache pe partajare, cu id aleator), apoi răspuns 303 spre pagina de alegere. De aici NU pleacă
-// nimic: trimiterea o face omul din pagină (alege conversația + Trimite). Depozitul expiră după o oră (curățat la următoarea partajare și
-// de pagină); contul logat la momentul partajării (marcajul scris de pagină) se notează, ca alt cont să nu-l vadă. Aceleași nume și
-// limite ca în src/chat/chatPartajare.js (testul de paritate din sw.test.js).
+// Mai sus (cache, notificări) s-a schimbat un singur lucru: activarea nu mai șterge cache-urile PARTAJARE_PREFIX (depozitele de aici).
+// Aici un ascultător SEPARAT prinde DOAR POST-ul pe /chat/partajare-primire venit ca navigare de pagină (meniul Partajare al telefonului
+// deschide aplicația instalată). Fișierele (cel mult 10) și textul se pun într-un depozit local temporar (Cache Storage: un cache pe
+// partajare, cu id aleator), apoi răspuns 303 spre pagina de alegere. De aici NU pleacă nimic: trimiterea o face omul din pagină (alege
+// conversația + Trimite). Partajarea nealeasă expiră după o oră și rămân cel mult 3 nealese (curățate la următoarea partajare și de
+// pagină). După Trimite, depozitul poartă EXPEDIEREA: pagina o reia până la confirmarea serverului și o șterge după 24 de ore (cu mesaj);
+// aici se șterge doar după 7 zile (chat-ul nedeschis). Contul logat la momentul partajării (marcajul scris de pagină) se notează, ca alt
+// cont să nu-l vadă. Aceleași nume și limite ca în src/chat/chatPartajare.js (testul de paritate din sw.test.js).
 const PARTAJARE_PRIMIRE = '/chat/partajare-primire'
 const PARTAJARE_PAGINA = '/chat/partajare'
 const PARTAJARE_DEPOZIT = 'gazpet-partajare-d-'          // + id: un cache pe partajare
@@ -176,10 +179,13 @@ const PARTAJARE_CONT = 'gazpet-partajare-cont'           // cache-ul marcajului 
 const PARTAJARE_CHEIE_DATE = '/chat/__partajare/date'
 const PARTAJARE_CHEIE_FISIER = '/chat/__partajare/f/'
 const PARTAJARE_CHEIE_CONT = '/chat/__partajare/cont'
+const PARTAJARE_CHEIE_EXPEDIERE = '/chat/__partajare/expediere'   // scrisă de pagină la Trimite
 const PARTAJARE_MAX_FISIERE = 10
 const PARTAJARE_MAX_OCTETI = 26214400                    // 25 MB, ca documentele; peste = doar numele și mărimea (pagina spune motivul)
 const PARTAJARE_MAX_TEXT = 4000
-const PARTAJARE_DURATA_MS = 3600000                      // o oră
+const PARTAJARE_DURATA_MS = 3600000                      // o oră (nealeasă)
+const PARTAJARE_PASTRARE_MS = 604800000                  // 7 zile (expedierea nereluată de pagină)
+const PARTAJARE_MAX_NEALESE = 3
 const PARTAJARE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 function idPartajareNou() {
@@ -203,15 +209,29 @@ async function contulMarcat() {
   } catch { return null }
 }
 
-// depozitele expirate (peste o oră), din viitor sau fără date (rămase dintr-o scriere întreruptă) se șterg
+// partajările NEALESE expirate (peste o oră), din viitor sau fără date (rămase dintr-o scriere întreruptă) se șterg, iar dintre cele
+// valabile rămân cele mai noi MAX_NEALESE − 1 (cu cea care vine: cel mult MAX_NEALESE). Expedierile (Trimite apăsat) nu intră la număr
+// și se șterg aici doar după 7 zile; până atunci le reia / le închide pagina.
 async function curataPartajariVechi(acum) {
   let nume = []
   try { nume = (await caches.keys()).filter(k => k.startsWith(PARTAJARE_DEPOZIT)) } catch { return }
+  const nealese = []
   for (const n of nume) {
-    let creat = NaN
-    try { const r = await (await caches.open(n)).match(PARTAJARE_CHEIE_DATE); creat = r ? Number((await r.json()).creat) : NaN } catch { creat = NaN }
-    if (!(Number.isSafeInteger(creat) && creat <= acum + 60000 && acum - creat < PARTAJARE_DURATA_MS)) await caches.delete(n).catch(() => {})
+    let creat = NaN, trimis = null
+    try {
+      const c = await caches.open(n)
+      const e = await c.match(PARTAJARE_CHEIE_EXPEDIERE)
+      if (e) { const x = await e.json(); trimis = x && x.v === 1 && Number.isSafeInteger(x.trimis) ? x.trimis : NaN }
+      const r = await c.match(PARTAJARE_CHEIE_DATE)
+      creat = r ? Number((await r.json()).creat) : NaN
+    } catch { creat = NaN; trimis = null }
+    if (trimis !== null) {
+      if (!(Number.isSafeInteger(trimis) && trimis <= acum + 60000 && acum - trimis < PARTAJARE_PASTRARE_MS)) await caches.delete(n).catch(() => {})
+    } else if (!(Number.isSafeInteger(creat) && creat <= acum + 60000 && acum - creat < PARTAJARE_DURATA_MS)) await caches.delete(n).catch(() => {})
+    else nealese.push({ n, creat })
   }
+  nealese.sort((a, b) => b.creat - a.creat)
+  for (const x of nealese.slice(PARTAJARE_MAX_NEALESE - 1)) await caches.delete(x.n).catch(() => {})
 }
 
 async function primestePartajare(req) {
@@ -253,5 +273,15 @@ self.addEventListener('fetch', (e) => {
   let url
   try { url = new URL(req.url) } catch { return }
   if (url.origin !== location.origin || url.pathname !== PARTAJARE_PRIMIRE) return
+  // inițiatorul: partajarea din meniul telefonului e o navigare pornită de browser, FĂRĂ referrer; un formular trimis dintr-o pagină
+  // străină poartă de regulă adresa ei → refuz, nimic citit sau păstrat. CE NU SE POATE DEOSEBI aici: o pagină străină cu
+  // referrerpolicy="no-referrer" arată la fel (referrer gol; antetele Sec-Fetch-* nu se văd în service worker, iar clientId-ul unei
+  // navigări e gol în ambele cazuri). Plasa pentru ea: conținutul stă doar în depozit (cel mult 3 nealese, o oră), nu poate alege
+  // conversația și nu pleacă nimic fără alegerea omului + Trimite.
+  if (!referrerPermis(req.referrer)) { e.respondWith(Promise.resolve(sprePagina('?eroare=strain'))); return }
   e.respondWith(primestePartajare(req).catch(() => sprePagina('?eroare=citire')))
 })
+function referrerPermis(r) {
+  if (!r || r === 'about:client') return true               // fără referrer (partajarea reală) / implicit
+  try { return new URL(r).origin === location.origin } catch { return false }
+}

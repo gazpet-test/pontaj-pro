@@ -13,7 +13,7 @@ import ChatWebPagina from './ChatWebPagina.jsx'
 import { useLocation, useNavigate } from 'react-router-dom'
 import AmUitatParola, { LegaturaAmUitat, MesajParolaSchimbata } from '../parola/AmUitatParola.jsx'
 import { mesajDupaSchimbare } from '../parola/parolaLogica.js'
-import { marcheazaCont, stergeMarcajCont, stergeToatePartajarile } from './chatPartajare.js'
+import { marcheazaCont, stergeMarcajCont, stergeToatePartajarile, numaraExpedieri } from './chatPartajare.js'
 
 function Intrare({ T, client, clientRecuperare }) {
   const [email, setEmail] = useState('')
@@ -100,8 +100,10 @@ export default function ChatWebApp({ client = clientImplicit, mediuPush = null, 
       .then(({ data }) => { if (viu && data?.id === uid) setNume(data.name || '') }, () => {})
     return () => { viu = false }
   }, [uid, client])
-  const iesire = useCallback(() => {
-    if (!confirmaIesireChat(uid)) return undefined
+  const iesire = useCallback(async () => {
+    // ce s-a partajat din telefon, cu Trimite apăsat, dar neconfirmat de server se șterge la ieșire: intră în aceeași întrebare
+    const partajari = await numaraExpedieri(uid)
+    if (!confirmaIesireChat(uid, undefined, undefined, partajari)) return undefined
     // notificările push se dezleagă ÎNAINTEA signOut (ștergerea rândului cere încă sesiunea); fără rețea, abonamentul se anulează local
     return logoutProtejat(uid, async () => { await dezleaga({ client }, mPush); return client.auth.signOut() })
   }, [uid, client, mPush])

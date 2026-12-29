@@ -1,13 +1,15 @@
 // „Partajare” din telefon, partea fără ecran (chatPartajare.js): manifestul (share_target) egal cu regulile din cod, textul propus,
-// clasificarea fișierelor (aceleași limite ca la agrafă), citirea depozitului (cont, expirare, depozit incomplet) și notarea
-// partajărilor folosite (reîncărcarea nu retrimite). Valorile așteptate sunt scrise de mână (L25). Date inventate.
+// clasificarea fișierelor (aceleași limite ca la agrafă), citirea depozitului (cont, expirare, depozit incomplet) și expedierea
+// scrisă la Trimite (forma ei, „trimisă”, Renunță, întrebarea de la ieșire). Valorile așteptate sunt scrise de mână (L25). Date inventate.
+// Trimiterea propriu-zisă (reluare, dublură, 24 h) e în chatPartajareExpediere.test.js.
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
-  ACCEPT_PARTAJARE, PARTAJARE_PRIMIRE, textPropus, clasificaFisier, citestePartajare, marcheazaFolosita, eFolosita, idPartajareValid,
-  marcheazaCont, stergePartajare, CHEIE_FOLOSITE,
+  ACCEPT_PARTAJARE, PARTAJARE_PRIMIRE, textPropus, clasificaFisier, citestePartajare, idPartajareValid,
+  marcheazaCont, stergePartajare, expediereValida, renuntaPartajare,
 } from './chatPartajare.js'
+import { confirmaIesireChat } from './chatSesiune.js'
 import { ACCEPT_DOCUMENTE } from './chatDocumente.js'
 import { cachesFals, depune, ID_A, ID_B } from './partajareFals.testutil.js'
 import { stocareMemorie } from './chatMotor.js'
@@ -117,19 +119,43 @@ describe('citirea depozitului', () => {
   })
 })
 
-describe('partajările folosite (Trimite / Renunță)', () => {
-  it('notată pe dispozitiv rezistă la „reîncărcare” (stocare nouă citită din același localStorage); intrările de peste 2 ore se curăță', () => {
-    const s = stocareMemorie()
-    const vechi = '22222222-2222-4222-8222-222222222222'
-    s.setItem(CHEIE_FOLOSITE, JSON.stringify({ [vechi]: T0 - 3 * 3600000 }))
-    expect(marcheazaFolosita(ID_A, { stocare: s, acum: T0 })).toBe(true)
-    expect(JSON.parse(s.getItem(CHEIE_FOLOSITE))).toEqual({ [ID_A]: T0 })
-    expect(eFolosita(ID_A, s)).toBe(true)
-    expect(eFolosita(ID_B, s)).toBe(false)
+describe('după Trimite: expedierea scrisă în depozit', () => {
+  const K = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d'
+  const exp = (x = {}) => ({ v: 1, cont: U1, chatId: 12, trimis: T0, semn: K, text: { cid: K, continut: 'salut' }, fisiere: [{ n: 0, fel: 'poza', cid: K }], gata: {}, ...x })
+  const cuExpediere = async (cs, e) => { await depune(cs, { id: ID_A, creat: T0, cont: U1 }); await (await cs.open('gazpet-partajare-d-' + ID_A)).put('/chat/__partajare/expediere', new Response(JSON.stringify(e))) }
+  it('contul care a trimis vede „trimisă” (nu iar alegerea), oricât ar trece de la partajare; altul nu vede nimic și nu șterge', async () => {
+    const cs = cachesFals()
+    await cuExpediere(cs, exp())
+    expect(await citestePartajare(ID_A, U1, { caches: cs, acum: T0 + 5 * 3600000 })).toEqual({ stare: 'trimisa', chatId: 12 })
+    expect(await citestePartajare(ID_A, U2, { caches: cs, acum: T0 })).toEqual({ stare: 'lipsa' })
+    expect(cs.depozite()).toEqual(['gazpet-partajare-d-' + ID_A])
   })
-  it('fără localStorage: cel puțin în memoria paginii', () => {
-    const id = '33333333-3333-4333-8333-333333333333'
-    expect(marcheazaFolosita(id, { stocare: null, acum: T0 })).toBe(false)
-    expect(eFolosita(id, null)).toBe(true)
+  it('forma expedierii: completă = validă; orice câmp lipsă / greșit = nevalidă (nu se reia, nu se arată)', () => {
+    expect(expediereValida(exp())).toBe(true)
+    expect(expediereValida(exp({ text: null }))).toBe(true)
+    for (const x of [{ v: 2 }, { cont: 'x' }, { chatId: 0 }, { chatId: '12' }, { trimis: 1.5 }, { text: { cid: K, continut: '  ' } }, { text: { cid: 'x', continut: 'a' } },
+      { fisiere: [{ n: 0, fel: 'video', cid: K }] }, { fisiere: [{ n: -1, fel: 'poza', cid: K }] }, { fisiere: {} }, { gata: [] }, { gata: null }]) expect([x, expediereValida(exp(x))]).toEqual([x, false])
+    expect(expediereValida(null)).toBe(false)
+  })
+  it('Renunță: șterge doar o partajare nealeasă; cu expedierea scrisă (altă filă a apăsat Trimite) → „deja”, nimic șters', async () => {
+    const cs = cachesFals()
+    await depune(cs, { id: ID_B, creat: T0 })
+    expect(await renuntaPartajare(ID_B, { caches: cs, locks: null })).toBe('ok')
+    expect(await renuntaPartajare(ID_B, { caches: cs, locks: null })).toBe('lipsa')
+    await cuExpediere(cs, exp())
+    expect(await renuntaPartajare(ID_A, { caches: cs, locks: null })).toBe('deja')
+    expect(cs.depozite()).toEqual(['gazpet-partajare-d-' + ID_A])
+  })
+  it('ieșirea din cont: întrebarea numără și partajările netrimise (același text de azi când nu sunt)', () => {
+    const s = stocareMemorie()
+    const intrebari = []
+    expect(confirmaIesireChat(U1, t => { intrebari.push(t); return false }, s, 0)).toBe(true)
+    expect(intrebari).toEqual([])
+    expect(confirmaIesireChat(U1, t => { intrebari.push(t); return false }, s, 1)).toBe(false)
+    expect(confirmaIesireChat(U1, t => { intrebari.push(t); return true }, s, 2)).toBe(true)
+    expect(intrebari).toEqual([
+      'Ai 1 partajare netrimisă (din meniul Partajare al telefonului) în chat. Dacă ieși acum, se pierd. Ieși oricum?',
+      'Ai 2 partajări netrimise (din meniul Partajare al telefonului) în chat. Dacă ieși acum, se pierd. Ieși oricum?',
+    ])
   })
 })
