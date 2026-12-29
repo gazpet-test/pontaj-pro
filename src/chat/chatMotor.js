@@ -200,7 +200,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     }).join(',')
     const candidati = []
     let dupa = 0
-    for (let pag = 0; pag < 50; pag++) {
+    for (;;) {                         // până la epuizare: fiecare pagină avansează pe id, iar o citire nouă a listei o oprește
       let q = client.from('chat_messages').select('id, chat_id, content, created_at').eq('deleted', false).neq('sender_id', userId)
         .ilike('content', tipar).or(filtru)
       if (dupa) q = q.gt('id', dupa)
@@ -221,7 +221,6 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       }
       dupa = Number(randuri[randuri.length - 1].id)
     }
-    console.warn('chat: mențiuni: prea multe rânduri, semnul rămâne cel știut')
   }
   // Mențiunile mele necitite rămase ÎNAINTEA paginii încărcate (peste 50 de necitite): butonul „@ N” le numără și le aduce la cerere.
   // O dată pe deschidere, când se știe ultima citire; eroarea = se reia la următoarea citire a listei.
@@ -241,7 +240,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         // pagini keyset pe id (ca la listă): verificarea exactă poate respinge oricâte rânduri fără să ascundă o mențiune de după ele
         const randuri = []
         let dupa = 0, pline = true
-        for (let pag = 0; pag < 50 && pline; pag++) {
+        while (pline) {                    // până la epuizare: fiecare pagină avansează pe id, iar schimbarea conversației oprește
           let q = client.from('chat_messages').select('id, content, created_at').eq('chat_id', c.chatId).eq('deleted', false)
             .neq('sender_id', userId).ilike('content', M.tiparLike(nume)).gt('created_at', ts).or(L.filtruMaiVechi(cel))
           if (dupa) q = q.gt('id', dupa)
@@ -251,7 +250,6 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
           pline = (r.data || []).length >= PAGINA_MENTIUNI
           if (pline) dupa = Number(randuri[randuri.length - 1].id)
         }
-        if (pline) { console.warn('chat: mențiuni vechi: prea multe rânduri'); return }
         const harta = randuri.length ? await numePeConversatii([c.chatId]) : new Map()
         if (oprit || gen !== genConv || !harta) return
         for (const m of randuri) if (M.mentioneaza(m.content, userId, harta.get(c.chatId))) gasite.push({ id: m.id, created_at: m.created_at })
