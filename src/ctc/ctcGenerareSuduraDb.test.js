@@ -164,6 +164,13 @@ describe('citesteFotografieVt (buletinul VT pe macheta CTC)', () => {
     expect(rez.randuri.map(r => [r.cod, r.rezultat])).toEqual([['T3S2', ''], ['T3S3', 'ADMIS'], ['T3S4', 'ADMIS']])
     expect(rez.respinse).toEqual(['T3S2'])
   })
+  it('remedierile din dosarul Izometriei se citesc cu dreptul ei; fără drept = „fara_drept”, nu listă goală', async () => {
+    const t = { ...tabele(), izo_dosar_suduri: [{ id: 1, sudura_id: 1, remediere: 1 }, { id: 2, sudura_id: 99, remediere: 1 }] }
+    const f = await citesteFotografieVt(clientFals({ rpc: rpc({ fn_izo_citire: () => ({ data: true, error: null }) }), tabele: t }), { carte: CARTE, tronson: TR })
+    expect(f.izo).toEqual({ stare: 'ok', dosar: [{ id: 1, sudura_id: 1, remediere: 1 }] })
+    const g = await citesteFotografieVt(clientFals({ rpc: rpc({ fn_izo_citire: () => ({ data: false, error: null }) }), tabele: t }), { carte: CARTE, tronson: TR })
+    expect(g.izo).toEqual({ stare: 'fara_drept' })
+  })
   it('arhiva NDT fără drept = nu se citește nimic din sud_* (nici sudurile eliminate), starea „fara_drept”; cu eroare = „eroare”', async () => {
     const c = clientFals({ rpc: rpc({ fn_sud_drept: () => ({ data: false, error: null }) }), tabele: tabele() })
     const f = await citesteFotografieVt(c, { carte: CARTE, tronson: TR })

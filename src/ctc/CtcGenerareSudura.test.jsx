@@ -39,7 +39,7 @@ vi.mock('../lib/supabase.js', () => {
       if (nume === 'fn_ctc_sudori_propune') { if (fals.laPropune) await fals.laPropune(args); return pagina(fals.tabele.suduri || [], 'sudura_id')(args) }
       if (nume === 'fn_ctc_sudori_verificare') return { data: [], error: null }
       if (nume === 'fn_sud_drept') return fals.sud === 'eroare' ? { data: null, error: { message: 'Failed to fetch' } } : { data: fals.sud === true, error: null }
-      if (nume === 'fn_izo_citire') return { data: false, error: null }
+      if (nume === 'fn_izo_citire') return { data: fals.izo === true, error: null }
       return { data: null, error: { message: 'neașteptat: ' + nume } }
     },
     storage: { from: () => ({
@@ -93,7 +93,7 @@ async function monteaza(element, jVechi = null) {
 const CARTE = { id: 2, proiect_id: 5, denumire_obiectiv: 'Conductă test', beneficiar_nume: null, numar_contract: null }
 const DOC = { id: 55, carte_id: 2, tronson: 'T3', denumire_document: 'Tabel de execuție a sudurilor', sursa: 'upload', fisier_bucket: 'ctc-documente', referinta_id: null, status: 'lipsa', fisier_path: null }
 const pregateste = (drept = true, proiect = true) => {
-  fals.rpc = []; fals.update = []; fals.upload = []; fals.remove = []; fals.drept = drept; fals.proiect = proiect; fals.laUpload = null; fals.sud = false; fals.laPropune = null
+  fals.rpc = []; fals.update = []; fals.upload = []; fals.remove = []; fals.drept = drept; fals.proiect = proiect; fals.laUpload = null; fals.sud = false; fals.izo = false; fals.laPropune = null
   fals.tabele = {
     executie_tronsoane: [{ id: 6, cod: 'T2', proiect_id: 5 }, { id: 7, cod: 'T3', proiect_id: 5 }],
     suduri: [{ sudura_id: 101, tronson_id: 7, nr: 1, sufix: '', stare_sudura: 'aprobata', data_sudura: null, poanson_brut: 'AB1' },
@@ -109,7 +109,7 @@ const pregateste = (drept = true, proiect = true) => {
     ],
     sud_buletine: [{ id: 9, proiect_id: 5, tronson_id: 7, metoda: 'VT', numar: '1', data_buletin: '2026-04-10', stare: 'confirmat' }],
     sud_buletin_randuri: [{ id: 1, buletin_id: 9, stare_cod: 'ok', tronson_nr: 3, nr: 2, sufix: '', refacuta: false, remediere: 0, rezultat: 'respins', data_inspectie: '2026-04-10' }],
-    sud_suduri_eliminate: [],
+    sud_suduri_eliminate: [], izo_dosar_suduri: [], izo_suduri_capete: [], magazie_bucati: [],
   }
 }
 const DOC_VT = { ...DOC, denumire_document: 'Buletin de examinare vizuală a sudurilor' }
@@ -215,7 +215,7 @@ dom('CtcGenerareSudura — poarta de drept și generarea', () => {
 dom('CtcGenerareSudura — buletinul VT pe macheta CTC', () => {
   it(numeDom('bifa „ADMIS” e OPRITĂ implicit și la redeschidere; „respins” nu devine ADMIS (avertisment cu lista); câmpurile se țin minte, bifa nu'), async () => {
     pregateste(true)
-    fals.sud = true
+    fals.izo = true; fals.sud = true
     const pdf = vi.fn(async () => ({ blob: { size: 10 }, pagini: 1 }))
     const m = await monteaza(<CtcGenerareSudura carte={CARTE} doc={DOC_VT} tip="buletin_vt" profile={{ id: 'u1' }} onClose={() => {}} genereazaPdf={pdf} />)
     expect(m.bifa().checked).toBe(false)
