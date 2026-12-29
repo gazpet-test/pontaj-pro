@@ -13,6 +13,27 @@ export const U3 = '00000000-0000-4000-8000-000000000003'
 
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
+/** ILIKE ca în Postgres: „\” scapă următorul caracter, % = orice șir, _ = un caracter; „*” = % (PostgREST); fără majuscule */
+function likeRegex(tipar) {
+  let re = ''
+  for (let i = 0; i < tipar.length; i++) {
+    const ch = tipar[i]
+    if (ch === '\\' && i + 1 < tipar.length) { re += tipar[++i].replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'); continue }
+    if (ch === '%' || ch === '*') re += '[\\s\\S]*'
+    else if (ch === '_') re += '[\\s\\S]'
+    else re += ch.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+  }
+  return new RegExp('^' + re + '$', 'iu')
+}
+/** filtrul .or al citirii mențiunilor: and(chat_id.eq.N,created_at.gt."ts") sau chat_id.eq.N, separate prin virgulă; altceva = null */
+function termeniChatCitit(or) {
+  const r = []
+  const re = /(?:^|,)(?:and\(chat_id\.eq\.(\d+),created_at\.gt\."([^"]+)"\)|chat_id\.eq\.(\d+))(?=,|$)/gy
+  let m, p = 0
+  while ((m = re.exec(or))) { r.push(m[1] ? [Number(m[1]), m[2]] : [Number(m[3]), null]); p = re.lastIndex }
+  return r.length && p === or.length ? r : null
+}
+
 export function serverFals({ areClientId = true, areFnCreeaza = true, start = '2026-12-20T08:00:00.000000Z' } = {}) {
   let us = microsDin(start)
   const ceas = () => { us += 1000; return isoDinMicros(us) }
@@ -71,13 +92,14 @@ export function clientFals(s, uid) {
     return fn()
   }
   const from = tabel => {
-    const f = { op: 'select', cols: '*', eq: [], gte: [], gt: [], in: null, or: null, ord: [], lim: null, unul: null, rand: null }
+    const f = { op: 'select', cols: '*', eq: [], neq: [], gte: [], gt: [], in: null, or: null, ilike: null, ord: [], lim: null, unul: null, rand: null }
     const q = {
       select: c => { if (f.op === 'select') f.cols = c || '*'; else f.ret = c || '*'; return q },
       insert: r => { f.op = 'insert'; f.rand = r; return q },
       update: r => { f.op = 'update'; f.rand = r; return q },
       delete: () => { f.op = 'delete'; return q },
       eq: (c, v) => { f.eq.push([c, v]); return q }, gte: (c, v) => { f.gte.push([c, v]); return q }, gt: (c, v) => { f.gt.push([c, v]); return q },
+      neq: (c, v) => { f.neq.push([c, v]); return q }, ilike: (c, v) => { f.ilike = [c, v]; return q },
       in: (c, v) => { f.in = [c, v]; return q }, or: x => { f.or = x; return q },
       order: (c, o) => { f.ord.push([c, o?.ascending !== false]); return q }, limit: n => { f.lim = n; return q },
       single: () => { f.unul = 'single'; return q }, maybeSingle: () => { f.unul = 'maybe'; return q },
@@ -98,11 +120,16 @@ export function clientFals(s, uid) {
       r = r.filter(x => f.gte.every(([c, v]) => (c === 'created_at' ? microsDin(x[c]) >= microsDin(v) : x[c] >= v)))
       r = r.filter(x => f.gt.every(([c, v]) => (c === 'created_at' ? microsDin(x[c]) > microsDin(v) : Number(x[c]) > Number(v))))
       if (f.in) r = r.filter(x => f.in[1].map(String).includes(String(x[f.in[0]])))
+      r = r.filter(x => f.neq.every(([c, v]) => String(x[c]) !== String(v)))
+      if (f.ilike) { const re = likeRegex(f.ilike[1]); r = r.filter(x => re.test(String(x[f.ilike[0]] ?? ''))) }
       if (f.or) {
         const m = /^created_at\.(lt|gt)\."([^"]+)",and\(created_at\.eq\."([^"]+)",id\.(lt|gt)\.(\d+)\)$/.exec(f.or)
-        if (!m) throw new Error('filtru .or necunoscut în fals: ' + f.or)
-        const t = microsDin(m[2]), id = Number(m[5])
-        r = r.filter(x => { const tx = microsDin(x.created_at); return m[1] === 'lt' ? (tx < t || (tx === t && x.id < id)) : (tx > t || (tx === t && x.id > id)) })
+        const termeni = m ? null : termeniChatCitit(f.or)
+        if (!m && !termeni) throw new Error('filtru .or necunoscut în fals: ' + f.or)
+        if (m) {
+          const t = microsDin(m[2]), id = Number(m[5])
+          r = r.filter(x => { const tx = microsDin(x.created_at); return m[1] === 'lt' ? (tx < t || (tx === t && x.id < id)) : (tx > t || (tx === t && x.id > id)) })
+        } else r = r.filter(x => termeni.some(([cid, ts]) => x.chat_id === cid && (ts == null || microsDin(x.created_at) > microsDin(ts))))
       }
       if (f.ord.length) {
         r = [...r].sort((a, b) => {
