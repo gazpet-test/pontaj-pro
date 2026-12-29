@@ -7,7 +7,6 @@ export const LISTA_ALBA = [
   { fisier: 'AppMobilManageri.jsx', tabel: '*', motiv: 'în lucru la alt PR (brief 26.12.2026): nu se atinge aici' },
   { fisier: 'Financiar.jsx', tabel: '*', motiv: 'în lucru la alt PR (brief 26.12.2026): nu se atinge aici' },
   { fisier: 'Magazie.jsx', tabel: '*', motiv: 'în lucru la alt PR (brief 26.12.2026): nu se atinge aici' },
-  { fisier: 'PieseCatalogSection.jsx', tabel: '*', motiv: 'în lucru la alt PR (brief 26.12.2026): nu se atinge aici' },
   { fisier: 'App.jsx', tabel: 'notifications', motiv: 'notificările unui singur utilizator: pot trece de 1000 la conturile vechi — de limitat / paginat (Panou, alt PR)',
     semn: ".from('notifications') .select('id, type, modul, title, message, link_to, read_at, created_at') .eq('profile_id', profile.id)" },
   { fisier: 'App.jsx', tabel: 'pontaj_records', motiv: 'o singură zi / ultimele 24 h: set mic',
