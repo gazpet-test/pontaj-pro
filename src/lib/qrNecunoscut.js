@@ -147,11 +147,11 @@ const citesteUrme = (storage, idUtilaj, acum) => {
     return Array.isArray(j) ? j.filter(u => u && typeof u.cheie === 'string' && Number.isFinite(u.la) && acum - u.la <= ORE_URMA_CONFIRMARE * 3600000 && u.la - acum <= 3600000) : []
   } catch { return [] }
 }
-/** Notează cheia confirmată (cu id-ul alimentării); fără storage / plin = nimic (urma e doar pentru ecran). */
-export function noteazaConfirmata(storage, idUtilaj, cheie, alimentareId = null, acum = Date.now()) {
+/** Notează cheia confirmată (cu id-ul alimentării); fără storage / plin = nimic. */
+export function noteazaConfirmata(storage, idUtilaj, cheie, alimentareId = null, acum = Date.now(), amprenta = null) {
   if (!storage || idUtilaj == null || typeof cheie !== 'string') return false
   try {
-    const urme = [{ cheie, la: acum, alimentare_id: Number.isSafeInteger(alimentareId) ? alimentareId : null },
+    const urme = [{ cheie, la: acum, alimentare_id: Number.isSafeInteger(alimentareId) ? alimentareId : null, amprenta: typeof amprenta === 'string' ? amprenta : null },
       ...citesteUrme(storage, idUtilaj, acum).filter(u => u.cheie !== cheie)].slice(0, MAX_URME)
     storage.setItem(`${PREFIX_CONFIRMAT}${idUtilaj}`, JSON.stringify(urme))
     return true
@@ -161,6 +161,11 @@ export function noteazaConfirmata(storage, idUtilaj, cheie, alimentareId = null,
 export function urmaConfirmata(storage, idUtilaj, cheie, acum = Date.now()) {
   if (!storage || idUtilaj == null || typeof cheie !== 'string') return null
   return citesteUrme(storage, idUtilaj, acum).find(u => u.cheie === cheie) || null
+}
+/** r3 (jak #1555 r2 P1): cea mai nouă alimentare CONFIRMATĂ de pe acest telefon cu exact aceleași date (amprenta), sau null. */
+export function urmaCuAmprenta(storage, idUtilaj, amprenta, acum = Date.now()) {
+  if (!storage || idUtilaj == null || typeof amprenta !== 'string') return null
+  return citesteUrme(storage, idUtilaj, acum).find(u => u.amprenta === amprenta) || null
 }
 
 /**

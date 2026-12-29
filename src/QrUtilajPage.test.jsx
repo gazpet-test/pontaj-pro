@@ -1007,6 +1007,44 @@ dom('pagina QR — cheia cererii, r2 (două file, răspuns întârziat, bon înc
     expect(a.text()).toMatch(/DEJA_T/)
   })
 
+  // r3 (jak r2 P1): B a trimis ȘI a primit succesul cât A aștepta → marcajul e ridicat, rămâne doar urma confirmării
+  async function dupaSuccesulLuiB(raspunsuriA) {
+    const storage = storageFals()
+    const b = await monteaza([DEJA], { storage })
+    await formular_rompetrol_ore(b, '40', '900')
+    await b.apasa(/Trimite alimentarea/)
+    expect(b.text()).toMatch(/DEJA_T/)
+    const urmaB = storage.getItem(URMA)
+    expect(storage.getItem(MARCAJ)).toBeNull()
+    curata.forEach(f => f()); curata = []
+    storage.removeItem(URMA)                                     // A deschide formularul înainte ca B să trimită
+    const a = await monteaza(raspunsuriA, { storage })
+    await formular_rompetrol_ore(a, '40', '900')
+    return { a, storage, urmaB }
+  }
+  it('r3 P1: altă filă trimite aceeași alimentare și primește SUCCESUL cât omul confirmă bordul → întrebare; „nu” = nimic trimis', async () => {
+    const { a, storage, urmaB } = await dupaSuccesulLuiB([])
+    const intrebari = []
+    a.setConfirm(t => { intrebari.push(t); if (intrebari.length === 1) { storage.setItem(URMA, urmaB); return true } return false })
+    await a.apasa(/Trimite alimentarea/)
+    expect(intrebari).toHaveLength(2)
+    expect(intrebari[1]).toMatch(/exact aceleași date \(40 L\) s-a înregistrat de pe acest telefon la \d\d:\d\d/)
+    expect(trimiteri).toHaveLength(1)                            // doar cererea lui B
+    expect(storage.getItem(MARCAJ)).toBeNull()                   // niciun marcaj fals
+    expect(a.text()).toMatch(/Nu s-a trimis nimic acum: alimentarea de 40 L e deja înregistrată/)
+    expect(a.buton(/Trimite/).disabled).toBe(false)              // omul nu rămâne blocat
+  })
+
+  it('r3 P1: „da, e altă alimentare” → pleacă o singură dată, cu cheie nouă', async () => {
+    const { a, storage, urmaB } = await dupaSuccesulLuiB([DEJA])
+    let n = 0
+    a.setConfirm(() => { n++; if (n === 1) storage.setItem(URMA, urmaB); return true })
+    await a.apasa(/Trimite alimentarea/)
+    expect(n).toBe(2)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].qr_cerere_id).not.toBe(trimiteri[0].qr_cerere_id)
+  })
+
   it('P1: altă filă trimite ALTE date cât omul confirmă → după confirmare blocarea (nimic trimis), cu marcajul ei pe ecran', async () => {
     const storage = storageFals()
     const b = await monteaza(['tine'], { storage })

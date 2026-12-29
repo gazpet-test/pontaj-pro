@@ -131,7 +131,7 @@ describe('cheia cererii la stații', () => {
     const s = storageFals()
     expect(urmaConfirmata(s, 101, K, T0)).toBeNull()
     expect(noteazaConfirmata(s, 101, K, 555, T0)).toBe(true)
-    expect(urmaConfirmata(s, 101, K, T0 + 60000)).toEqual({ cheie: K, la: T0, alimentare_id: 555 })
+    expect(urmaConfirmata(s, 101, K, T0 + 60000)).toEqual({ cheie: K, la: T0, alimentare_id: 555, amprenta: null })
     expect(urmaConfirmata(s, 102, K, T0)).toBeNull()
     expect(urmaConfirmata(s, 101, K, T0 + 13 * 3600000)).toBeNull()                                     // expirată
     for (let i = 0; i < 12; i++) noteazaConfirmata(s, 101, `00000000-0000-4000-8000-0000000000${String(i).padStart(2, '0')}`, i + 1, T0 + 1000 + i)

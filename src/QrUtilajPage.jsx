@@ -26,7 +26,7 @@ import { NU_STIU, campTronson, propunereTronson, valoriTronson, etichetaTronsonQ
 // trimiterea blocată până la bifa „Am verificat, nu s-a înregistrat” (review #1550 r1 P1; regulile în src/lib/qrNecunoscut.js)
 import { felRaspunsFaraCheie, citesteNecunoscut, scrieNecunoscut, stergeNecunoscut, storageTelefon, oraTrimiterii, NUME_SURSA,
   cuCheieStatie, amprentaStatie, decizieTrimitere, ridicaMarcajCheie, eCerereAlta,
-  actualizeazaMarcajCheie, noteazaConfirmata, urmaConfirmata, subLacat } from './lib/qrNecunoscut.js'   // r2 (jak #1555 r1)
+  actualizeazaMarcajCheie, noteazaConfirmata, urmaConfirmata, urmaCuAmprenta, subLacat } from './lib/qrNecunoscut.js'   // r2 (jak #1555 r1)
 export const MESAJ_NECUNOSCUT_FARA_CHEIE = 'Nu știu dacă s-a înregistrat. Verifică în listă / întreabă la birou înainte să trimiți din nou: '
   + 'o a doua trimitere poate înregistra alimentarea de două ori. Ce ai completat e păstrat aici.'
 // 29.12.2026: Rompetrol / Alte stații cu cheia cererii (după publicarea funcției): rezultatul necunoscut nu mai blochează, cât datele sunt aceleași
@@ -411,12 +411,19 @@ export default function QrUtilajPage() {
     if (cuCheie) {
       const gen0 = generatieRef.current, idU = utilaj.id, mkPagina = necunoscut
       const litriA = parseFloat(cantitate), peBon = bonMode === 'leaga_bon', bonCodA = bonVerificat?.cod_bon ? String(bonVerificat.cod_bon) : null
+      // r3 (jak #1555 r2 P1): altă filă a trimis ACEEAȘI alimentare și a primit deja succesul (marcajul ei e ridicat) → fără întrebare, o cheie
+      // nouă ar dubla-o. Omul decide; `acceptata` = cheia confirmată despre care a spus deja „da, e altă alimentare”.
+      let acceptata = null
       const sectiune = () => {
         if (gen0 !== generatieRef.current) return { fel: 'abandon' }   // alt QR între timp: nimic scris, nimic trimis (L24)
         const storage = storageTelefon()
         const mk = citesteNecunoscut(storage, idU)
         const d = decizieTrimitere(mk || mkPagina, amprenta)
         if (d.fel === 'blocat') return { fel: 'blocat', mk: mk || mkPagina, dinTelefon: !!mk }
+        if (d.fel === 'nou') {
+          const urma = urmaCuAmprenta(storage, idU, amprenta)
+          if (urma && urma.cheie !== acceptata) return { fel: 'confirmata', urma }
+        }
         let cheie = d.cheie || null, token = null
         try { if (!cheie) cheie = uuidNou(); token = uuidNou() } catch { return { fel: 'fara_uuid' } }
         // retrimiterea (și cheia altei file): o trimitere cu cheia poate fi deja pe drum → „nesigur” orice ar răspunde aceasta (în afară de succes)
@@ -426,7 +433,19 @@ export default function QrUtilajPage() {
       }
       trimitereInCursRef.current = true   // apăsările din timpul lacătului nu pornesc a doua trimitere
       let rez
-      try { rez = await subLacat(`qr_alim_cheie|${idU}`, sectiune) } finally { trimitereInCursRef.current = false }
+      try {
+        rez = await subLacat(`qr_alim_cheie|${idU}`, sectiune)
+        while (rez.fel === 'confirmata') {   // întrebarea e în afara lacătului; după „da” se recitește tot (altă filă putea trimite între timp)
+          if (gen0 !== generatieRef.current) return
+          const ora = oraTrimiterii(rez.urma.la)
+          if (!window.confirm(`O alimentare cu exact aceleași date (${litriA} L) s-a înregistrat de pe acest telefon la ${ora}. E ALTĂ alimentare și vrei să o trimiți și pe aceasta?`)) {
+            setEroareRezervor({ text: `Nu s-a trimis nimic acum: alimentarea de ${litriA} L e deja înregistrată (${ora}).`, necunoscut: true })
+            return
+          }
+          acceptata = rez.urma.cheie
+          rez = await subLacat(`qr_alim_cheie|${idU}`, sectiune)
+        }
+      } finally { trimitereInCursRef.current = false }
       if (rez.fel === 'abandon') return
       if (rez.fel === 'blocat') { if (gen0 === generatieRef.current) arataBlocat(rez.mk, rez.dinTelefon); return }
       if (rez.fel === 'fara_uuid') { setEroareRezervor({ text: 'Telefonul nu poate trimite (browser prea vechi). Actualizează browserul sau anunță biroul.', necunoscut: false }); return }
@@ -509,7 +528,7 @@ export default function QrUtilajPage() {
         return rezultatCuCheie(idTrimis, gen, dateCheie, { sursa: dateCheie.sursa, litri: dateCheie.litri, la: dateCheie.la, cerereAlta: true })
       }
       if (dateCheie && felSursa === 'ok') {
-        noteazaConfirmata(storageTelefon(), idTrimis, dateCheie.cheie, raspuns.corp?.alimentare_id)   // întâi urma, apoi ridicarea marcajului
+        noteazaConfirmata(storageTelefon(), idTrimis, dateCheie.cheie, raspuns.corp?.alimentare_id, Date.now(), dateCheie.amprenta)   // întâi urma, apoi ridicarea marcajului
         ridicaMarcajCheie(storageTelefon(), idTrimis, dateCheie.cheie)
       }
       if (dateCheie && felSursa === 'refuz' && !dateCheie.nesigur) ridicaMarcajCheie(storageTelefon(), idTrimis, dateCheie.cheie, dateCheie.token)
