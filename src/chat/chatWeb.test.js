@@ -117,7 +117,7 @@ describe('sesiunea comună ERP / Chat Web (chatSesiune.js)', () => {
     expect(a).toContain('if (!confirmaIesireChat(session?.user?.id)) return')
     const p = readFileSync(rad('src/chat/ChatWebApp.jsx'), 'utf8')
     expect(p).toContain('laEvenimentAuthChat(ev, s)')
-    expect(p).toContain('if (!confirmaIesireChat(uid)) return undefined')
+    expect(p).toContain('if (!confirmaIesireChat(uid, undefined, undefined, partajari)) return undefined')
   })
 })
 

@@ -13,7 +13,10 @@
 export const PAGINA = 50
 export const LUNGIME_MAXIMA = 4000          // CHECK chat_messages_content_check: length(content) <= 4000
 export const COLOANE = 'id, chat_id, sender_id, content, imagine_path, created_at, edited_at, deleted'
-export const COLOANE_CU_CLIENT = COLOANE + ', client_id'
+// client_id și reply_to_id vin din aceeași migrare (20270312a): fără ea, citirea se face fără amândouă
+export const COLOANE_CU_CLIENT = COLOANE + ', client_id, reply_to_id'
+/** originalul unui citat: doar ce se arată (autor, conținut, poză, ștergere); citit fără filtrul „deleted” */
+export const COLOANE_CITAT = 'id, chat_id, sender_id, content, imagine_path, created_at, deleted'
 export const PREFIX_STOCARE = 'gazpet_chat_'
 /** prefixul cheilor cozii unui utilizator; un mesaj = cheieCoada(uid) + client_id */
 export const cheieCoada = uid => `${PREFIX_STOCARE}coada:${uid}:`
@@ -162,7 +165,10 @@ export function clasificaEroareStorage(error) {
   if (s >= 400) return 'refuz'
   return 'necunoscut'
 }
-export const textEroare = error => String(error?.message || error?.error || 'eroare necunoscută').slice(0, 200)
+export const textEroare = error => (eColegInactiv(error) ? 'Colegul nu mai are cont activ; conversația rămâne de citit.'
+  : String(error?.message || error?.error || 'eroare necunoscută').slice(0, 200))
+/** scrierea într-o conversație în doi cu un cont inactiv (trigger-ul 20270327a, pe orice cale de mesaj): PT409 CHAT_DIRECT_CONT_INACTIV */
+export const eColegInactiv = error => !!error && error.code === 'PT409' && String(error.message ?? '').trim() === 'CHAT_DIRECT_CONT_INACTIV'
 
 // ─── stocarea locală (localStorage) ─────────────────────────────────────────
 export function citesteJson(stocare, cheie, implicit) {
@@ -183,6 +189,8 @@ export function elementCoadaValid(x) {
     && typeof x.content === 'string' && x.content.trim().length > 0 && x.content.length <= LUNGIME_MAXIMA
     && STARI_COADA.includes(x.stare) && Number.isFinite(microsDin(x.creat_local))
     && (x.tab == null || typeof x.tab === 'string')
+    // răspunsul la un mesaj (opțional): un element vechi fără câmp merge ca până acum; o valoare stricată nu se trimite
+    && (x.reply_to_id == null || (Number.isSafeInteger(x.reply_to_id) && x.reply_to_id > 0))
 }
 /** cheile stocării (copie: lista se poate schimba cât o parcurgem) */
 function cheiStocare(stocare) {
@@ -279,11 +287,16 @@ export function laZi(ancora, chat, mesaje) {
 /** cel mai nou rând dintr-o listă, în ordinea (created_at, id); null dacă lista e goală */
 export const celMaiNou = (...liste) => liste.flat().filter(x => x && x.id != null).reduce((a, m) => (!a || comparaMesaje(m, a) > 0 ? m : a), null)
 
-/** notificare doar pentru: mesaj al altcuiva, într-o conversație din lista mea, fără „fără sunet”, care nu e chiar sub ochii omului */
-export function trebuieNotificat({ mesaj, chat, uid, conversatieVizibila, chatDeschisId, fereastraActiva }) {
+/**
+ * notificare doar pentru: mesaj al altcuiva, într-o conversație din lista mea, fără „fără sunet”, care nu e chiar sub ochii omului.
+ * mentionat = true: mesajul mă menționează ȘI serverul are regula etapei 3 (migrarea 20270327a: mențiunea trece de „fără sunet”);
+ * „notificări oprite” blochează oricum (ca fn_chat_push_destinatar)
+ */
+export function trebuieNotificat({ mesaj, chat, uid, conversatieVizibila, chatDeschisId, fereastraActiva, mentionat = false }) {
   if (!mesaj || mesaj.sender_id === uid || mesaj.deleted) return false
   if (!chat) return false
-  if (chat.muted === true || chat.notifications_enabled === false) return false
+  if (chat.notifications_enabled === false) return false
+  if (chat.muted === true && mentionat !== true) return false
   if (conversatieVizibila && fereastraActiva && String(chatDeschisId) === String(mesaj.chat_id)) return false
   return true
 }
@@ -315,6 +328,75 @@ export function uuidNou() {
   b[8] = (b[8] & 0x3f) | 0x80
   const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('')
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+// ─── conversații în doi (etapa 3, migrarea 20270327a) ───────────────────────
+// Numele chat-ului în bază e neutru („Conversație în doi”); ecranul arată numele CELUILALT, din fn_chat_directe_mele.
+export const NUME_TEHNIC_DIRECT = 'Conversație în doi'
+export const NUME_COLEG_STERS = 'Coleg (cont șters)'
+export const MOTIV_COLEG_INACTIV = 'Colegul nu mai are cont activ; conversația rămâne de citit.'
+/**
+ * lista din v_chat_list + conversațiile mele în doi ({ [chat_id]: { celalalt, nume, poate_scrie } }) → lista afișată:
+ *  - un chat „direct” fără mine ca membru (my_role lipsă) NU apare (nici owner-ului; serverul oricum nu-l dă după migrare);
+ *  - chat-ul în doi primește name = numele celuilalt (nume_tehnic păstrează numele din bază), direct, celalalt, poate_scrie;
+ *  - în doi, dar lipsă din fn_chat_directe_mele: citită deja (incarcat) = celălalt cont șters de tot (perechea a dispărut), de citit;
+ *    necitită încă (eroare / la pornire) = numele neutru, poate_scrie necunoscut (serverul decide).
+ * Idempotentă: se poate aplica din nou pe o listă deja transformată.
+ */
+export function aplicaDirecte(chats, directe, incarcat = false) {
+  const d0 = directe || {}
+  return (chats || []).filter(c => !(c?.chat_type === 'direct' && !c?.my_role)).map(c => {
+    const d = Object.prototype.hasOwnProperty.call(d0, c.id) ? d0[c.id] : null
+    if (!d && c.chat_type !== 'direct' && !c.direct) return c
+    const tehnic = c.nume_tehnic ?? c.name
+    if (d) return { ...c, direct: true, nume_tehnic: tehnic, name: d.nume, celalalt: d.celalalt, poate_scrie: d.poate_scrie }
+    return { ...c, direct: true, nume_tehnic: tehnic, name: incarcat ? NUME_COLEG_STERS : (c.direct ? c.name : NUME_TEHNIC_DIRECT),
+      celalalt: c.direct ? c.celalalt ?? null : null, poate_scrie: incarcat ? false : (c.poate_scrie ?? null) }
+  })
+}
+/** rândurile fn_chat_directe_mele → { [chat_id]: { celalalt, nume, poate_scrie } } (rândurile stricate se ignoră) */
+export function directeDinRanduri(randuri) {
+  const o = {}
+  for (const x of randuri || []) {
+    const id = Number(x?.chat_id)
+    if (!Number.isSafeInteger(id) || id <= 0 || typeof x?.celalalt !== 'string') continue
+    o[id] = { celalalt: x.celalalt, nume: String(x.nume ?? '').replace(/\s+/g, ' ').trim() || 'Coleg', poate_scrie: x.poate_scrie === true }
+  }
+  return o
+}
+/** text pentru căutare: litere mici, fără diacritice (ș / ş / s, ț / ţ / t, ă / â / a, î / i), spații comprimate */
+export const faraDiacritice = t => String(t ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim()
+/** se potrivește căutarea? (fiecare cuvânt căutat apare în text, fără diacritice și majuscule) */
+export function potrivesteCautarea(text, cautare) {
+  const q = faraDiacritice(cautare)
+  if (!q) return true
+  const t = faraDiacritice(text)
+  return q.split(' ').every(c => t.includes(c))
+}
+/** partajarea: cheile țintelor (conversații în doi, `chat-<id>`) al căror nume (fără diacritice / majuscule) apare de cel puțin două ori */
+export function dubluriDirecte(chats) {
+  const pe = new Map()
+  for (const c of chats || []) {
+    if (!c?.direct) continue
+    const k = faraDiacritice(c.name)
+    pe.set(k, [...(pe.get(k) || []), `chat-${c.id}`])
+  }
+  const r = new Set()
+  for (const l of pe.values()) if (l.length > 1) for (const x of l) r.add(x)
+  return r
+}
+/**
+ * colegii pentru „Mesaj nou” (profiles: id, name, email): fără mine, fără conturi fără nume, ordonați după nume (româna);
+ * dublura = alt coleg cu EXACT același nume (fără majuscule / diacritice): ecranul arată atunci și adresa, ca să nu se confunde
+ */
+export function colegiDinProfile(profile, uid) {
+  const l = (profile || []).filter(p => p && typeof p.id === 'string' && p.id !== uid)
+    .map(p => ({ id: p.id, nume: String(p.name ?? '').replace(/\s+/g, ' ').trim(), email: p.email || null }))
+    .filter(p => p.nume)
+  const n = new Map()
+  for (const p of l) { const k = faraDiacritice(p.nume); n.set(k, (n.get(k) || 0) + 1) }
+  return l.map(p => ({ ...p, dublura: n.get(faraDiacritice(p.nume)) > 1 }))
+    .sort((a, b) => a.nume.localeCompare(b.nume, 'ro') || (a.id < b.id ? -1 : 1))
 }
 
 /** extensia fișierului de poză (doar litere / cifre; implicit din tipul MIME) */

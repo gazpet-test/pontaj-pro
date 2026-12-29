@@ -4083,7 +4083,7 @@ function LicitatieDetailModal({ licitatie: l, profile, echipa = [], onChanged, o
             {tab === 'formulare' && <FormulareRegistruSection licitatie={l} profile={profile} showToast={showToast} />}
             {tab === 'documente' && <><OfertareTipareDeclansate licitatie={l} showToast={showToast} onCreat={() => setTab('clarificari')} /><DocumenteSection licitatie={l} profile={profile} onChanged={onChanged}
               intrareDocument={intrareDocument} onIntrareConsumata={onIntrareConsumata} showToast={showToast} onGoClarificari={() => setTab('clarificari')} onGoLoturi={() => setTab('loturi')} /></>}
-            {tab === 'loturi' && <OfertareLoturi licitatieId={l.id} onSchimbare={() => { setOcrReload(k => k + 1); onChanged?.() }} />}
+            {tab === 'loturi' && <OfertareLoturi licitatieId={l.id} profileId={profile?.id ?? null} responsabilNume={l.responsabil_nume} onSchimbare={() => { setOcrReload(k => k + 1); onChanged?.() }} />}
             {/* Pilotul OCR local (14.10.2026, „🖨️ Pornește OCR local”) e ascuns (Q4 = A, 21.12.2026): scanatele se citesc local
                 implicit, din „Procesează” / „☁️ Pe server” (documentație → „🖨️ Citire locală”). Codul pilotului rămâne în OfertareOcrLocal.jsx. */}
             {tab === 'garantie' && <>

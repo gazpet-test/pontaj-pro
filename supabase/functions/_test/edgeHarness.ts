@@ -17,6 +17,7 @@ export type Stare = {
   extern?: (url: URL, init: RequestInit & { corp: string }) => Response | Promise<Response> | null | undefined
   storage?: (op: { metoda: string; bucket: string; cale: string; url: URL }) => Response | Promise<Response> | null | undefined
   eroriTabel?: Record<string, string>                      // tabel → mesaj: orice citire / scriere pe el întoarce eroare
+  eroriScriere?: Record<string, string>                    // tabel → mesaj: DOAR scrierile (POST / PATCH / DELETE) pică; citirile merg
   // RLS simulat: pentru cererile care NU vin cu cheia service, rândul e vizibil / scriibil doar dacă întoarce true.
   // Lipsă = tot vizibil. Cheia service sare peste (ca BYPASSRLS); cheia anon / fără token = uid null.
   rls?: (tabel: string, rand: Rand, ctx: CtxRpc, metoda: string) => boolean
@@ -226,6 +227,7 @@ async function dispecer(input: RequestInfo | URL, init?: RequestInit): Promise<R
   }
   const date = corp ? JSON.parse(corp) : null
   jurnal.scrieri.push({ metoda, tabel, token, corp: date, url: url.toString() })
+  if (stare.eroriScriere?.[tabel]) return raspuns({ code: 'XX000', message: stare.eroriScriere[tabel] }, 500)
   if (metoda === 'POST') {
     const lista: Rand[] = Array.isArray(date) ? date : [date]
     const onConflict = url.searchParams.get('on_conflict')

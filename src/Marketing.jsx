@@ -18,6 +18,12 @@ import { BUCKET_MEDIA, LIMITE, formatDurata, textConfirmare } from './marketing/
 import { STARI, STARI_LA_FACEBOOK, mesajBaza } from './marketing/marketingStari.js'
 import PanouMedia from './marketing/PanouMedia.jsx'
 
+// 20270318a: un clip „în prelucrare” la Facebook rămâne așa până când Facebook spune gata / eroare (nu trece la om: ar primi cale de
+// republicare). După o zi se verifică mai rar; ecranul spune „de peste o zi”. Același prag ca meta-publish/acces.ts
+// (CLIP_VERIFICARE_DEASA_MS; testul de paritate supabase/tests/20270318a_marketing_cron_clipuri.test.js leagă valorile).
+const CLIP_VERIFICARE_DEASA_MS = 86400000
+const clipVechi = (p, acumMs = Date.now()) => { const t = Date.parse(p?.publicare_inceput_la || ''); return !Number.isFinite(t) || acumMs - t > CLIP_VERIFICARE_DEASA_MS }
+
 const BUCKET = 'rapoarte-zilnice'
 // pentru urcarea cu reluare: adresa proiectului, cheia publică și tokenul sesiunii curente
 const ctxUrcare = async () => {
@@ -282,11 +288,17 @@ export default function Marketing() {
     const { data, error } = await supabase.functions.invoke('meta-publish', { body: { actiune: 'confirma', postare_id: p.id, fb_id: c.id, incercare: verif?.incercare } })
     setBusy(null)
     if (error || data?.error) { showToast(await motivEroare(error, data), 'err'); setVerif(null); await load(); return }
-    setVerif(null); showToast(data.stare === 'in_procesare' ? 'Legată. Facebook mai pregătește clipul.' : 'Legată. Postarea apare ca publicată.'); await load()
+    // 20270318a r3 (P1-04): clipul ales e legat (codul salvat) chiar dacă Facebook nu i-a spus starea: rămâne „de verificat”, fără „Nu a apărut”
+    setVerif(null)
+    showToast(data.stare === 'de_verificat' ? (data.mesaj || 'Legată de clipul ales; starea lui se citește la „Verifică acum”.')
+      : data.stare === 'in_procesare' ? 'Legată. Facebook mai pregătește clipul.' : 'Legată. Postarea apare ca publicată.')
+    await load()
   }
   const nuAAparut = async (p) => {
     if (!window.confirm('Ai verificat pagina de Facebook și postarea NU apare acolo? Abia după asta o poți aproba și publica din nou.')) return
     if (!p.publicare_incercare) { showToast('Postarea nu are o publicare de verificat; reîncarcă pagina.', 'err'); return }
+    // 20270318a: clipul cu codul primit de la Facebook nu se marchează „nu a apărut” (reaprobarea l-ar trimite a doua oară)
+    if (p.fb_video_id) { showToast('Clipul are deja codul de la Facebook; apasă „Verifică acum”.', 'err'); return }
     setVerif(null)
     // doar pentru încercarea văzută (altă încercare pornită între timp nu se marchează din acest ecran)
     let q = supabase.from('marketing_postari').update({ status: 'eroare', updated_at: new Date().toISOString() })
@@ -345,7 +357,16 @@ export default function Marketing() {
     // răspuns neclar de la Facebook: NU e un eșec sigur — postarea poate fi apărut; omul verifică pagina („Verifică acum”)
     if (!error && data?.stare === 'de_verificat') { showToast(data.error || data.mesaj || 'Facebook nu a dat un răspuns clar: verifică pagina.', 'err'); await load(); return }
     if (error || data?.error) { showToast('Publicarea a eșuat: ' + (await motivEroare(error, data)), 'err'); await load(); return }
-    if (data.stare === 'in_procesare') showToast('Clipul a plecat. Facebook îl pregătește; apare pe pagină în câteva minute (starea se actualizează singură).')
+    // 20270318a r3 (P2-01): clipul acceptat cu codul salvat (cod_salvat === true) și prima citire a stării fără rezultat NU e un eșec: avertisment,
+    // nu „Publicarea a eșuat”. Orice alt avertisment (ex. codul NU s-a putut salva) se arată exact cum l-a spus serverul, ca atenționare.
+    if (data.stare === 'in_procesare') {
+      // avertismentul serverului se redă ca atare (citire fără rezultat SAU consemnare nescrisă), fără să-l reinterpretăm
+      if (data.avertisment && data.cod_salvat === true) showToast(`Clipul a plecat și codul lui e salvat. ${data.avertisment} Se verifică automat, nu se retrimite.`)
+      else if (data.avertisment) showToast(data.avertisment, 'err')
+      else showToast('Clipul a plecat. Facebook îl pregătește; apare pe pagină în câteva minute (starea se actualizează singură).')
+    }
+    // (r3 Jakarinos P2) postarea a apărut, dar starea / linkul nu s-au salvat în ERP → avertismentul serverului, nu „Link salvat”
+    else if (data.avertisment) showToast(data.avertisment, 'err')
     else showToast(`Publicat! ${p.clip ? 'Clipul e pe pagină.' : `${data.poze ?? nPoze} poze.`} ${data.permalink ? 'Link salvat.' : ''}`)
     await load()
   }
@@ -563,8 +584,10 @@ export default function Marketing() {
                   {p.eroare && !laFacebook && <div style={{ color:G.red, fontSize:12, marginTop:6 }}>Eroare: {p.eroare}</div>}
                   {laFacebook && <div style={{ color:G.orange, fontSize:12.5, marginTop:8, lineHeight:1.4 }}>{
                     p.status === 'in_publicare' ? 'Se trimite la Facebook. Dacă rămâne așa mai mult de 15 minute, apasă „Verifică acum”.'
-                    : p.status === 'in_procesare' ? 'Clipul a ajuns la Facebook, care îl pregătește pentru pagină (de obicei câteva minute). Se verifică singur; poți apăsa și „Verifică acum”.'
-                    : 'Facebook nu a dat un răspuns clar. Postarea NU se retrimite singură. Apasă „Verifică acum” ca să vezi dacă a apărut pe pagină.'}</div>}
+                    : p.status === 'in_procesare' ? (clipVechi(p)
+                      ? 'Facebook încă prelucrează clipul, de peste o zi. Se mai verifică din când în când (la câteva ore); clipul NU se retrimite. Poți apăsa și „Verifică acum”.'
+                      : 'Clipul a ajuns la Facebook, care îl pregătește pentru pagină (de obicei câteva minute). Se verifică singur; poți apăsa și „Verifică acum”.')
+                    : (p.eroare || 'Facebook nu a dat un răspuns clar. Postarea NU se retrimite singură. Apasă „Verifică acum” ca să vezi dacă a apărut pe pagină.')}</div>}
                   {libera && !areMedia && <div style={{ color:G.orange, fontSize:12, marginTop:6 }}>Postarea nu are încă poze sau clip.</div>}
                   {p.text_distribuire && <div style={{ fontSize:12, marginTop:8, padding:'6px 9px', background:G.surface, borderRadius:6, color:G.muted }}><b style={{ color:G.text }}>Text pentru distribuirea de pe profilul vechi:</b> {p.text_distribuire}</div>}
                   {p.status === 'aprobata' && p.programat_la && <div style={{ fontSize:12.5, marginTop:8, color:G.purple, fontWeight:700 }}>⏰ Programată: pleacă singură {fmtDT(p.programat_la)} (programat de {numeProfil(p.programat_de)})</div>}
@@ -590,7 +613,8 @@ export default function Marketing() {
                     {poateEdita && p.status === 'aprobata' && <button style={S.btnS} onClick={() => upd(p.id, { status: 'ciorna', programat_la: null })}>↩ Înapoi în ciornă</button>}
                     {p.status === 'eroare' && poateAproba && <button style={S.btnS} disabled={!(p.text_postare || '').trim() || !areMedia} onClick={() => aproba(p)}>🔁 Reîncearcă (re-aprobă)</button>}
                     {laFacebook && poateAproba && <button style={{ ...S.btnS, color:G.orange, borderColor:G.orange + '66' }} disabled={!!busy} onClick={() => verifica(p)}>🔎 Verifică acum</button>}
-                    {p.status === 'de_verificat' && poateAproba && <button style={S.btnS} disabled={!!busy} onClick={() => nuAAparut(p)}>✕ Nu a apărut pe pagină</button>}
+                    {p.status === 'de_verificat' && poateAproba && !p.fb_video_id && <button style={S.btnS} disabled={!!busy} onClick={() => nuAAparut(p)}>✕ Nu a apărut pe pagină</button>}
+                    {p.status === 'de_verificat' && poateAproba && p.fb_video_id && <span style={{ fontSize:12, color:G.muted, alignSelf:'center' }}>Clipul are codul primit de la Facebook: „Verifică acum” îi citește starea direct (nu se marchează „nu a apărut”, ca să nu fie trimis de două ori).</span>}
                     {p.status === 'publicata' && p.fb_permalink && <a href={p.fb_permalink} target="_blank" rel="noreferrer" style={{ ...S.btnS, textDecoration:'none', color:G.text }}>↗ Distribuie de pe profil</a>}
                     {p.status === 'publicata' && p.text_distribuire && <button style={S.btnS} title={p.text_distribuire} onClick={() => { navigator.clipboard?.writeText(p.text_distribuire); showToast('Textul pentru profil e copiat — lipește-l la distribuire.') }}>📋 Copiază textul pentru profil</button>}
                     {poateEdita && (p.status === 'ciorna' || p.status === 'eroare') && <button style={{ ...S.btnS, color:G.red, marginLeft:'auto' }} onClick={() => { if (window.confirm('Anulezi ciorna?')) upd(p.id, { status: 'anulata' }) }}>✕ Anulează</button>}

@@ -1,12 +1,40 @@
 // F06 (audit edge 09.12.2026): entrypoint-ul REAL olx-aplicari-sync cu baza / OLX / Storage simulate (_test/edgeHarness.ts).
 // Un atașament cu URL în afara OLX nu primește nicio cerere (deci nici tokenul); cel de pe olx.ro primește tokenul și se salvează.
+// 27.12.2026: secretele pe gazde — tokenul OLX pleacă DOAR spre www.olx.ro, iar spre api.resend.com (mailul de anunț) pleacă DOAR
+// cheia Resend. Cheia Resend e pusă aici explicit (variabilele de mediu sunt pe proces: alte fișiere p1_* o puneau înaintea acestuia,
+// iar vechea verificare „orice Authorization = OLX” pica pe propriul apel Resend).
 import { strict as assert } from 'node:assert'
-import { cerere, cuSursaModificata, incarcaEntrypoint, pregateste, tabele, type Stare } from '../_test/edgeHarness.ts'
+import { CHEIE_ANON, CHEIE_SERVICE, cerere, cuSursaModificata, incarcaEntrypoint, pregateste, tabele, type Jurnal, type Stare } from '../_test/edgeHarness.ts'
 import type {} from './index.ts'
 
 const ENTRY = new URL('./index.ts', import.meta.url)
-const h = await incarcaEntrypoint(ENTRY)
 const TOK = 'olx-token-test'
+const RESEND = 'resend-cheie-test-olx'
+const h = await incarcaEntrypoint(ENTRY, { RESEND_API_KEY: RESEND })
+
+// Fiecare cerere externă (URL + antete + corp): spre Resend DOAR la adresa exactă https (jak r1: nu orice URL cu gazda Resend), EXACT
+// cheia Resend (și tokenul OLX nicăieri în ea), spre OLX EXACT tokenul OLX (și cheia Resend nicăieri), spre orice altă gazdă niciun
+// Authorization și niciun secret; cheile Supabase ale bancului nu pleacă spre nicio gazdă externă.
+const RESEND_URL = 'https://api.resend.com/emails'
+function verificaSecrete(j: Jurnal) {
+  for (const e of j.extern) {
+    const gazda = new URL(e.url).hostname
+    const tot = e.url + JSON.stringify(e.antete) + e.corp
+    assert.equal(tot.includes(CHEIE_SERVICE) || tot.includes(CHEIE_ANON), false, `cheie Supabase trimisă spre ${e.url}`)
+    if (gazda === 'api.resend.com') {
+      assert.equal(e.url, RESEND_URL, `Resend doar la adresa exactă: ${e.url}`)
+      assert.equal(e.antete.authorization, `Bearer ${RESEND}`, `spre Resend pleacă doar cheia Resend: ${e.url}`)
+      assert.equal(tot.includes(TOK), false, `tokenul OLX a ajuns la Resend: ${e.url}`)
+    } else if (gazda === 'www.olx.ro') {
+      if (e.antete.authorization !== undefined) assert.equal(e.antete.authorization, `Bearer ${TOK}`, `spre OLX pleacă doar tokenul OLX: ${e.url}`)
+      assert.equal(tot.includes(RESEND), false, `cheia Resend a ajuns la OLX: ${e.url}`)
+    } else {
+      assert.equal(e.antete.authorization, undefined, `token trimis spre ${e.url}`)
+      assert.equal(tot.includes(TOK) || tot.includes(RESEND), false, `secret trimis spre ${e.url}`)
+    }
+  }
+}
+const mailTrimis = (j: Jurnal) => j.extern.some((e) => e.url === RESEND_URL && e.metoda === 'POST')
 
 const baza = (atasamente: unknown[]): Stare => ({
   tabele: {
@@ -34,7 +62,8 @@ Deno.test('atașament cu URL în afara OLX: nicio cerere spre gazda străină (d
   assert.equal(j.extern.some((e) => e.url.includes('attacker.example')), false)
   assert.equal(j.storage.some((s) => s.metoda === 'POST'), false)
   assert.match(String(tabele().olx_mesaje_procesate[0]?.eroare), /gazdă în afara listei/)
-  for (const e of j.extern) if (e.antete.authorization) assert.equal(new URL(e.url).hostname, 'www.olx.ro', `token trimis spre ${e.url}`)
+  assert.ok(mailTrimis(j), 'candidat nou → mailul de anunț pleacă spre Resend (verificarea de mai jos nu e pe gol)')
+  verificaSecrete(j)
 })
 
 Deno.test('atașament pe www.olx.ro: tokenul pleacă doar acolo, fișierul se salvează (calea permisă)', async () => {
@@ -43,7 +72,8 @@ Deno.test('atașament pe www.olx.ro: tokenul pleacă doar acolo, fișierul se sa
   const desc = j.extern.find((e) => e.url === 'https://www.olx.ro/cv/91.pdf')!
   assert.equal(desc.antete.authorization, `Bearer ${TOK}`)
   assert.ok(j.storage.some((s) => s.metoda === 'POST' && s.bucket === 'recrutare-cv'))
-  for (const e of j.extern) if (e.antete.authorization) assert.equal(new URL(e.url).hostname, 'www.olx.ro')
+  assert.ok(mailTrimis(j), 'candidat nou cu CV → mailul de anunț pleacă spre Resend')
+  verificaSecrete(j)
 })
 
 // r2 (jak F06 r1 P2): decizia celei de-a doua încercări, prin entrypoint
@@ -61,6 +91,7 @@ Deno.test('cod HTTP de eroare cu token → a doua încercare FĂRĂ token pe tot
   assert.equal(b.cv_uri, 1, JSON.stringify(b))
   const lant = j.extern.filter((e) => e.url.includes('/cv/'))
   assert.deepEqual(lant.map((e) => [new URL(e.url).pathname, !!e.antete.authorization]), [['/cv/a.pdf', true], ['/cv/a.pdf', false], ['/cv/b.pdf', false]])
+  verificaSecrete(j)
 })
 
 Deno.test('fără a doua încercare după refuz de redirect / plafon de mărime (o singură cerere, eroarea notată)', async () => {
@@ -75,6 +106,7 @@ Deno.test('fără a doua încercare după refuz de redirect / plafon de mărime 
     assert.equal(j.extern.filter((e) => e.url.includes('/cv/c.pdf')).length, 1, nume)
     assert.equal(j.extern.some((e) => e.url.includes('attacker.example')), false, nume)
     assert.match(String(tabele().olx_mesaje_procesate[0]?.eroare), eroare, nume)
+    verificaSecrete(j)
   }
 })
 
@@ -93,5 +125,21 @@ Deno.test('mutant: descărcarea veche (fetch direct cu tokenul) → tokenul ajun
     const j = pregateste(s)
     const r = await hm(cerere({}, { 'x-radar-secret': 'radar-ok' })); await r.body?.cancel()
     assert.equal(j.extern.find((e) => e.url.includes('attacker.example'))?.antete.authorization, `Bearer ${TOK}`)
+  })
+})
+
+// 27.12.2026: mutant pentru verificarea secretelor pe gazde — mailul de anunț pleacă spre Resend cu tokenul OLX în loc de cheia Resend
+// (funcția primește tokenul drept „cheie”); pe calea permisă verificaSecrete trebuie să pice exact pe cererea spre Resend.
+Deno.test('mutant: tokenul OLX trimis spre Resend în locul cheii Resend → verificarea secretelor pică', async () => {
+  await cuSursaModificata(ENTRY, [
+    ["async function notifica(nume: string, telefon: string, pozitie: string, text: string, cv: boolean) {\n  const key = Deno.env.get('RESEND_API_KEY'); if (!key) return", 'async function notifica(key: string, nume: string, telefon: string, pozitie: string, text: string, cv: boolean) {'],
+    ['await notifica(cand.nume,', 'await notifica(tok, cand.nume,'],
+  ], async (u) => {
+    const hm = await incarcaEntrypoint(u)
+    const j = pregateste(baza([{ url: 'https://www.olx.ro/cv/91.pdf', name: 'cv.pdf' }]))
+    const r = await hm(cerere({}, { 'x-radar-secret': 'radar-ok' })); await r.body?.cancel()
+    const spreResend = j.extern.find((e) => new URL(e.url).hostname === 'api.resend.com')
+    assert.equal(spreResend?.antete.authorization, `Bearer ${TOK}`, 'mutantul chiar trimite tokenul OLX spre Resend')
+    assert.throws(() => verificaSecrete(j), /spre Resend pleacă doar cheia Resend/)
   })
 })

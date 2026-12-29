@@ -66,7 +66,9 @@ export const PASI_INSTALARE = {
   chrome: { titlu: 'Chrome pe calculator', pasi: ['Meniul ⋮ din dreapta sus → „Transmiteți, salvați și distribuiți” → „Instalați pagina ca aplicație…”', 'Apasă „Instalează”. Iconița apare pe desktop și în meniul Start'] },
   // filele deschise din altă aplicație (custom tab) au același userAgent ca Chrome: nu se pot recunoaște, deci se spune în pași
   android: { titlu: 'Telefon Android (Chrome)', pasi: ['Meniul ⋮ din dreapta sus → „Adaugă pe ecranul de pornire” (sau „Instalează aplicația”)', 'Alege „Instalează” și confirmă. Iconița apare pe ecran'],
-    nota: 'Ai deschis linkul din WhatsApp sau din mail și nu vezi aceste opțiuni? Întâi meniul ⋮ → „Deschide în Chrome”.' },
+    nota: 'Ai deschis linkul din WhatsApp sau din mail și nu vezi aceste opțiuni? Întâi meniul ⋮ → „Deschide în Chrome”.',
+    // doar pe un telefon Android (blocul browserului curent): „share_target” din manifest; iPhone-ul nu îl are, deci acolo nu se promite nimic
+    partajare: 'După instalare, „Chat Gazpet” apare și la Partajare: trimiți o poză sau un document din orice aplicație, direct în grupul ales.' },
   iphone: { titlu: 'iPhone / iPad', pasi: ['Butonul Distribuie (pătratul cu săgeată în sus)', '„Adaugă pe ecranul principal” → „Adaugă”'],
     nota: 'Ai deschis linkul din WhatsApp sau din mail? Întâi „Deschide în Safari” (busola sau meniul ⋯).' },
   mac: { titlu: 'Safari pe Mac', pasi: ['Meniul Fișier → „Adaugă în Dock”', 'Apasă „Adaugă”'] },
@@ -213,12 +215,13 @@ function DeschideInBrowser({ T, situatie, platforma }) {
 
 // cuAdresa: telefon cu browser obișnuit — fila deschisă din WhatsApp / mail (custom tab) arată ca Chrome / Safari și nu se poate
 // recunoaște, deci omul primește opțiunea „am deschis din altă aplicație”, cu adresa de copiat
-function BlocPasi({ T, k, principal, cuAdresa }) {
+function BlocPasi({ T, k, principal, cuAdresa, arataPartajare = false }) {
   const P = PASI_INSTALARE[k]
   return (
     <div data-platforma={k} style={{ border: `1px solid ${principal ? T.accent : T.border}`, borderRadius: 10, padding: '10px 12px', marginBottom: 8 }}>
       <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>{P.titlu}{principal && <span style={{ color: T.accent, fontWeight: 600, fontSize: 12 }}> · browserul tău</span>}</div>
       <ol style={{ margin: 0, paddingLeft: 20, fontSize: 13.5, lineHeight: 1.5 }}>{P.pasi.map(p => <li key={p}>{p}</li>)}</ol>
+      {P.partajare && arataPartajare && <div data-test="nota-partajare" style={{ fontSize: 12.5, color: T.text, marginTop: 6, lineHeight: 1.45 }}>{P.partajare}</div>}
       {P.nota && !cuAdresa && <div style={{ fontSize: 12.5, color: T.muted, marginTop: 6, lineHeight: 1.45 }}>{P.nota}</div>}
       {P.nota && cuAdresa && (
         <details data-test="din-alta-aplicatie" style={{ marginTop: 8 }}>
@@ -256,7 +259,7 @@ export function PasiInstalare({ onInchide, T }) {
         </div>
         <div style={{ fontSize: 13, color: T.muted, marginBottom: 12 }}>Chat-ul primește iconița lui și se deschide ca o aplicație separată, fără bara browserului.</div>
         {(situatie === 'aplicatie' || situatie === 'faraSuport') && <DeschideInBrowser T={T} situatie={situatie} platforma={platforma} />}
-        {prima && <BlocPasi T={T} k={prima} principal={situatie !== 'aplicatie'} cuAdresa={situatie === 'android' || situatie === 'iphone'} />}
+        {prima && <BlocPasi T={T} k={prima} principal={situatie !== 'aplicatie'} cuAdresa={situatie === 'android' || situatie === 'iphone'} arataPartajare={platforma === 'android'} />}
         {/* ERP-ul instalat (scope „/” include „/chat/”) poate opri fereastra browserului; meniul browserului merge tot */}
         {['edge', 'chrome', 'android'].includes(situatie) && (
           <div data-test="nota-erp" style={{ fontSize: 12.5, color: T.muted, margin: '2px 0 10px', lineHeight: 1.45 }}>

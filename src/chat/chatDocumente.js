@@ -176,8 +176,15 @@ export function eLipsaDocumente(error) {
   if (!error) return false
   const t = `${error.message || ''} ${error.details || ''} ${error.hint || ''}`
   if (error.code === 'PGRST205' || error.code === '42P01') return t.includes('chat_documente')
-  if (error.code === 'PGRST202' || error.code === '42883') return t.includes('fn_chatdoc_trimite')
+  // (fn_chatdoc_trimite_vocal lipsă = doar mesajele vocale indisponibile, nu documentele: eLipsaVocal)
+  if (error.code === 'PGRST202' || error.code === '42883') return /fn_chatdoc_trimite(?!_vocal)/.test(t)
   return false
+}
+/** funcția mesajelor vocale lipsește (migrarea 20270327a neaplicată) */
+export function eLipsaVocal(error) {
+  if (!error) return false
+  const t = `${error.message || ''} ${error.details || ''} ${error.hint || ''}`
+  return (error.code === 'PGRST202' || error.code === '42883') && t.includes('fn_chatdoc_trimite_vocal')
 }
 
 // mesajele serverului (fn_chatdoc_trimite) pe înțelesul omului
@@ -192,6 +199,9 @@ const MESAJE_SERVER = {
   CHAT_DOC_PREA_MARE: 'Fișierul e prea mare (max. 25 MB).',
   CHAT_DOC_DEJA_TRIMIS: 'Fișierul a fost deja trimis.',
   CHAT_CHEIE_REFOLOSITA: 'Documentul nu s-a putut trimite (cheie folosită deja).',
+  // etapa 3 (20270327a)
+  CHAT_DIRECT_CONT_INACTIV: 'Colegul nu mai are cont activ; conversația rămâne de citit.',
+  CHAT_DOC_DURATA_INVALIDA: 'Mesajul vocal nu s-a putut trimite (durată greșită).',
 }
 // refuzurile ridicate de fn_chatdoc_trimite DUPĂ lacătul pe cale (mesajul exact + codul SQL exact). Doar ele sunt concludente după un
 // rezultat necunoscut: funcția a rulat, a așteptat orice încercare anterioară ajunsă la server și a căutat cheia (o încercare care a
@@ -202,6 +212,8 @@ const MESAJE_SERVER = {
 const REFUZ_DUPA_LACAT = {
   CHAT_CHEIE_REFOLOSITA: '23505', CHAT_ACCES_REFUZAT: '42501', CHAT_DOC_TIP_NEPERMIS: 'PT400', CHAT_DOC_NUME_INVALID: 'PT400',
   CHAT_DOC_NEINCARCAT: 'PT409', CHAT_DOC_MARIME_NECUNOSCUTA: 'PT400', CHAT_DOC_PREA_MARE: 'PT400', CHAT_DOC_DEJA_TRIMIS: '23505',
+  // 20270327a: trigger-ul BEFORE INSERT pe chat_messages, chemat de INSERT-ul funcției (după lacăt și după căutarea cheii)
+  CHAT_DIRECT_CONT_INACTIV: 'PT409',
 }
 export function refuzDupaLacat(error) {
   const m = String(error?.message ?? '').trim()

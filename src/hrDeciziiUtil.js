@@ -122,15 +122,16 @@ export function aziBucuresti(ms = Date.now()) {
  * Toate rândurile, pe chei (keyset pe id crescător, J11-1/P11-2): se continuă până la o pagină GOALĂ, deci un plafon
  * REST mai mic decât `pas` nu mai trunchiază, iar un rând inserat între pagini nu deplasează ferestrele (fără dubluri/goluri).
  * cerePagina(ultimId|null, pas) → Promise<{ data, error }>, rânduri ordonate după id crescător, toate cu id > ultimId.
+ * `camp` = numele cheii (implicit `id`; ex. `lot_id` pentru view-uri fără coloana id).
  */
-export async function paginareKeyset(cerePagina, pas = 1000) {
+export async function paginareKeyset(cerePagina, pas = 1000, camp = 'id') {
   const tot = []
   for (let ultim = null; ;) {
     const { data, error } = await cerePagina(ultim, pas)
     if (error) throw error
     if (!data || !data.length) return tot
     tot.push(...data)
-    const u = data[data.length - 1].id
+    const u = data[data.length - 1][camp]
     if (u == null || (ultim != null && !(u > ultim))) throw new Error('paginare: id lipsă sau neordonat')
     ultim = u
   }

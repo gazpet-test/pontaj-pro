@@ -122,9 +122,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'   # testele de ecran folosesc `navigator` global (Node ≥ 21), ca în admin-alerte.yml
       - run: npm ci
+      # testele de ecran cer jsdom (nu e dependență a proiectului); instalat în afara lui, ca în admin-alerte.yml
+      - name: jsdom pentru testele de ecran (în afara proiectului)
+        run: npm install --prefix "$RUNNER_TEMP/jsdom" --no-audit --no-fund --ignore-scripts jsdom@24.1.3
       - name: Vitest - ofertare si grafic
+        env:
+          REDARI_JSDOM_DIR: ${{ runner.temp }}/jsdom
         run: npx vitest run src/ofertare src/grafic src/Ofertare src/apiConsum api/_poartaOfertare.test.js api/_seapImport.test.js
       - name: Regresie R5-R9b fara dependente
         run: node --test scripts/test-r5-r9b.mjs
