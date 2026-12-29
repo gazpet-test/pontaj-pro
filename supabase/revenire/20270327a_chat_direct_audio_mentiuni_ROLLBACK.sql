@@ -38,7 +38,10 @@ BEGIN
     RAISE EXCEPTION '20270327a revenire: migrarea nu e aplicata (chat_directe lipseste) - nimic schimbat';
   END IF;
   -- portile Izometrie verzi INAINTE (ritualul docs/izometrie/PORTI_REGULA.md), inaintea lock-urilor (r2); POST-ul, sub lock, e poarta reala
-  IF to_regprocedure('public.fn_izo_porti_lipsa()') IS NULL OR public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
+  IF to_regprocedure('public.fn_izo_porti_lipsa()') IS NULL THEN
+    RAISE EXCEPTION '20270327a revenire: lipseste fn_izo_porti_lipsa() - nimic schimbat';
+  END IF;
+  IF public.fn_izo_porti_lipsa() IS DISTINCT FROM '{}'::text[] THEN
     RAISE EXCEPTION '20270327a revenire: portile Izometrie nu sunt verzi inainte: %', public.fn_izo_porti_lipsa();
   END IF;
   PERFORM set_config('lock_timeout', '2000ms', true);
