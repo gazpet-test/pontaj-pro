@@ -5,10 +5,11 @@
 // starea în bulă, separator de zi, „N mesaje necitite”, buton de salt jos, Enter trimite / Shift+Enter rând nou, Ctrl+V sau tragerea
 // unei poze = previzualizare cu text, poza mare la click.
 // ════════════════════════════════════════════════════════════════════════════
-import { useState, useRef, useEffect, useLayoutEffect } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect, useId } from 'react'
 import { ramaneJos } from './zonaVizibila.js'
 import { mesajeAfisate, microsDin, LUNGIME_MAXIMA } from './chatLogica.js'
 import { ACCEPT_DOCUMENTE, PREFIX_DOCUMENT, ePoza, imagineCaPoza, formatMarime, iconitaDocument } from './chatDocumente.js'
+import { impartePeMentiuni, mentioneaza, interogareActiva, filtreazaMembri, inlocuiesteMentiune } from './chatMentiuni.js'
 
 // ─── teme ───────────────────────────────────────────────────────────────────
 const BAZA_INCHISA = {
@@ -24,6 +25,8 @@ export const PALETA_INCHISA = {
   bulaMea: '#173B6C', textBulaMea: '#E6EDF3', bulaAlta: '#1C2430', textBulaAlta: '#E6EDF3', metaBula: '#9FB0C3',
   accent: '#1F6FEB', accentText: '#FFFFFF', badge: '#1F6FEB', badgeText: '#FFFFFF', caseta: '#1C2128',
   umbra: '0 1px 1px rgba(0,0,0,.35)', separator: '#1C2430',
+  // mențiunile: textul „@nume” (lizibil pe ambele bule) și bula altcuiva care te menționează („pentru tine”)
+  mentiune: '#9CCBFF', mentiuneMea: '#C9E3FF', bulaPentruTine: '#2B2717', margineTine: '#E3B341',
   culoriNume: ['#58A6FF', '#F0883E', '#BC8CFF', '#3FB950', '#EC6CB9', '#3FB6E2', '#E3B341', '#FF7B72', '#7EE787', '#D2A8FF'],
 }
 export const PALETA_DESCHISA = {
@@ -36,6 +39,7 @@ export const PALETA_DESCHISA = {
   bulaMea: '#D6E6FF', textBulaMea: '#10233F', bulaAlta: '#FFFFFF', textBulaAlta: '#1B2430', metaBula: '#5B6676',
   accent: '#1F6FEB', accentText: '#FFFFFF', badge: '#1F6FEB', badgeText: '#FFFFFF', caseta: '#FFFFFF',
   umbra: '0 1px 1px rgba(11,31,58,.12)', separator: '#E1E8F2',
+  mentiune: '#0A4FB8', mentiuneMea: '#08367D', bulaPentruTine: '#FFF4D1', margineTine: '#9A6700',
   culoriNume: ['#0B5CD5', '#B4470B', '#7A3EC8', '#1A7F37', '#B3246C', '#0A7EA4', '#8A6100', '#C62828', '#2E7D32', '#6A1B9A'],
 }
 
@@ -139,6 +143,11 @@ export function ListaConversatii({ st, activId, onAlege, mobil, T = PALETA_INCHI
                     {c.last_message || (c.last_message_at ? '🖼️ Poză' : 'Niciun mesaj încă')}
                   </span>
                   {c.muted && <span title="Fără sunet" style={{ fontSize: 12, color: T.dim }}>🔕</span>}
+                  {/* printre necitite e un mesaj care te menționează (dispare odată cu necititele) */}
+                  {necitite && st.mentiuni?.[c.id] && (
+                    <span data-test="semn-mentiune" title="Te-a menționat cineva" aria-label="Te-a menționat cineva" style={{ background: c.muted ? T.dim : T.badge, color: T.badgeText,
+                      borderRadius: 11, width: 20, height: 20, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 12.5, fontWeight: 800, flexShrink: 0 }}>@</span>
+                  )}
                   {necitite && (
                     <span aria-label={`${c.unread_count} necitite`} style={{ background: c.muted ? T.dim : T.badge, color: T.badgeText, borderRadius: 11, padding: '1px 7px', fontSize: 12, fontWeight: 800, minWidth: 20, textAlign: 'center', flexShrink: 0 }}>
                       {c.unread_count > 99 ? '99+' : c.unread_count}
@@ -254,7 +263,15 @@ export function CardDocument({ doc, local, motor, T = PALETA_INCHISA }) {
   )
 }
 
-function Bula({ m, propriu, numeExpeditor, aratExpeditor, inGrup, url, doc, docEroare, motor, strain, T, onDeschidePoza }) {
+// textul bulei cu mențiunile îngroșate și colorate: bucăți de text ca noduri React (niciun HTML din conținut), rândurile noi prin pre-wrap
+function TextCuMentiuni({ text, numeMentiuni, propriu, T }) {
+  const bucati = impartePeMentiuni(text, numeMentiuni)
+  if (bucati.length < 2 && !bucati[0]?.user_id) return text
+  return bucati.map((b, i) => (b.user_id == null ? b.text
+    : <span key={i} data-mentiune={b.user_id} style={{ fontWeight: 800, color: propriu ? T.mentiuneMea : T.mentiune }}>{b.text}</span>))
+}
+
+function Bula({ m, propriu, numeExpeditor, aratExpeditor, inGrup, url, doc, docEroare, motor, strain, T, onDeschidePoza, numeMentiuni, pentruTine }) {
   const sursaPoza = m.local ? m.previzualizare : url
   const arePoza = !doc && !!(m.imagine_path || m.imagine)
   // textul „📎 nume” al documentului nu se mai repetă sub card
@@ -263,10 +280,14 @@ function Bula({ m, propriu, numeExpeditor, aratExpeditor, inGrup, url, doc, docE
   return (
     // pe ecran îngust bula poate ocupa mai mult (65% din 340 px ar fi prea puțin)
     <div style={{ maxWidth: 'min(max(65%, 280px), 92%, 560px)', display: 'flex', flexDirection: 'column', alignItems: propriu ? 'flex-end' : 'flex-start' }}>
-      <div data-mesaj={m.local ? 'local' : 'server'} style={{ position: 'relative', padding: areAtasament ? 4 : '6px 9px 8px', borderRadius: 8,
+      <div data-mesaj={m.local ? 'local' : 'server'} data-pentru-tine={pentruTine ? 'da' : undefined} style={{ position: 'relative', padding: areAtasament ? 4 : '6px 9px 8px', borderRadius: 8,
         borderTopRightRadius: propriu && aratExpeditor ? 0 : 8, borderTopLeftRadius: !propriu && aratExpeditor ? 0 : 8,
-        background: propriu ? T.bulaMea : T.bulaAlta, color: propriu ? T.textBulaMea : T.textBulaAlta, boxShadow: T.umbra,
+        background: propriu ? T.bulaMea : pentruTine ? T.bulaPentruTine : T.bulaAlta, color: propriu ? T.textBulaMea : T.textBulaAlta, boxShadow: T.umbra,
+        ...(pentruTine ? { borderLeft: `3px solid ${T.margineTine}` } : {}),
         fontSize: 15, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-word', opacity: m.local && m.stare === 'asteptare' ? 0.8 : 1 }}>
+        {pentruTine && (
+          <div data-test="pentru-tine" style={{ fontSize: 11, fontWeight: 800, color: T.margineTine, textTransform: 'uppercase', letterSpacing: 0.4, marginBottom: 1, padding: areAtasament ? '2px 5px 0' : 0 }}>pentru tine</div>
+        )}
         {aratExpeditor && !propriu && inGrup && (
           <div data-expeditor style={{ fontSize: 13, fontWeight: 700, color: culoareNume(m.sender_id, T), marginBottom: 2, padding: areAtasament ? '2px 5px 0' : 0 }}>{numeExpeditor}</div>
         )}
@@ -284,7 +305,7 @@ function Bula({ m, propriu, numeExpeditor, aratExpeditor, inGrup, url, doc, docE
             onError={() => { if (!m.local && m.imagine_path) motor?.reinnoiesteUrl(m.imagine_path) }}
             style={{ maxWidth: 'min(330px, 100%)', maxHeight: 330, borderRadius: 6, cursor: 'zoom-in', display: 'block' }} />
         ) : <div style={{ fontSize: 13, color: T.metaBula, padding: '30px 50px' }}>🖼️ se încarcă…</div>)}
-        <span data-text style={{ padding: areAtasament && text ? '4px 5px 0' : 0, display: areAtasament ? 'block' : 'inline' }}>{text}</span>
+        <span data-text style={{ padding: areAtasament && text ? '4px 5px 0' : 0, display: areAtasament ? 'block' : 'inline' }}><TextCuMentiuni text={text} numeMentiuni={numeMentiuni} propriu={propriu} T={T} /></span>
         {/* ora și starea, în bulă (jos-dreapta) */}
         <span data-meta style={{ float: 'right', fontSize: 11, color: T.metaBula, margin: areAtasament ? '2px 5px 0 10px' : '6px 0 -4px 10px', whiteSpace: 'nowrap', userSelect: 'none' }}>
           {m.edited_at && 'editat · '}{oraScurta(m.created_at)}{propriu && <StareMesaj m={m} T={T} />}
@@ -322,6 +343,31 @@ export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschi
   const membri = new Map(st.membri.map(m => [m.user_id, m]))
   const primul = afisate[0]?.id ?? null, ultim = afisate[afisate.length - 1]?.id ?? null
   const necitite = primulNecitit(afisate, conv.citDinainte, uid)
+  // mențiunile: numele membrilor ACESTEI conversații (cât nu sunt citiți: fără mențiuni, fără eroare)
+  const numeMentiuni = st.membriChatId === conv.chatId ? st.membri.map(m => ({ user_id: m.user_id, nume: m.numeProfil })) : []
+  const pentruMine = m => !m.local && m.sender_id !== uid && mentioneaza(m.content, uid, numeMentiuni)
+  // „@ N”: mențiunile mele printre mesajele necitite la deschidere; butonul duce la prima, apoi la următoarea, și dispare după ultima
+  const mentiuniNecitite = necitite.index < 0 ? [] : afisate.slice(necitite.index).filter(m => pentruMine(m) && microsDin(m.created_at) > microsDin(conv.citDinainte))
+  // + cele mai vechi decât pagina încărcată (motorul le știe din conv.mentiuniVechi și aduce paginile la apăsare)
+  const incarcate = new Set(afisate.map(m => String(m.id)))
+  const toateMentiunile = [...(conv.mentiuniVechi || []).map(m => String(m.id)).filter(id => !incarcate.has(id)), ...mentiuniNecitite.map(m => String(m.id))]
+  const [vazute, setVazute] = useState({ chatId: null, ids: [] })   // ce am parcurs, legat de conversație (alt chat = de la capăt)
+  const ramase = toateMentiunile.filter(id => vazute.chatId !== conv.chatId || !vazute.ids.includes(id))
+  const [cautMentiune, setCautMentiune] = useState(null)            // conversația în care se aduc paginile până la mențiune
+  const [saltLa, setSaltLa] = useState(null)                        // { chatId, id }: derularea se face după randarea mesajului
+  const laMentiune = async () => {
+    const id = ramase[0], chatId = conv.chatId
+    if (!id || cautMentiune === chatId) return
+    if (!incarcate.has(id)) {
+      setCautMentiune(chatId)
+      let r = 'oprit'
+      try { r = await motor?.incarcaPanaLa(id) } finally { setCautMentiune(null) }
+      // neterminat (eroare, altă conversație): butonul rămâne, se poate reapăsa; mesaj dispărut între timp: se trece peste el
+      if (r !== 'gasit' && r !== 'disparut') return
+    }
+    setVazute(v => ({ chatId, ids: [...(v.chatId === chatId ? v.ids : []), id] }))
+    setSaltLa({ chatId, id })
+  }
 
   useLayoutEffect(() => {
     const el = ref.current
@@ -344,6 +390,14 @@ export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschi
     prev.current = { chatId: conv.chatId, incarcat: conv.incarcat, primul, ultim, inaltime: el.scrollHeight, sus: el.scrollTop, jos, vizibil: el.clientHeight }
     if (jos && departe) setDeparte(false)
   })
+  // după efectul de mai sus (care ține locul la aducerea paginilor vechi): derularea la mențiunea cerută
+  useLayoutEffect(() => {
+    if (!saltLa) return
+    const el = ref.current
+    const nod = saltLa.chatId === conv.chatId && el?.querySelector(`[data-mesaj-id="${saltLa.id.replace(/[^\w:-]/g, '')}"]`)
+    if (nod) { el.scrollTop = Math.max(0, nod.offsetTop - 80); prev.current = { ...prev.current, sus: el.scrollTop, jos: el.scrollHeight - el.scrollTop - el.clientHeight < 80 } }
+    setSaltLa(null)
+  }, [saltLa, conv.chatId])
   const laDerulare = () => {
     const el = ref.current
     if (!el) return
@@ -399,7 +453,7 @@ export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschi
               const aratExpeditor = ziNoua || idx === necitite.index || !precedent || precedent.sender_id !== m.sender_id || !!precedent.local !== !!m.local
               const nume = membri.get(m.sender_id)?.name || 'Necunoscut'
               return (
-                <div key={m.id}>
+                <div key={m.id} data-mesaj-id={m.id}>
                   {ziNoua && <Separator T={T}>{etichetaZi(m.created_at)}</Separator>}
                   {idx === necitite.index && (
                     <div ref={sepRef} data-test="separator-necitite" style={{ textAlign: 'center', margin: '8px -6%', padding: '5px 0', background: T.separator + 'cc' }}>
@@ -409,6 +463,7 @@ export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschi
                   <div style={{ display: 'flex', justifyContent: propriu ? 'flex-end' : 'flex-start', marginTop: aratExpeditor ? 8 : 1 }}>
                     <Bula m={m} propriu={propriu} numeExpeditor={nume} aratExpeditor={aratExpeditor} inGrup={inGrup}
                       url={m.imagine_path ? st.urlImagini[m.imagine_path]?.url : null} motor={motor} T={T} onDeschidePoza={onDeschidePoza}
+                      numeMentiuni={numeMentiuni} pentruTine={pentruMine(m)}
                       doc={m.local ? (m.document ? m : null) : (st.docInfo?.[m.id] || null)}
                       docEroare={!m.local && !!st.docEroare?.[m.id]}
                       strain={!!(m.local && !m.imagine && !m.document && st.preluareManuala && m.stare === 'asteptare' && m.tab !== st.tabId)} />
@@ -419,6 +474,14 @@ export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschi
           </>
         )}
       </div>
+      {ramase.length > 0 && (
+        <button onClick={laMentiune} disabled={cautMentiune === conv.chatId} data-test="salt-mentiune" aria-label={`Mergi la mențiunea ta (${ramase.length} ${ramase.length === 1 ? 'rămasă' : 'rămase'})`}
+          title="Mergi la mesajul care te menționează"
+          style={{ position: 'absolute', right: 18, bottom: departe || noiSub > 0 ? 66 : 14, minWidth: 44, height: 44, borderRadius: 22, border: 'none', background: T.badge,
+            color: T.badgeText, fontSize: 14, fontWeight: 800, cursor: 'pointer', boxShadow: '0 2px 6px rgba(0,0,0,.25)', padding: '0 12px', fontFamily: 'inherit' }}>
+          {cautMentiune === conv.chatId ? '@ …' : `@ ${ramase.length}`}
+        </button>
+      )}
       {(departe || noiSub > 0) && (
         <button onClick={saltJos} aria-label="Salt la ultimul mesaj" title="Salt la ultimul mesaj"
           style={{ position: 'absolute', right: 18, bottom: 14, width: 42, height: 42, borderRadius: '50%', border: `1px solid ${T.border}`, background: T.surface, color: T.muted,
@@ -462,10 +525,46 @@ function MeniuAgrafa({ deschis, onInchide, onAlege, mobil, docSuport, T }) {
   )
 }
 
-export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus = true, onPoza, onDocument, docSuport = null }) {
+// lista mențiunilor, deasupra casetei: membrii conversației filtrați pe ce s-a scris după „@” (listbox; ținte de 44 px; apăsarea NU ia
+// focusul casetei, ca tastatura telefonului să rămână deschisă)
+function ListaMentiuni({ propuse, selectat, onAlege, idLista, T }) {
+  useEffect(() => {
+    const el = typeof document !== 'undefined' ? document.getElementById(`${idLista}-${selectat}`) : null
+    el?.scrollIntoView?.({ block: 'nearest' })
+  }, [selectat, idLista])
+  const tine = e => e.preventDefault()
+  return (
+    <div id={idLista} role="listbox" aria-label="Menționează un membru" data-test="lista-mentiuni"
+      style={{ position: 'absolute', left: 12, right: 12, bottom: 'calc(100% + 4px)', zIndex: 30, maxHeight: 'min(240px, 40vh)', overflowY: 'auto', background: T.surface,
+        border: `1px solid ${T.border2}`, borderRadius: 12, boxShadow: '0 6px 20px rgba(0,0,0,.25)', padding: '4px 0' }}>
+      {propuse.map((m, i) => (
+        <div key={m.user_id} id={`${idLista}-${i}`} role="option" aria-selected={i === selectat} data-test="optiune-mentiune"
+          onPointerDown={tine} onMouseDown={tine} onClick={() => onAlege(m)}
+          style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 44, padding: '0 14px', cursor: 'pointer', fontSize: 14.5, color: T.text,
+            background: i === selectat ? T.selectat : 'transparent' }}>
+          <Avatar name={m.nume} userId={m.user_id} size={28} T={T} />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.nume}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus = true, onPoza, onDocument, docSuport = null, membri = [], uid = null }) {
   const [text, setText] = useState(() => (motor ? motor.ciorna(chatId) : ''))
   const [eroare, setEroare] = useState(null)
   const [meniu, setMeniu] = useState(false)
+  // mențiuni: poziția cursorului (citită la fiecare schimbare / selecție, nu doar la taste: tastaturile de telefon compun cuvântul),
+  // opțiunea evidențiată și „@”-ul închis cu Esc (lista revine doar la un „@” nou)
+  const [cursor, setCursor] = useState(null)
+  const [selectat, setSelectat] = useState(0)
+  const [inchisLa, setInchisLa] = useState(null)
+  const cursorDeSetat = useRef(null)
+  const idLista = 'mentiuni' + useId()
+  const activa = interogareActiva(text, cursor ?? text.length)
+  const propuse = activa ? filtreazaMembri(membri.map(m => ({ ...m, nume: m.numeProfil })), activa.interogare, uid) : []
+  const listaDeschisa = propuse.length > 0 && inchisLa !== activa.start
+  const sel = Math.min(selectat, Math.max(0, propuse.length - 1))
   const inputRef = useRef(null)
   const fisierRef = useRef(null)
   const cameraRef = useRef(null)
@@ -484,7 +583,7 @@ export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus
   }
   useEffect(() => {
     setText(motor ? motor.ciorna(chatId) : '')
-    setEroare(null)
+    setEroare(null); setCursor(null); setSelectat(0); setInchisLa(null)
     if (autoFocus) setTimeout(() => inputRef.current?.focus(), 50)
   }, [motor, chatId, autoFocus])
   // caseta crește cu textul (cel mult ~6 rânduri)
@@ -494,7 +593,32 @@ export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus
     el.style.height = 'auto'
     el.style.height = Math.min(el.scrollHeight || 0, 150) + 'px'
   }, [text])
-  const schimba = v => { setText(v); setEroare(null); motor?.scrieCiorna(chatId, v) }
+  // după alegerea unei mențiuni cursorul se pune după ea (la fiecare alegere, chiar dacă textul ar ieși la fel)
+  const [alegeri, setAlegeri] = useState(0)
+  useLayoutEffect(() => {
+    const el = inputRef.current, c = cursorDeSetat.current
+    cursorDeSetat.current = null
+    if (el && c != null) { try { el.focus(); el.setSelectionRange(c, c) } catch { /* nimic */ } }
+  }, [alegeri])
+  // după o alegere, același eveniment de tastă (Enter / Tab) mai aduce un „select” cu poziția VECHE: se ignoră până se pune cursorul nou
+  const citesteCursor = el => {
+    if (cursorDeSetat.current != null) return
+    const c = el?.selectionStart
+    setCursor(Number.isInteger(c) && c === el.selectionEnd ? c : null)
+  }
+  const schimba = (v, el) => {
+    setText(v); setEroare(null); motor?.scrieCiorna(chatId, v)
+    const c = el && Number.isInteger(el.selectionStart) ? el.selectionStart : v.length
+    setCursor(c); setSelectat(0)
+    if (!interogareActiva(v, c)) setInchisLa(null)
+  }
+  const alegeMentiune = m => {
+    if (!activa) return
+    const r = inlocuiesteMentiune(text, activa.start, cursor ?? text.length, m.nume)
+    cursorDeSetat.current = r.cursor
+    schimba(r.text)
+    setCursor(r.cursor); setAlegeri(n => n + 1)
+  }
   const trimite = () => {
     if (!motor || chatId == null) return
     const r = motor.trimiteText(chatId, text)
@@ -511,7 +635,8 @@ export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus
   const poateTrimite = !!text.trim()
   const peste = text.trim().length > LUNGIME_MAXIMA
   return (
-    <div style={{ padding: '8px 12px', paddingBottom: mobil ? 'calc(8px + env(safe-area-inset-bottom))' : 8, background: T.antet, borderTop: `1px solid ${T.border}` }}>
+    <div style={{ position: 'relative', padding: '8px 12px', paddingBottom: mobil ? 'calc(8px + env(safe-area-inset-bottom))' : 8, background: T.antet, borderTop: `1px solid ${T.border}` }}>
+      {listaDeschisa && <ListaMentiuni propuse={propuse} selectat={sel} onAlege={alegeMentiune} idLista={idLista} T={T} />}
       {(eroare || peste) && <div role="alert" style={{ color: T.red, fontSize: 12.5, marginBottom: 6 }}>{eroare || `Mesajul are ${text.trim().length} caractere; se pot trimite cel mult ${LUNGIME_MAXIMA}.`}</div>}
       <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
         <input ref={fisierRef} type="file" accept="image/*" style={{ display: 'none' }} aria-label="Alege o poză"
@@ -527,8 +652,26 @@ export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus
           <MeniuAgrafa deschis={meniu} onInchide={inchideMeniu} onAlege={alege} mobil={mobil} docSuport={docSuport} T={T} />
         </div>
         <textarea ref={inputRef} value={text} aria-label="Mesaj"
-          onChange={e => schimba(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) { e.preventDefault(); trimite() } }}
+          aria-autocomplete="list" aria-expanded={listaDeschisa} aria-controls={listaDeschisa ? idLista : undefined}
+          aria-activedescendant={listaDeschisa ? `${idLista}-${sel}` : undefined}
+          onChange={e => schimba(e.target.value, e.target)}
+          onSelect={e => citesteCursor(e.target)} onCompositionEnd={e => citesteCursor(e.target)}
+          onKeyDown={e => {
+            const compune = !!e.nativeEvent?.isComposing
+            // (keyCode 229 singur nu înseamnă compunere: unele tastaturi Android îl trimit la orice tastă, inclusiv Enter)
+            // cu lista deschisă: săgeți, Enter / Tab aleg (NU trimit), Esc închide
+            if (listaDeschisa && !compune) {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault()
+                const n = propuse.length
+                setSelectat((sel + (e.key === 'ArrowDown' ? 1 : n - 1)) % n)
+                return
+              }
+              if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') { e.preventDefault(); alegeMentiune(propuse[sel]); return }
+              if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setInchisLa(activa.start); return }
+            }
+            if (e.key === 'Enter' && !e.shiftKey && !compune) { e.preventDefault(); trimite() }
+          }}
           onPaste={e => {
             const item = [...(e.clipboardData?.items || [])].find(i => i.type?.startsWith('image/'))
             if (item) { e.preventDefault(); const f = item.getAsFile(); if (f) poza(f); return }
@@ -678,7 +821,8 @@ export function CorpConversatie({ motor, st, uid, T = PALETA_INCHISA, mobil, inG
       <BandaStare st={st} T={T} />
       {eroare && <div role="alert" style={{ padding: '6px 14px', color: T.red, fontSize: 12.5, background: T.red + '12' }}>{eroare}</div>}
       <MesajeConversatie motor={motor} st={st} uid={uid} T={T} inGrup={inGrup} onDeschidePoza={url => setPozaMare(url)} />
-      <Compozitor motor={motor} chatId={chatId} mobil={mobil} T={T} onPoza={alegePoza} onDocument={alegeDocument} docSuport={st.docSuport} />
+      <Compozitor motor={motor} chatId={chatId} mobil={mobil} T={T} onPoza={alegePoza} onDocument={alegeDocument} docSuport={st.docSuport}
+        membri={st.membriChatId === chatId ? st.membri : []} uid={uid} />
       {trage && (
         <div data-test="zona-tragere" style={{ position: 'absolute', inset: 0, zIndex: 15, background: T.antet + 'ee', border: `3px dashed ${T.accent}`, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
           <div style={{ color: T.accent, fontSize: 18, fontWeight: 700 }}>Lasă fișierul aici</div>
