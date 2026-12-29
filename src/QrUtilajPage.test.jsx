@@ -567,7 +567,9 @@ dom('pagina QR — Rezervor șantier', () => {
     expect(trimiteri[0].qr_sursa).toBe('rompetrol')
     expect(trimiteri[0].qr_cerere_id).toMatch(RE_UUID)
     expect(p.text()).toMatch(/OK_R/)
-    expect(storage._m.size).toBe(0)
+    // r2: marcajul ridicat; rămâne doar urma scurtă a cheii confirmate (alimentarea 7)
+    expect([...storage._m.keys()]).toEqual(['qr_alim_confirmat|101'])
+    expect(JSON.parse(storage.getItem('qr_alim_confirmat|101'))).toMatchObject([{ cheie: trimiteri[0].qr_cerere_id, alimentare_id: 7 }])
     await p.apasa(/Altă alimentare/)
     await formular_rompetrol(p, '50')                                            // aceleași date, intenție NOUĂ (după succesul văzut)
     await p.apasa(/Trimite alimentarea/)
@@ -801,7 +803,7 @@ dom('pagina QR — cheia cererii la Rompetrol / Alte stații', () => {
     expect(trimiteri).toHaveLength(2)
     expect(trimiteri[1].qr_cerere_id).toBe(k)
     expect(p.text()).toMatch(/DEJA_T/)
-    expect(storage._m.size).toBe(0)
+    expect(marcaj(storage)).toBeNull()                                                     // r2: rămâne doar urma cheii confirmate
   })
 
   it('cheia se scrie pe telefon ÎNAINTEA trimiterii; reîncărcare cât cererea e pe drum → formularul refăcut cu aceleași date → aceeași cheie', async () => {
@@ -820,7 +822,7 @@ dom('pagina QR — cheia cererii la Rompetrol / Alte stații', () => {
     expect(trimiteri).toHaveLength(2)
     expect(trimiteri[1].qr_cerere_id).toBe(k)
     expect(p.text()).toMatch(/DEJA_T/)
-    expect(storage._m.size).toBe(0)
+    expect(marcaj(storage)).toBeNull()
   })
 
   it('date schimbate după un rezultat necunoscut = blocarea de până acum (cele două butoane); aceleași date din nou = „Trimite din nou”', async () => {
@@ -955,6 +957,189 @@ dom('pagina QR — cheia cererii la Rompetrol / Alte stații', () => {
     await p.apasa(/Trimite din nou \(nu se dublează\)/)
     expect(trimiteri[1].qr_cerere_id).toBe(trimiteri[0].qr_cerere_id)
     expect(p.text()).toMatch(/DEJA_T/)
+  })
+})
+
+// ── r2 (review #1555 r1): două file pe același telefon, răspunsul întârziat, bonul închis după reîncărcare, amprenta ca serverul ─────────────
+// Rompetrol „Doar acest utilaj” cu orele date (900 h < ultima valoare 1000 h = avertisment → confirmarea citirii de bord)
+async function formular_rompetrol_ore(p, litri, ore) {
+  await pana_la_sursa(p)
+  await p.apasa(/Rompetrol \(CARD GAZPET\)/)
+  await p.apasa(/Doar acest utilaj/)
+  await p.scrie('input[placeholder="ex: 3450"]', ore)
+  await p.scrie('input[placeholder="0"]', litri)
+}
+// „continui un bon” prin cod (bonul 77 / „4321” din răspunsul implicit) → formularul gata de trimis
+async function formular_bon_cod(p, litri, sursa = /Alte Stații/) {
+  await pana_la_sursa(p)
+  await p.apasa(sursa)
+  await p.apasa(/Bon comun — continui un bon/)
+  await p.apasa(/Introdu cod manual/)
+  await p.scrie('input[type="tel"]', '4321')
+  await p.apasa(/Verifică bonul/)
+  await p.apasa(/^Continuă →$/)
+  await p.scrie('input[placeholder="ex: 3450"]', '1101')
+  await p.scrie('input[placeholder="0"]', litri)
+}
+const URMA = 'qr_alim_confirmat|101'
+
+dom('pagina QR — cheia cererii, r2 (două file, răspuns întârziat, bon închis)', () => {
+  it('P1: altă filă trimite aceeași alimentare cât omul confirmă citirea de bord → după confirmare se folosește CHEIA EI (nu o cheie nouă)', async () => {
+    const storage = storageFals()
+    // fila B: aceleași date, cererea ei e pe drum → marcajul ei (scris de pagina reală) e luat de pe telefon
+    const b = await monteaza(['tine'], { storage })
+    await formular_rompetrol_ore(b, '40', '900')
+    await b.apasa(/Trimite alimentarea/)
+    const kB = trimiteri[0].qr_cerere_id
+    const mkB = storage.getItem(MARCAJ)
+    expect(JSON.parse(mkB)).toMatchObject({ cheie: kB })
+    curata.forEach(f => f()); curata = []
+    storage.removeItem(MARCAJ)                                   // fila A deschide formularul ÎNAINTE ca B să trimită
+    const a = await monteaza([DEJA], { storage })
+    await formular_rompetrol_ore(a, '40', '900')
+    expect(a.buton(/Trimite alimentarea/)).toBeTruthy()          // A nu vede încă nimic
+    let intrebari = 0
+    a.setConfirm(() => { intrebari++; storage.setItem(MARCAJ, mkB); return true })   // B trimite cât A e în confirmare
+    await a.apasa(/Trimite alimentarea/)
+    expect(intrebari).toBe(1)
+    expect(trimiteri).toHaveLength(2)
+    expect(trimiteri[1].qr_cerere_id).toBe(kB)                   // aceeași alimentare = aceeași cheie (serverul răspunde „deja”)
+    expect(a.text()).toMatch(/DEJA_T/)
+  })
+
+  it('P1: altă filă trimite ALTE date cât omul confirmă → după confirmare blocarea (nimic trimis), cu marcajul ei pe ecran', async () => {
+    const storage = storageFals()
+    const b = await monteaza(['tine'], { storage })
+    await formular_rompetrol_ore(b, '35', '900')
+    await b.apasa(/Trimite alimentarea/)
+    const mkB = storage.getItem(MARCAJ)
+    curata.forEach(f => f()); curata = []
+    storage.removeItem(MARCAJ)
+    const a = await monteaza([], { storage })
+    await formular_rompetrol_ore(a, '40', '900')
+    a.setConfirm(() => { storage.setItem(MARCAJ, mkB); return true })
+    await a.apasa(/Trimite alimentarea/)
+    expect(trimiteri).toHaveLength(1)                            // doar cererea lui B
+    expect(a.text()).toMatch(/\(35 L, Rompetrol\): nu știu dacă s-a înregistrat/)
+    expect(a.buton(/Verifică întâi dacă s-a înregistrat/).disabled).toBe(true)
+    expect(marcaj(storage)).toEqual(JSON.parse(mkB))              // marcajul lui B neatins
+  })
+
+  it('P1: cu navigator.locks, decizia + scrierea marcajului rulează sub lacătul cheii utilajului, înaintea cererii', async () => {
+    const storage = storageFals()
+    const a = await monteaza([DEJA], { storage })
+    const ordine = []
+    // pagina folosește navigator-ul global (în Node 24: Web Locks real); aici unul care notează ordinea
+    const navVechi = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: { request: async (nume, cb) => {
+      ordine.push(`lacat:${nume}`); const r = cb(); ordine.push(`marcaj:${storage.getItem(MARCAJ) ? 'scris' : 'lipsa'}`); return r } } } })
+    curata.push(() => Object.defineProperty(globalThis, 'navigator', navVechi))
+    const fetchVechi = globalThis.fetch
+    globalThis.fetch = vi.fn(async (url, opt) => { if (String(url).includes('/qr-alimentare-submit')) ordine.push('cerere'); return fetchVechi(url, opt) })
+    await formular_rompetrol(a, '40')
+    await a.apasa(/Trimite alimentarea/)
+    expect(ordine).toEqual(['lacat:qr_alim_cheie|101', 'marcaj:scris', 'cerere'])
+    expect(a.text()).toMatch(/DEJA_T/)
+  })
+
+  it('P2: răspunsul întârziat (necunoscut) după ce ALTĂ filă a confirmat cheia → marcajul NU reînvie; ecranul spune „înregistrată”, nu „nu știu”', async () => {
+    const storage = storageFals()
+    const a = await monteaza(['tine'], { storage })
+    await formular_rompetrol(a, '40')
+    await a.apasa(/Trimite alimentarea/)
+    const k = trimiteri[0].qr_cerere_id
+    // fila B a retrimis cheia și a primit succesul: urma cheii confirmate + marcajul ridicat (ce face pagina la succes)
+    storage.setItem(URMA, JSON.stringify([{ cheie: k, la: Date.now(), alimentare_id: 555 }]))
+    storage.removeItem(MARCAJ)
+    await a.elibereaza(0, { status: 500, corp: { error: 'x', necunoscut: true } })
+    expect(marcaj(storage)).toBeNull()
+    expect(a.text()).toMatch(/e înregistrată — confirmarea a venit pe alt ecran deschis pe acest telefon\. Nu s-a dublat\./)
+    expect(a.text()).toMatch(/Ref: #555/)
+    expect(a.text()).not.toMatch(/nu știu dacă s-a înregistrat/)
+  })
+
+  it('P2: răspunsul întârziat nu suprascrie marcajul ALTEI alimentări (altă cheie), nici nu reînvie unul ridicat fără confirmare', async () => {
+    const storage = storageFals()
+    const a = await monteaza(['tine', 'tine'], { storage })
+    await formular_rompetrol(a, '40')
+    await a.apasa(/Trimite alimentarea/)
+    const k = trimiteri[0].qr_cerere_id
+    const altul = { la: Date.now(), sursa: 'rompetrol', litri: 70, cheie: '00000000-0000-4000-8000-000000000003', amprenta: 'ALTA_AMPRENTA', nesigur: false, token: 'tB' }
+    storage.setItem(MARCAJ, JSON.stringify(altul))               // altă filă a pornit între timp altă alimentare
+    await a.elibereaza(0, { status: 503, corp: { error: 'x', necunoscut: true } })
+    expect(marcaj(storage)).toEqual(altul)
+    expect(a.text()).toMatch(/\(40 L, Rompetrol\): nu știu dacă s-a înregistrat/)   // pagina A spune ce știe despre trimiterea EI
+    expect(a.text()).toMatch(/Telefonul nu poate păstra acest avertisment/)
+    // ridicat de om pe altă filă (fără confirmarea cheii): rezultatul întârziat nu-l reînvie
+    storage.removeItem(MARCAJ)
+    await a.apasa(/Trimite din nou \(nu se dublează\)/)          // aceeași cheie (starea paginii), marcaj nou scris înaintea cererii
+    expect(trimiteri[1].qr_cerere_id).toBe(k)
+    storage.removeItem(MARCAJ)
+    await a.elibereaza(1, { status: 502, corp: null })
+    expect(marcaj(storage)).toBeNull()
+  })
+
+  it('P2: CERERE_ALTA întârziat nu suprascrie marcajul altei alimentări', async () => {
+    const storage = storageFals()
+    const a = await monteaza(['tine'], { storage })
+    await formular_rompetrol(a, '40')
+    await a.apasa(/Trimite alimentarea/)
+    const altul = { la: Date.now(), sursa: 'rompetrol', litri: 70, cheie: '00000000-0000-4000-8000-000000000003', amprenta: 'ALTA_AMPRENTA', nesigur: false, token: 'tB' }
+    storage.setItem(MARCAJ, JSON.stringify(altul))
+    await a.elibereaza(0, ALTA)
+    expect(marcaj(storage)).toEqual(altul)
+    expect(a.text()).toMatch(/e deja înregistrată cu alte date\./)
+  })
+
+  it('P3: amprenta ca serverul — bonul rămas în pagină la „Doar acest utilaj” nu contează: după reîncărcare, aceleași date = „Trimite din nou”', async () => {
+    const storage = storageFals()
+    const p = await monteaza(['retea'], { storage })
+    await formular_bon_cod(p, '40', /Rompetrol \(CARD GAZPET\)/)
+    await p.apasa(/← Înapoi/)                                   // înapoi la felul bonului: „Doar acest utilaj” (bonul verificat rămâne în pagină)
+    await p.apasa(/Doar acest utilaj/)
+    await p.scrie('input[placeholder="ex: 3450"]', '1100')
+    await p.scrie('input[placeholder="0"]', '40')
+    await p.apasa(/Trimite alimentarea/)
+    const k = trimiteri[0].qr_cerere_id
+    expect(trimiteri[0]).toMatchObject({ bon_mode: 'individual', bon_comun_id: 77 })   // serverul îl ignoră la „individual”
+    curata.forEach(f => f()); curata = []
+    const q = await monteaza([DEJA], { storage })
+    await formular_rompetrol(q, '40')                               // refăcut fără bon
+    expect(!!q.buton(/Verifică întâi dacă s-a înregistrat/), 'blocat deși datele sunt aceleași pentru server').toBe(false)
+    await q.apasa(/Trimite din nou \(nu se dublează\)/)
+    expect(trimiteri[1].qr_cerere_id).toBe(k)
+  })
+
+  it('pct. 3: trimitere nesigură pe un bon comun → reîncărcare → bonul închis nu mai apare: omul vede DE LA ÎNCEPUT ambele decizii, cu text clar', async () => {
+    const storage = storageFals()
+    const p = await monteaza(['retea'], { storage })
+    await formular_bon_cod(p, '20')
+    await p.apasa(/Trimite alimentarea/)
+    const mk = marcaj(storage)
+    curata.forEach(f => f()); curata = []
+    // reîncărcare: bonul s-a închis (chiar cu această alimentare) → nu mai apare la „continui un bon”
+    lookupBon = async corp => (corp.cod ? { status: 404, corp: { error: 'Bon inexistent sau închis. Verifică codul.' } } : { status: 200, corp: { bonuri: [] } })
+    const q = await monteaza([], { storage })
+    const t = q.text()
+    expect(t).toMatch(/\(20 L\) pe bonul comun 4321: nu știu dacă s-a înregistrat\./)
+    expect(t).toMatch(/Dacă bonul NU mai apare \(s-a închis — de obicei chiar cu această alimentare\), verifică lista de mai jos sau întreabă la birou și alege:/)
+    expect(q.d.querySelector('[data-bon-necunoscut="1"]')).toBeTruthy()
+    expect(q.buton(/Arată ultimele alimentări ale utilajului/)).toBeTruthy()
+    expect([...q.d.querySelectorAll('label')].some(l => /Am verificat, nu s-a înregistrat/.test(l.textContent))).toBe(true)
+    expect(q.buton(/Am verificat, S-A înregistrat \(golește formularul\)/)).toBeTruthy()
+    expect(mk).toMatchObject({ peBon: true, bonCod: '4321', cheie: trimiteri[0].qr_cerere_id })   // marcajul scris înaintea trimiterii ține bonul
+    // „S-A înregistrat” = marcajul ridicat, pagina de la început, nimic trimis
+    await q.apasa(/Am verificat, S-A înregistrat \(golește formularul\)/)
+    expect(marcaj(storage)).toBeNull()
+    expect(trimiteri).toHaveLength(1)
+    expect(q.buton(/Alimentare nouă/)).toBeTruthy()
+    // a doua variantă: „nu s-a înregistrat” (bifa) = marcajul ridicat, se poate trimite din nou (cheie nouă)
+    curata.forEach(f => f()); curata = []
+    storage.setItem(MARCAJ, JSON.stringify({ la: Date.now(), sursa: 'benzinarie', litri: 20, cheie: trimiteri[0].qr_cerere_id, amprenta: 'x', nesigur: true, token: 't', peBon: true, bonCod: '4321' }))
+    const r = await monteaza([], { storage })
+    await bifeaza(r)
+    expect(marcaj(storage)).toBeNull()
+    expect(r.text()).not.toMatch(/nu știu dacă s-a înregistrat/)
   })
 })
 
