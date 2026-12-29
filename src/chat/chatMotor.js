@@ -43,7 +43,7 @@ export const STARE_GOALA = Object.freeze({
   // mențiunile necitite pe conversație ({ [chatId]: true }), citite odată cu lista; eroarea lor nu atinge lista (rămâne ultima știută)
   mentiuni: {},
 })
-const MARIME_MAXIMA_POZA = 8 * 1024 * 1024
+export const MARIME_MAXIMA_POZA = 8 * 1024 * 1024
 const BUCKET = 'chat-imagini'
 
 /** stocare de rezervă în memorie (aceeași interfață ca localStorage) */

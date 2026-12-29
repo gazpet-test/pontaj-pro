@@ -13,6 +13,7 @@ import ChatWebPagina from './ChatWebPagina.jsx'
 import { useLocation, useNavigate } from 'react-router-dom'
 import AmUitatParola, { LegaturaAmUitat, MesajParolaSchimbata } from '../parola/AmUitatParola.jsx'
 import { mesajDupaSchimbare } from '../parola/parolaLogica.js'
+import { marcheazaCont, stergeMarcajCont, stergeToatePartajarile } from './chatPartajare.js'
 
 function Intrare({ T, client, clientRecuperare }) {
   const [email, setEmail] = useState('')
@@ -51,6 +52,7 @@ function Intrare({ T, client, clientRecuperare }) {
       <form onSubmit={intra} style={caseta}>
         <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 22 }}><Marca T={T} mare /></div>
         <MesajParolaSchimbata culori={T} text={mesajParola} />
+        {loc.pathname === '/partajare' && <div role="status" data-test="partajare-intra" style={{ fontSize: 13, color: T.text, background: T.selectat, borderRadius: 8, padding: '8px 10px', marginBottom: 14 }}>Intră în cont ca să trimiți ce ai partajat.</div>}
         <label style={{ display: 'block', fontSize: 12.5, color: T.muted, marginBottom: 5 }} htmlFor="chat-email">Email</label>
         <input id="chat-email" type="email" autoComplete="username" required autoFocus value={email} onChange={e => setEmail(e.target.value)} placeholder="email@gazpet.ro" style={{ ...camp, marginBottom: 12 }} />
         <label style={{ display: 'block', fontSize: 12.5, color: T.muted, marginBottom: 5 }} htmlFor="chat-parola">Parolă</label>
@@ -76,13 +78,19 @@ export default function ChatWebApp({ client = clientImplicit, mediuPush = null, 
     client.auth.getSession().then(({ data }) => { if (viu) setSession(s => (s === undefined ? data?.session ?? null : s)) }, () => { if (viu) setSession(s => (s === undefined ? null : s)) })
     const { data: { subscription } } = client.auth.onAuthStateChange((ev, s) => {
       laEvenimentAuthChat(ev, s)
-      // sesiunea s-a încheiat (și fără butonul „Ieși”: altă filă, sesiune expirată): abonamentul push al browserului se anulează local
-      if (ev === 'SIGNED_OUT') dezleagaLocal(mPush)
+      // sesiunea s-a încheiat (și fără butonul „Ieși”: altă filă, sesiune expirată): abonamentul push al browserului se anulează local,
+      // iar ce s-a partajat din telefon și n-a fost trimis se șterge (alt cont nu-l vede)
+      if (ev === 'SIGNED_OUT') { dezleagaLocal(mPush); stergeToatePartajarile() }
       if (viu) setSession(s ?? null)
     })
     return () => { viu = false; subscription.unsubscribe() }
   }, [client, mPush])
   const uid = session?.user?.id || null
+  // „Partajare”: service worker-ul notează în depozit contul logat (marcajul de aici); fără cont logat, marcajul nu rămâne de la altcineva
+  useEffect(() => {
+    if (uid) marcheazaCont(uid)
+    else if (session === null) stergeMarcajCont()
+  }, [uid, session])
   // numele omului (doar pentru afișare); lipsa lui nu blochează nimic
   useEffect(() => {
     let viu = true

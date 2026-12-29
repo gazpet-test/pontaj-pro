@@ -10,6 +10,8 @@ import { ramaneJos } from './zonaVizibila.js'
 import { mesajeAfisate, microsDin, LUNGIME_MAXIMA } from './chatLogica.js'
 import { ACCEPT_DOCUMENTE, PREFIX_DOCUMENT, ePoza, imagineCaPoza, formatMarime, iconitaDocument } from './chatDocumente.js'
 import { impartePeMentiuni, mentioneaza, interogareActiva, filtreazaMembri, inlocuiesteMentiune } from './chatMentiuni.js'
+import { citesteLocatie } from './chatLocatie.js'
+import { CardLocatie, FereastraLocatie } from './ChatLocatie.jsx'
 
 // ─── teme ───────────────────────────────────────────────────────────────────
 const BAZA_INCHISA = {
@@ -276,7 +278,9 @@ function Bula({ m, propriu, numeExpeditor, aratExpeditor, inGrup, url, doc, docE
   const arePoza = !doc && !!(m.imagine_path || m.imagine)
   // textul „📎 nume” al documentului nu se mai repetă sub card
   const text = doc && m.content === PREFIX_DOCUMENT + doc.nume ? '' : m.content
-  const areAtasament = arePoza || !!doc
+  // un mesaj de locație (EXACT formatul contractului, chatLocatie.js) = card cu „Deschide harta”; orice altceva rămâne text
+  const loc = !doc && !arePoza ? citesteLocatie(m.content) : null
+  const areAtasament = arePoza || !!doc || !!loc
   return (
     // pe ecran îngust bula poate ocupa mai mult (65% din 340 px ar fi prea puțin)
     <div style={{ maxWidth: 'min(max(65%, 280px), 92%, 560px)', display: 'flex', flexDirection: 'column', alignItems: propriu ? 'flex-end' : 'flex-start' }}>
@@ -305,7 +309,8 @@ function Bula({ m, propriu, numeExpeditor, aratExpeditor, inGrup, url, doc, docE
             onError={() => { if (!m.local && m.imagine_path) motor?.reinnoiesteUrl(m.imagine_path) }}
             style={{ maxWidth: 'min(330px, 100%)', maxHeight: 330, borderRadius: 6, cursor: 'zoom-in', display: 'block' }} />
         ) : <div style={{ fontSize: 13, color: T.metaBula, padding: '30px 50px' }}>🖼️ se încarcă…</div>)}
-        <span data-text style={{ padding: areAtasament && text ? '4px 5px 0' : 0, display: areAtasament ? 'block' : 'inline' }}><TextCuMentiuni text={text} numeMentiuni={numeMentiuni} propriu={propriu} T={T} /></span>
+        {loc ? <CardLocatie loc={loc} propriu={propriu} T={T} />
+          : <span data-text style={{ padding: areAtasament && text ? '4px 5px 0' : 0, display: areAtasament ? 'block' : 'inline' }}><TextCuMentiuni text={text} numeMentiuni={numeMentiuni} propriu={propriu} T={T} /></span>}
         {/* ora și starea, în bulă (jos-dreapta) */}
         <span data-meta style={{ float: 'right', fontSize: 11, color: T.metaBula, margin: areAtasament ? '2px 5px 0 10px' : '6px 0 -4px 10px', whiteSpace: 'nowrap', userSelect: 'none' }}>
           {m.edited_at && 'editat · '}{oraScurta(m.created_at)}{propriu && <StareMesaj m={m} T={T} />}
@@ -495,7 +500,7 @@ export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschi
 
 // ─── compozitorul (ciornă pe conversație, Enter trimite, Shift+Enter rând nou, Ctrl+V poză → previzualizare) ──
 // meniul agrafei: Poză (galeria), Cameră (doar pe telefon), Document (Fișiere / Drive pe Android, Fișiere pe iPhone: accept fără image/*)
-function MeniuAgrafa({ deschis, onInchide, onAlege, mobil, docSuport, T }) {
+function MeniuAgrafa({ deschis, onInchide, onAlege, mobil, docSuport, cuLocatie = false, T }) {
   const ref = useRef(null)
   useEffect(() => {
     if (!deschis) return undefined
@@ -521,6 +526,7 @@ function MeniuAgrafa({ deschis, onInchide, onAlege, mobil, docSuport, T }) {
       {optiune('poza', '🖼️', 'Poză')}
       {mobil && optiune('camera', '📷', 'Cameră')}
       {docSuport === false ? optiune('document', '📄', 'Document: indisponibil deocamdată', false) : optiune('document', '📄', 'Document')}
+      {cuLocatie && optiune('locatie', '📍', 'Trimite locația')}
     </div>
   )
 }
@@ -550,7 +556,7 @@ function ListaMentiuni({ propuse, selectat, onAlege, idLista, T }) {
   )
 }
 
-export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus = true, onPoza, onDocument, docSuport = null, membri = [], uid = null }) {
+export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus = true, onPoza, onDocument, onLocatie = null, docSuport = null, membri = [], uid = null }) {
   const [text, setText] = useState(() => (motor ? motor.ciorna(chatId) : ''))
   const [eroare, setEroare] = useState(null)
   const [meniu, setMeniu] = useState(false)
@@ -572,6 +578,7 @@ export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus
   const inchideMeniu = useRef(() => setMeniu(false)).current
   const alege = cheie => {
     setMeniu(false)
+    if (cheie === 'locatie') { onLocatie?.(); return }
     const r = cheie === 'poza' ? fisierRef : cheie === 'camera' ? cameraRef : documentRef
     r.current?.click()
   }
@@ -649,7 +656,7 @@ export function Compozitor({ motor, chatId, mobil, T = PALETA_INCHISA, autoFocus
           <button onClick={() => { const v = !meniu; setMeniu(v); if (v && docSuport !== true) motor?.verificaDocumente?.() }}
             title="Atașează o poză sau un document (sau trage fișierul aici)" aria-label="Atașează" aria-haspopup="menu" aria-expanded={meniu}
             style={{ background: meniu ? T.selectat : 'transparent', border: 'none', color: T.muted, borderRadius: 20, width: 42, height: 42, fontSize: 21, cursor: 'pointer' }}>📎</button>
-          <MeniuAgrafa deschis={meniu} onInchide={inchideMeniu} onAlege={alege} mobil={mobil} docSuport={docSuport} T={T} />
+          <MeniuAgrafa deschis={meniu} onInchide={inchideMeniu} onAlege={alege} mobil={mobil} docSuport={docSuport} cuLocatie={!!onLocatie} T={T} />
         </div>
         <textarea ref={inputRef} value={text} aria-label="Mesaj"
           aria-autocomplete="list" aria-expanded={listaDeschisa} aria-controls={listaDeschisa ? idLista : undefined}
@@ -776,16 +783,19 @@ export function BandaStare({ st, T = PALETA_INCHISA }) {
 // ─── corpul conversației: mesaje + compozitor + poză (previzualizare / mare) + tragere ──
 const areFisiereTrase = e => [...(e.dataTransfer?.items || [])].some(i => i.kind === 'file' && String(i.type || '').startsWith('image/'))
   || [...(e.dataTransfer?.types || [])].includes('Files')
-export function CorpConversatie({ motor, st, uid, T = PALETA_INCHISA, mobil, inGrup = true }) {
+// cuLocatie: „Trimite locația” în meniul agrafei (Chat Web Gazpet; panoul din ERP nu o are)
+export function CorpConversatie({ motor, st, uid, T = PALETA_INCHISA, mobil, inGrup = true, cuLocatie = false }) {
   const [poza, setPoza] = useState(null)
   const [pozaMare, setPozaMare] = useState(null)
   const [trage, setTrage] = useState(false)
   const [eroare, setEroare] = useState(null)
   const [eroarePoza, setEroarePoza] = useState(null)   // refuzul trimiterii pozei: arătat ÎN previzualizare (care acoperă restul)
+  const [locatie, setLocatie] = useState(false)
   const chatId = st.conv.chatId
   const chatCurent = useRef(chatId)
   chatCurent.current = chatId
-  useEffect(() => { setPoza(null); setPozaMare(null); setTrage(false); setEroare(null); setEroarePoza(null) }, [chatId])
+  useEffect(() => { setPoza(null); setPozaMare(null); setTrage(false); setEroare(null); setEroarePoza(null); setLocatie(false) }, [chatId])
+  const inchideLocatie = useRef(() => setLocatie(false)).current
   // document: verificările (tip, mărime, conținut) ÎNAINTE de încărcare; refuzul se arată doar dacă omul e tot în conversația aceea (L24)
   const alegeDocument = async f => {
     if (!f || !motor) return
@@ -822,7 +832,8 @@ export function CorpConversatie({ motor, st, uid, T = PALETA_INCHISA, mobil, inG
       {eroare && <div role="alert" style={{ padding: '6px 14px', color: T.red, fontSize: 12.5, background: T.red + '12' }}>{eroare}</div>}
       <MesajeConversatie motor={motor} st={st} uid={uid} T={T} inGrup={inGrup} onDeschidePoza={url => setPozaMare(url)} />
       <Compozitor motor={motor} chatId={chatId} mobil={mobil} T={T} onPoza={alegePoza} onDocument={alegeDocument} docSuport={st.docSuport}
-        membri={st.membriChatId === chatId ? st.membri : []} uid={uid} />
+        onLocatie={cuLocatie ? () => setLocatie(true) : null} membri={st.membriChatId === chatId ? st.membri : []} uid={uid} />
+      {locatie && chatId != null && <FereastraLocatie motor={motor} chatId={chatId} T={T} onInchide={inchideLocatie} />}
       {trage && (
         <div data-test="zona-tragere" style={{ position: 'absolute', inset: 0, zIndex: 15, background: T.antet + 'ee', border: `3px dashed ${T.accent}`, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
           <div style={{ color: T.accent, fontSize: 18, fontWeight: 700 }}>Lasă fișierul aici</div>

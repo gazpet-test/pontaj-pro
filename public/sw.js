@@ -161,3 +161,97 @@ self.addEventListener('notificationclick', (e) => {
   e.notification.close()
   e.waitUntil(deschideDinNotificare(e.notification.data).catch(() => self.clients.openWindow('/chat/')))
 })
+
+// ─── Chat Web Gazpet: „Partajare” din telefon (Web Share Target; share_target din /chat/manifest.webmanifest) ───
+// Tot ce e mai sus (cache, notificări) rămâne neschimbat: aici un ascultător SEPARAT prinde DOAR POST-ul pe /chat/partajare-primire venit
+// ca navigare de pagină (meniul Partajare al telefonului deschide aplicația instalată). Fișierele (cel mult 10) și textul se pun într-un
+// depozit local temporar (Cache Storage: un cache pe partajare, cu id aleator), apoi răspuns 303 spre pagina de alegere. De aici NU pleacă
+// nimic: trimiterea o face omul din pagină (alege conversația + Trimite). Depozitul expiră după o oră (curățat la următoarea partajare și
+// de pagină); contul logat la momentul partajării (marcajul scris de pagină) se notează, ca alt cont să nu-l vadă. Aceleași nume și
+// limite ca în src/chat/chatPartajare.js (testul de paritate din sw.test.js).
+const PARTAJARE_PRIMIRE = '/chat/partajare-primire'
+const PARTAJARE_PAGINA = '/chat/partajare'
+const PARTAJARE_DEPOZIT = 'gazpet-partajare-d-'          // + id: un cache pe partajare
+const PARTAJARE_CONT = 'gazpet-partajare-cont'           // cache-ul marcajului contului logat (scris / șters de pagină)
+const PARTAJARE_CHEIE_DATE = '/chat/__partajare/date'
+const PARTAJARE_CHEIE_FISIER = '/chat/__partajare/f/'
+const PARTAJARE_CHEIE_CONT = '/chat/__partajare/cont'
+const PARTAJARE_MAX_FISIERE = 10
+const PARTAJARE_MAX_OCTETI = 26214400                    // 25 MB, ca documentele; peste = doar numele și mărimea (pagina spune motivul)
+const PARTAJARE_MAX_TEXT = 4000
+const PARTAJARE_DURATA_MS = 3600000                      // o oră
+const PARTAJARE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+function idPartajareNou() {
+  const c = self.crypto
+  if (c && typeof c.randomUUID === 'function') return c.randomUUID().toLowerCase()
+  const b = new Uint8Array(16)
+  c.getRandomValues(b)
+  b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128
+  const h = Array.from(b, x => x.toString(16).padStart(2, '0')).join('')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+const textPartajat = v => (typeof v === 'string' ? v.slice(0, PARTAJARE_MAX_TEXT) : '')
+const sprePagina = sufix => Response.redirect(new URL(PARTAJARE_PAGINA + sufix, location.origin).href, 303)
+
+async function contulMarcat() {
+  try {
+    const r = await (await caches.open(PARTAJARE_CONT)).match(PARTAJARE_CHEIE_CONT)
+    const d = r ? await r.json() : null
+    const cont = d && typeof d.cont === 'string' ? d.cont.toLowerCase() : null
+    return cont && PARTAJARE_UUID.test(cont) ? cont : null
+  } catch { return null }
+}
+
+// depozitele expirate (peste o oră), din viitor sau fără date (rămase dintr-o scriere întreruptă) se șterg
+async function curataPartajariVechi(acum) {
+  let nume = []
+  try { nume = (await caches.keys()).filter(k => k.startsWith(PARTAJARE_DEPOZIT)) } catch { return }
+  for (const n of nume) {
+    let creat = NaN
+    try { const r = await (await caches.open(n)).match(PARTAJARE_CHEIE_DATE); creat = r ? Number((await r.json()).creat) : NaN } catch { creat = NaN }
+    if (!(Number.isSafeInteger(creat) && creat <= acum + 60000 && acum - creat < PARTAJARE_DURATA_MS)) await caches.delete(n).catch(() => {})
+  }
+}
+
+async function primestePartajare(req) {
+  const acum = Date.now()
+  await curataPartajariVechi(acum)
+  let form
+  try { form = await req.formData() } catch { return sprePagina('?eroare=citire') }
+  const id = idPartajareNou()
+  const nume = PARTAJARE_DEPOZIT + id
+  try {
+    const cache = await caches.open(nume)
+    const fisiere = form.getAll('fisiere').filter(f => f && typeof f === 'object' && typeof f.size === 'number')
+    const lista = []
+    const date = { v: 1, creat: acum, cont: await contulMarcat(), titlu: textPartajat(form.get('titlu')), text: textPartajat(form.get('text')),
+      url: textPartajat(form.get('url')), fisiere: lista, peste: Math.max(0, fisiere.length - PARTAJARE_MAX_FISIERE), complet: false }
+    const scrieDate = () => cache.put(PARTAJARE_CHEIE_DATE, new Response(JSON.stringify(date), { headers: { 'content-type': 'application/json' } }))
+    await scrieDate()             // întâi datele (cu „complet: false”): o scriere întreruptă nu arată ca o partajare întreagă
+    for (const [n, f] of fisiere.slice(0, PARTAJARE_MAX_FISIERE).entries()) {
+      const el = { n, nume: typeof f.name === 'string' ? f.name.slice(0, 300) : '', tip: typeof f.type === 'string' ? f.type.slice(0, 120) : '', marime: f.size, salvat: false }
+      if (f.size > 0 && f.size <= PARTAJARE_MAX_OCTETI) {
+        await cache.put(PARTAJARE_CHEIE_FISIER + n, new Response(f, { headers: { 'content-type': el.tip || 'application/octet-stream' } }))
+        el.salvat = true
+      }
+      lista.push(el)
+    }
+    date.complet = true
+    await scrieDate()
+    return sprePagina('?id=' + id)
+  } catch {
+    await caches.delete(nume).catch(() => {})
+    return sprePagina('?eroare=spatiu')
+  }
+}
+
+self.addEventListener('fetch', (e) => {
+  const req = e.request
+  // doar navigarea de pagină (nu fetch() dintr-o pagină, nu un iframe): o pagină străină nu poate umple depozitul pe ascuns
+  if (req.method !== 'POST' || req.mode !== 'navigate' || req.destination !== 'document') return
+  let url
+  try { url = new URL(req.url) } catch { return }
+  if (url.origin !== location.origin || url.pathname !== PARTAJARE_PRIMIRE) return
+  e.respondWith(primestePartajare(req).catch(() => sprePagina('?eroare=citire')))
+})

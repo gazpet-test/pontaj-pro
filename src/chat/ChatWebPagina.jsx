@@ -16,6 +16,7 @@ import { useZonaVizibila, stilZona } from './zonaVizibila.js'
 import { supabase } from '../lib/supabase.js'
 import { STARE as STARE_PUSH, mediu as mediuImplicit, etichetaChat, paginaPoateNotifica } from './chatPush.js'
 import { usePushChat, PanouNotificari } from './chatPushPanou.jsx'
+import PaginaPartajare from './ChatPartajare.jsx'
 
 export const LATIME_MOBIL = 760
 export const TITLU = 'Chat Web Gazpet'
@@ -54,6 +55,7 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
   const navigate = useNavigate()
   const potrivire = useMatch('/c/:id')
   const peRadacina = useMatch('/')
+  const pePartajare = useMatch('/partajare')     // după „Partajare” din telefon (ChatPartajare.jsx)
   const idRuta = potrivire ? idDinRuta(potrivire.params.id) : null
   const chatActiv = idRuta != null ? st.chats.find(c => c.id === idRuta) || null : null
   // conversația cerută nu există (sau omul nu mai e membru): se spune, nu se deschide nimic
@@ -115,7 +117,16 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
   // instalată (appinstalled / acceptată): pașii nu mai au rost, rămâne doar mesajul „Gata”
   useEffect(() => { if (instalare.gata) setPasi(false) }, [instalare.gata])
 
-  if (!potrivire && !peRadacina) return <Navigate to="/" replace />
+  if (!potrivire && !peRadacina && !pePartajare) return <Navigate to="/" replace />
+  if (pePartajare) {
+    return (
+      <div data-test="chat-web" data-tema={tema} style={{ height: '100dvh', display: 'flex', background: T.bg, color: T.text, overflow: 'hidden', ...(mobil ? stilZona(zona) : {}) }}>
+        {/* o partajare nouă (alt id) = pagină nouă: o trimitere încă în lucru a celei vechi nu mai schimbă ecranul (L24) */}
+        <PaginaPartajare key={locatie.search} motor={motor} st={st} uid={uid} T={T} cautare={locatie.search}
+          onDeschide={id => navigate(`/c/${id}`, { replace: true })} onInapoi={() => navigate('/', { replace: true })} />
+      </div>
+    )
+  }
 
   const membri = st.membriChatId === idDeschis ? st.membri : []
   const inGrup = !!chatActiv && (chatActiv.is_general || (chatActiv.total_members || 0) > 2)
@@ -169,7 +180,7 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
                 {chatActiv.muted && <span title="Fără sunet" style={{ color: T.dim }}>🔕</span>}
                 {chatActiv.my_role === 'admin' && <ButonIcon T={T} titlu="Membri și admini" onClick={() => setAdmin(true)}>⚙️</ButonIcon>}
               </div>
-              <CorpConversatie motor={motor} st={st} uid={uid} T={T} mobil={mobil} inGrup={inGrup} />
+              <CorpConversatie motor={motor} st={st} uid={uid} T={T} mobil={mobil} inGrup={inGrup} cuLocatie />
             </>
           ) : inexistenta ? (
             <div role="alert" data-test="conv-inexistenta" style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14, padding: 30, textAlign: 'center' }}>
