@@ -78,7 +78,7 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
 
   // „Partajare”: expedierile începute (Trimite apăsat) și neconfirmate se reiau cu același cont, în conversația aleasă, cu aceleași chei
   // (la pornire, la revenirea internetului și a ferestrei); la 24 de ore elementele netrimise se retrag, depozitul se șterge și omul vede
-  // câte sigur nu s-au trimis (anunțul vine pe motor, și de la expedierea pornită din pagina de alegere)
+  // câte nu au fost confirmate (anunțul vine pe motor, și de la expedierea pornită din pagina de alegere)
   const [partajariExpirate, setPartajariExpirate] = useState([])
   useEffect(() => {
     if (!motor) return undefined

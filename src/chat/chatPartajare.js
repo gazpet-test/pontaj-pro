@@ -9,7 +9,8 @@
 // în motor, cu ACELE chei. Depozitul rămâne până când fiecare element e confirmat de server (sau refuzat sigur / scos de om); la pornirea
 // chat-ului cu același cont, expedierile neterminate se reiau în conversația aleasă, cu aceleași chei: ce a ajuns deja se recunoaște
 // pe server (sender_id + client_id, calea unică), nu se dublează. O expediere se ține 24 de ore: atunci elementele netrimise se retrag
-// din motor (cele cu o cerere pe drum / rezultat neștiut se lămuresc întâi), depozitul se șterge și omul află ce sigur nu s-a trimis.
+// din motor (cele cu o cerere pe drum / rezultat neștiut se lămuresc întâi), depozitul se șterge și omul află ce nu a fost confirmat (o cerere
+// pierdută la reîncărcare sau coada golită la pornire mai poate ajunge: anunțul cere verificarea în conversație, nu afirmă „netrimis”).
 // O singură filă lucrează pe o partajare (Web Locks). Fără Web Locks nu se începe, nu se reia, nu se expiră și nu se renunță la nimic.
 // Siguranța: depozitul neales se șterge la Renunță, la ieșirea din cont și după o oră (cel mult 3 nealese, service worker-ul); contul
 // logat la partajare e notat în depozit (marcajul scris aici de pagină), iar alt cont nu-l vede.
@@ -444,5 +445,5 @@ export async function numaraExpedieri(uid, caches = cachesImplicit()) {
 export function textExpirata({ trimis, numeChat, ramase }) {
   const cand = new Intl.DateTimeFormat('ro-RO', { timeZone: 'Europe/Bucharest', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(trimis))
   const ce = ramase === 1 ? 'un element' : `${ramase} elemente`
-  return `Partajarea din ${cand}${numeChat ? ` în „${numeChat}”` : ''} nu s-a putut trimite în 24 de ore (${ce}) și s-a șters de pe telefon. Verifică în conversație ce a ajuns și partajează din nou ce lipsește.`
+  return `Partajarea din ${cand}${numeChat ? ` în „${numeChat}”` : ''} nu a fost confirmată în 24 de ore (${ce}) și s-a șters de pe telefon. S-ar putea ca unele să fi ajuns totuși: verifică în conversație înainte să partajezi din nou.`
 }

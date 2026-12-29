@@ -242,7 +242,7 @@ domObligatoriu('Chat Web · „Partajare” din telefon (jsdom + react-dom)', ()
     expect(s.chat_documente).toHaveLength(1)
   })
 
-  it('expedierea neconfirmată în 24 de ore: la pornire se șterge și omul vede că nu s-a trimis', async () => {
+  it('expedierea neconfirmată în 24 de ore: la pornire se șterge și omul vede că nu e confirmată', async () => {
     const { s, B } = server()
     const cs = cachesFals()
     await depune(cs, { id: ID_A, cont: U1, fisiere: [pdfFals('Vechi.pdf')] })
@@ -250,7 +250,7 @@ domObligatoriu('Chat Web · „Partajare” din telefon (jsdom + react-dom)', ()
     await (await cs.open('gazpet-partajare-d-' + ID_A)).put('/chat/__partajare/expediere', new Response(JSON.stringify(exp)))
     const { u } = await scena(s, { cale: '/', cs })
     await u.pana(() => !!u.d.querySelector('[data-test="partajare-expirata"]'))
-    expect(u.d.querySelector('[data-test="partajare-expirata"]').textContent).toMatch(/^Partajarea din \d\d\.\d\d, \d\d:\d\d în „Birou test” nu s-a putut trimite în 24 de ore \(2 elemente\) și s-a șters de pe telefon\./)
+    expect(u.d.querySelector('[data-test="partajare-expirata"]').textContent).toMatch(/^Partajarea din \d\d\.\d\d, \d\d:\d\d în „Birou test” nu a fost confirmată în 24 de ore \(2 elemente\) și s-a șters de pe telefon\. S-ar putea ca unele să fi ajuns totuși: verifică în conversație/)
     expect(cs.depozite()).toEqual([])
     await u.asteapta(10)
     expect(s.chat_messages.filter(m => m.chat_id === B)).toHaveLength(0)

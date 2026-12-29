@@ -306,7 +306,7 @@ describe('expedierea: nimic nu se pierde, nimic nu se dublează', () => {
     await asteapta()
     expect(s.chat_messages).toHaveLength(0)
     expect(textExpirata({ trimis: T, numeChat: 'Birou test', ramase: 3 }))
-      .toBe('Partajarea din 28.12, 14:05 în „Birou test” nu s-a putut trimite în 24 de ore (3 elemente) și s-a șters de pe telefon. Verifică în conversație ce a ajuns și partajează din nou ce lipsește.')
+      .toBe('Partajarea din 28.12, 14:05 în „Birou test” nu a fost confirmată în 24 de ore (3 elemente) și s-a șters de pe telefon. S-ar putea ca unele să fi ajuns totuși: verifică în conversație înainte să partajezi din nou.')
     // aceeași expediere, cu 1 ms înainte de termen: se reia și ajunge
     const cs2 = cachesFals()
     const exp2 = await partajare(cs2, { chatId: B, trimis: T })
