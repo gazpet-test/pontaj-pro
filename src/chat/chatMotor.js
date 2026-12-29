@@ -276,6 +276,8 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
   const stersi = new Set()
   const faraStersi = lista => (stersi.size ? lista.filter(m => !stersi.has(String(m.id))) : lista)
   const noteazaStersi = randuri => { for (const m of randuri || []) if (m && m.id != null && m.deleted === true) stersi.add(String(m.id)) }
+  // o citire REUȘITĂ după id, fără filtrul deleted: id-ul cerut care nu vine = șters definitiv / fără drept, deci tot „șters” pentru ecran
+  const noteazaLipsa = (ids, randuri) => { const v = new Set((randuri || []).map(m => String(m?.id))); for (const id of ids) if (!v.has(String(id))) stersi.add(String(id)) }
   const idCitate = () => new Set([...st.conv.mesaje, ...st.coada, ...st.imagini, ...st.documente].filter(m => m.reply_to_id != null).map(m => String(m.reply_to_id)))
   // lista după o reconciliere: un original citat care a ieșit din ea (șters în timpul golului) nu mai arată valoarea veche din `citate`:
   // se cere din nou (un original deja știut șters rămâne așa)
@@ -391,6 +393,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         const r1 = await citesteMesaje(col => client.from('chat_messages').select(col).eq('chat_id', chatId).in('id', parte))
         if (oprit || gen !== genConv || r1.error) return
         noteazaStersi(r1.data)
+        noteazaLipsa(parte, r1.data)
         puneLista(L.aplicaRecitire(st.conv.mesaje, parte, r1.data))
       }
       // 3) ultima fereastră: editări / ștergeri printre mesajele noi și rândurile care au ajuns în bază în altă ordine decât created_at
@@ -964,14 +967,16 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
           const k = String(id)
           if (!alMeu(k)) { sarite = true; continue }            // a venit între timp ceva mai nou (eveniment / altă cerere): rămâne acela
           const v = venite.get(k) || null
-          noteazaStersi([v])
+          if (v) noteazaStersi([v]); else stersi.add(k)
           const acum = st.citate[k]
           // un original știut șters nu revine la viu dintr-o citire
           adaug[k] = acum && acum.deleted === true && v && v.deleted !== true ? acum : v
           delete er[k]
           citateDeRecitit.delete(k)
         }
-        set({ citate: { ...st.citate, ...adaug }, citateEroare: er })
+        // originalul poate fi intrat între timp în listă dintr-o pagină citită înaintea ștergerii: iese și de acolo (lista are prioritate la afișare)
+        const lista = faraStersi(st.conv.mesaje)
+        set({ citate: { ...st.citate, ...adaug }, citateEroare: er, ...(lista.length !== st.conv.mesaje.length ? { conv: { ...st.conv, mesaje: lista } } : {}) })
       }
     } finally {
       ids.forEach(id => inCursCitat(`${gen}:${id}`, -1))

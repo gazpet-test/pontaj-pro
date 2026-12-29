@@ -407,6 +407,51 @@ describe('citatele: originalele neîncărcate se cer în lot, doar din conversa�
     expect(m.stare().citate[orig.id].deleted).toBe(true)
   })
 
+  // runda 4 (jak r3): fără eveniment Realtime, ștergerea e aflată doar din citirea citatului; pagina veche sosește după SAU înaintea ei
+  for (const [fel, dispare, eDisparut] of [
+    ['logic', (s, o) => { s.chat_messages.splice(s.chat_messages.indexOf(o), 1, { ...o, deleted: true }) }, o => o?.deleted === true],
+    ['definitiv', (s, o) => { s.chat_messages.splice(s.chat_messages.indexOf(o), 1) }, o => o === null],
+  ]) for (const ordine of ['pagina după citat', 'citatul după pagină']) it(`șters ${fel}, aflat doar din citirea citatului (${ordine}): originalul nu rămâne în listă`, async () => {
+    const { s, A, vechi } = await scena(1)
+    const orig = vechi[0]
+    s.adaugaMesaj({ chat_id: A, sender_id: U2, content: 'r', reply_to_id: orig.id })
+    const { m } = motor(s)
+    await m.deschideConversatie(A)
+    await pana(() => !!m.stare().citate[orig.id])
+    s.realtimeOprit = true
+    let elib = null
+    const opreste = potrivit => { elib = null; s.laCerere = q => { if (potrivit(q) && !elib) elib = s.opreste('chat_messages') } }
+    if (ordine === 'pagina după citat') {
+      opreste(q => q.tabel === 'chat_messages' && q.op === 'select' && !eCitat(q))
+      const p = m.incarcaMaiVechi()
+      await pana(() => !!elib)
+      s.laCerere = null
+      const poza = s.chat_messages.map(x => ({ ...x }))
+      dispare(s, orig)
+      await m._intern.asiguraCitate({ recitire: true })
+      expect(eDisparut(m.stare().citate[orig.id])).toBe(true)
+      // serverul fals citește la eliberare: pagina oprită primește fotografia de DINAINTEA ștergerii
+      s.chat_messages.splice(0, s.chat_messages.length, ...poza)
+      elib()
+      await p
+      expect(m.stare().conv.mesaje.length).toBeGreaterThan(50)
+    } else {
+      // pagina a adus originalul viu; citirea citatului, pornită înaintea ei, răspunde după ea cu ștergerea
+      const viu = { ...orig }
+      dispare(s, orig)
+      opreste(eCitat)
+      const c = m._intern.asiguraCitate({ recitire: true })
+      await pana(() => !!elib)
+      s.laCerere = null
+      m._intern.laMesajNou(viu)
+      expect(m.stare().conv.mesaje.some(x => x.id === orig.id)).toBe(true)
+      elib()
+      await c
+    }
+    expect(eDisparut(m.stare().citate[orig.id])).toBe(true)
+    expect(m.stare().conv.mesaje.some(x => x.id === orig.id)).toBe(false)
+  })
+
   it('editarea venită prin Realtime cât citirea originalului (încă neștiut) e pe drum: rămâne editarea', async () => {
     const { s, A, vechi } = await scena(1)
     s.adaugaMesaj({ chat_id: A, sender_id: U2, content: 'r', reply_to_id: vechi[0].id })
