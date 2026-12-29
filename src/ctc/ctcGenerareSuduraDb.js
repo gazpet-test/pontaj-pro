@@ -137,7 +137,7 @@ export async function citesteFotografie(sb, { carte, tronson, acum = Date.now() 
  * Fotografia pentru „Buletin de examinare vizuală” (macheta CTC, 29.12.2026), citită O DATĂ: pachetele de lansare ale tronsonului + rândurile lor ordonate
  * (OBLIGATORII, aceeași citire ca PV-ul de izolație), sudurile Izometriei (OBLIGATORII, fn_ctc_sudori_propune: stările „anulata”) și, OPȚIONAL, arhiva NDT
  * (buletinele VT CONFIRMATE ale proiectului + rândurile lor + sudurile eliminate prin tăiere active), cu dreptul ei (fn_sud_drept citire): necitit ≠ gol (L18).
- * @returns {Promise<object>} { citit_la, tronson, pachete, tevi, suduri, ndt: { stare, mesaj?, buletine, randuri, eliminate } } — aruncă pe sursele obligatorii
+ * @returns {Promise<object>} { citit_la, tronson, pachete, tevi, suduri, izo: { stare, dosar }, ndt: { stare, mesaj?, buletine, randuri, eliminate } } — aruncă pe sursele obligatorii
  */
 export async function citesteFotografieVt(sb, { carte, tronson, acum = Date.now() }) {
   if (!carte?.id || carte.proiect_id == null) throw new Error('Cartea nu are proiect în Execuție: sudurile nu se pot citi.')
@@ -164,7 +164,11 @@ export async function citesteFotografieVt(sb, { carte, tronson, acum = Date.now(
       'buletin_id', buletine.map(b => b.id))
     return { buletine, randuri, eliminate }
   })
-  return { citit_la: acum, tronson, pachete: pach.pachete, tevi: pach.randuri, suduri, ndt }
+  // remedierile din schemele izometrice (dreptul Izometriei): pachetul are codul inițial, schema are „R” — necitit ≠ „fără remedieri” (L18)
+  const izo = await sursaOptionala(sb, 'fn_izo_citire', { p_proiect: proiect }, async () => ({
+    dosar: await toatePeIds(sb, 'izo_dosar_suduri', 'id, sudura_id, remediere', 'sudura_id', suduri.map(s => s.sudura_id)),
+  }))
+  return { citit_la: acum, tronson, pachete: pach.pachete, tevi: pach.randuri, suduri, ndt, izo }
 }
 
 /**

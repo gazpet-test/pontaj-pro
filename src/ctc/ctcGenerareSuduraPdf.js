@@ -96,7 +96,7 @@ function tabelVtHtml(randuri, start) {
   const col = COLOANE_PDF.buletin_vt
   return `<table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:11px;line-height:1.3">
     <colgroup>${col.map(c => `<col style="width:${c[1]}%">`).join('')}</colgroup>
-    <thead><tr style="background:#eee">${col.map(c => `<th style="${stilCelVt};font-weight:700">${esc(c[0])}</th>`).join('')}</tr></thead>
+    <thead><tr style="background:#eee">${col.map(c => `<th style="${stilCelVt};font-weight:700;font-size:inherit;color:#000;text-transform:none;letter-spacing:normal">${esc(c[0])}</th>`).join('')}</tr></thead>
     <tbody>${randuri.map((r, k) => `<tr data-rand="1">${col.map(c => `<td style="${stilCelVt}">${c[2](r, start + k)}</td>`).join('')}</tr>`).join('')}</tbody>
   </table>`
 }

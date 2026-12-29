@@ -9,7 +9,7 @@
 //   * datele se afișează cu dataRo (text ISO, fără new Date('AAAA-LL-ZZ'), L17).
 // Buletinul VT are, din 29.12.2026, macheta responsabilului CTC (secțiunea 8): rândurile din pachetele de lansare, coloanele 3–5 goale implicit.
 // ════════════════════════════════════════════════════════════════
-import { starePeSudura, dataRo, afisareCodSudura, normalizeazaRandBuletin, normalizeazaMetoda } from '../lib/izoNdt.js'
+import { starePeSudura, dataRo, afisareCodSudura, normalizeazaRandBuletin, normalizeazaMetoda, etichetaRemediere } from '../lib/izoNdt.js'
 import { cheieSudura } from '../lib/izoSudura.js'
 import { tronsonNrDinCod, cheieDinServer } from '../izoBuletineNdtLogica.js'
 import { esteProba } from './ctcUtil.js'
@@ -331,6 +331,13 @@ export function construiesteRanduriVt(f) {
   const bulVt = new Set((ndtOk ? f.ndt.buletine || [] : []).filter(b => esteVtMetoda(b?.metoda)).map(b => String(b.id)))
   const vtPartial = ndt ? ndt.necitite.filter(r => bulVt.has(String(r?.buletin_id))).length + ndt.ignorate.filter(x => esteVtMetoda(x?.rand?.metoda)).length : 0
 
+  // remedierea din schema izometrică pe cheia sudurii (cea mai mare; sudurile anulate nu contează); null = Izometria necitită
+  const remPeId = f?.izo?.stare === 'ok' ? new Map() : null
+  for (const d of (remPeId && f.izo.dosar) || []) if (Number.isInteger(d.remediere)) remPeId.set(d.sudura_id, Math.max(d.remediere, remPeId.get(d.sudura_id) || 0))
+  const remPeCheie = new Map()
+  if (remPeId) for (const s of izo) if (s.stare_sudura !== 'anulata' && cheieIzo(s)) remPeCheie.set(cheieIzo(s), Math.max(remPeId.get(s.sudura_id) || 0, remPeCheie.get(cheieIzo(s)) || 0))
+  let remediate = 0
+
   const randuri = [], anulate = [], eliminate = [], altTronson = [], toateCheile = new Set(), peCheie = new Map()
   let faraCod = 0
   for (const t of f?.tevi || []) {
@@ -350,10 +357,13 @@ export function construiesteRanduriVt(f) {
       vt = !cheie ? 'neclar' : !sv || sv.stare === 'lipsa' ? 'lipsa' : sv.stare === 'acceptat' ? 'acceptat' : sv.stare === 'respins_fara_refacere' ? 'respins' : 'neclar'
     }
     if (cheie) peCheie.set(cheie, [...(peCheie.get(cheie) || []), cod])
-    randuri.push({ teava_id: t.id ?? null, cod, cheie, vt })
+    // „R” / „R2” se adaugă la codul din pachet doar când schema are remediere, iar codul nu o poartă deja
+    const rem = cheie && !n.refacuta ? remPeCheie.get(cheie) || 0 : 0
+    if (rem) remediate++
+    randuri.push({ teava_id: t.id ?? null, cod: rem ? cod + etichetaRemediere(rem) : cod, cheie, vt })
   }
   return {
-    randuri, anulate, eliminate, altTronson, faraCod,
+    randuri, anulate, eliminate, altTronson, faraCod, remediate, remedieriStare: remPeId ? 'ok' : f?.izo?.stare || 'necitit',
     nerecunoscute: tn != null ? randuri.filter(r => !r.cheie).map(r => r.cod) : [],
     dubluri: [...peCheie.values()].filter(l => l.length > 1),
     izoFaraPachet: [...vii].filter(k => !toateCheile.has(k)).map(afisareCodSudura),
@@ -415,6 +425,8 @@ export function rezumatVt(rez, { admis = false, normativ = '' } = {}) {
   const note = [], alerte = []
   if (rez.anulate.length) note.push(`${rez.anulate.length} suduri anulate în Izometrie nu intră: ${lista(rez.anulate)}.`)
   if (rez.eliminate.length) note.push(`${rez.eliminate.length} suduri eliminate prin tăiere nu intră: ${lista(rez.eliminate)}.`)
+  if (rez.remediate) note.push(`${rez.remediate} suduri remediate în schema izometrică sunt scrise cu „R” după cod.`)
+  if (rez.remedieriStare !== 'ok') alerte.push('Remedierile din Izometrie nu s-au putut citi: sudurile remediate ies fără „R”. Verifică înainte de semnare.')
   if (rez.altTronson.length) note.push(`${rez.altTronson.length} suduri din pachete poartă codul altui tronson (îmbinarea dintre tronsoane) și nu intră aici, ci în buletinul tronsonului lor: ${lista(rez.altTronson)}. Verifică să apară acolo.`)
   if (rez.izoFaraPachet.length) note.push(`${rez.izoFaraPachet.length} suduri declarate în Izometrie nu apar în pachetele de lansare (nu intră în buletin): ${lista(rez.izoFaraPachet)}.`)
   if (rez.nerecunoscute.length) note.push(`${rez.nerecunoscute.length} coduri din pachete nu sunt recunoscute ca suduri ale tronsonului (intră cu codul din pachet, fără verificarea VT): ${lista(rez.nerecunoscute)}.`)

@@ -213,7 +213,7 @@ const TEVI_VT = [
   { id: 10, tip_rand: 'teava', sudura_cod: 'T3S7', dimensiune: null },                     // rezultate VT contradictorii
 ]
 const fixturaVt = (o = {}) => ({
-  citit_la: 1, tronson: TR, tevi: TEVI_VT,
+  citit_la: 1, tronson: TR, tevi: TEVI_VT, izo: { stare: 'ok', dosar: [] },
   suduri: [
     { sudura_id: 1, tronson_id: 7, nr: 3, sufix: '', stare_sudura: 'anulata' },
     { sudura_id: 2, tronson_id: 7, nr: 2, sufix: '', stare_sudura: 'aprobata' },
@@ -252,6 +252,21 @@ describe('Buletin VT — rândurile din pachetele de lansare', () => {
     expect(r.faraCod).toBe(1)
     expect(r.nerecunoscute).toEqual(['XYZ?'])
     expect(r.izoFaraPachet).toEqual(['T3S99'])
+  })
+  it('remedierea din schema izometrică se scrie după cod („R” / „R2”), fără să se dubleze și fără sudurile anulate; Izometria necitită = avertisment', () => {
+    const suduri = [
+      { sudura_id: 2, tronson_id: 7, nr: 2, sufix: '', stare_sudura: 'aprobata' }, { sudura_id: 5, tronson_id: 7, nr: 5, sufix: '', stare_sudura: 'aprobata' },
+      { sudura_id: 6, tronson_id: 7, nr: 6, sufix: '', stare_sudura: 'aprobata' }, { sudura_id: 7, tronson_id: 7, nr: 7, sufix: '', stare_sudura: 'aprobata' },
+      { sudura_id: 8, tronson_id: 7, nr: 7, sufix: '', stare_sudura: 'anulata' },
+    ]
+    const dosar = [{ sudura_id: 2, remediere: 1 }, { sudura_id: 5, remediere: 0 }, { sudura_id: 5, remediere: 2 }, { sudura_id: 6, remediere: 1 }, { sudura_id: 7, remediere: 0 }, { sudura_id: 8, remediere: 1 }]
+    const r = construiesteRanduriVt(fixturaVt({ suduri, izo: { stare: 'ok', dosar } }))
+    expect(r.randuri.map(x => x.cod)).toEqual(['T3S10', 'T3S2R', 'T3S3', 'T3S5R2', 'T3S6R', 'XYZ?', 'T3S7'])
+    expect(r.remediate).toBe(2)
+    expect(rezumatVt(r).alerte.some(x => x.includes('Remedierile'))).toBe(false)
+    const n = construiesteRanduriVt(fixturaVt({ suduri, izo: { stare: 'eroare', mesaj: 'x' } }))
+    expect(n.randuri.map(x => x.cod)).toContain('T3S2')
+    expect(rezumatVt(n).alerte.some(x => x.includes('Remedierile'))).toBe(true)
   })
   it('sudura de îmbinare cu numărul altui tronson nu intră aici (altfel ar ieși în două buletine) și e anunțată în rezumat', () => {
     const r = construiesteRanduriVt(fixturaVt({ tevi: [...TEVI_VT, { id: 11, tip_rand: 'teava', sudura_cod: 'T4S1', dimensiune: '610X7.1' }] }))
