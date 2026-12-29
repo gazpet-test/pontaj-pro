@@ -1,7 +1,7 @@
 // TKT-2026-0424 — memoria „unde am rămas” și filtrul pe proiect din CTC → Arhivă comenzi. Valori scrise de mână (L25), nume inventate.
 import { describe, it, expect, afterEach } from 'vitest'
 import {
-  cheieDescarcate, citesteDescarcate, marcheazaDescarcate, documenteNoi, cheieDoc,
+  cheieDescarcate, citesteDescarcate, marcheazaDescarcate, marcheazaDescarcateSigur, eMemorieDescarcate, documenteNoi, cheieDoc,
   optiuniProiecte, proiectValid, cheieFiltruProiect, citesteFiltruProiect, salveazaFiltruProiect, TOATE_PROIECTELE,
 } from './ctcArhivaMemorie.js'
 
@@ -160,5 +160,32 @@ describe('filtrul pe proiect', () => {
     expect(citesteFiltruProiect(null, st)).toBe('toate')
     expect(citesteFiltruProiect('u1', depozitFals({ arunca: 'get' }))).toBe('toate')
     expect(salveazaFiltruProiect('u1', 'p2', depozitFals({ arunca: 'set' }))).toBe(false)
+  })
+})
+
+describe('două file deschise (Jak r1)', () => {
+  // lacăt fals: cererile pe același nume rulează pe rând
+  const lacateFalse = () => {
+    const cozi = new Map(), nume = []
+    return { nume, request(n, f) { nume.push(n); const p = (cozi.get(n) ?? Promise.resolve()).then(f); cozi.set(n, p.catch(() => {})); return p } }
+  }
+  it('scrierile simultane trec prin lacătul comun și se adună', async () => {
+    const st = depozitFals(), l = lacateFalse()
+    const r = await Promise.all([marcheazaDescarcateSigur('u1', 'p1', [1], st, l), marcheazaDescarcateSigur('u1', 'p1', [2], st, l)])
+    expect(r).toEqual([true, true])
+    expect(st.m.get(`${K}:u1:p1`)).toBe('{"ids":["1","2"]}')
+    expect(l.nume).toEqual([`${K}:u1:p1`, `${K}:u1:p1`])
+  })
+  it('fără Web Locks sau cu lacătul refuzat → scrierea obișnuită; fără utilizator → false', async () => {
+    const st = depozitFals()
+    expect(await marcheazaDescarcateSigur('u1', 'p1', [1], st, null)).toBe(true)
+    expect(await marcheazaDescarcateSigur('u1', 'p1', [2], st, { request: async () => { throw new Error('SecurityError') } })).toBe(true)
+    expect(st.m.get(`${K}:u1:p1`)).toBe('{"ids":["1","2"]}')
+    expect(await marcheazaDescarcateSigur(null, 'p1', [3], st, null)).toBe(false)
+  })
+  it('evenimentul „storage”: doar cheile memoriei sau golirea completă', () => {
+    expect(eMemorieDescarcate(`${K}:u1:p1`)).toBe(true)
+    expect(eMemorieDescarcate(null)).toBe(true)
+    expect(eMemorieDescarcate('ctc_tab')).toBe(false)
   })
 })

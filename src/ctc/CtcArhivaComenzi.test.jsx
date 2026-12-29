@@ -145,7 +145,8 @@ async function monteaza({ utilizator = 'u1', tabele = TABELE(), fisiere = {}, st
     await asteapta()
   }
   const text = () => d.body.textContent
-  return { d, sb, descarcate, storage, asteptaPana, lucrare, antet, buton, marcaje, lucrari, click, chip, select, alege, text }
+  const eveniment = async (key) => { await act(async () => { j.window.dispatchEvent(new j.window.StorageEvent('storage', { key })) }); await asteapta() }
+  return { d, sb, descarcate, storage, asteptaPana, lucrare, antet, buton, marcaje, lucrari, click, chip, select, alege, text, eveniment }
 }
 
 dom(numeDom('CTC Arhivă — ZIP calitate și „doar noi”'), () => {
@@ -202,6 +203,22 @@ dom(numeDom('CTC Arhivă — ZIP calitate și „doar noi”'), () => {
     expect(alt.antet('p1')).not.toContain('doar noi')
     expect(alt.antet('p1')).not.toContain('nimic nou')
     expect(alt.marcaje('p1')).toBe(0)
+  })
+
+  it('alt tab a descărcat între timp: „doar noi” spune că nu e nimic nou; evenimentul storage împrospătează singur (Jak r1)', async () => {
+    const storage = depozitFals({ [`${MEM}:u1:p1`]: '{"ids":["1","2"]}' })
+    const e = await monteaza({ storage })
+    expect(e.antet('p1')).toContain('🆕 doar noi (1)')
+    storage.m.set(`${MEM}:u1:p1`, '{"ids":["1","2","3"]}')
+    await e.click(e.buton('p1', /doar noi/))
+    expect(e.text()).toContain('„PR-1”: nimic nou de la ultima descărcare.')
+    expect(e.antet('p1')).not.toContain('doar noi')
+    expect(e.descarcate).toEqual([])
+    storage.m.set(`${MEM}:u1:p2`, '{"ids":["6"]}')
+    expect(e.marcaje('p2')).toBe(0)
+    await e.eveniment(`${MEM}:u1:p2`)
+    expect(e.marcaje('p2')).toBe(1)
+    expect(e.antet('p2')).toContain('nimic nou de la ultima descărcare')
   })
 
   it('memorie stricată (JSON invalid) = nimic descărcat, fără eroare în ecran', async () => {

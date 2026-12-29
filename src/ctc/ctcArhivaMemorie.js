@@ -65,6 +65,18 @@ export function marcheazaDescarcate(utilizator, proiectCheie, ids, storage) {
   } catch { return false }
 }
 
+// Ca marcheazaDescarcate, dar citirea + scrierea stau sub lacătul browserului (Web Locks), comun tuturor filelor (Jak r1): două ZIP-uri
+// terminate deodată în file diferite nu-și mai pierd id-urile. Fără Web Locks sau cu lacătul refuzat → scrierea obișnuită.
+export async function marcheazaDescarcateSigur(utilizator, proiectCheie, ids, storage, lacate = globalThis.navigator?.locks) {
+  const scrie = () => marcheazaDescarcate(utilizator, proiectCheie, ids, storage)
+  const k = cheieDescarcate(utilizator, proiectCheie)
+  if (!k || typeof lacate?.request !== 'function') return scrie()
+  try { return await lacate.request(k, async () => scrie()) } catch { return scrie() }
+}
+
+// schimbarea din alt tab (evenimentul `storage`) privește memoria descărcărilor? key null = localStorage golit cu totul
+export const eMemorieDescarcate = key => key == null || String(key).startsWith(`${PREFIX_DESCARCATE}:`)
+
 // documentele din `docs` care NU sunt în memoria `descarcate` (Set de la citesteDescarcate), în ordinea primită
 export function documenteNoi(docs, descarcate) {
   const s = descarcate instanceof Set ? descarcate : new Set()

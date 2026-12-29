@@ -15,7 +15,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { supabase } from './lib/supabase.js'
 import { facturiPeLucrare, calitatePeLucrare, incarcaArhivaComenzi, construiesteZipFacturi, construiesteZipCalitate, FISIER_EROARE, TIPURI_CALITATE } from './ctc/ctcZipFacturi.js'
-import { citesteDescarcate, marcheazaDescarcate, documenteNoi, cheieDoc, optiuniProiecte, proiectValid, citesteFiltruProiect, salveazaFiltruProiect, TOATE_PROIECTELE } from './ctc/ctcArhivaMemorie.js'
+import { citesteDescarcate, marcheazaDescarcateSigur, eMemorieDescarcate, documenteNoi, cheieDoc, optiuniProiecte, proiectValid, citesteFiltruProiect, salveazaFiltruProiect, TOATE_PROIECTELE } from './ctc/ctcArhivaMemorie.js'
 import { descarcaBlob } from './ctc/ctcExport.js'
 import CtcCarti from './ctc/CtcCarti.jsx'
 import CtcTemplate from './ctc/CtcTemplate.jsx'
@@ -132,6 +132,12 @@ export function ArhivaComenzi({ utilizator = null, client = supabase, descarca =
     for (const k of calitatePeProiect.keys()) m.set(k, citesteDescarcate(utilizator, k, storage))
     return m
   }, [calitatePeProiect, utilizator, storage, memVer])
+  // alt tab a descărcat între timp → contoarele „doar noi” și semnele „descărcat” se recitesc (Jak r1)
+  useEffect(() => {
+    const laSchimbare = e => { if (eMemorieDescarcate(e.key)) setMemVer(v => v + 1) }
+    window.addEventListener('storage', laSchimbare)
+    return () => window.removeEventListener('storage', laSchimbare)
+  }, [])
   const utilizatorRef = useRef(utilizator)
   utilizatorRef.current = utilizator
   const [zip, setZip] = useState(null)              // { cheie, fel, i, k } cât lucrează
@@ -148,7 +154,10 @@ export function ArhivaComenzi({ utilizator = null, client = supabase, descarca =
     const cine = utilizator   // memoria se scrie pe utilizatorul care a pornit descărcarea
     // „doar noi”: memoria se recitește acum (alt tab poate fi descărcat între timp)
     const docs = fel === 'noi' ? documenteNoi(toate, citesteDescarcate(cine, cheie, storage)) : toate
-    if (!docs.length) return
+    if (!docs.length) {
+      if (fel === 'noi' && toate.length) { setMemVer(v => v + 1); setZipMesaj({ text: `„${toate[0]._proiect}”: nimic nou de la ultima descărcare.` }) }
+      return
+    }
     const proiect = docs[0]._proiect
     zipOcupat.current = true
     const gen = ++zipGen.current
@@ -163,7 +172,9 @@ export function ArhivaComenzi({ utilizator = null, client = supabase, descarca =
       // abia după ce descărcarea a pornit se marchează, și DOAR id-urile puse efectiv în arhivă: cele eșuate rămân „noi”
       let nota = ''
       if (calitate && cine && utilizatorRef.current === cine) {
-        if (marcheazaDescarcate(cine, cheie, r.ids, storage)) setMemVer(v => v + 1)
+        const salvat = await marcheazaDescarcateSigur(cine, cheie, r.ids, storage)
+        if (!curent()) return
+        if (salvat) setMemVer(v => v + 1)
         else if (r.ids.length) nota = ' Memoria „unde am rămas” nu s-a putut salva în acest browser.'
       }
       const ce = n => (fel === 'facturi' ? `${n} ${n === 1 ? 'factură' : 'facturi'}`
