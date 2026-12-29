@@ -145,8 +145,9 @@ export function tiparLike(nume) {
   return '%@' + n.replace(/[\\%_]/g, x => '\\' + x).replace(/\*/g, '_') + '%'
 }
 
-/** Tiparul ILIKE pentru numele care ÎNCEP cu numele dat (suprapunerile: „Ion” / „Ion Pop”); spațiul = „%” (în profil pot fi mai multe) */
+/** Tiparul ILIKE pentru numele care ÎNCEP cu numele dat (suprapunerile: „Ion” / „Ion Pop”); spațiile = „%” (în profil pot fi mai multe, și la început).
+ * Prinde și altele; începutul se verifică apoi exact, pe numele normalizat. */
 export function tiparNumeMaiLungi(nume) {
   const n = normalizeazaNume(nume)
-  return n ? n.replace(/[\\%_]/g, x => '\\' + x).replace(/\*/g, '_').replace(/ /g, '%') + '%' : null
+  return n ? '%' + n.replace(/[\\%_]/g, x => '\\' + x).replace(/\*/g, '_').replace(/ /g, '%') + '%' : null
 }

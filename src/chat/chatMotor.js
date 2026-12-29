@@ -238,13 +238,24 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
       if (oprit || gen !== genConv || nume === undefined) return
       const gasite = []
       if (nume) {
-        const r = await cuTimp(client.from('chat_messages').select('id, content, created_at').eq('chat_id', c.chatId).eq('deleted', false)
-          .neq('sender_id', userId).ilike('content', M.tiparLike(nume)).gt('created_at', ts).or(L.filtruMaiVechi(cel))
-          .order('created_at', { ascending: true }).order('id', { ascending: true }).limit(PAGINA_MENTIUNI))
-        if (oprit || gen !== genConv || !r || r.error) return
-        const harta = r.data?.length ? await numePeConversatii([c.chatId]) : new Map()
+        // pagini keyset pe id (ca la listă): verificarea exactă poate respinge oricâte rânduri fără să ascundă o mențiune de după ele
+        const randuri = []
+        let dupa = 0, pline = true
+        for (let pag = 0; pag < 50 && pline; pag++) {
+          let q = client.from('chat_messages').select('id, content, created_at').eq('chat_id', c.chatId).eq('deleted', false)
+            .neq('sender_id', userId).ilike('content', M.tiparLike(nume)).gt('created_at', ts).or(L.filtruMaiVechi(cel))
+          if (dupa) q = q.gt('id', dupa)
+          const r = await cuTimp(q.order('id', { ascending: true }).limit(PAGINA_MENTIUNI))
+          if (oprit || gen !== genConv || !r || r.error) return
+          randuri.push(...(r.data || []))
+          pline = (r.data || []).length >= PAGINA_MENTIUNI
+          if (pline) dupa = Number(randuri[randuri.length - 1].id)
+        }
+        if (pline) { console.warn('chat: mențiuni vechi: prea multe rânduri'); return }
+        const harta = randuri.length ? await numePeConversatii([c.chatId]) : new Map()
         if (oprit || gen !== genConv || !harta) return
-        for (const m of r.data || []) if (M.mentioneaza(m.content, userId, harta.get(c.chatId))) gasite.push({ id: m.id, created_at: m.created_at })
+        for (const m of randuri) if (M.mentioneaza(m.content, userId, harta.get(c.chatId))) gasite.push({ id: m.id, created_at: m.created_at })
+        gasite.sort(L.comparaMesaje)
       }
       gata = true
       set({ conv: { ...st.conv, mentiuniVechi: gasite } })
@@ -279,18 +290,19 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     poateMarcaCitit()
     incarcaMentiuniVechi()
   }
-  // aduce paginile mai vechi până apare mesajul cerut; false = nu s-a putut (eroare, conversație schimbată) sau nu mai există
+  // aduce paginile mai vechi până apare mesajul cerut: 'gasit' | 'disparut' (s-a citit tot și nu e) | 'oprit' (eroare, conversație
+  // schimbată sau prea multe pagini într-o apăsare: se poate cere din nou, continuă de unde a rămas)
   async function incarcaPanaLa(id) {
     const gen = genConv
     for (let k = 0; k < 100 && !oprit && gen === genConv; k++) {
       const c = st.conv
-      if (c.mesaje.some(m => String(m.id) === String(id))) return true
-      if (!c.areMaiVechi) return false
+      if (c.mesaje.some(m => String(m.id) === String(id))) return 'gasit'
+      if (!c.areMaiVechi) return 'disparut'
       if (c.incarcaVechi) { await new Promise(ok => sT(ok, 100)); continue }
       await incarcaMaiVechi()
-      if (st.conv.eroareVechi) return false
+      if (st.conv.eroareVechi) return 'oprit'
     }
-    return false
+    return 'oprit'
   }
   async function incarcaMaiVechi() {
     const c = st.conv

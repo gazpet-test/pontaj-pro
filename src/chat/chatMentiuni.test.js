@@ -113,7 +113,7 @@ describe('suprapuneri (Jak r1)', () => {
     expect(mentioneaza('@Ion Pop', 'c', [{ user_id: 'c', nume: 'Ion' }])).toBe(true)
   })
   it('tiparul numelor care încep cu al meu: caractere scăpate, spațiul prinde și spații multiple', () => {
-    expect(tiparNumeMaiLungi(' POP_A  50% ')).toBe('POP\\_A%50\\%%')
+    expect(tiparNumeMaiLungi(' POP_A  50% ')).toBe('%POP\\_A%50\\%%')
     expect(tiparNumeMaiLungi('')).toBeNull()
   })
 })

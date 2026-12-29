@@ -360,10 +360,10 @@ export function MesajeConversatie({ motor, st, uid, T = PALETA_INCHISA, onDeschi
     if (!id || cautMentiune === chatId) return
     if (!incarcate.has(id)) {
       setCautMentiune(chatId)
-      const gasit = await motor?.incarcaPanaLa(id)
-      setCautMentiune(null)
-      // eroare la aducere: butonul rămâne (se poate reapăsa); mesaj dispărut între timp: se trece peste el
-      if (!gasit && (motor?.stare().conv.chatId !== chatId || motor.stare().conv.eroareVechi)) return
+      let r = 'oprit'
+      try { r = await motor?.incarcaPanaLa(id) } finally { setCautMentiune(null) }
+      // neterminat (eroare, altă conversație): butonul rămâne, se poate reapăsa; mesaj dispărut între timp: se trece peste el
+      if (r !== 'gasit' && r !== 'disparut') return
     }
     setVazute(v => ({ chatId, ids: [...(v.chatId === chatId ? v.ids : []), id] }))
     setSaltLa({ chatId, id })
