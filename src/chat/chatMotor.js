@@ -752,6 +752,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         const cuCheie = st.suportClientId !== false
         const rand = { chat_id: el.chat_id, sender_id: userId, content: el.content, imagine_path: el.cale }
         if (cuCheie) rand.client_id = el.client_id
+        actualizeazaImagine(cid, { mesajIncercat: true })        // de aici mesajul poate fi scris (retrage: nu se mai scoate fără lămurire)
         const r = await cuTimp(client.from('chat_messages').insert(rand).select(cuCheie ? L.COLOANE_CU_CLIENT : L.COLOANE).single())
         if (oprit) return 'opreste'
         if (!r.error && r.data) { if (cuCheie) seteazaSuport(true); confirmaImagine(cid, r.data); return 'ok' }
@@ -773,7 +774,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
         // (altfel „Șterge” / „Reîncearcă” trebuie să știe că fișierul e încă pe server)
         const sters = await stergeFisier(el.cale)
         if (oprit) return 'opreste'
-        actualizeazaImagine(cid, { stare: 'esuat', incarcat: !sters, motiv: L.textEroare(r.error) })
+        actualizeazaImagine(cid, { stare: 'esuat', incarcat: !sters, mesajIncercat: false, motiv: L.textEroare(r.error) })
         return 'ok'
       }
       return 'opreste'
@@ -1071,6 +1072,58 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     try { await curataAnulat(cid) } finally { docZbor.delete(cid) }
   }
 
+  // ─── retragerea unui element (DOAR expirarea unei expedieri „Partajare”, chatPartajare.js; trimiterile obișnuite nu o folosesc) ───
+  // Scoate elementul din motor numai dacă nicio cerere de MESAJ n-a plecat pentru el și nu mai poate pleca. Răspuns:
+  // 'retras' (scos; nimic scris pe server și nimic nu-l mai trimite) | 'in_zbor' (o cerere e pe drum chiar acum) | 'necunoscut' (o cerere
+  // anterioară are rezultat neștiut, sau serverul nu s-a putut întreba: elementul rămâne și se lămurește prin reluarea cu aceeași cheie)
+  // | 'iesit' (mesajul cu cheia asta e pe server) | 'refuzat' (refuz sigur / fără cheie: e în conversație, decide omul).
+  // Textul stă în coada comună a filelor (localStorage): se retrage sub lacătul cozii (aceleași reguli ca golirea), ca nicio filă să nu-l
+  // trimită între citire și ștergere. Un element pe care motorul nu-l mai are se caută pe server după cheie.
+  async function dupaCheie(cid) {
+    const g = await citesteDupaCheie(cid)
+    if (oprit || g === undefined) return 'necunoscut'
+    return g ? 'iesit' : 'retras'
+  }
+  async function retrageText(cid) {
+    const x = L.citesteCoada(stocare, userId).find(e => e.client_id === cid)
+    if (!x) return dupaCheie(cid)
+    if (x.stare === 'esuat' || x.stare === 'necunoscut') return 'refuzat'
+    if (x.incercari > 0) return 'necunoscut'                   // încercarea se notează ÎNAINTEA cererii: poate a plecat
+    modificaElement(cid, e => (e.stare === 'asteptare' && !(e.incercari > 0) ? null : e))
+    return L.citesteCoada(stocare, userId).some(e => e.client_id === cid) ? 'necunoscut' : 'retras'
+  }
+  async function retrage(clientId, fel) {
+    if (oprit) return 'necunoscut'
+    const cid = String(clientId ?? '').toLowerCase()
+    if (!UUID_CHEIE.test(cid)) return 'necunoscut'
+    if (fel === 'text') {
+      const r = await cuLacat(() => retrageText(cid))
+      return r === 'ocupat' ? 'in_zbor' : r === 'opreste' ? 'necunoscut' : r
+    }
+    if (fel === 'poza') {
+      const img = st.imagini.find(x => x.client_id === cid)
+      if (!img) return dupaCheie(cid)
+      if (inZbor.has(cid)) return 'in_zbor'
+      if (img.stare === 'esuat') return 'refuzat'
+      if (img.mesajIncercat) return 'necunoscut'
+      urlObiect.elibereaza(img.previzualizare)
+      set({ imagini: st.imagini.filter(x => x.client_id !== cid) })
+      // fișierul poate fi deja urcat (fără mesaj): curățarea de pe drumul existent (fără drept de ștergere rămâne pe server)
+      if (img.incarcat || img.incercari > 0) stergeFisier(img.cale).then(ok => { if (!ok) console.warn('chat: fișierul pozei retrase nu s-a putut șterge de pe server') }, () => {})
+      return 'retras'
+    }
+    if (fel === 'document') {
+      const d = docEl(cid)
+      if (!d) return dupaCheie(cid)
+      if (docZbor.has(cid)) return 'in_zbor'
+      if (d.stare === 'esuat') return 'refuzat'
+      if (d.rpcNecunoscut) return 'necunoscut'
+      scoateDocument(cid)                                       // fișierul urcat rămâne pe server (clienții nu șterg; curățarea = serverul)
+      return 'retras'
+    }
+    return 'necunoscut'
+  }
+
   /** legătură semnată SCURTĂ (2 min), cerută la apăsare; descarca = cu numele original (Content-Disposition: attachment) */
   async function linkDocument(cale, nume, { descarca = true } = {}) {
     if (oprit) return { ok: false, motiv: 'Chat-ul s-a închis.' }
@@ -1258,7 +1311,7 @@ export function creeazaMotorChat({ client, userId, mediu = {} }) {
     porneste, opreste, esteOprit: () => oprit,
     incarcaChats: loadChats, deschideConversatie, incarcaMaiVechi, incarcaPanaLa, sincronizeaza, reincarcaMembri,
     trimiteText, trimiteImagine, reincearca, renunta, golesteCoada,
-    trimiteDocument, anuleazaDocument, linkDocument, verificaDocumente, reincarcaDocumente,
+    trimiteDocument, anuleazaDocument, linkDocument, verificaDocumente, reincarcaDocumente, retrage,
     seteazaVizibil, poateMarcaCitit, asiguraUrlImagini, reinnoiesteUrl,
     ciorna, scrieCiorna, creeazaChat,
     // doar pentru teste / diagnostic

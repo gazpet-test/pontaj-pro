@@ -17,7 +17,7 @@ import { supabase } from '../lib/supabase.js'
 import { STARE as STARE_PUSH, mediu as mediuImplicit, etichetaChat, paginaPoateNotifica } from './chatPush.js'
 import { usePushChat, PanouNotificari } from './chatPushPanou.jsx'
 import PaginaPartajare from './ChatPartajare.jsx'
-import { reiaExpedieri, textExpirata } from './chatPartajare.js'
+import { reiaExpedieri, aboneazaExpirari, textExpirata } from './chatPartajare.js'
 
 export const LATIME_MOBIL = 760
 export const TITLU = 'Chat Web Gazpet'
@@ -77,18 +77,18 @@ export default function ChatWebPagina({ uid, nume, T, tema, comutaTema, onIesire
   const zona = useZonaVizibila(mobil)   // telefon: deasupra tastaturii
 
   // „Partajare”: expedierile începute (Trimite apăsat) și neconfirmate se reiau cu același cont, în conversația aleasă, cu aceleași chei
-  // (la pornire, la revenirea internetului și a ferestrei); cele de peste 24 de ore se șterg și omul vede ce nu s-a trimis
+  // (la pornire, la revenirea internetului și a ferestrei); la 24 de ore elementele netrimise se retrag, depozitul se șterge și omul vede
+  // câte sigur nu s-au trimis (anunțul vine pe motor, și de la expedierea pornită din pagina de alegere)
   const [partajariExpirate, setPartajariExpirate] = useState([])
   useEffect(() => {
     if (!motor) return undefined
     let viu = true
-    const reia = () => {
-      reiaExpedieri({ motor, uid }).then(r => { if (viu && r.expirate.length) setPartajariExpirate(l => [...l, ...r.expirate.filter(x => !l.some(y => y.id === x.id))]) }, () => {})
-    }
+    const dezab = aboneazaExpirari(motor, x => { if (viu) setPartajariExpirate(l => (l.some(y => y.id === x.id) ? l : [...l, x])) })
+    const reia = () => { reiaExpedieri({ motor, uid }).catch(() => {}) }
     reia()
     window.addEventListener('online', reia)
     window.addEventListener('focus', reia)
-    return () => { viu = false; window.removeEventListener('online', reia); window.removeEventListener('focus', reia) }
+    return () => { viu = false; dezab(); window.removeEventListener('online', reia); window.removeEventListener('focus', reia) }
   }, [motor, uid])
 
   // motorul deschide doar o conversație care există în listă (răspunsurile întârziate ale celei părăsite le ignoră motorul)

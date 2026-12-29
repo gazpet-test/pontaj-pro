@@ -29,6 +29,8 @@ const MESAJE_STARE = {
   cadru: 'Pagina aceasta nu se poate folosi în interiorul altui site.',
   deja: 'Ce ai partajat a fost deja trimis (din altă fereastră a aplicației). Nu se trimite a doua oară.',
   strain: 'Partajarea nu a venit din meniul Partajare al telefonului, așa că nu s-a păstrat nimic. Partajează din nou din aplicația în care e fișierul.',
+  // fără Web Locks (chatPartajare.js: 'fara_lacat'): nimic scris, nimic trimis, nimic șters
+  fara_lacat: 'Telefonul acesta nu poate trimite în siguranță ce ai partajat, pentru că browserul e prea vechi. Nu s-a trimis nimic. Actualizează Google Chrome (din Magazin Play), apoi partajează din nou.',
 }
 
 const inAltSite = () => { try { return window.top !== window.self } catch { return true } }
@@ -144,6 +146,7 @@ export default function PaginaPartajare({ motor, st, uid, T, cautare: search = '
     const r = await renuntaPartajare(id, { caches, locks })
     if (!viu.current) return
     if (r === 'deja' || r === 'ocupat') { setDep({ stare: 'deja' }); return }
+    if (r === 'fara_lacat') { setDep({ stare: 'fara_lacat' }); return }
     onInapoi()
   }
   const trimite = async () => {
@@ -153,7 +156,7 @@ export default function PaginaPartajare({ motor, st, uid, T, cautare: search = '
     blocat.current = true                          // dublu-clic: al doilea apel se oprește aici (și lacătul / expedierea scrisă, între file)
     if (!partajareValabila(dep.creat, Date.now())) {
       const r = await renuntaPartajare(id, { caches, locks })
-      if (viu.current) setDep({ stare: r === 'deja' || r === 'ocupat' ? 'deja' : 'expirat' })
+      if (viu.current) setDep({ stare: r === 'deja' || r === 'ocupat' ? 'deja' : r === 'fara_lacat' ? 'fara_lacat' : 'expirat' })
       return
     }
     setLucreaza(true); setEroare(null)
@@ -174,6 +177,7 @@ export default function PaginaPartajare({ motor, st, uid, T, cautare: search = '
     if (inscris.rez) {                             // nimic înscris aici
       if (inscris.rez === 'deja' || inscris.rez === 'ocupat') { setDep({ stare: 'deja' }); return }
       if (inscris.rez === 'lipsa') { setDep({ stare: 'lipsa' }); return }
+      if (inscris.rez === 'fara_lacat') { setDep({ stare: 'fara_lacat' }); return }   // nimic scris, nimic trimis; depozitul rămâne
       blocat.current = false
       setLucreaza(false); setEroare('Nu s-a putut trimite. Încearcă din nou.')
       return

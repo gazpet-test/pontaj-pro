@@ -8,15 +8,15 @@
 // text și pentru fiecare fișier (derivate din id-ul partajării: aceleași în orice filă și la orice reîncărcare). Abia apoi elementele intră
 // în motor, cu ACELE chei. Depozitul rămâne până când fiecare element e confirmat de server (sau refuzat sigur / scos de om); la pornirea
 // chat-ului cu același cont, expedierile neterminate se reiau în conversația aleasă, cu aceleași chei: ce a ajuns deja se recunoaște
-// pe server (sender_id + client_id, calea unică), nu se dublează. O expediere se ține 24 de ore, apoi se șterge și omul e anunțat.
-// O singură filă lucrează pe o partajare (Web Locks); fără Web Locks, cheile comune fac serverul să oprească dublura.
+// pe server (sender_id + client_id, calea unică), nu se dublează. O expediere se ține 24 de ore: atunci elementele netrimise se retrag
+// din motor (cele cu o cerere pe drum / rezultat neștiut se lămuresc întâi), depozitul se șterge și omul află ce sigur nu s-a trimis.
+// O singură filă lucrează pe o partajare (Web Locks). Fără Web Locks nu se începe, nu se reia, nu se expiră și nu se renunță la nimic.
 // Siguranța: depozitul neales se șterge la Renunță, la ieșirea din cont și după o oră (cel mult 3 nealese, service worker-ul); contul
 // logat la partajare e notat în depozit (marcajul scris aici de pagină), iar alt cont nu-l vede.
 // iPhone-ul nu are „share_target”: nimic de aici nu se arată acolo.
 // ════════════════════════════════════════════════════════════════════════════
 import { TIPURI_DOCUMENT, MARIME_MAXIMA_DOCUMENT, verificaDocument, imagineCaPoza, formatMarime } from './chatDocumente.js'
 import { MARIME_MAXIMA_POZA } from './chatMotor.js'
-import { uuidNou } from './chatLogica.js'
 
 export const PARTAJARE_PREFIX = 'gazpet-partajare-'          // toate cache-urile „Partajare” (depozitele + marcajul contului)
 export const PARTAJARE_PRIMIRE = '/chat/partajare-primire'
@@ -108,7 +108,7 @@ export async function clientIdPartajare(id, eticheta, subtle = globalThis.crypto
 /** expedierea de scris la Trimite: contul, conversația aleasă, textul final, cheile; fisiere = [{ n, fel: 'poza' | 'document' }] */
 export async function expediereNoua(id, { uid, chatId, text = '', fisiere = [], acum = Date.now() }) {
   return {
-    v: 1, cont: contDin(uid), chatId, trimis: acum, semn: uuidNou(),
+    v: 1, cont: contDin(uid), chatId, trimis: acum,
     text: text ? { cid: await clientIdPartajare(id, 'text'), continut: text } : null,
     fisiere: await Promise.all(fisiere.map(async f => ({ n: f.n, fel: f.fel, cid: await clientIdPartajare(id, 'f/' + f.n) }))),
     gata: {},
@@ -194,20 +194,21 @@ export function clasificaFisier(el, { docSuport = null } = {}) {
   return { ok: true, fel: 'document', fisier: el.fisier }
 }
 
-// ─── o singură filă pe o partajare: Web Locks („ifAvailable”: ocupat = altă filă lucrează pe ea). Fără Web Locks: direct (cheile comune
-// fac serverul să oprească dublura) ───
+// ─── o singură filă pe o partajare: Web Locks („ifAvailable”: ocupat = altă filă lucrează pe ea). Fără un lacăt REAL (Web Locks lipsă,
+// sau cererea lacătului aruncă înainte să pornească funcția) nu se lucrează deloc pe partajare: 'fara_lacat' = nimic scris, nimic
+// trimis, nimic șters (fără lacăt, „prima scriere câștigă” nu se poate garanta; Chrome-ul care oferă „Partajare” are Web Locks) ───
 async function cuLacat(locks, id, fn) {
-  if (!locks) return fn()
+  if (!locks || typeof locks.request !== 'function') return 'fara_lacat'
   let pornit = false
   try {
     return await locks.request(lacatPartajare(id), { ifAvailable: true }, l => { if (!l) return 'ocupat'; pornit = true; return fn() })
   } catch (e) {
     if (pornit) throw e
-    return fn()                                   // lacătele nu merg în acest context
+    return 'fara_lacat'                           // lacătele nu merg în acest context
   }
 }
 
-/** Renunță (înainte de Trimite): depozitul se șterge; dacă Trimite a fost deja apăsat (altă filă) → 'deja', nimic șters */
+/** Renunță (înainte de Trimite): depozitul se șterge; dacă Trimite a fost deja apăsat (altă filă) → 'deja', nimic șters; fără lacăt → 'fara_lacat' */
 export async function renuntaPartajare(id, { caches = cachesImplicit(), locks = locksImplicit() } = {}) {
   if (!caches || !idPartajareValid(id)) return 'lipsa'
   try {
@@ -228,8 +229,11 @@ function stareElement(st, cid, fel) {
   if (!x) return 'iesit'
   return x.stare === 'esuat' || x.stare === 'necunoscut' ? 'refuzat' : null
 }
-function asteaptaTerminare(motor, asteptate, laTerminat, ceas) {
+// așteptarea confirmărilor: până când fiecare element e confirmat / refuzat ('gata'), motorul se oprește ('oprit') sau trece termenul de
+// 24 de ore ('termen'). Termenul se verifică la fiecare schimbare a motorului și la fiecare secundă, nu doar la pornire / revenire
+function asteaptaTerminare(motor, asteptate, laTerminat, ceas, termen) {
   const sI = ceas.setInterval || ((f, ms) => setInterval(f, ms)), cI = ceas.clearInterval || (t => clearInterval(t))
+  const acum = ceas.acum || (() => Date.now())
   return new Promise(res => {
     const ramase = new Map(asteptate.map(x => [x.cid, x.fel]))
     let terminat = false, dezab = null, t = null
@@ -240,6 +244,7 @@ function asteaptaTerminare(motor, asteptate, laTerminat, ceas) {
       const st = motor.stare()
       for (const [cid, fel] of [...ramase]) { const s = stareElement(st, cid, fel); if (s) { ramase.delete(cid); laTerminat(cid, s) } }
       if (!ramase.size) fin('gata')
+      else if (acum() >= termen) fin('termen')
     }
     dezab = motor.aboneaza(verifica)
     t = sI(verifica, 1000)
@@ -247,7 +252,57 @@ function asteaptaTerminare(motor, asteptate, laTerminat, ceas) {
   })
 }
 
+// pauza între două runde de retragere (1 s, apoi dublată până la 30 s): un element în zbor se lămurește repede, unul „necunoscut”
+// (fără internet) nu trebuie întrebat pe server la fiecare schimbare a motorului
+function pauza(ceas, ms) {
+  const sT = ceas.setTimeout || ((f, x) => setTimeout(f, x))
+  return new Promise(res => { sT(res, ms) })
+}
+
+const elementeExpediere = exp => [...(exp.text ? [{ cid: exp.text.cid, fel: 'text' }] : []), ...exp.fisiere.map(f => ({ cid: f.cid, fel: f.fel }))]
+
+/**
+ * Expirarea (24 de ore de la Trimite), DOAR cu lacătul partajării ținut: fiecare element încă deschis se RETRAGE din motor (motor.retrage)
+ * înainte ca depozitul să se șteargă. 'retras' = sigur netrimis și nu mai poate pleca (se numără în mesajul pentru om); 'iesit' / 'refuzat'
+ * = închise, nu se numără; 'in_zbor' / 'necunoscut' = NU se abandonează și nu se numără: se așteaptă lămurirea (motorul le reia cu
+ * aceeași cheie, serverul recunoaște dublura), depozitul rămâne până atunci. Fiecare rezultat se notează în depozit (o reluare după
+ * închidere continuă de unde a rămas). 'gata' = toate închise | 'oprit' = motorul s-a oprit (se reia la pornire).
+ */
+async function retrageTot({ motor, exp, gata, noteaza, ceas }) {
+  let ramase = elementeExpediere(exp).filter(x => !gata[x.cid])
+  let ms = 1000
+  while (ramase.length) {
+    if (motor.esteOprit?.()) return 'oprit'
+    const inca = []
+    for (const x of ramase) {
+      let r
+      try { r = await motor.retrage(x.cid, x.fel) } catch { r = 'necunoscut' }
+      if (motor.esteOprit?.()) return 'oprit'
+      if (r === 'retras' || r === 'iesit' || r === 'refuzat') noteaza(x.cid, r)
+      else inca.push(x)
+    }
+    ramase = inca
+    if (ramase.length) { await pauza(ceas, ms); ms = Math.min(ms * 2, 30000) }
+  }
+  return 'gata'
+}
+
+// cine află de expedierile expirate (ecranul chat-ului): pe motor, ca anunțul să ajungă și când expiră fila care a apăsat Trimite
+const ascultatoriExpirare = new WeakMap()
+/** f({ id, chatId, trimis, ramase }) la fiecare expediere expirată cu elemente sigur netrimise; întoarce dezabonarea */
+export function aboneazaExpirari(motor, f) {
+  if (!motor || typeof f !== 'function') return () => {}
+  let s = ascultatoriExpirare.get(motor)
+  if (!s) { s = new Set(); ascultatoriExpirare.set(motor, s) }
+  s.add(f)
+  return () => { s.delete(f) }
+}
+function anuntaExpirata(motor, x) {
+  for (const f of [...(ascultatoriExpirare.get(motor) || [])]) { try { f(x) } catch { /* ecranul a plecat */ } }
+}
+
 async function expediaza({ motor, uid, id, noua, caches, laInscriere, ceas }) {
+  const acum = ceas.acum || (() => Date.now())
   const nume = PARTAJARE_DEPOZIT + id
   if (!(await caches.has(nume))) return 'lipsa'
   // același obiect până la capăt: o scriere de după ștergerea depozitului (ieșire din cont) nu-l mai reînvie sub nume
@@ -255,12 +310,11 @@ async function expediaza({ motor, uid, id, noua, caches, laInscriere, ceas }) {
   const d = await json(c, PARTAJARE_CHEIE_DATE)
   let exp = await json(c, PARTAJARE_CHEIE_EXPEDIERE)
   if (noua) {
-    // prima scriere câștigă: cu lacătul ținut, o expediere existentă = deja trimisă (altă filă / dublu-clic)
+    // prima scriere câștigă: lacătul e ținut (fără el nu se ajunge aici), deci o expediere existentă = deja trimisă (altă filă / dublu-clic)
     if (exp != null) return 'deja'
     if (!d || d.complet !== true) return 'lipsa'
     await scrieJson(c, PARTAJARE_CHEIE_EXPEDIERE, noua)
-    exp = await json(c, PARTAJARE_CHEIE_EXPEDIERE)
-    if (!exp || exp.semn !== noua.semn) return 'deja'           // fără Web Locks: altă filă a scris între timp
+    exp = noua
   }
   if (!expediereValida(exp) || exp.cont !== uid || !d || d.complet !== true || !Array.isArray(d.fisiere)) return 'lipsa'
   const gata = { ...exp.gata }
@@ -270,6 +324,17 @@ async function expediaza({ motor, uid, id, noua, caches, laInscriere, ceas }) {
     const e = { ...exp, gata: { ...gata } }
     scriere = scriere.then(() => scrieJson(c, PARTAJARE_CHEIE_EXPEDIERE, e)).catch(() => {})
   }
+  // expirarea: întâi retragerea din motor, abia apoi ștergerea depozitului și anunțul (doar elementele SIGUR netrimise)
+  const expira = async () => {
+    const r = await retrageTot({ motor, exp, gata, noteaza, ceas })
+    await scriere
+    if (r !== 'gata') return r
+    await caches.delete(nume)
+    const ramase = elementeExpediere(exp).filter(x => gata[x.cid] === 'retras').length
+    if (ramase > 0) anuntaExpirata(motor, { id, chatId: exp.chatId, trimis: exp.trimis, ramase })
+    return 'expirat'
+  }
+  if (!expediereValabila(exp.trimis, acum())) return expira()
   // înscrierea în motor cu ACELEAȘI chei (ce e deja în motor nu se dublează; ce a ajuns pe server se recunoaște acolo)
   const asteptate = [], picate = {}
   let eroareText = null
@@ -293,8 +358,9 @@ async function expediaza({ motor, uid, id, noua, caches, laInscriere, ceas }) {
     else { picate[f.n] = r?.motiv || 'Nu s-a putut trimite.'; noteaza(f.cid, 'refuzat') }
   }
   try { laInscriere?.({ chatId: exp.chatId, picate, eroareText }) } catch { /* ecranul a plecat */ }
-  // depozitul rămâne până când FIECARE element e confirmat de server (sau refuzat sigur / scos de om)
-  const rez = await asteaptaTerminare(motor, asteptate, noteaza, ceas)
+  // depozitul rămâne până când FIECARE element e confirmat de server (sau refuzat sigur / scos de om), sau până la termen
+  const rez = await asteaptaTerminare(motor, asteptate, noteaza, ceas, exp.trimis + PARTAJARE_EXPEDIERE_MS)
+  if (rez === 'termen') return expira()
   await scriere
   if (rez !== 'gata') return rez
   await caches.delete(nume)
@@ -304,8 +370,10 @@ async function expediaza({ motor, uid, id, noua, caches, laInscriere, ceas }) {
 const inCurs = new WeakMap()                 // motor → id-urile expediate acum în fila asta (o expediere nu pornește de două ori aici)
 /**
  * Expedierea unei partajări: `noua` (de la Trimite) se scrie întâi în depozit, apoi elementele intră în motor; fără `noua` = reluarea
- * expedierii deja scrise. Rezultat: 'gata' (toate confirmate, depozitul șters) | 'deja' (Trimite apăsat deja, altă filă / dublu-clic) |
- * 'ocupat' (altă filă lucrează pe ea) | 'lipsa' (nimic de expediat pentru acest cont) | 'oprit' (motorul s-a oprit: se reia la pornire) | 'eroare'.
+ * expedierii deja scrise. Totul se face DOAR cu lacătul partajării ținut. Rezultat: 'gata' (toate confirmate, depozitul șters) |
+ * 'deja' (Trimite apăsat deja, altă filă / dublu-clic) | 'ocupat' (altă filă lucrează pe ea) | 'fara_lacat' (browserul nu dă un lacăt:
+ * nimic scris, nimic trimis, depozitul rămâne) | 'expirat' (24 de ore: elementele netrimise retrase din motor, depozitul șters, omul
+ * anunțat prin aboneazaExpirari) | 'lipsa' (nimic de expediat pentru acest cont) | 'oprit' (motorul s-a oprit: se reia la pornire) | 'eroare'.
  * laInscriere({ chatId, picate: { n: motiv }, eroareText }) se cheamă după înscrierea în motor (ecranul deschide conversația).
  */
 export async function ruleazaExpediere({ motor, uid, id, noua = null, caches = cachesImplicit(), locks = locksImplicit(), laInscriere = null, ceas = {} }) {
@@ -324,40 +392,36 @@ export async function ruleazaExpediere({ motor, uid, id, noua = null, caches = c
 }
 
 /**
- * La pornirea chat-ului (și la revenirea internetului / a ferestrei): expedierile neterminate ale contului se reiau în fundal;
- * cele de peste 24 de ore se șterg și se întorc în `expirate` ({ id, chatId, trimis, ramase }), ca omul să afle că nu s-au trimis.
- * Partajările nealese și expedierile altui cont nu se ating.
+ * La pornirea chat-ului (și la revenirea internetului / a ferestrei): expedierile neterminate ale contului se reiau în fundal, sub lacătul
+ * partajării (ruleazaExpediere). Tot acolo, cu lacătul ținut, se expiră cele de peste 24 de ore (anunțul vine prin aboneazaExpirari);
+ * dacă lacătul îl ține altă filă, nu se atinge nimic acum și nu se anunță nimic: se reîncearcă mai târziu. Fără Web Locks: nimic.
+ * Partajările nealese, expedierile altui cont și cele la care lucrează deja fila asta nu se ating. Întoarce { pornite: [id] }.
  */
-export async function reiaExpedieri({ motor, uid, caches = cachesImplicit(), locks = locksImplicit(), acum = Date.now(), ceas = {} }) {
-  const expirate = []
+export async function reiaExpedieri({ motor, uid, caches = cachesImplicit(), locks = locksImplicit(), ceas = {} }) {
+  const pornite = []
   const u = contDin(uid)
-  if (!motor || !caches || !idPartajareValid(u)) return { expirate }
+  if (!motor || !caches || !idPartajareValid(u) || !locks) return { pornite }
   let nume = []
-  try { nume = (await caches.keys()).filter(k => k.startsWith(PARTAJARE_DEPOZIT)) } catch { return { expirate } }
+  try { nume = (await caches.keys()).filter(k => k.startsWith(PARTAJARE_DEPOZIT)) } catch { return { pornite } }
   for (const n of nume) {
     const id = n.slice(PARTAJARE_DEPOZIT.length)
-    if (!idPartajareValid(id)) continue
+    if (!idPartajareValid(id) || inCurs.get(motor)?.has(id)) continue
     let exp = null
     try { exp = await json(await caches.open(n), PARTAJARE_CHEIE_EXPEDIERE) } catch { continue }
     if (!expediereValida(exp) || exp.cont !== u) continue
-    if (!expediereValabila(exp.trimis, acum)) {
-      const ramase = (exp.text && !exp.gata[exp.text.cid] ? 1 : 0) + exp.fisiere.filter(f => !exp.gata[f.cid]).length
-      await caches.delete(n).catch(() => {})
-      if (ramase > 0) expirate.push({ id, chatId: exp.chatId, trimis: exp.trimis, ramase })
-      continue
-    }
     reiaInFundal({ motor, uid: u, id, caches, locks, ceas })            // în fundal; rezultatul se vede în conversație
+    pornite.push(id)
   }
-  return { expirate }
+  return { pornite }
 }
 
 // „ocupat” = altă filă (sau fila închisă de curând, care eliberează lacătul la următorul control, sub 1 s) lucrează pe ea:
 // se reîncearcă rar (2 s, apoi dublat până la 1 min) cât motorul acestei file merge; lacătul cerut „ifAvailable” nu așteaptă pe nimeni
-function reiaInFundal(x, pauza = 2000) {
+function reiaInFundal(x, ms = 2000) {
   ruleazaExpediere(x).then(rez => {
     if (rez !== 'ocupat' || x.motor.esteOprit?.()) return
-    const sT = x.ceas.setTimeout || ((f, ms) => setTimeout(f, ms))
-    sT(() => { if (!x.motor.esteOprit?.()) reiaInFundal(x, Math.min(pauza * 2, 60000)) }, pauza)
+    const sT = x.ceas.setTimeout || ((f, t) => setTimeout(f, t))
+    sT(() => { if (!x.motor.esteOprit?.()) reiaInFundal(x, Math.min(ms * 2, 60000)) }, ms)
   }, () => {})
 }
 

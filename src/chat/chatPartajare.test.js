@@ -14,6 +14,7 @@ import { ACCEPT_DOCUMENTE } from './chatDocumente.js'
 import { cachesFals, depune, ID_A, ID_B } from './partajareFals.testutil.js'
 import { stocareMemorie } from './chatMotor.js'
 import { HOST_CHAT } from './chatHost.js'
+import { lacateComune } from './chatFals.testutil.js'
 
 const MANIFEST = JSON.parse(readFileSync(resolve(process.cwd(), 'public/chat/manifest.webmanifest'), 'utf8'))
 const U1 = '00000000-0000-4000-8000-000000000001'
@@ -138,12 +139,14 @@ describe('după Trimite: expedierea scrisă în depozit', () => {
     expect(expediereValida(null)).toBe(false)
   })
   it('Renunță: șterge doar o partajare nealeasă; cu expedierea scrisă (altă filă a apăsat Trimite) → „deja”, nimic șters', async () => {
-    const cs = cachesFals()
+    const cs = cachesFals(); const locks = lacateComune()
     await depune(cs, { id: ID_B, creat: T0 })
-    expect(await renuntaPartajare(ID_B, { caches: cs, locks: null })).toBe('ok')
-    expect(await renuntaPartajare(ID_B, { caches: cs, locks: null })).toBe('lipsa')
+    expect(await renuntaPartajare(ID_B, { caches: cs, locks: null })).toBe('fara_lacat')     // fără lacăt: nimic șters
+    expect(cs.depozite()).toEqual(['gazpet-partajare-d-' + ID_B])
+    expect(await renuntaPartajare(ID_B, { caches: cs, locks })).toBe('ok')
+    expect(await renuntaPartajare(ID_B, { caches: cs, locks })).toBe('lipsa')
     await cuExpediere(cs, exp())
-    expect(await renuntaPartajare(ID_A, { caches: cs, locks: null })).toBe('deja')
+    expect(await renuntaPartajare(ID_A, { caches: cs, locks })).toBe('deja')
     expect(cs.depozite()).toEqual(['gazpet-partajare-d-' + ID_A])
   })
   it('ieșirea din cont: întrebarea numără și partajările netrimise (același text de azi când nu sunt)', () => {
