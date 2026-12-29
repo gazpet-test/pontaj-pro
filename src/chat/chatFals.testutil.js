@@ -53,10 +53,24 @@ export function serverFals({ areClientId = true, areFnCreeaza = true, start = '2
     members.forEach((u, i) => s.chat_members.push({ id: s.chat_members.length + 1, chat_id: cid, user_id: u, member_role: i === 0 ? 'admin' : 'member', joined_at: ceas(), last_read_at: start, muted: !!muted[u], notifications_enabled: true }))
     return cid
   }
-  s.adaugaMesaj = ({ chat_id, sender_id = U2, content = 'mesaj', created_at, imagine_path = null, client_id = null } = {}) => {
-    const r = { id: ++s.idMesaj, chat_id: Number(chat_id), sender_id, content, imagine_path, created_at: created_at || ceas(), edited_at: null, deleted: false, client_id }
+  s.adaugaMesaj = ({ chat_id, sender_id = U2, content = 'mesaj', created_at, imagine_path = null, client_id = null, reply_to_id = null } = {}) => {
+    const r = { id: ++s.idMesaj, chat_id: Number(chat_id), sender_id, content, imagine_path, created_at: created_at || ceas(), edited_at: null, deleted: false, client_id, reply_to_id }
     s.chat_messages.push(r)
     return r
+  }
+  // ștergerea DEFINITIVĂ a unui mesaj, ca cheia străină a citatului (ON DELETE SET NULL (reply_to_id)): răspunsurile rămân fără citat
+  s.stergeDefinitiv = id => {
+    const i = s.chat_messages.findIndex(m => m.id === Number(id))
+    if (i < 0) return false
+    const [m] = s.chat_messages.splice(i, 1)
+    for (const x of s.chat_messages) if (x.chat_id === m.chat_id && x.reply_to_id === m.id) x.reply_to_id = null
+    return true
+  }
+  /** cheia străină compusă (chat_id, reply_to_id) → (chat_id, id): null = în regulă, altfel eroarea 23503 a Postgres-ului (prin PostgREST) */
+  s.verificaCitat = (chatId, replyTo) => {
+    if (replyTo == null || s.chat_messages.some(m => m.id === Number(replyTo) && m.chat_id === Number(chatId))) return null
+    return { code: '23503', message: 'insert or update on table "chat_messages" violates foreign key constraint "chat_messages_reply_to_fkey"',
+      details: `Key (chat_id, reply_to_id)=(${chatId}, ${replyTo}) is not present in table "chat_messages".`, hint: null }
   }
   s.emite = (tip, rand) => {
     if (s.realtimeOprit) return
@@ -114,7 +128,7 @@ export function clientFals(s, uid) {
       for (const k of c.split(',').map(x => x.trim()).filter(Boolean)) o[k] = r[k]
       return o
     }
-    const lipsaCitire = () => tabel === 'chat_messages' && !s.areClientId && /\bclient_id\b/.test(coloane())
+    const lipsaCitire = () => tabel === 'chat_messages' && !s.areClientId && /\b(client_id|reply_to_id)\b/.test(coloane())
     const filtreaza = rows => {
       let r = rows.filter(x => f.eq.every(([c, v]) => String(x[c]) === String(v)))
       r = r.filter(x => f.gte.every(([c, v]) => (c === 'created_at' ? microsDin(x[c]) >= microsDin(v) : x[c] >= v)))
@@ -153,6 +167,8 @@ export function clientFals(s, uid) {
     async function executa() {
       s.cereri.push({ tabel, op: f.op, ...f })
       s.laCerere?.({ tabel, ...f })              // testul poate schimba datele chiar înaintea răspunsului (ex. mesaje sosite între doi pași)
+      const esec = s.esueaza?.({ tabel, ...f })  // eșec țintit pe O cerere (ex. un lot de citate): { data, error, status }
+      if (esec) return esec
       return raspunde(tabel, () => {
         if (tabel === 'v_chat_list') return fin(s.vedereChats(uid))
         if (tabel === 'profiles') return fin(filtreaza(s.profiles))
@@ -168,10 +184,14 @@ export function clientFals(s, uid) {
         if (f.op === 'insert') {
           const r = f.rand
           if (!s.areClientId && 'client_id' in r) return { data: null, error: { code: 'PGRST204', message: "Could not find the 'client_id' column of 'chat_messages' in the schema cache" }, status: 400 }
+          if (!s.areClientId && 'reply_to_id' in r) return { data: null, error: { code: 'PGRST204', message: "Could not find the 'reply_to_id' column of 'chat_messages' in the schema cache" }, status: 400 }
           if (r.sender_id !== uid || !s.membru(r.chat_id, uid)) return { data: null, error: { code: '42501', message: 'new row violates row-level security policy for table "chat_messages"' }, status: 403 }
           if (!(r.content.length <= 4000 && (r.content.length > 0 || r.imagine_path))) return { data: null, error: { code: '23514', message: 'violates check constraint "chat_messages_content_check"' }, status: 400 }
           if (r.client_id && s.chat_messages.some(m => m.sender_id === r.sender_id && m.client_id === r.client_id)) return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' }, status: 409 }
-          const rand = { id: ++s.idMesaj, created_at: s.ceas(), edited_at: null, deleted: false, imagine_path: null, client_id: null, ...r, chat_id: Number(r.chat_id) }
+          // cheia străină se verifică la finalul instrucțiunii, DUPĂ unicitate (ca în Postgres): 23503 = nimic scris
+          const fk = s.verificaCitat(r.chat_id, r.reply_to_id)
+          if (fk) return { data: null, error: fk, status: 409 }
+          const rand = { id: ++s.idMesaj, created_at: s.ceas(), edited_at: null, deleted: false, imagine_path: null, client_id: null, reply_to_id: null, ...r, chat_id: Number(r.chat_id) }
           s.chat_messages.push(rand)
           s.emite('INSERT', rand)
           if (s.pierdeConfirmari > 0) { s.pierdeConfirmari--; return { data: null, error: { message: 'TypeError: Failed to fetch', code: '' }, status: 0 } }

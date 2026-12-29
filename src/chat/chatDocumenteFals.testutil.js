@@ -44,6 +44,9 @@ function trimiteFals(s, uid, a) {
   if (!f) return { data: null, error: { code: 'PT409', message: 'CHAT_DOC_NEINCARCAT' }, status: 409 }
   if (f.proprietar !== uid) return { data: null, error: { code: '42501', message: 'CHAT_ACCES_REFUZAT' }, status: 403 }
   if (s.chat_documente.some(x => x.cale === a.p_cale)) return { data: null, error: { code: '23505', message: 'CHAT_DOC_DEJA_TRIMIS' }, status: 409 }
+  // INSERT-ul mesajului: cheia străină a citatului (același chat), după lacăt și după căutarea cheii; 23503 = nimic scris
+  const fk = s.verificaCitat ? s.verificaCitat(a.p_chat_id, a.p_reply_to_id ?? null) : null
+  if (fk) return { data: null, error: fk, status: 409 }
   const ext = a.p_cale.split('.').pop()
   const rand = { id: ++s.idMesaj, chat_id: Number(a.p_chat_id), sender_id: uid, content: AGRAFA + a.p_nume, imagine_path: null, created_at: s.ceas(), edited_at: null, deleted: false, client_id: a.p_client_id, reply_to_id: a.p_reply_to_id ?? null }
   s.chat_messages.push(rand)
