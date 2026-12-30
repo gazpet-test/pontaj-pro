@@ -1,7 +1,7 @@
 // Teste pe ordinea listelor filei „👥 Echipe” (echipePlanListe.js). Date SINTETICE. Așteptările sunt scrise de mână din regulile owner-ului (30.12.2026),
 // nu calculate cu funcțiile testate (L25). Pornit din testele colegului (livrare_echipe/echipePlanListe.test.js), extins.
 import { describe, it, expect } from 'vitest'
-import { pontajPeZile, ziReferinta, verdictPontaj, samantaDinPontaj, ordineUtilaje, etichetaAlimentare, sectiuniNealocati, marcajeZi } from './echipePlanListe.js'
+import { pontajPeZile, ziReferinta, verdictPontaj, samantaDinPontaj, ordineUtilaje, etichetaAlimentare, sectiuniNealocati, marcajeZi, literePeOm, ultimaZiCuEchipe } from './echipePlanListe.js'
 import { creeazaPlan, preiaPlan, muta } from './echipePlanLogica.js'
 
 let idP = 0
@@ -187,5 +187,18 @@ describe('regula secțiunilor: fiecare cheie din Nealocați apare EXACT o dată,
       const tot = toate(sectiuniNealocati({ plan, i, pz, utilaje: u, echipaLaZi: () => null }))
       expect(tot.length).toBe(nea.length); expect(new Set(tot)).toEqual(new Set(nea))
     }
+  })
+})
+
+describe('instruirile: echipa pe om și ultima zi cu echipe (runda 2, varianta B)', () => {
+  const r = (id, data, employee_id, echipa, prezent = true) => ({ id, data, employee_id, echipa, prezent })
+  it('doar literele A–Z ale celor prezenți; absenții, literele invalide și id-urile stricate nu intră', () => {
+    const m = literePeOm([r(1, '2027-03-12', 5, 'A'), r(2, '2027-03-12', 6, 'b'), r(3, '2027-03-12', 7, 'AB'), r(4, '2027-03-12', 8, 'C', false), r(5, '2027-03-12', 'x', 'D'), r(6, '2027-03-12', 9, null)])
+    expect([...m.entries()]).toEqual([[5, 'A']])
+  })
+  it('ultima zi = cea mai recentă cu cel puțin un om prezent cu literă validă; nimic valid = null', () => {
+    expect(ultimaZiCuEchipe([r(1, '2027-03-10', 5, 'A'), r(2, '2027-03-12', 6, 'B'), r(3, '2027-03-15', 7, 'C', false), r(4, '2027-03-16', 8, '?'), r(5, '2027-13-01', 9, 'A')])).toBe('2027-03-12')
+    expect(ultimaZiCuEchipe([r(1, '2027-03-15', 7, 'C', false), r(2, '2027-03-16', 8, null)])).toBeNull()
+    expect(ultimaZiCuEchipe([])).toBeNull(); expect(ultimaZiCuEchipe(null)).toBeNull()
   })
 })
