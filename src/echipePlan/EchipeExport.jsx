@@ -3,7 +3,7 @@
 // Nimic nu pleacă automat: fiecare trimitere e apăsarea omului. Fișierul arată planul de pe ecran (fără avertismente, concedii sau date personale).
 // Chat-ul ERP: motorul existent (src/chat/chatMotor.js), pornit DOAR când omul deschide secțiunea și NICIODATĂ în simulare; cheile trimiterii sunt
 // stabile (echipeTrimitere.cheiChat), deci reîncercarea / dublu-clicul nu dublează mesajul.
-import { useState, useEffect, useRef, useSyncExternalStore, useMemo } from 'react'
+import { useState, useEffect, useRef, useSyncExternalStore, useMemo, useCallback } from 'react'
 import { intrareDinPlan, pregatesteExport, construiesteFisier, fmtGenerat } from './echipePlanExport.js'
 import { poatePartajaFisier, partajeazaFisier, descarcaFisier, subiectMesaj, textMesaj, legaturaMail, legaturaWhatsApp, cheiChat, stareDocChat, stareTextChat } from './echipeTrimitere.js'
 import { creeazaMotorChat, STARE_GOALA } from '../chat/chatMotor.js'
@@ -22,8 +22,11 @@ const fmtZi = z => `${z.slice(8, 10)}.${z.slice(5, 7)}`
 const faraMotor = () => () => {}
 const faraPunct = m => String(m ?? '').trim().replace(/[.\s]+$/, '')   // motivele motorului se termină deja cu punct
 const stareGoala = () => STARE_GOALA
+export const TEXT_OPRIRE_TRIMITERE = 'Trimiterea în chat nu s-a terminat. Dacă oprești acum, nu se știe sigur dacă fișierul a ajuns: verifică în conversație înainte să-l trimiți din nou. Oprești?'
 
-export default function EchipeExport({ plan, ziIdx, proiect, simulare, client, onInchide, acum = () => new Date(), optiuniPdf = {}, nav = globalThis.navigator, creeazaMotor = creeazaMotorChat }) {
+// garda (opțional, ref): fila „Echipe” primește aici funcția care spune dacă fereastra se poate închide (aceeași gardă ca în fereastră);
+// onInCurs (opțional): fila află când o trimitere în chat e în curs (beforeunload, butonul „Înapoi” al browserului)
+export default function EchipeExport({ plan, ziIdx, proiect, simulare, client, onInchide, acum = () => new Date(), optiuniPdf = {}, nav = globalThis.navigator, creeazaMotor = creeazaMotorChat, garda = null, onInCurs = null }) {
   const complete = plan.echipe.filter(e => e.completa)
   const [ce, setCe] = useState(complete.length ? 'complete' : 'toate')
   const [echipaId, setEchipaId] = useState(plan.echipe[0]?.id || '')
@@ -34,16 +37,33 @@ export default function EchipeExport({ plan, ziIdx, proiect, simulare, client, o
   const [eroare, setEroare] = useState(null)
   const [info, setInfo] = useState(null)
   const [chat, setChat] = useState(false)
-  const [chatInCurs, setChatInCurs] = useState(false)
   const gen = useRef(0)
   useEffect(() => () => { gen.current++ }, [])
+  // trimiterea în chat în curs: citită SINCRON de gardă (ref), anunțată filei
+  const inCurs = useRef(false)
+  const onInCursRef = useRef(onInCurs); onInCursRef.current = onInCurs
+  const laInCurs = useCallback(v => { inCurs.current = v; onInCursRef.current?.(v) }, [])
+  // ── O SINGURĂ gardă pentru ORICE cale care oprește o trimitere sau o generare: format, perioadă, echipe, „Pregătește din nou”, închiderea,
+  // schimbarea săptămânii / filei / proiectului (fila o cheamă prin `garda`). Trimitere în chat în curs / nelămurită = întrebare; „nu” = nimic schimbat.
+  const poateOpri = () => !inCurs.current || globalThis.window?.confirm(TEXT_OPRIRE_TRIMITERE) === true
+  // după gardă: generarea în curs se abandonează (rezultatul ei nu se mai arată) și ELIBEREAZĂ butonul; fișierul și chat-ul se închid
+  const abandoneaza = () => { gen.current++; setLucreaza(false); setFisier(null); setEroare(null); setInfo(null); setChat(false) }
+  const poateOpriRef = useRef(poateOpri); poateOpriRef.current = poateOpri
+  useEffect(() => {
+    if (!garda) return undefined
+    const f = () => poateOpriRef.current()
+    garda.current = f
+    return () => { if (garda.current === f) garda.current = null }
+  }, [garda])
   // orice schimbare a alegerii = fișier nou (cel vechi nu mai corespunde)
-  const alege = f => v => { f(v); gen.current++; setFisier(null); setEroare(null); setInfo(null); setChat(false) }
+  const alege = f => v => { if (!poateOpri()) return; abandoneaza(); f(v) }
   const etProiect = [proiect?.cod_intern, proiect?.nume].map(x => String(x ?? '').trim()).filter(Boolean).join(' — ') || (simulare ? 'Proiect (simulare)' : 'Proiect')
 
   const pregateste = async () => {
-    const g = ++gen.current
-    setLucreaza(true); setEroare(null); setInfo(null); setFisier(null); setChat(false)
+    if (!poateOpri()) return
+    abandoneaza()
+    const g = gen.current
+    setLucreaza(true)
     try {
       const intrare = intrareDinPlan(plan, { proiect: etProiect, generatLa: fmtGenerat(acum()), simulare })
       const indici = ce === 'toate' ? null : ce === 'complete' ? plan.echipe.flatMap((e, i) => (e.completa ? [i] : [])) : [plan.echipe.findIndex(e => e.id === echipaId)]
@@ -70,7 +90,8 @@ export default function EchipeExport({ plan, ziIdx, proiect, simulare, client, o
       .catch(e => setEroare('Partajarea nu a mers: ' + faraPunct(e?.message || e) + '. Descarcă fișierul și trimite-l de mână.'))
   }
   const inchide = () => {
-    if (chatInCurs && !globalThis.window?.confirm('Trimiterea în chat nu s-a terminat. Dacă închizi acum, nu se știe sigur dacă fișierul a ajuns: verifică în conversație înainte să-l trimiți din nou. Închizi?')) return
+    if (!poateOpri()) return
+    abandoneaza()
     onInchide()
   }
 
@@ -137,7 +158,7 @@ export default function EchipeExport({ plan, ziIdx, proiect, simulare, client, o
           </div>
           {info && <div data-test="export-info" style={{ fontSize: 12.5, marginTop: 6, color: info.tip === 'ok' ? G.green : G.muted }}>{info.text}</div>}
           {simulare && <div data-test="chat-oprit" style={{ fontSize: 12, color: G.orange, marginTop: 6 }}>În simulare nu se trimite nimic în chat-ul ERP.</div>}
-          {chat && !simulare && <TrimiteInChat key={fisier.file.name + fisier.file.size} client={client} fisier={fisier} textImplicit={corp} creeazaMotor={creeazaMotor} onInCurs={setChatInCurs} />}
+          {chat && !simulare && <TrimiteInChat key={fisier.file.name + fisier.file.size} client={client} fisier={fisier} textImplicit={corp} creeazaMotor={creeazaMotor} onInCurs={laInCurs} />}
         </>)}
       </div>
     </div>
@@ -168,11 +189,13 @@ function TrimiteInChat({ client, fisier, textImplicit, creeazaMotor, onInCurs })
   const [text, setText] = useState(textImplicit)
   const [trimis, setTrimis] = useState(null)        // { chatId, chei, cuText }
   const [eroare, setEroare] = useState(null)
+  const [pornind, setPornind] = useState(false)    // de la „Trimite” până la răspunsul motorului (cheile, verificarea fișierului, punerea în coadă)
   const blocat = useRef(false)
 
   const doc = trimis ? stareDocChat(st, trimis.chei.doc, true) : { stare: 'nepornit' }
   const txt = trimis?.cuText ? stareTextChat(st, trimis.chei.text, true) : { stare: 'trimis' }
-  const inCurs = !!trimis && [doc.stare, txt.stare].some(s => s === 'in_curs' || s === 'nesigur')
+  // „în curs” pentru gardă: și cât trimiterea PORNEȘTE (înainte să existe elementele în coadă), nu doar după
+  const inCurs = pornind || (!!trimis && [doc.stare, txt.stare].some(s => s === 'in_curs' || s === 'nesigur'))
   useEffect(() => { onInCurs(inCurs) }, [inCurs, onInCurs])
   useEffect(() => () => onInCurs(false), [onInCurs])
 
@@ -186,6 +209,7 @@ function TrimiteInChat({ client, fisier, textImplicit, creeazaMotor, onInCurs })
     if (blocat.current || !motor || !tinta) return
     if (t.length > LUNGIME_MAXIMA) { setEroare(`Textul are ${t.length} caractere; se pot trimite cel mult ${LUNGIME_MAXIMA}.`); return }
     blocat.current = true
+    setPornind(true); onInCurs(true)                // garda o vede IMEDIAT (înaintea primei așteptări)
     setEroare(null)
     try {
       const chei = await cheiChat(fisier.octeti, tinta.id)
@@ -205,7 +229,7 @@ function TrimiteInChat({ client, fisier, textImplicit, creeazaMotor, onInCurs })
       setTrimis({ chatId: tinta.id, nume: tinta.nume, chei, cuText })
     } catch (e) {
       setEroare('Trimiterea nu a pornit: ' + faraPunct(e?.message || e) + '. Nu s-a trimis nimic.')
-    } finally { blocat.current = false }
+    } finally { blocat.current = false; setPornind(false) }
   }
   const linie = (eticheta, s, cid) => (
     <div data-test={'chat-stare-' + eticheta} data-stare={s.stare} style={{ fontSize: 12.5, color: s.stare === 'trimis' ? G.green : s.stare === 'esuat' ? G.red : s.stare === 'nesigur' ? G.yellow : G.muted }}>

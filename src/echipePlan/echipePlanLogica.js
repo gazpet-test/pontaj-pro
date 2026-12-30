@@ -371,6 +371,21 @@ export function schimbaTrecutul(a, b, azi) {
 // Fiecare mutare pe zi poartă AMBELE valori, explicit: `de` / `la` = ce se vede în ziua aceea, `deBaza` / `laBaza` = componenta care se preia
 // mai departe. Doar ce se vede NU ajunge: „doar ziua → C” și „de la ziua asta → B, apoi doar ziua → C” arată la fel, dar preiau A, respectiv B.
 // `exceptie` = (la ≠ laBaza), redundant, ca verificare (aplicaDiferente refuză un payload în care nu se potrivește).
+// Echipele SCHIMBATE într-o diferență (contractul bifei, decizia owner-ului 30.12.2026, runda 3): redenumite, cu sarcina schimbată sau cu un membru
+// care intră / iese într-o zi (ce se VEDE: mutare cu de ≠ la; `de` = echipa din care pleacă, `la` = cea în care intră). O mutare doar pe componenta
+// de bază (de = la) nu schimbă echipa din săptămâna asta (în ecran nu scoate bifa). Aceeași regulă în client (diferente) și pe server (aplicaDiferente).
+export function echipeSchimbate(dif) {
+  const s = new Set()
+  for (const r of dif.redenumite || []) s.add(r.id)
+  for (const x of dif.sarcini || []) s.add(x.id)
+  for (const m of dif.mutari || []) if (m.de !== m.la) { if (m.de !== null) s.add(m.de); if (m.la !== null) s.add(m.la) }
+  return s
+}
+// Bifa „completă” în diferență (contractul pentru salvarea din pasul 2):
+//   • echipă SCHIMBATĂ în aceeași diferență (echipeSchimbate) și fără intrare în `complete` = serverul îi scoate bifa (orice ar fi avut);
+//   • omul a rebifat-o după schimbare = intrare EXPLICITĂ { id, de: true, la: true } (sau { de: false, la: true } dacă nu era bifată la pornire);
+//   • echipă neschimbată: intrare doar dacă bifa s-a schimbat (de ≠ la); echipa nouă pornește nebifată (de: false).
+// `de` = bifa din planul de pornire, mereu. O intrare cu de = la e permisă DOAR ca { true, true } pe o echipă schimbată.
 export function diferente(initial, curent) {
   const ini = new Map(initial.echipe.map(e => [e.id, e])), cur = new Map(curent.echipe.map(e => [e.id, e]))
   const echipeNoi = curent.echipe.filter(e => !ini.has(e.id)).map(e => ({ id: e.id, nume: e.nume, sarcina: e.sarcina }))
@@ -380,8 +395,6 @@ export function diferente(initial, curent) {
     const a = ini.get(e.id)
     if (a && a.nume !== e.nume) redenumite.push({ id: e.id, de: a.nume, la: e.nume })
     if (a && JSON.stringify(a.sarcina) !== JSON.stringify(e.sarcina)) sarcini.push({ id: e.id, de: a.sarcina, la: e.sarcina })
-    // bifa „completă”: și pe echipele noi (se salvează cu ele)
-    if (!!a?.completa !== !!e.completa) complete.push({ id: e.id, de: !!a?.completa, la: !!e.completa })
   }
   // mutările pe zi: se schimbă ce se vede SAU componenta de bază; `exceptie` = noua valoare e o excepție „doar ziua” (nu se preia)
   const mutari = []
@@ -392,6 +405,14 @@ export function diferente(initial, curent) {
       for (let i = 0; i < 7; i++) if (a[i] !== b[i] || ab[i] !== bb[i]) mutari.push({ cheie: c, zi: curent.zile[i], de: a[i], la: b[i], deBaza: ab[i], laBaza: bb[i], exceptie: b[i] !== bb[i] })
     }
   }
+  // bifa: intrare doar unde starea finală diferă de ce ar face serverul fără ea (schimbată → nebifată; altfel → cum era)
+  const schimbate = echipeSchimbate({ redenumite, sarcini, mutari })
+  for (const e of curent.echipe) {
+    const a = ini.get(e.id)
+    const de = a?.completa === true, la = e.completa === true
+    const faraIntrare = a && schimbate.has(e.id) ? false : de
+    if (la !== faraIntrare) complete.push({ id: e.id, de, la })
+  }
   return { echipeNoi, echipeDizolvate, redenumite, sarcini, complete, mutari,
     gol: !echipeNoi.length && !echipeDizolvate.length && !redenumite.length && !sarcini.length && !complete.length && !mutari.length }
 }
@@ -399,26 +420,33 @@ export function diferente(initial, curent) {
 // Refuz (excepție, nimic aplicat pe jumătate): mutare care nu pornește din planul inițial (de / deBaza), `exceptie` contradictoriu, echipă necunoscută,
 // zi / resursă necunoscută, echipă dizolvată / redenumită care nu există, echipă nouă cu id deja folosit, echipă dizolvată care mai are pe cineva
 // după mutările din payload (mutări lipsă: nu se golește nimic pe tăcute); bifă „completă” care nu pornește din planul inițial (`de`), cu valori
-// ne-booleene, dublată sau pe o echipă care nu există după diferență.
+// ne-booleene, dublată, pe o echipă care nu există după diferență sau cu de = la în afara singurului caz permis ({ true, true } pe o echipă schimbată).
+// Bifa (contractul de la `diferente`): echipa SCHIMBATĂ în diferență pierde bifa, dacă intrarea explicită din `complete` nu spune altfel.
 export function aplicaDiferente(initial, dif) {
   const dizolvate = new Set()
   for (const e of dif.echipeDizolvate || []) { if (!echipaDupaId(initial, e.id)) throw new Error('echipă dizolvată necunoscută: ' + e.id); dizolvate.add(e.id) }
   const nume = new Map((dif.redenumite || []).map(r => [r.id, r])), sarc = new Map((dif.sarcini || []).map(s => [s.id, s]))
   for (const [id, r] of nume) { const e = echipaDupaId(initial, id); if (!e || dizolvate.has(id) || e.nume !== r.de) throw new Error('redenumire care nu pornește din planul inițial: ' + id) }
   for (const [id, s] of sarc) { const e = echipaDupaId(initial, id); if (!e || dizolvate.has(id) || JSON.stringify(e.sarcina) !== JSON.stringify(s.de)) throw new Error('sarcină care nu pornește din planul inițial: ' + id) }
+  const schimbate = echipeSchimbate(dif)
   const bife = new Map()
   for (const b of dif.complete || []) {
-    if (typeof b.de !== 'boolean' || typeof b.la !== 'boolean' || b.de === b.la || bife.has(b.id)) throw new Error('bifă „completă” invalidă sau dublată: ' + b.id)
+    if (typeof b.de !== 'boolean' || typeof b.la !== 'boolean' || bife.has(b.id)) throw new Error('bifă „completă” invalidă sau dublată: ' + b.id)
+    // de = la: doar rebifarea după schimbare ({ true, true } pe o echipă schimbată); altfel intrarea nu spune nimic = payload greșit
+    if (b.de === b.la && !(b.de === true && schimbate.has(b.id))) throw new Error('bifă „completă” invalidă (de = la pe o echipă neschimbată): ' + b.id)
     bife.set(b.id, b)
   }
-  const echipe = initial.echipe.filter(e => !dizolvate.has(e.id)).map(e => ({ id: e.id, nume: nume.get(e.id)?.la ?? e.nume, sarcina: sarc.has(e.id) ? sarc.get(e.id).la : e.sarcina, completa: e.completa === true }))
-  for (const e of dif.echipeNoi || []) { if (echipaDupaId(initial, e.id)) throw new Error('echipă nouă cu id existent: ' + e.id); echipe.push({ id: e.id, nume: e.nume, sarcina: e.sarcina, completa: false }) }
-  // bifa: `de` = starea din planul inițial (echipa nouă pornește nebifată), `la` = starea de salvat
+  const echipe = initial.echipe.filter(e => !dizolvate.has(e.id)).map(e => ({ id: e.id, nume: nume.get(e.id)?.la ?? e.nume, sarcina: sarc.has(e.id) ? sarc.get(e.id).la : e.sarcina, completa: e.completa === true, initial: e.completa === true }))
+  for (const e of dif.echipeNoi || []) { if (echipaDupaId(initial, e.id)) throw new Error('echipă nouă cu id existent: ' + e.id); echipe.push({ id: e.id, nume: e.nume, sarcina: e.sarcina, completa: false, initial: false }) }
+  // regula serverului: echipa schimbată pierde bifa (fără să se uite la ce a trimis clientul despre ea)
+  for (const e of echipe) if (schimbate.has(e.id)) e.completa = false
+  // apoi intrările explicite: `de` = starea din planul inițial (echipa nouă pornește nebifată), `la` = starea de salvat
   for (const [id, b] of bife) {
     const e = echipe.find(x => x.id === id)
-    if (!e || e.completa !== b.de) throw new Error('bifă „completă” care nu pornește din planul inițial: ' + id)
+    if (!e || e.initial !== b.de) throw new Error('bifă „completă” care nu pornește din planul inițial: ' + id)
     e.completa = b.la
   }
+  for (const e of echipe) delete e.initial
   const ids = new Set(echipe.map(e => e.id))
   const al = {}, bz = {}
   for (const c of initial.ordine) { al[c] = [...initial.alocare[c]]; bz[c] = [...initial.baza[c]] }
@@ -643,8 +671,21 @@ export function ruleazaMutariAleatoare(plan, harta, { n = 1000, samanta = 7, cea
   const t0 = ceas()
   let ist = istoricNou(plan)
   let mutari = 0, refuzate = 0, refuzuriCuSchimbare = 0, pierduti = 0, dublati = 0, grave = 0, trecutSchimbat = 0, bife = 0, editari = 0
+  let diferenteVerificate = 0, diferenteGresite = 0, rebifari = 0
   const chei = plan.ordine
   const trecut = TOATE.filter(i => ziTrecuta(plan, i, azi))
+  // payload-ul salvării (diferența față de planul de pornire) reface exact ce se vede ȘI baza, plus echipele (nume, sarcină, bifa „completă”);
+  // verificat pe parcurs (cel mult ~2000 de verificări), nu doar la final; `rebifari` = intrări care bifează o echipă SCHIMBATĂ (bifată după schimbare)
+  const pasDif = Math.max(1, Math.ceil(n / 2000))
+  const ech = p => JSON.stringify(p.echipe.map(e => [e.id, e.nume, e.sarcina, e.completa === true]))
+  const difCorecta = p => {
+    try {
+      const d = diferente(plan, p), sch = echipeSchimbate(d)
+      rebifari += d.complete.filter(b => b.la && sch.has(b.id)).length
+      const q = aplicaDiferente(plan, d)
+      return ech(q) === ech(p) && p.ordine.every(c => TOATE.every(i => q.alocare[c][i] === p.alocare[c][i] && q.baza[c][i] === p.baza[c][i]))
+    } catch { return false }
+  }
   for (let k = 0; k < n; k++) {
     const p = ist.prezent
     const cate = 1 + Math.floor(rnd() * 5)
@@ -669,22 +710,21 @@ export function ruleazaMutariAleatoare(plan, harta, { n = 1000, samanta = 7, cea
       ist = aplica(ist, rb)
     } else if (y < 0.14 && ist.prezent.echipe.length) {
       const e = alege(rndB, ist.prezent.echipe)
-      const re = editeazaEchipa(ist.prezent, e.id, { nume: e.nume, sarcina: { tip: 'text', valoare: 'Sarcina ' + k } }, { azi })
+      // numele: o dată din două redenumire (cu revenire la numele de bază), ca redenumirea + rebifarea să treacă prin diferență
+      const baza = e.nume.replace(/ \(r\)$/, '')
+      const re = editeazaEchipa(ist.prezent, e.id, { nume: rndB() < 0.5 ? e.nume : (baza === e.nume ? baza + ' (r)' : baza), sarcina: { tip: 'text', valoare: 'Sarcina ' + k } }, { azi })
       if (re.ok) editari++
       ist = aplica(ist, re)
     }
+    if (k % pasDif === pasDif - 1) { diferenteVerificate++; if (!difCorecta(ist.prezent)) diferenteGresite++ }
   }
   // preluarea: săptămâna următoare pornește din BAZA duminicii (excepțiile nu trec)
   const fin = ist.prezent
   const urm = preiaPlan({ sursa: ziPlanificata(fin, 6), saptamana: adaugaZile(fin.saptamana, 7), resurse: fin.ordine.map(c => fin.resurse[c]) }).plan
   const preluareCorecta = fin.ordine.every(c => urm.alocare[c].every(x => x === fin.baza[c][6]))
-  // payload-ul salvării (diferența față de planul de pornire) reface exact ce se vede ȘI baza, plus echipele (nume, sarcină, bifa „completă”)
-  let diferentaCorecta = false
-  try {
-    const q = aplicaDiferente(plan, diferente(plan, fin))
-    const ech = p => JSON.stringify(p.echipe.map(e => [e.id, e.nume, e.sarcina, e.completa === true]))
-    diferentaCorecta = ech(q) === ech(fin) && fin.ordine.every(c => TOATE.every(i => q.alocare[c][i] === fin.alocare[c][i] && q.baza[c][i] === fin.baza[c][i]))
-  } catch { diferentaCorecta = false }
+  diferenteVerificate++; if (!difCorecta(fin)) diferenteGresite++
+  const diferentaCorecta = diferenteGresite === 0
   while (ist.trecut.length) ist = anuleaza(ist)
-  return { mutari, refuzate, refuzuriCuSchimbare, pierduti, dublati, trecutSchimbat, preluareCorecta, diferentaCorecta, bife, editari, avertismenteGrave: grave, timpMs: Math.max(0, ceas() - t0), anulareCompleta: ist.prezent === plan }
+  return { mutari, refuzate, refuzuriCuSchimbare, pierduti, dublati, trecutSchimbat, preluareCorecta, diferentaCorecta, diferenteVerificate, diferenteGresite, rebifari,
+    bife, editari, avertismenteGrave: grave, timpMs: Math.max(0, ceas() - t0), anulareCompleta: ist.prezent === plan }
 }

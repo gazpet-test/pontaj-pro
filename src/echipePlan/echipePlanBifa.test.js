@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest'
 import {
   creeazaPlan, muta, echipaNoua, redenumeste, seteazaSarcina, dizolva, istoricNou, aplica, anuleaza, reface, diferente, aplicaDiferente, editeazaEchipa,
   marcheazaCompleta, echipeComplete, bifePierdute, avertismenteEchipa, preiaPlan, ziPlanificata, genereazaSintetic, prng, calculeazaAvertismente,
-  schimbaTrecutul, ruleazaMutariAleatoare,
+  schimbaTrecutul, ruleazaMutariAleatoare, echipeSchimbate,
 } from './echipePlanLogica.js'
 
 const LUNI = '2027-03-22'
@@ -141,6 +141,49 @@ describe('bifa „Echipă completă”', () => {
     const q2 = marcheazaCompleta(p2, 'b', false).plan
     expect(bife(aplicaDiferente(p2, diferente(p2, q2)))).toEqual({ a: true, b: false, c: true })
   })
+  it('contractul bifei (runda 3): echipa SCHIMBATĂ fără intrare în `complete` = serverul îi scoate bifa; rebifată după schimbare = intrare EXPLICITĂ { de: true, la: true }', () => {
+    const p = plan3()
+    // P2-4 (scenariul din review): echipă bifată la pornire, diferență cu redenumire și FĂRĂ `complete` → bifa se scoate pe server
+    const doarNume = { echipeNoi: [], echipeDizolvate: [], redenumite: [{ id: 'a', de: 'Echipa A', la: 'Echipa Sudură' }], sarcini: [], complete: [], mutari: [] }
+    expect(bife(aplicaDiferente(p, doarNume))).toEqual({ a: false, b: true, c: true })
+    // la fel pentru sarcină și pentru o mutare de membri (ambele echipe, sursa și ținta); echipa neatinsă își păstrează bifa
+    expect(bife(aplicaDiferente(p, { ...doarNume, redenumite: [], sarcini: [{ id: 'b', de: null, la: { tip: 'text', valoare: 'X' } }] }))).toEqual({ a: true, b: false, c: true })
+    const mutare = diferente(p, muta(p, ['o:1'], 'b', { mod: 'zi', zi: '2027-03-25' }).plan)
+    expect(mutare.complete).toEqual([])                                                   // bifa scoasă de schimbare = fără intrare
+    expect(bife(aplicaDiferente(p, mutare))).toEqual({ a: false, b: false, c: true })
+    // client: redenumire → bifa scoasă; omul o rebifează → intrarea EXPLICITĂ { a, true, true }; serverul o păstrează
+    const ren = redenumeste(p, 'a', 'Echipa Sudură').plan
+    expect(diferente(p, ren).complete).toEqual([])
+    const rebif = marcheazaCompleta(ren, 'a', true).plan
+    const d = diferente(p, rebif)
+    expect(d.complete).toEqual([{ id: 'a', de: true, la: true }])
+    expect(bife(aplicaDiferente(p, d))).toEqual({ a: true, b: true, c: true })
+    expect(bife(aplicaDiferente(p, { ...d, complete: [] }))).toEqual({ a: false, b: true, c: true })   // intrarea lipsă = bifa scoasă
+    // mutare de membri + rebifare pe ambele echipe
+    let q = muta(p, ['o:2'], 'a', { mod: 'saptamana' }).plan
+    q = marcheazaCompleta(marcheazaCompleta(q, 'a', true).plan, 'b', true).plan
+    expect(diferente(p, q).complete).toEqual([{ id: 'a', de: true, la: true }, { id: 'b', de: true, la: true }])
+    expect(bife(aplicaDiferente(p, diferente(p, q)))).toEqual(bife(q))
+    // nebifată la pornire, schimbată, apoi bifată: { false, true }
+    const p0 = plan3({ complete: false })
+    const q0 = marcheazaCompleta(redenumeste(p0, 'c', 'Echipa Z').plan, 'c', true).plan
+    expect(diferente(p0, q0).complete).toEqual([{ id: 'c', de: false, la: true }])
+    expect(bife(aplicaDiferente(p0, diferente(p0, q0)))).toEqual({ a: false, b: false, c: true })
+    // explicit { true, false } pe echipa schimbată: redundant, acceptat; { true, true } pe o echipă NESCHIMBATĂ / { false, false } = refuz
+    expect(bife(aplicaDiferente(p, { ...doarNume, complete: [{ id: 'a', de: true, la: false }] }))).toEqual({ a: false, b: true, c: true })
+    expect(() => aplicaDiferente(p, { ...doarNume, complete: [{ id: 'b', de: true, la: true }] })).toThrow(/de = la pe o echipă neschimbată/)
+    expect(() => aplicaDiferente(p, { ...doarNume, complete: [{ id: 'a', de: false, la: false }] })).toThrow(/invalidă/)
+    expect(() => aplicaDiferente(p, { ...doarNume, complete: [{ id: 'a', de: false, la: true }] })).toThrow(/nu pornește/)   // `de` = pornirea, nu starea după regulă
+    // o mutare doar pe componenta de bază (ce se vede rămâne) NU schimbă echipa: nici în ecran, nici pe server
+    const ex = muta(p, ['o:1'], 'b', { mod: 'zi', zi: '2027-03-28' }).plan                 // duminică: o:1 în B doar ziua (excepție)
+    const ex2 = marcheazaCompleta(marcheazaCompleta(ex, 'a', true).plan, 'b', true).plan
+    const r = muta(ex2, ['o:1'], 'b', { mod: 'de_la', zi: '2027-03-28' })                  // duminică: se vede tot B, doar baza se mută
+    expect(r.ok).toBe(true); expect(bife(r.plan)).toEqual({ a: true, b: true, c: true })
+    const dEx = diferente(ex2, r.plan)
+    expect(dEx.mutari).toEqual([{ cheie: 'o:1', zi: '2027-03-28', de: 'b', la: 'b', deBaza: 'a', laBaza: 'b', exceptie: false }])
+    expect([...echipeSchimbate(dEx)]).toEqual([]); expect(dEx.complete).toEqual([])
+    expect(bife(aplicaDiferente(ex2, dEx))).toEqual(bife(r.plan))
+  })
   it('editorul echipei (nume + sarcină) scoate bifa O SINGURĂ dată; un singur pas de anulare readuce numele, sarcina și bifa', () => {
     const p = plan3()
     let ist = istoricNou(p)
@@ -180,7 +223,7 @@ describe('bifa „Echipă completă”', () => {
     expect(schimbaTrecutul(q, p, '2027-03-29')).toBe(true)                             // anularea luni după: refuz
     expect(schimbaTrecutul(q, p, '2027-03-28')).toBe(false)
   })
-  it('simulare aleatoare (sămânță fixă, 150 / 80 / 12): mutări + bife + editări; la fiecare 200 de pași diferența reface EXACT planul (alocare, bază, nume, sarcini, bife)', () => {
+  it('simulare aleatoare (sămânță fixă, 150 / 80 / 12): mutări + bife + editări; la fiecare 10 pași diferența reface EXACT planul (alocare, bază, nume, sarcini, bife), cu regula serverului', () => {
     const p0 = genereazaSintetic({ saptamana: LUNI, samanta: 4 }).plan
     let p = p0
     for (const e of p0.echipe.slice(0, 6)) p = marcheazaCompleta(p, e.id, true).plan
@@ -190,7 +233,7 @@ describe('bifa „Echipă completă”', () => {
     // modelul independent al bifelor: id → bool (bifa se schimbă doar explicit sau când echipa chiar se schimbă)
     const model = new Map(start.echipe.map(e => [e.id, e.completa]))
     const amprenta = q => JSON.stringify(q.echipe.map(e => [e.id, e.nume, e.sarcina, e.completa]))
-    let ist = istoricNou(start), bifari = 0, editari = 0, mutari = 0, verificari = 0
+    let ist = istoricNou(start), bifari = 0, editari = 0, mutari = 0, verificari = 0, rebifari = 0
     for (let k = 0; k < 3000; k++) {
       const cur = ist.prezent
       const x = rnd()
@@ -214,14 +257,28 @@ describe('bifa „Echipă completă”', () => {
       if (!r.ok) expect(r.plan).toBe(cur)
       ist = aplica(ist, r)
       expect(bife(ist.prezent)).toEqual(Object.fromEntries(model))
-      if (k % 200 === 199) {
-        const q = aplicaDiferente(start, diferente(start, ist.prezent))
+      if (k % 10 === 9) {
+        const d = diferente(start, ist.prezent)
+        const q = aplicaDiferente(start, d)
         expect(amprenta(q)).toBe(amprenta(ist.prezent))
         for (const c of start.ordine) { expect(q.alocare[c]).toEqual([...ist.prezent.alocare[c]]); expect(q.baza[c]).toEqual([...ist.prezent.baza[c]]) }
+        // regula serverului, verificată independent de client: fără nicio intrare în `complete`, fiecare echipă schimbată (componență
+        // vizibilă din modelul testului, nume, sarcină) iese NEBIFATĂ, iar cele neschimbate rămân cum erau la pornire
+        const faraBife = aplicaDiferente(start, { ...d, complete: [] })
+        for (const e of faraBife.echipe) {
+          const s = start.echipe.find(x => x.id === e.id)
+          const cur = ist.prezent.echipe.find(x => x.id === e.id)
+          const schimbata = !s || s.nume !== cur.nume || JSON.stringify(s.sarcina) !== JSON.stringify(cur.sarcina) || componenta(start, e.id).join('|') !== componenta(ist.prezent, e.id).join('|')
+          expect(e.completa).toBe(schimbata ? false : s.completa)
+        }
+        // intrările explicite { true, true } apar DOAR pe echipe schimbate și bifate acum
+        for (const b of d.complete.filter(x => x.de === x.la)) { expect(b).toMatchObject({ de: true, la: true }); expect(ist.prezent.echipe.find(x => x.id === b.id).completa).toBe(true) }
+        rebifari += d.complete.filter(x => x.de && x.la).length
         verificari++
       }
     }
-    expect(bifari).toBeGreaterThan(200); expect(editari).toBeGreaterThan(100); expect(mutari).toBeGreaterThan(1500); expect(verificari).toBe(15)
+    expect(bifari).toBeGreaterThan(200); expect(editari).toBeGreaterThan(100); expect(mutari).toBeGreaterThan(1500); expect(verificari).toBe(300)
+    expect(rebifari).toBeGreaterThan(50)                                                  // rebifarea după schimbare chiar trece prin diferență
     while (ist.trecut.length) ist = anuleaza(ist)
     expect(ist.prezent).toBe(start)
   })
@@ -229,8 +286,8 @@ describe('bifa „Echipă completă”', () => {
     const s = genereazaSintetic({ saptamana: LUNI, samanta: 5 })
     const h = calculeazaAvertismente(s.plan, s.ctx)
     const rap = ruleazaMutariAleatoare(s.plan, h, { n: 1500, samanta: 9, azi: '2027-03-24' })
-    expect(rap).toMatchObject({ pierduti: 0, dublati: 0, refuzuriCuSchimbare: 0, trecutSchimbat: 0, diferentaCorecta: true, anulareCompleta: true })
-    expect(rap.bife).toBeGreaterThan(50); expect(rap.editari).toBeGreaterThan(10)
+    expect(rap).toMatchObject({ pierduti: 0, dublati: 0, refuzuriCuSchimbare: 0, trecutSchimbat: 0, diferentaCorecta: true, diferenteGresite: 0, diferenteVerificate: 1501, anulareCompleta: true })
+    expect(rap.bife).toBeGreaterThan(50); expect(rap.editari).toBeGreaterThan(10); expect(rap.rebifari).toBeGreaterThan(0)
   })
   it('generatorul sintetic + harta de avertismente: echipele au avertismente grave de confirmat la bifare', () => {
     const s = genereazaSintetic({ saptamana: LUNI, samanta: 1 })

@@ -281,20 +281,30 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
     return () => cititor.current.invalideaza()
   }, [client, proiectId, luni, simulare, sursa, reincarcare, isOwner]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ── fereastra „Exportă / trimite”: ACEEAȘI gardă ca în fereastră (trimitere în chat în curs = întrebare) pe orice cale care o închide
+  // din afară: săptămâna, simularea, sursa, fila / proiectul în Execuție, închiderea paginii, butonul „Înapoi” ──
+  const gardaExport = useRef(null)
+  const [exportInCurs, setExportInCurs] = useState(false)
+  const exportInCursRef = useRef(false)
+  const laExportInCurs = useCallback(v => { exportInCursRef.current = v; setExportInCurs(v) }, [])
+  const potOpriExportul = () => !gardaExport.current || gardaExport.current() === true
   // ── „modificări nesalvate”: întrebare înainte de a pleca (fila / proiectul în Execuție, închiderea paginii, butonul „Înapoi” al browserului) ──
+  const potPleca = () => potOpriExportul() && (!modRefM.current || window.confirm(TEXT_PARASIRE))
   useEffect(() => {
-    seteazaGarda(() => !modRefM.current || window.confirm(TEXT_PARASIRE))
-    const laInchidere = e => { if (modRefM.current) { e.preventDefault(); e.returnValue = '' } }
+    seteazaGarda(potPleca)
+    const laInchidere = e => { if (modRefM.current || exportInCursRef.current) { e.preventDefault(); e.returnValue = '' } }
     window.addEventListener('beforeunload', laInchidere)
     return () => { seteazaGarda(null); window.removeEventListener('beforeunload', laInchidere) }
-  }, [])
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const pazit = arePierderi || exportInCurs
   useEffect(() => {
-    if (!arePierderi) return undefined
-    const g = armeazaInapoi(window, () => window.confirm(TEXT_PARASIRE))
-    // dezarmare: dacă modificările au dispărut (anulare, ieșire din simulare) santinela se scoate; la părăsirea filei rămâne (vezi gardaParasire.js)
-    return () => g.dezarmeaza(!modRefM.current)
-  }, [arePierderi])
-  const potPierde = () => !modRefM.current || window.confirm(TEXT_PARASIRE)
+    if (!pazit) return undefined
+    const g = armeazaInapoi(window, potPleca)
+    // dezarmare: dacă modificările au dispărut (anulare, ieșire din simulare) și nicio trimitere nu e în curs, santinela se scoate;
+    // la părăsirea filei rămâne (vezi gardaParasire.js)
+    return () => g.dezarmeaza(!modRefM.current && !exportInCursRef.current)
+  }, [pazit]) // eslint-disable-line react-hooks/exhaustive-deps
+  const potPierde = potPleca
 
   const harta = useMemo(() => (date ? calculeazaAvertismente(date.plan0, date.ctx) : null), [date])
   const hartaRef = useRef(null); hartaRef.current = harta
@@ -431,10 +441,11 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
 
   // schimbarea săptămânii: în simulare săptămâna modificată rămâne în memoria simulării (ca următoarea s-o preia); altfel se întreabă
   const schimbaSaptamana = d => {
+    if (!potOpriExportul()) return
     if (simulare) {
       const cur = istRef.current, mem = (memorie.current[cheieMem] ||= {})
       if (cur && dateRef.current && (cur.prezent !== dateRef.current.plan0 || mem[luni])) mem[luni] = cur.prezent
-    } else if (!potPierde()) return
+    } else if (modRefM.current && !window.confirm(TEXT_PARASIRE)) return
     setLuni(l => adaugaZile(l, 7 * d))
   }
   const comutaSimulare = () => { if (!potPierde()) return; memorie.current = {}; setSimulare(s => !s); setSursa('proiect') }
@@ -648,7 +659,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
         </div>
       )}
       {exportDeschis && plan && (
-        <EchipeExport plan={plan} ziIdx={ziIdx} simulare={simulare} client={client} acum={acum} onInchide={() => setExportDeschis(false)}
+        <EchipeExport plan={plan} ziIdx={ziIdx} simulare={simulare} client={client} acum={acum} onInchide={() => setExportDeschis(false)} garda={gardaExport} onInCurs={laExportInCurs}
           proiect={simulare && sursa === 'sintetic' ? { cod_intern: 'SINTETIC', nume: 'Date sintetice' } : proiect}
           optiuniPdf={optiuniPdf} {...(nav ? { nav } : {})} {...(creeazaMotor ? { creeazaMotor } : {})} />
       )}

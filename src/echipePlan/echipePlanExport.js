@@ -206,18 +206,26 @@ export const randHtml = (date, r) => r
 // rândurile tabelului unei echipe (o echipă goală are un singur rând „Nimeni…”)
 const randuriEchipa = e => (e.randuri.length ? e.randuri : [null])
 
+// tabelul membrilor (singurul ale cărui rânduri se împart pe pagini) e marcat: măsurarea NU ia rândurile tabelului din antet (proiect, perioadă…)
+const tabelMembri = date => `<table data-membri="1" style="${TABEL}">${colgroup(date)}${capHtml(date)}`
+
 // Paginarea (PURĂ): blocuri = [{ hAntet, hAntetCont, hCap, randuri: [înălțimi] }] (px) → pagini [{ e, continuare, de, pana }] (rândurile [de, pana)).
 // Fiecare echipă începe pe pagină nouă; un rând nu se rupe; capul de tabel se repetă. Un rând care nu încape nici pe o pagină goală = eroare (L12).
+// Fiecare pagină are cel puțin un rând (nicio pagină goală); o înălțime care nu e număr finit ≥ 0 = eroare (măsurare stricată), nu o pagină greșită.
 export function paginare(blocuri, hUtil = INALTIME_UTILA) {
   const pagini = []
+  const ok = v => typeof v === 'number' && Number.isFinite(v) && v >= 0
   blocuri.forEach((b, e) => {
+    if (![b.hAntet, b.hAntetCont, b.hCap].every(ok) || !Array.isArray(b.randuri) || !b.randuri.length || !b.randuri.every(ok)) throw new RangeError(`Măsurarea echipei ${e + 1} e invalidă`)
     const n = b.randuri.length
     let i = 0, continuare = false
     do {
       let h = (continuare ? b.hAntetCont : b.hAntet) + b.hCap
       const de = i
       while (i < n && h + b.randuri[i] <= hUtil) { h += b.randuri[i]; i++ }
-      if (i === de && n > 0) throw new RangeError(`Un rând al echipei ${e + 1} nu încape pe o pagină A4`)
+      // primul rând al echipei care încape doar pe o pagină de continuare: refuz (o pagină doar cu antet = pagină goală, nu se face)
+      if (i === de) throw new RangeError(!continuare && b.hAntetCont + b.hCap + b.randuri[i] <= hUtil
+        ? `Primul rând al echipei ${e + 1} nu încape pe o pagină A4 sub antetul echipei` : `Un rând al echipei ${e + 1} nu încape pe o pagină A4`)
       pagini.push({ e, continuare, de, pana: i })
       continuare = true
     } while (i < n)
@@ -231,25 +239,34 @@ export function paginaHtml(date, pag, nr, total) {
     + `<span>${date.simulare ? '<b>SIMULARE</b> · ' : ''}Generat la ${esc(date.generatLa)}</span><span>Pagina ${nr} / ${total}</span></div>`
   return `<div data-pagina="${nr}" style="width:${PAGINA.latime}px;height:${PAGINA.inaltime}px;padding:${PAGINA.margine}px ${PAGINA.margine}px 0;box-sizing:border-box;background:#fff;color:#000;font-family:${FONT};position:relative;overflow:hidden">`
     + antetHtml(date, e, pag.continuare)
-    + `<table style="${TABEL}">${colgroup(date)}${capHtml(date)}<tbody>${randuri.map(r => randHtml(date, r)).join('')}</tbody></table>${sub}</div>`
+    + `${tabelMembri(date)}<tbody>${randuri.map(r => randHtml(date, r)).join('')}</tbody></table>${sub}</div>`
 }
+// Măsurătorile trebuie să fie ale ACESTOR echipe: un bloc pe echipă și o înălțime pe fiecare rând al tabelului ei de membri. Altfel (ex. rânduri
+// din alt tabel numărate printre membri) indicii paginilor n-ar mai corespunde rândurilor: pagini supraîncărcate sau goale → refuz, nu PDF greșit.
 export function paginiHtml(date, blocuri) {
+  if (!Array.isArray(blocuri) || blocuri.length !== date.echipe.length) throw new RangeError('Măsurarea nu corespunde echipelor exportate')
+  blocuri.forEach((b, k) => { if (b?.randuri?.length !== randuriEchipa(date.echipe[k]).length) throw new RangeError(`Măsurarea echipei ${k + 1} nu corespunde rândurilor ei`) })
   const p = paginare(blocuri)
   return p.map((x, k) => paginaHtml(date, x, k + 1, p.length))
 }
 
-// Măsurarea în pagină (browser): aceleași stiluri ca paginile, lățimea utilă a A4; înălțimea fiecărui rând, a antetelor și a capului de tabel.
+// Măsurarea în pagină (browser): aceleași stiluri ca paginile, lățimea utilă a A4; înălțimea fiecărui rând AL TABELULUI DE MEMBRI (marcat
+// data-membri, doar rândurile lui directe — nu și pe cele ale tabelului din antet), a antetelor și a capului de tabel.
 export function masoaraInDom(date, doc = globalThis.document) {
   const host = doc.createElement('div')
   host.style.cssText = `position:fixed;left:-20000px;top:0;width:${PAGINA.latime - 2 * PAGINA.margine}px;font-family:${FONT};color:#000;background:#fff`
   host.innerHTML = date.echipe.map(e => `<div data-m="1"><div>${antetHtml(date, e, false)}</div><div>${antetHtml(date, e, true)}</div>`
-    + `<table style="${TABEL}">${colgroup(date)}${capHtml(date)}<tbody>${randuriEchipa(e).map(r => randHtml(date, r)).join('')}</tbody></table></div>`).join('')
+    + `${tabelMembri(date)}<tbody>${randuriEchipa(e).map(r => randHtml(date, r)).join('')}</tbody></table></div>`).join('')
   doc.body.appendChild(host)
   try {
     const h = el => el.getBoundingClientRect().height
     // +1 px pe rând (rotunjiri, bordura comună): mai bine o pagină în plus decât un rând tăiat; plasa finală e depasestePagina din randeazaPagini
-    return [...host.children].map(m => ({ hAntet: h(m.children[0]) + 2, hAntetCont: h(m.children[1]) + 2, hCap: h(m.querySelector('thead')) + 1,
-      randuri: [...m.querySelectorAll('tbody tr')].map(tr => h(tr) + 1) }))
+    return [...host.children].map((m, k) => {
+      const t = [...m.children].find(x => x.tagName === 'TABLE' && x.getAttribute('data-membri') === '1')
+      const randuri = t && t.tBodies.length === 1 ? [...t.tBodies[0].rows] : []
+      if (!t || randuri.length !== randuriEchipa(date.echipe[k]).length) throw new RangeError(`Măsurarea echipei ${k + 1} nu a găsit rândurile membrilor`)
+      return { hAntet: h(m.children[0]) + 2, hAntetCont: h(m.children[1]) + 2, hCap: h(t.tHead) + 1, randuri: randuri.map(tr => h(tr) + 1) }
+    })
   } finally { doc.body.removeChild(host) }
 }
 
