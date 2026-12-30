@@ -287,7 +287,21 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   const [exportInCurs, setExportInCurs] = useState(false)
   const exportInCursRef = useRef(false)
   const laExportInCurs = useCallback(v => { exportInCursRef.current = v; setExportInCurs(v) }, [])
-  const potOpriExportul = () => !gardaExport.current || gardaExport.current() === true
+  // butoanele din AFARA filei (bara modulelor, fila din Execuție etc.; cu fereastra deschisă se ajunge la ele din tastatură): se întreabă ÎNAINTE ca
+  // apăsarea să ajungă la buton; „nu” = apăsarea nu se execută. După „da”, aceeași apăsare nu mai întreabă a doua oară.
+  const oprireAcceptata = useRef(false)
+  const potOpriExportul = () => oprireAcceptata.current || !gardaExport.current || gardaExport.current() === true
+  useEffect(() => {
+    if (!exportInCurs) return undefined
+    const w = window
+    const laClic = e => {
+      const t = e.target
+      if (!exportInCursRef.current || t?.closest?.('[data-test="echipe-tab"], a[download]')) return
+      if (potOpriExportul()) { oprireAcceptata.current = true; w.setTimeout(() => { oprireAcceptata.current = false }, 0) } else { e.preventDefault(); e.stopImmediatePropagation() }
+    }
+    w.addEventListener('click', laClic, true)
+    return () => w.removeEventListener('click', laClic, true)
+  }, [exportInCurs]) // eslint-disable-line react-hooks/exhaustive-deps
   // ── „modificări nesalvate”: întrebare înainte de a pleca (fila / proiectul în Execuție, închiderea paginii, butonul „Înapoi” al browserului) ──
   const potPleca = () => potOpriExportul() && (!modRefM.current || window.confirm(TEXT_PARASIRE))
   useEffect(() => {

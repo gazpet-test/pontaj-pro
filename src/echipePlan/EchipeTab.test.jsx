@@ -1009,6 +1009,18 @@ dom('EchipeTab — „Echipă completă”, export, trimitere (omul alege canalu
       neschimbat()
     }
     expect(u.q('export-echipa').value).toBe('p:A')
+    // un buton din bara aplicației (în afara filei, ajuns din tastatură): „nu” = apăsarea nu ajunge la el; „da” = ajunge, cu O singură întrebare,
+    // chiar dacă butonul consultă și el garda (fila din Execuție); descărcarea fișierului nu întreabă
+    const afara = u.d.createElement('button'); u.d.body.appendChild(afara)
+    let navigari = 0; afara.addEventListener('click', () => { if (poatePleca()) navigari++ })
+    const acasa = u.d.createElement('button'); u.d.body.appendChild(acasa); let plecari = 0; acasa.addEventListener('click', () => { plecari++ })   // ca „Acasă” din App.jsx: nu consultă garda
+    n = u.confirmari.length; await u.apasa(acasa); expect([plecari, u.confirmari.length]).toEqual([0, n + 1]); neschimbat()
+    n = u.confirmari.length; await u.apasa(afara); expect([navigari, u.confirmari.length]).toEqual([0, n + 1]); neschimbat()
+    u.j.window.__raspuns = true
+    await u.apasa(afara); expect([navigari, u.confirmari.length]).toEqual([1, n + 2])
+    u.j.window.__raspuns = false; await u.doarma(5)
+    await u.apasa(afara); expect([navigari, u.confirmari.length]).toEqual([1, n + 3]); neschimbat()
+    const desc = u.d.createElement('a'); desc.download = 'x.pdf'; u.d.body.appendChild(desc); await u.apasa(desc); expect(u.confirmari.length).toBe(n + 3)
     // închiderea paginii și „Înapoi”: păzite cât trimiterea e în curs (fără modificări nesalvate în plan)
     expect(u.q('nesalvat')).toBeNull()
     const ev = new u.j.window.Event('beforeunload', { cancelable: true }); u.j.window.dispatchEvent(ev); expect(ev.defaultPrevented).toBe(true)

@@ -128,6 +128,7 @@ Scriere **doar prin RPC** (fără drepturi de INSERT / UPDATE / DELETE pe tabele
 
 ## Limite cunoscute (PR 1)
 
+- Cât o trimitere în chat e în curs, orice apăsare pe un buton din afara filei (bara modulelor, ajunsă din tastatură) întreabă înainte; „nu” = apăsarea nu se execută.
 - Butonul „Înapoi” al browserului: cât există modificări nesalvate, fila pune o intrare-santinelă în istoric (aceeași adresă), deci primul „Înapoi” întreabă („rămân” o pune la loc, „plec” merge efectiv înapoi). Dacă pleci prin butoanele aplicației după ce ai confirmat, santinela rămâne în istoric ca o intrare dublă a aceleiași pagini (un „Înapoi” în plus, fără pierderi). Meniul altor module nu e oprit (aplicația folosește `BrowserRouter`, fără blocarea navigării).
 - „Alimentat pe alt șantier” se vede doar pentru alimentările din ultimele 60 de zile; pontajul se citește pe ultimele 45 de zile.
 - Starea ITP / revizia vine din vederea de azi (`CURRENT_DATE` pe server); data de expirare a ITP-ului se compară cu fiecare zi a planului.
