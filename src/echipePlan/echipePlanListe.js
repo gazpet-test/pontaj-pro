@@ -65,11 +65,21 @@ export function verdictPontaj(pz, eid, zi) {
 // ── Sămânța planului când proiectul nu are încă nicio zi planificată ───────────────────────────────────────────────────────────
 // Oamenii prezenți în ziua de referință (ultima anterioară lunii cu prezenți), grupați după echipa din instruiri_prezenta (o literă A–Z) în ordinea literelor;
 // fără echipă = grup separat. Întoarce sursa în forma unei zile planificate ({ zi, echipe, baza }) + ordinea oamenilor (fără echipă întâi, apoi pe echipe).
+// litera echipei din instruiri_prezenta (o literă A–Z); altceva = fără echipă (O SINGURĂ definiție, L19)
+export const literaEchipa = l => (typeof l === 'string' && /^[A-Z]$/.test(l) ? l : null)
+// rândurile instruirilor unei zile → Map(employee_id → literă); cei marcați absenți și cei fără literă validă nu intră
+export const literePeOm = randuri => new Map((randuri || []).filter(r => r && r.prezent !== false && literaEchipa(r.echipa) && idBun(r.employee_id)).map(r => [Number(r.employee_id), r.echipa]))
+// ultima zi (cea mai recentă) care are cel puțin un om prezent cu echipă validă în instruiri; null = niciuna
+export function ultimaZiCuEchipe(randuri) {
+  let d = null
+  for (const r of randuri || []) if (r && r.prezent !== false && literaEchipa(r.echipa) && idBun(r.employee_id) && ziBuna(r.data) && (!d || r.data > d)) d = r.data
+  return d
+}
 export function samantaDinPontaj({ pz, luni, echipaInstruiri = new Map() }) {
   const R = ziReferinta(pz, luni)
   if (!R) return { zi: null, echipe: [], baza: {}, ordineOameni: [], faraEchipa: [] }
   const prezenti = pz.zile.get(R).prezenti
-  const litera = e => { const l = echipaInstruiri.get(Number(e)); return typeof l === 'string' && /^[A-Z]$/.test(l) ? l : null }
+  const litera = e => literaEchipa(echipaInstruiri.get(Number(e)))
   const litere = [...new Set(prezenti.map(litera).filter(Boolean))].sort()
   const echipe = litere.map(l => ({ id: 'p:' + l, nume: 'Echipa ' + l }))
   const baza = {}, faraEchipa = []

@@ -50,7 +50,7 @@ Căutarea caută în toate secțiunile. Ce e deja în echipe rămâne în echipe
 |---|---|---|
 | Oamenii | `employees` (activi) + `executie_alocari_personal` (alocările oficiale, pentru notă) | — |
 | Pontajul (oameni, ordinea, ziua de referință) | `pontaj_records` pe șantierul proiectului, ultimele 45 de zile până duminică | prezent / absent ca în `instruiriApi.js` |
-| Echipele zilei de referință | `instruiri_prezenta.echipa` | — |
+| Echipele zilei de referință | `instruiri_prezenta.echipa` (ziua de referință; fără echipe acolo: ultima zi anterioară cu echipe, în ultimele 45 de zile) | — |
 | Utilaje / mașini | toate `logistica_active` nevândute (inclusiv `non_motor`) + `logistica_categorii`; `logistica_alocari` aprobate pe șantier (ordinea secundară) | `activa()` / `detalii()` din `instruiriZilnice/utilajeMpApi.js`; mașini = `lib/tipuriMasini.js` |
 | Alimentările | `logistica_alimentari`: tot istoricul pe șantier până duminică + celelalte șantiere / fără șantier din ultimele 60 de zile | — |
 | Stare utilaj | `logistica_active.stare` | Functional / Nefunctional / In service (ca în Logistică) |
@@ -100,6 +100,10 @@ Scriere **doar prin RPC** (fără drepturi de INSERT / UPDATE / DELETE pe tabele
 
 ## Întrebări deschise
 
-- Pornirea din pontaj se face o dată pe săptămână (din ziua de referință a lunii) sau pe fiecare zi fără plan? Acum: pe săptămână; zilele din interior păstrează echipele (marcajele „nou / absent / nepontat” folosesc însă ziua anterioară fiecărei zile).
 - `executie_alocari_personal.echipa` să fie a treia sursă de echipe (după plan și instruiri)?
-- Ziua de referință are oameni pontați, dar nicio echipă în instruiri: acum toți pornesc din „Nealocați” (banda o spune). Să se caute echipele în ultima zi care **are** echipe în instruiri?
+
+## Decise (răspunsurile owner-ului, runda 2)
+
+- Fără plan salvat, echipele pornesc **o dată pe săptămână** (din ziua de referință a lunii); zilele din interior păstrează echipele (marcajele „nou / absent / nepontat” folosesc ziua anterioară fiecărei zile).
+- Ziua de referință are oameni pontați, dar **nicio echipă** în instruiri: se caută **ultima zi anterioară care are echipe** în `instruiri_prezenta`, în aceeași fereastră de 45 de zile. Oamenii rămân cei pontați în ziua de referință; doar echipa fiecăruia vine din ziua mai veche (cine nu apare acolo stă la „Nealocați”, cine era în echipă atunci dar nu e pontat acum nu intră). Banda e galbenă și numește ambele zile. Nicio zi cu echipe în fereastră = toți la „Nealocați”, cu banda care o spune; citirea eșuată = „echipele din instruiri nu s-au putut citi” (nu „fără echipe”).
+- Fereastra de 60 de zile pentru „alimentat pe alt șantier” rămâne.

@@ -13,7 +13,7 @@ import { toate, toateIn, unice, ok } from '../instruiriZilnice/instruiriApi.js'
 import { activa } from '../instruiriZilnice/utilajeMpApi.js'
 import { citesteToate } from '../lib/citireCompleta.js'
 import { creeazaPlan, preiaPlan, zileSaptamana, adaugaZile, cheieOm, cheieActiv, tipResursaDinCategorie, eSudor } from './echipePlanLogica.js'
-import { pontajPeZile, ziReferinta, samantaDinPontaj, ordineUtilaje } from './echipePlanListe.js'
+import { pontajPeZile, ziReferinta, samantaDinPontaj, ordineUtilaje, literePeOm, ultimaZiCuEchipe } from './echipePlanListe.js'
 
 const curat = s => String(s ?? '').replace(/\s+/g, ' ').trim()
 const mesaj = e => curat(e?.message || e) || 'eroare necunoscută'
@@ -85,8 +85,20 @@ export async function incarcaPlanProiect(client, { proiectId, luni, esteOwner = 
     const R = ziReferinta(pz, luni)
     if (R) {
       const ri = await verificare(() => toate(() => client.from('instruiri_prezenta').select('id,employee_id,echipa,prezent').eq('proiect_id', pid).eq('data', R)))
-      instruiri = ri.stare === 'ok' ? { stare: 'ok' } : { stare: 'eroare', motiv: ri.motiv }
-      const litere = new Map((ri.stare === 'ok' ? ri.date : []).filter(r => r.prezent !== false && r.echipa).map(r => [Number(r.employee_id), String(r.echipa)]))
+      instruiri = ri.stare === 'ok' ? { stare: 'ok', ziEchipe: R } : { stare: 'eroare', motiv: ri.motiv }
+      let litere = literePeOm(ri.stare === 'ok' ? ri.date : [])
+      // ziua de referință are oameni pontați, dar nicio echipă în instruiri (decizia owner-ului, runda 2, varianta B): echipele vin din ULTIMA zi
+      // anterioară cu echipe în instruiri, în aceeași fereastră ca pontajul; oamenii rămân cei pontați în ziua de referință. Nici acolo = toți la Nealocați.
+      if (ri.stare === 'ok' && !litere.size) {
+        const rv = await verificare(() => toate(() => client.from('instruiri_prezenta').select('id,employee_id,echipa,prezent,data').eq('proiect_id', pid)
+          .gte('data', adaugaZile(luni, -FEREASTRA_PONTAJ_ZILE)).lt('data', R).not('echipa', 'is', null)))
+        if (rv.stare !== 'ok') instruiri = { stare: 'eroare', motiv: rv.motiv }
+        else {
+          const D = ultimaZiCuEchipe(rv.date)
+          litere = D ? literePeOm(rv.date.filter(r => r.data === D)) : litere
+          instruiri = { stare: 'ok', ziEchipe: D, cautatInapoi: true }
+        }
+      }
       const s = samantaDinPontaj({ pz, luni, echipaInstruiri: litere })
       sursa = { zi: s.zi, echipe: s.echipe, baza: s.baza }; sursaPreluare = 'pontaj'; faraEchipa = s.faraEchipa; ordineSursa = s.ordineOameni
     }

@@ -11,7 +11,7 @@ import {
   coloaneZi, istoricNou, aplica, anuleaza, reface, diferente, calculeazaAvertismente, rezumatAvertismente, graveDeConfirmat, NIVELURI,
   numaratori, potrivesteFiltru, numeEchipa, eSudor, genereazaSintetic, ruleazaMutariAleatoare, preiaPlan, ultimaZiPlanificata, ziTrecuta, eExceptie,
 } from './echipePlanLogica.js'
-import { incarcaPlanProiect } from './echipePlanDate.js'
+import { incarcaPlanProiect, FEREASTRA_PONTAJ_ZILE } from './echipePlanDate.js'
 import { pontajPeZile, ordineUtilaje, sectiuniNealocati, marcajeZi } from './echipePlanListe.js'
 import { activa, ultimulCastiga } from '../instruiriZilnice/utilajeMpApi.js'
 import { creeazaTragere, TINTA_NEALOCATI } from './tragere.js'
@@ -548,17 +548,26 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
 }
 
 // banda discretă „Preluat din <zi>”: de unde a pornit săptămâna (ultima zi planificată / ultima zi cu pontaj) + săptămâna trecută = doar citire
+// Ziua de referință fără echipe în instruiri (runda 2, varianta B): echipele vin din ultima zi anterioară cu echipe, iar banda o spune clar (galben).
 function BandaPreluare({ plan, date, saptTrecuta, modificat }) {
   const p = plan.preluatDin
+  const ins = date?.liste?.instruiri
+  const dinAltaZi = plan.sursaPreluare === 'pontaj' && !date?.dinMemorie && ins?.stare === 'ok' && ins.cautatInapoi === true
+  const fereastra = 'ultimele ' + FEREASTRA_PONTAJ_ZILE + ' de zile'
   const text = date?.dinMemorie ? 'Săptămână planificată în simularea curentă'
-    : !p ? 'Nicio zi planificată și nicio zi cu pontaj în ultimele 45 de zile: echipele pornesc goale'
+    : !p ? `Nicio zi planificată și nicio zi cu pontaj în ${fereastra}: echipele pornesc goale`
       : plan.sursaPreluare === 'pontaj' ? `Preluat din ${numeZi(p)} (ultima zi cu oameni pontați; ${
-        date?.liste?.instruiri?.stare && date.liste.instruiri.stare !== 'ok' ? 'echipele din instruiri nu s-au putut citi'
-          : date?.plan0?.echipe.length === 0 ? 'în instruiri nu sunt echipe pentru ziua aceea' : 'echipele din instruiri'})`
+        ins?.stare && ins.stare !== 'ok' ? 'echipele din instruiri nu s-au putut citi'
+          : dinAltaZi && !ins.ziEchipe ? `ziua aceea nu are echipe în instruiri și nici o zi dinainte, în ${fereastra}: toți sunt la Nealocați`
+            : dinAltaZi && !date?.plan0?.echipe.length ? `ziua aceea nu are echipe în instruiri; în ${numeZi(ins.ziEchipe)} erau echipe, dar fără oamenii pontați acum`
+              : dinAltaZi ? `ziua aceea nu are echipe în instruiri: oamenii sunt cei pontați atunci, ECHIPELE vin din instruirile de ${numeZi(ins.ziEchipe)}`
+                : date?.plan0?.echipe.length === 0 ? 'în instruiri nu sunt echipe pentru ziua aceea' : 'echipele din instruiri'})`
         : plan.sursaPreluare === 'sintetic' ? `Preluat din ${numeZi(p)} (date sintetice)`
           : `Preluat din ${numeZi(p)} (ultima zi planificată)`
   return (
-    <div data-test="banda-preluare" style={{ fontSize: 11.5, color: G.muted, marginBottom: 8 }}>
+    <div data-test="banda-preluare" data-alta-zi={dinAltaZi ? '1' : undefined}
+      style={dinAltaZi ? { fontSize: 12, color: G.yellow, background: G.yellow + '18', border: `1px solid ${G.yellow}`, borderRadius: 8, padding: '6px 10px', marginBottom: 8 }
+        : { fontSize: 11.5, color: G.muted, marginBottom: 8 }}>
       ↪ {text}{modificat ? ' · modificat' : ''}{saptTrecuta ? ' · săptămână trecută: doar citire' : ''}
     </div>
   )

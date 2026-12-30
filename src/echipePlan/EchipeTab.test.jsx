@@ -71,14 +71,16 @@ function clientFals({ T = tabeleDeBaza(), erori = {}, poarta = null, limita = 10
     throw new Error('filtru or() necunoscut în clientul fals: ' + s)
   }
   const from = t => {
-    const f = [], cols = []
+    const f = [], cols = [], ops = []   // ops = filtrele folosite (poarta poate ținti o anumită citire)
     let lim = Infinity, unul = false
     const q = {
       select: () => q, order: () => q, limit: n => { lim = n; return q },
       eq: (c, v) => { f.push(r => r[c] === v); return q }, neq: (c, v) => { f.push(r => r[c] != null && r[c] !== v); return q },
       in: (c, v) => { cols.push(c); f.push(r => v.includes(r[c])); return q }, gt: (c, v) => { f.push(r => r[c] > v); return q },
       lte: (c, v) => { f.push(r => r[c] != null && r[c] <= v); return q }, gte: (c, v) => { f.push(r => r[c] != null && r[c] >= v); return q },
+      lt: (c, v) => { ops.push('lt'); f.push(r => r[c] != null && r[c] < v); return q },
       is: (c, v) => { f.push(r => (r[c] ?? null) === v); return q },
+      not: (c, op, v) => { if (op !== 'is' || v !== null) throw new Error('filtru not() necunoscut în clientul fals'); f.push(r => r[c] != null); return q },
       or: s => { const ps = s.split(',').map(conditie); f.push(r => ps.some(p => p(r))); return q },
       maybeSingle: () => { unul = true; return q },
       insert: scrie(t + '.insert'), update: scrie(t + '.update'), upsert: scrie(t + '.upsert'), delete: scrie(t + '.delete'),
@@ -91,7 +93,7 @@ function clientFals({ T = tabeleDeBaza(), erori = {}, poarta = null, limita = 10
           const r = (T[t] || []).filter(x => f.every(p => p(x))).sort((x, y) => (x.id ?? 0) - (y.id ?? 0)).slice(0, Math.min(lim, limita)).map(x => ({ ...x }))
           return { data: unul ? r[0] || null : r, error: null }
         }
-        const g = poarta && poarta(t, f)
+        const g = poarta && poarta(t, f, ops)
         return (g ? g.then(rezolva) : Promise.resolve(rezolva())).then(a, b)
       },
     }
@@ -265,9 +267,41 @@ dom('EchipeTab — fila „👥 Echipe” (doar citiri + simulare; echipele răm
     const v = await monteaza(clientFals({ erori: { instruiri_prezenta: 'timeout' } }))
     expect(v.q('banda-preluare').textContent).toMatch(/vineri 19\.03\.2027 \(ultima zi cu oameni pontați; echipele din instruiri nu s-au putut citi\)/)
     expect(v.q('rezumat').textContent).toMatch(/nu am putut citi echipele din instruiri \(timeout\)/); expect(v.sectiuneaLui('o:101')).toBe('pontati')
+    // ziua de referință fără echipe și nicio zi dinainte cu echipe (în fereastră) = toți la Nealocați, banda o spune
     const T = tabeleDeBaza(); T.instruiri_prezenta = T.instruiri_prezenta.map(r => ({ ...r, echipa: null }))
     const w = await monteaza(clientFals({ T }))
-    expect(w.q('banda-preluare').textContent).toMatch(/în instruiri nu sunt echipe pentru ziua aceea/); expect(w.coloaneIds()).toEqual(['nealocati'])
+    expect(w.q('banda-preluare').textContent).toMatch(/ziua aceea nu are echipe în instruiri și nici o zi dinainte, în ultimele 45 de zile: toți sunt la Nealocați/)
+    expect(w.coloaneIds()).toEqual(['nealocati'])
+  })
+  it('runda 2, B: ziua de referință are pontați dar nicio echipă → echipele din ULTIMA zi anterioară cu echipe (în fereastră); oamenii = cei pontați atunci', async () => {
+    const T = tabeleDeBaza()
+    const ins = (id, data, employee_id, echipa, prezent = true) => ({ id, proiect_id: 7, data, employee_id, echipa, prezent })
+    T.instruiri_prezenta = [
+      ...T.instruiri_prezenta.map(r => (r.data === '2027-03-19' ? { ...r, echipa: null } : r)),
+      // 12.03: echipele A / B; 107 era în A, dar NU e pontat pe 19.03 → nu intră în echipă; 104 marcat absent în instruiri → fără echipă
+      ins(20, '2027-03-12', 101, 'B'), ins(21, '2027-03-12', 102, 'B'), ins(22, '2027-03-12', 103, 'A'), ins(23, '2027-03-12', 107, 'A'), ins(24, '2027-03-12', 104, 'A', false),
+      // 10.03: mai veche decât 12.03 (nu se folosește); 01.02: în afara ferestrei de 45 de zile
+      ins(25, '2027-03-10', 105, 'C'), ins(26, '2027-02-01', 105, 'D'),
+      // alt proiect, aceeași zi: nu contează
+      { id: 27, proiect_id: 8, data: '2027-03-15', employee_id: 105, echipa: 'Z', prezent: true },
+    ]
+    const c = clientFals({ T }); const u = await monteaza(c)
+    const b = u.q('banda-preluare')
+    expect(b.getAttribute('data-alta-zi')).toBe('1')
+    expect(b.textContent).toMatch(/Preluat din vineri 19\.03\.2027 \(ultima zi cu oameni pontați; ziua aceea nu are echipe în instruiri: oamenii sunt cei pontați atunci, ECHIPELE vin din instruirile de vineri 12\.03\.2027\)/)
+    expect(u.coloaneIds()).toEqual(['nealocati', 'p:A', 'p:B'])
+    expect(u.coloanaLui('o:103')).toBe('p:A'); expect(u.coloanaLui('o:101')).toBe('p:B'); expect(u.coloanaLui('o:102')).toBe('p:B')
+    expect(u.coloanaLui('o:104')).toBe('nealocati'); expect(u.coloanaLui('o:105')).toBe('nealocati')   // pontați 19.03, fără echipă pe 12.03
+    await u.apasa(u.q('sectiune-alti')); expect(u.coloanaLui('o:107')).toBe('nealocati')               // în A pe 12.03, dar nepontat pe 19.03
+    expect(u.text()).not.toMatch(/Echipa C|Echipa D|Echipa Z/)
+    // fără nicio zi cu echipe în fereastră (doar 01.02) = toți la Nealocați
+    const T2 = tabeleDeBaza(); T2.instruiri_prezenta = [...T2.instruiri_prezenta.map(r => ({ ...r, echipa: null })), ins(30, '2027-02-01', 101, 'A')]
+    const v = await monteaza(clientFals({ T: T2 }))
+    expect(v.q('banda-preluare').textContent).toMatch(/nici o zi dinainte, în ultimele 45 de zile: toți sunt la Nealocați/); expect(v.coloaneIds()).toEqual(['nealocati'])
+    // citirea zilelor dinainte eșuată = „nu s-au putut citi” (nu „toți la Nealocați” ca și cum n-ar exista echipe), oamenii pontați rămân vizibili
+    const w = await monteaza(clientFals({ T, poarta: (t, f, ops) => (t === 'instruiri_prezenta' && ops.includes('lt') ? Promise.reject(new Error('timeout')) : null) }))
+    expect(w.q('banda-preluare').textContent).toMatch(/echipele din instruiri nu s-au putut citi/); expect(w.q('rezumat').textContent).toMatch(/nu am putut citi echipele din instruiri \(timeout\)/)
+    expect(c.scrieri).toEqual([])
   })
   it('tras cu MOUSE-ul (de azi încolo; luni și marți neschimbate); Escape / eliberare în afara țintei / pointercancel / ieșire = nimic mutat', async () => {
     const c = clientFals(); const u = await monteaza(c)
