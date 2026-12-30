@@ -1,6 +1,6 @@
 # Execuție → „👥 Echipe”: planificarea oamenilor, utilajelor și mașinilor pe echipe
 
-Stare: **PR 1 = ecran + logică + mod simulare, FĂRĂ scrieri.** Pasul 2 (salvarea) e descris mai jos ca propunere; are nevoie de aprobare (migrare + RPC).
+Stare: **PR 1 = ecran + logică + mod simulare, FĂRĂ scrieri.** PR 2 = baza de date (migrarea `20270328a`, NEAPLICATĂ; contractul în `ECHIPE_BD.md`). **PR 3 = ecranul legat de baza de date** (secțiunea „Salvarea (PR 3)” de mai jos): cât migrarea lipsește, ecranul merge exact ca în PR 1.
 
 ## Ce face (PR 1)
 
@@ -15,7 +15,7 @@ Stare: **PR 1 = ecran + logică + mod simulare, FĂRĂ scrieri.** Pasul 2 (salva
 - Om / utilaj fără alocare **oficială** pe proiect / șantier = doar o **notă discretă** în detaliile cartonașului (nu avertisment pe fiecare cartonaș; alocările oficiale sunt aproape goale azi — decizia owner-ului 30.12.2026).
 - Datele care nu s-au putut citi apar **„neverificat”** (pe cartonașele afectate și în rezumat), niciodată „în regulă”: citirea dublurilor eșuată marchează doar tipul afectat (oameni sau utilaje / mașini); vederea ITP care răspunde dar omite utilaje = „neverificat (N lipsesc din verificare)”, nu „✓”.
 - **Mod simulare**: banda „Simulare — nu se salvează nimic”; pornește din datele citite ale proiectului sau din date sintetice (150 oameni, 80 utilaje, 20 mașini, 12 echipe). Săptămânile modificate în simulare se țin **în memoria paginii** (nu se scriu nicăieri), ca preluarea zi la zi să se poată încerca peste mai multe săptămâni; se pierd la ieșirea din simulare (cu întrebare). Generatorul cu sămânță fixă rulează N mutări aleatoare și raportează: mutări, refuzate, pierduți, dublați, zile trecute schimbate, preluarea în săptămâna următoare, avertismente grave, timp, anularea completă.
-- „💾 Salvează” e dezactivat: „Salvarea vine în pasul următor”. Modificările nesalvate cer confirmare înainte de schimbarea săptămânii, a simulării / sursei datelor, a filei sau a proiectului din Execuție, la închiderea paginii și la butonul **„Înapoi” al browserului** (vezi Limite).
+- „💾 Salvează” e dezactivat cât migrarea lipsește: „Salvarea vine în pasul următor” (cu baza de date: vezi „Salvarea (PR 3)”). Modificările nesalvate cer confirmare înainte de schimbarea săptămânii, a simulării / sursei datelor, a filei sau a proiectului din Execuție, la închiderea paginii și la butonul **„Înapoi” al browserului** (vezi Limite).
 
 ## Echipele rămân de pe o zi pe alta (decizia owner-ului 30.12.2026)
 
@@ -52,6 +52,30 @@ Stare: **PR 1 = ecran + logică + mod simulare, FĂRĂ scrieri.** Pasul 2 (salva
 - **Chat-ul ERP**: lista conversațiilor în care ești membru (motorul existent din `src/chat`, pornit doar când deschizi secțiunea), cele fără drept de scriere sunt doar de citit; vezi fișierul și textul (editabil, opțional), confirmi. Trimiterea folosește **exact** încărcarea de documente a chat-ului (`trimiteDocument`: verificarea fișierului, încărcarea, reluarea) și coada de texte; cheile sunt stabile (SHA-256 al fișierului + conversația → `clientIdPartajare`), deci dublu-clicul, „Reîncearcă” și retrimiterea aceluiași fișier nu dublează mesajul. Stările: se trimite (procent) / trimis ✓ / nu s-a trimis (motivul + „Reîncearcă” cu aceeași cheie) / „nu se știe încă” (rezultat necunoscut: motorul reia singur, cu aceeași cheie). Fișierul refuzat = nici textul nu pleacă. Închiderea ferestrei cât trimiterea e nelămurită cere confirmare. **În simulare chat-ul e oprit** (butonul dezactivat, motorul nu se creează).
 - **Calculator**: „Descarcă” + „Deschide mailul” (mailto cu subiect și text, fără destinatar) + „Deschide WhatsApp Web” (doar textul). Ecranul spune clar că fișierul **nu se atașează singur**.
 - Textele mesajelor nu conțin termeni tehnici; menționează ciornele, dacă există.
+
+## Salvarea (PR 3: ecranul legat de baza de date)
+
+Codul: `src/echipePlan/echipePlanServer.js` (citirea, cererea, rezultatul, textele), `EchipeTab.jsx` (ecranul), `echipeVizibilitate.js` (cine vede fila).
+
+- **Citirea**: întâi `fn_executie_plan_citeste`. Răspunsul „funcția nu există” (migrarea neaplicată) = ecranul ca în PR 1, fără niciun mesaj. Orice altă eroare a ei = eroare vizibilă („Datele nu s-au putut citi …” + „Reîncearcă”), nu revenire tăcută la PR 1.
+  - Săptămâna **salvată**: planul vine exact din baza de date; banda „Plan salvat (ultima salvare …) · pornit din <zi>”.
+  - Săptămâna **fără plan propriu**: preluată de server din ultima săptămână salvată (echipele cu id-urile sursei); banda „Preluat din <zi> (ultima zi planificată) · nesalvat încă”.
+  - Proiectul **fără niciun plan salvat**: echipele pornesc ca în PR 1 din pontaj / instruiri, ca **propunere nesalvată** (echipe noi `n1`, `n2`…; zilele trecute rămân goale, pentru că în baza de date nu e nimic pe ele și nu se mai pot schimba).
+  - Resursele din planul salvat intră mereu în lista ecranului (și cele inactive / vândute); o resursă din plan pe care ecranul n-o mai găsește apare în rezumat, nu dispare tăcut.
+- **„💾 Salvează”** trimite `fn_executie_plan_salveaza_lot` cu `diferente(planul din baza de date, planul de pe ecran)`, versiunea și sursa citite și o **cheie per intenție** (UUID, aleasă înaintea primului `await`; aceeași cerere = aceeași cheie). O săptămână nesalvată se poate salva și fără modificări (preluarea / propunerea rămân). Peste 2.100 de mutări: refuz pe ecran, înainte de trimitere.
+  - **Dublu-clic** = o singură salvare.
+  - **Reușită**: planul se recitește din baza de date (id-urile reale, versiunea nouă); mesajul „✓ Planul a fost salvat” sau, dacă planul recitit diferă de ce era pe ecran, avertismentul galben care o spune.
+  - **Rezultat necunoscut** (legătura căzută, fără răspuns în 30 s, eroare 5xx, răspuns de neînțeles): banda „Nu știm dacă salvarea a ajuns”; planul nu se mai poate schimba (nici săptămâna, simularea) până la lămurire: **„Încearcă din nou”** retrimite cererea IDENTICĂ, cu aceeași cheie (dacă prima a ajuns, serverul întoarce rezultatul ei, „deja”, fără a doua aplicare), sau **„Reîncarcă planul salvat”** (cu întrebare). La retrimitere, refuzul „fără cont / fără drept” nu dovedește nimic (serverul îl verifică înaintea cheii): rămâne „necunoscut”, cu îndemnul de a reîncărca planul.
+  - **Ocupat** (`PLAN_OCUPAT`): „încearcă din nou peste câteva secunde”, cu aceeași cheie; munca rămâne pe ecran.
+  - **Conflict** (`PLAN_VERSIUNE`, `PLAN_DIFERENTA_INVALIDA`): nimic suprascris; banda spune cine și când a salvat (din antetul săptămânii și profil, cât se poate citi) și dacă planul salvat e deja la fel cu cel de pe ecran; munca rămâne pe ecran (se poate exporta); „Salvează” oprit până la „Reîncarcă planul salvat” (cu întrebare).
+  - **Celelalte refuzuri**: textul din `TEXTE_REFUZ` (un text pentru om pe fiecare cod din `ECHIPE_BD.md` §5, verificat în teste), fără coduri sau termeni tehnici; codul stă doar în `data-cod`, pentru teste.
+- **Dreptul**: `poate_scrie` din răspuns. Fără el = **doar citire** (banda „👁 Doar citire”): fără tras, „Mută în…”, editare, echipă nouă, bifă; „Salvează” oprit; exportul merge. Dreptul pierdut la salvare (`PLAN_FARA_DREPT`) trece ecranul pe doar citire.
+- **Simularea**: niciun apel de salvare (dovedit în test: zero apeluri, zero scrieri); citirea se face ca de obicei.
+- **Cine vede fila**: o singură regulă, `vedeFilaEchipe` (`echipeVizibilitate.js`), folosită și de bara de file din Execuție, și de ecran. Azi doar owner-ul. Pentru șefi / manageri se schimbă acolo `ECHIPE_PENTRU_CEI_CU_ACCES = true` (NEACTIVAT, așteaptă decizia owner-ului); atunci ce poate face fiecare îl decide serverul.
+- **PDF**: capul de tabel și celulele își fixează inline fiecare proprietate a stilului global al aplicației (`th` gri / majuscule, `td` 13 px), ca în CTC (#1558).
+- **Testele**: `echipePlanServer.test.js` (logica, contra contractului și a unui server fals independent, inclusiv secvențe aleatoare dus-întors), `EchipeTab.test.jsx` (secțiunea „PR 3”, toate ramurile de mai sus, cu răspunsul pierdut după COMMIT), `echipeVizibilitate.test.js`, `echipePlanExport.test.js` (PDF).
+
+Nu face încă: disponibilitatea (`disponibilitate`) și listele (`pontaj`, `alimentari`) din răspunsul serverului nu înlocuiesc încă citirile directe ale ecranului (fila o vede doar owner-ul, care le poate citi direct); se mută pe server când fila se deschide și altor conturi. Sarcinile fixate pe zilele trecute (`zile`) nu se arată separat.
 
 ## Listele din „Nealocați”
 

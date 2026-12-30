@@ -2,6 +2,7 @@
 // rescris: fișierul Excel se CITEȘTE ÎNAPOI (xlsx-js-style + arhiva cu jszip), iar PDF-ul se verifică pe paginile HTML din care e randat
 // (randarea în imagine = browserul; verificată separat, vizual, pe un PDF sintetic). Așteptările sunt numărate aici din intrare (L25).
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
 import * as XLSXmod from 'xlsx-js-style'
 import JSZip from 'jszip'
 import {
@@ -179,5 +180,28 @@ describe('PDF (pagini HTML A4, paginare controlată)', () => {
     expect(p.mime).toBe('application/pdf'); expect(p.nume.endsWith('.pdf')).toBe(true)
     await expect(construiesteFisier(d, 'docx')).rejects.toThrow(RangeError)
     expect(INALTIME_UTILA).toBeGreaterThan(1000)
+  })
+})
+
+// Paginile PDF se randează în documentul ERP, deci le atinge stilul GLOBAL din App.jsx (th: gri, MAJUSCULE, spațiere; td: 13px, padding).
+// Regula se citește din App.jsx (sursa independentă); fiecare th / td al paginilor își fixează singur fiecare proprietate pusă de ea (ca CTC #1558).
+describe('PDF: capul de tabel și celulele nu iau stilul global al aplicației', () => {
+  const css = /const css = `([\s\S]*?)`/.exec(readFileSync(new URL('../App.jsx', import.meta.url), 'utf8'))[1]
+  const regula = sel => { const m = new RegExp(`(?:^|\\n)${sel}\\{([^}]*)\\}`).exec(css); return m ? m[1].split(';').map(x => x.split(':')[0].trim()).filter(Boolean) : [] }
+  const d = pregatesteExport(intrare())
+  const pagini = paginiHtml(d, estimeaza(d))
+  const stiluri = tag => pagini.flatMap(h => [...h.matchAll(new RegExp(`<${tag}\\b[^>]*style="([^"]*)"`, 'g'))].map(m => m[1]))
+  it('regula globală există și pune majuscule / gri pe th (altfel testul nu dovedește nimic); paginile au th și td', () => {
+    expect(regula('th')).toEqual(expect.arrayContaining(['text-transform', 'letter-spacing', 'color', 'font-size']))
+    expect(regula('td')).toEqual(expect.arrayContaining(['font-size', 'padding']))
+    expect(stiluri('th').length).toBeGreaterThan(20); expect(stiluri('td').length).toBeGreaterThan(100)
+  })
+  it('fiecare th / td fixează inline fiecare proprietate a regulii globale; text negru, fără majuscule, fără spațiere', () => {
+    for (const [tag, props] of [['th', regula('th')], ['td', regula('td')]]) {
+      for (const s of stiluri(tag)) {
+        for (const p of props) expect(s.includes(`${p}:`) || (p.startsWith('border') && s.includes('border:')), `${tag} fără ${p}: ${s}`).toBe(true)
+        expect(s).toContain('text-transform:none'); expect(s).toContain('letter-spacing:normal'); expect(s).toMatch(/color:#(000|555)/)
+      }
+    }
   })
 })

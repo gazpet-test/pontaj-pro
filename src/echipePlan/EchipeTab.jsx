@@ -1,5 +1,7 @@
 // EchipeTab.jsx — fila „👥 Echipe” din Execuție: planificarea oamenilor, utilajelor și mașinilor pe echipe, pe săptămână, cu modificări pe zi.
-// DOAR planificare și DOAR citiri: nicio scriere în BD (salvarea vine în pasul 2, prin RPC, cu versiune). Fila o vede doar owner-ul până atunci.
+// DOAR planificare. Cu baza de date (migrarea 20270328a, PR 3): citirea prin fn_executie_plan_citeste, salvarea DOAR prin fn_executie_plan_salveaza_lot
+// (diferente() + versiune + cheie per intenție; echipePlanServer.js); funcția lipsă = modul de dinainte (doar simulare, „Salvează” oprit).
+// Cine vede fila: o singură regulă (echipeVizibilitate.js), azi doar owner-ul; ce poate face decide serverul (`poate_scrie`).
 // Echipele rămân de pe o zi pe alta: săptămâna fără plan propriu pornește din ultima zi planificată (banda „Preluat din …”); zilele trecute nu se schimbă.
 // Oamenii în ordinea pontării din ultima zi cu prezenți, utilajele în ordinea alimentărilor pe șantier (echipePlanListe.js), ca nimeni să nu caute prin sute.
 // Tras cu degetul / mouse-ul (tragere.js, fără librărie) + alternativa fără tras („Mută în…”, pentru tastatură și telefoane slabe).
@@ -18,6 +20,8 @@ import { pontajPeZile, ordineUtilaje, sectiuniNealocati, marcajeZi } from './ech
 import { activa, ultimulCastiga } from '../instruiriZilnice/utilajeMpApi.js'
 import { creeazaTragere, TINTA_NEALOCATI } from './tragere.js'
 import { seteazaGarda, armeazaInapoi } from './gardaParasire.js'
+import { citestePlanServer, propunereNoua, planGol, cerereSalvare, cheieNoua, salveazaPlanServer, aceeasiPlanificare, lamuresteConflict, MAX_MUTARI, TEXTE_REFUZ, TIMP_SALVARE_MS } from './echipePlanServer.js'
+import { vedeFilaEchipe } from './echipeVizibilitate.js'
 
 const G = {
   bg: '#0D1117', surface: '#161B22', card: '#1C2128', card2: '#21262D', text: '#E6EDF3', muted: '#8B949E', dim: '#6E7681', border: '#30363D',
@@ -34,6 +38,9 @@ const SEMN_NIVEL = { grav: '⛔', atentie: '⚠', neverificat: '?', nota: '·' }
 const CUL_MARCAJ = { nou: G.teal, absent: G.orange, nepontat: G.dim, alimentare: G.dim, alt_santier: G.yellow }
 const LIMITA_ISTORIC = 300
 const TEXT_PARASIRE = 'Ai modificări nesalvate în planul echipelor (în pasul acesta salvarea nu există încă). Pleci fără ele?'
+const TEXT_PARASIRE_SERVER = 'Ai modificări nesalvate în planul echipelor. Pleci fără să le salvezi?'
+const FMT_ORA = new Intl.DateTimeFormat('ro-RO', { timeZone: 'Europe/Bucharest', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+const fmtMoment = t => { const d = t ? new Date(t) : null; return d && !Number.isNaN(d.getTime()) ? FMT_ORA.format(d) : '' }
 const ETICHETA_SARCINA = { tronson: 'Tronson', activitate: 'Activitate', text: 'Text' }
 const ZI_LUNGA = ['luni', 'marți', 'miercuri', 'joi', 'vineri', 'sâmbătă', 'duminică']
 const numeZi = z => { const d = new Date(z + 'T12:00:00Z').getUTCDay(); return ZI_LUNGA[(d + 6) % 7] + ' ' + fmtZiAn(z) }
@@ -134,7 +141,7 @@ function AntetEchipa({ echipa, nr, rez, onEditeaza, onDizolva, onCompleta, bloca
         {rez && rez.atentie > 0 && <span style={{ color: G.yellow, marginLeft: 6 }}>⚠ {rez.atentie}</span>}
       </div>
       <label data-test={'completa-' + echipa.id} style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 5, fontSize: 12, fontWeight: 700, cursor: blocat ? 'default' : 'pointer',
-        color: echipa.completa ? G.green : G.muted }} title={blocat ? 'Săptămână trecută: doar citire' : 'Bifează când echipa e gata pe săptămâna aceasta; orice schimbare a echipei scoate bifa'}>
+        color: echipa.completa ? G.green : G.muted }} title={blocat ? 'Doar citire' : 'Bifează când echipa e gata pe săptămâna aceasta; orice schimbare a echipei scoate bifa'}>
         <input type="checkbox" checked={echipa.completa === true} disabled={blocat} onChange={e => onCompleta(echipa.id, e.target.checked)}
           aria-label={'Echipă completă: ' + echipa.nume} style={{ width: 17, height: 17, margin: 0 }} />
         {echipa.completa ? '✓ Echipă completă' : 'Echipă completă'}
@@ -177,13 +184,25 @@ const Coloana = memo(function Coloana({ idTinta, echipa, chei, sectiuni, deschis
 })
 
 // optiuniPdf / nav / creeazaMotor: doar pentru teste (măsurarea PDF-ului, navigator.share, motorul chat-ului)
-export default function EchipeTab({ proiect, client, isOwner = false, acum = () => new Date(), intarziereTactil = 400, verificaZiMs = 60000, optiuniPdf, nav, creeazaMotor }) {
+// vede = cine vede fila (o singură regulă: echipeVizibilitate.js); isOwner rămâne doar pentru citirile HR (concedii, autorizații)
+export default function EchipeTab({ proiect, client, isOwner = false, vede = vedeFilaEchipe({ isOwner }), acum = () => new Date(), intarziereTactil = 400, verificaZiMs = 60000, timpSalvareMs = TIMP_SALVARE_MS, optiuniPdf, nav, creeazaMotor }) {
   const proiectId = proiect?.id ?? null
   const [luni, setLuni] = useState(() => luniaSaptamanii(ziRoAzi(acum())))
   const [simulare, setSimulare] = useState(false)
   const [sursa, setSursa] = useState('proiect')   // în simulare: 'proiect' (datele citite) | 'sintetic'
   const [reincarcare, setReincarcare] = useState(0)
-  const [date, setDate] = useState(null)          // { plan0, ctx, corectii, liste, cheie, dinMemorie }
+  // { plan0, planBaza, server, ctx, corectii, liste, cheie, dinMemorie }: plan0 = ce arată ecranul la pornire; planBaza = planul SERVERULUI
+  // (de la el se calculează diferența de salvat; la o săptămână fără plan în server = planul gol, iar propunerea din pontaj e o schimbare);
+  // server = { disponibil: false } (funcția lipsește: modul de azi) | { disponibil: true, versiune, sursa, poateScrie, modificatLa, saptamanaId, preluatDin }
+  const [date, setDate] = useState(null)
+  // salvarea: null | { stare: 'trimite' } | { stare: 'necunoscut', text } | { stare: 'refuz', cod, actiune, text } | { stare: 'conflict', text, … }
+  const [salv, setSalv] = useState(null)
+  const salvRef = useRef(null); salvRef.current = salv
+  const inZbor = useRef(false)                     // o singură salvare odată (dublu-clicul = o salvare), setat ÎNAINTEA primului await
+  const intentie = useRef(null)                    // { cheie, json, date, necunoscut }: cheia rămâne a ACESTEI cereri până la un rezultat dovedit
+  const dupaIncarcare = useRef(null)               // mesajul de după salvare, arătat după recitire
+  const montat = useRef(true)
+  useEffect(() => { montat.current = true; return () => { montat.current = false } }, [])
   const [eroare, setEroare] = useState(null)
   const [ist, setIst] = useState(null)
   const [ziIdx, setZiIdx] = useState(0)
@@ -221,8 +240,20 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   const plan = ist?.prezent || null
   const modificat = !!(ist && date && ist.prezent !== date.plan0)
   const inMemorie = simulare && Object.keys(memorie.current[cheieMem] || {}).length > 0
-  const arePierderi = modificat || inMemorie
+  // o salvare în zbor sau nelămurită (rezultat necunoscut) se pierde și ea la plecare: întrebare
+  const salvareDeschisa = salv?.stare === 'trimite' || salv?.stare === 'necunoscut'
+  const arePierderi = modificat || inMemorie || salvareDeschisa
   const modRefM = useRef(false); modRefM.current = arePierderi
+  // modul cu bază de date: funcția de citire există și nu suntem în simulare. În simulare NU se scrie nimic (niciun apel de salvare).
+  const srv = date?.server || null
+  const modServer = !simulare && srv?.disponibil === true
+  const doarCitire = modServer && srv.poateScrie !== true
+  // motivul pentru care planul nu se poate schimba acum (null = se poate); verificat la FIECARE aplicare (ruleaza, anulare / refacere, tras)
+  const blocaj = doarCitire ? 'planul e doar de citit (contul nu are drept de modificare pe acest proiect)'
+    : salv?.stare === 'trimite' ? 'salvarea e în curs'
+      : salv?.stare === 'necunoscut' ? 'salvarea de mai devreme nu e încă lămurită (reîncearcă sau reîncarcă planul)' : null
+  const blocajRef = useRef(null); blocajRef.current = blocaj
+  const textParasire = useRef(TEXT_PARASIRE); textParasire.current = modServer ? TEXT_PARASIRE_SERVER : TEXT_PARASIRE
 
   const arata = useCallback((text, tip = 'ok') => setMesaj({ text, tip }), [])
   // Ziua recitită din ceas în momentul APLICĂRII (mutare, confirmare, anulare, refacere, dizolvare, sarcină, redenumire, echipă nouă).
@@ -237,23 +268,28 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   }, [arata])
   // fila lăsată deschisă peste miezul nopții, fără nicio acțiune: ecranul se actualizează singur
   useEffect(() => {
-    if (!isOwner) return undefined
+    if (!vede) return undefined
     const t = setInterval(() => {
       const z = ziRoAzi(acumRef.current())
       if (z !== aziRef.current) { setAzi(z); arata(`A trecut miezul nopții: azi e ${numeZi(z)}; zilele de dinainte nu se mai schimbă.`, 'info') }
     }, verificaZiMs)
     return () => clearInterval(t)
-  }, [isOwner, verificaZiMs, arata])
+  }, [vede, verificaZiMs, arata])
 
   // ── încărcarea (L24: generație + id-ul proiectului; schimbarea proiectului / săptămânii în timpul citirii nu amestecă datele) ──
   const cititor = useRef(null)
   if (!cititor.current) cititor.current = ultimulCastiga()
+  // Citirea planului: ÎNTÂI fn_executie_plan_citeste. Funcția lipsă (migrarea neaplicată) = modul de azi, fără mesaj; orice altă eroare a ei =
+  // eroare vizibilă (nu ocolire tăcută, L18). Cu plan în server (salvat / preluat de server) planul vine de acolo; fără, pornește din pontaj ca
+  // PROPUNERE nesalvată (echipele noi n1, n2…, zilele trecute goale: în server nu e nimic pe ele).
   useEffect(() => {
-    if (!isOwner || proiectId == null) return undefined
+    if (!vede || proiectId == null) return undefined
     const g = cititor.current.nou()
     setDate(null); setIst(null); setEroare(null); setSelectie(new Set()); setRaport(null); setConfirmare(null); setConfirmaCompleta(null); setExportDeschis(false); setMesaj(null)
+    setSalv(null); intentie.current = null
     const mem = simulare ? (memorie.current[cheieMem] ||= {}) : {}
-    const ziPreluare = ultimaZiPlanificata(mem, luni)   // în pasul 2: ultima zi planificată din BD; acum doar memoria simulării
+    const ziPreluare = ultimaZiPlanificata(mem, luni)   // în simulare: memoria simulării are prioritate (preluarea se încearcă peste mai multe săptămâni)
+    const amanat = dupaIncarcare.current   // se consumă doar de încărcarea care se și aplică (o încărcare anulată nu-l pierde)
     ;(async () => {
       try {
         let rez
@@ -262,24 +298,39 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
           const s = genereazaSintetic({ saptamana: luni, samanta: 1 })
           const p = ziPreluare ? preiaPlan({ sursa: ziPreluare, saptamana: luni, resurse: s.plan.ordine.map(c => s.plan.resurse[c]) }).plan : s.plan
           rez = { plan0: p, ctx: s.ctx, corectii: [], liste: { siteId: s.siteId, pz: pontajPeZile(s.pontaj, s.siteId), activeMeta: s.active, alimentari: s.alimentari, alocariUtilaje: [],
-            pontaj: { stare: 'ok' }, alimentare: { stare: 'ok' }, instruiri: { stare: 'ok' } } }
+            pontaj: { stare: 'ok' }, alimentare: { stare: 'ok' }, instruiri: { stare: 'ok' } }, server: { disponibil: false } }
         } else {
-          const r = await incarcaPlanProiect(client, { proiectId, luni, esteOwner: isOwner === true, ziPreluare, azi: aziAcum })
-          rez = { plan0: r.plan, ctx: r.ctx, corectii: r.corectii, liste: r.liste }
+          const cs = await citestePlanServer(client, { proiectId, luni })
+          if (!cititor.current.curent(g)) return
+          const st = cs.disponibil ? cs.raspuns.stare : null
+          const r = await incarcaPlanProiect(client, { proiectId, luni, esteOwner: isOwner === true, ziPreluare, azi: aziAcum, stareServer: ziPreluare ? null : st })
+          const server = cs.disponibil ? { disponibil: true, versiune: st.versiune, sursa: st.sursa, poateScrie: cs.raspuns.poate_scrie, modificatLa: st.modificat_la,
+            saptamanaId: st.saptamana_id, preluatDin: st.preluat_din } : { disponibil: false }
+          rez = { plan0: r.plan, planBaza: r.plan, ctx: r.ctx, corectii: r.corectii, liste: r.liste, server }
+          // fără plan în server (nici salvat, nici de preluat): propunerea din pontaj se salvează ca echipe NOI peste planul gol
+          if (cs.disponibil && !simulare && st.versiune === 0 && st.sursa === null) rez = { ...rez, plan0: propunereNoua(r.plan, aziAcum), planBaza: planGol(r.plan) }
         }
         if (!cititor.current.curent(g)) return
         if (mem[luni]) rez = { ...rez, plan0: mem[luni], dinMemorie: true }   // săptămâna planificată deja în simulare
-        setDate({ ...rez, cheie: `${proiectId}|${luni}|${simulare ? sursa : 'real'}` })
+        setDate({ ...rez, planBaza: rez.planBaza || rez.plan0, cheie: `${proiectId}|${luni}|${simulare ? sursa : 'real'}` })
         setIst(istoricNou(rez.plan0))
         const iAzi = rez.plan0.zile.indexOf(aziAcum)
         setZiIdx(iAzi >= 0 ? iAzi : 0)
         setAzi(aziAcum)   // datele noi se arată cu ziua citită la încărcare
+        if (amanat) {
+          dupaIncarcare.current = null
+          const la = amanat.deja ? 'Salvarea era deja făcută (răspunsul se pierduse pe drum)' : 'Planul a fost salvat'
+          if (aceeasiPlanificare(amanat.planTrimis, rez.plan0)) setMesaj({ text: `✓ ${la}. Ce vezi e planul din baza de date.`, tip: 'ok' })
+          else setMesaj({ text: `${la}, dar planul din baza de date diferă de ce aveai pe ecran (altcineva l-a schimbat între timp sau zilele trecute au rămas cum erau). Ce vezi acum e planul salvat.`, tip: 'warn' })
+        }
       } catch (e) {
-        if (cititor.current.curent(g)) setEroare(e?.message || String(e))
+        if (!cititor.current.curent(g)) return
+        if (amanat) dupaIncarcare.current = null
+        setEroare((amanat ? 'Planul a fost salvat, dar nu s-a putut reciti. ' : '') + (e?.message || String(e)))
       }
     })()
     return () => cititor.current.invalideaza()
-  }, [client, proiectId, luni, simulare, sursa, reincarcare, isOwner]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [client, proiectId, luni, simulare, sursa, reincarcare, vede]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── fereastra „Exportă / trimite”: ACEEAȘI gardă ca în fereastră (trimitere în chat în curs = întrebare) pe orice cale care o închide
   // din afară: săptămâna, simularea, sursa, fila / proiectul în Execuție, închiderea paginii, butonul „Înapoi” ──
@@ -303,7 +354,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
     return () => w.removeEventListener('click', laClic, true)
   }, [exportInCurs]) // eslint-disable-line react-hooks/exhaustive-deps
   // ── „modificări nesalvate”: întrebare înainte de a pleca (fila / proiectul în Execuție, închiderea paginii, butonul „Înapoi” al browserului) ──
-  const potPleca = () => potOpriExportul() && (!modRefM.current || window.confirm(TEXT_PARASIRE))
+  const potPleca = () => potOpriExportul() && (!modRefM.current || window.confirm(textParasire.current))
   useEffect(() => {
     seteazaGarda(potPleca)
     const laInchidere = e => { if (modRefM.current || exportInCursRef.current) { e.preventDefault(); e.returnValue = '' } }
@@ -328,6 +379,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   const ruleaza = useCallback((fn, textOk, { vazuta, bifaExplicita = false } = {}) => {
     const cur = istRef.current
     if (!cur) return null
+    if (blocajRef.current) { arata('Nu s-a schimbat nimic: ' + blocajRef.current, 'err'); return null }
     const z = ziuaCurenta(vazuta)
     if (!z) return null
     const r = fn(cur.prezent, z)
@@ -351,6 +403,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   const cereMutare = useCallback((chei, tinta, vazuta = aziRef.current) => {
     const cur = istRef.current
     if (!cur || !chei.length) return
+    if (blocajRef.current) { arata('Nu s-a schimbat nimic: ' + blocajRef.current, 'err'); return }
     const z = ziuaCurenta(vazuta)
     if (!z) return
     const optiuni = { mod: modRef.current, zi: cur.prezent.zile[ziRef.current], azi: z }
@@ -376,7 +429,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   useEffect(() => { tragere.current?.anuleaza(); gestRef.current = null }, [date, ziIdx, azi])
   const laApasare = useCallback((e, cheie) => {
     const p = istRef.current?.prezent
-    if (!p) return
+    if (!p || blocajRef.current) return   // doar citire / salvare în curs sau nelămurită: nu pornește nicio tragere
     const sel = selRef.current
     const chei = sel.has(cheie) ? p.ordine.filter(c => sel.has(c)) : [cheie]
     gestRef.current = { date: dateRef.current, zi: ziRef.current, azi: aziRef.current }
@@ -415,6 +468,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   const pasIstoric = useCallback(inapoi => {
     const cur = istRef.current
     if (!cur || !(inapoi ? cur.trecut.length : cur.viitor.length)) return
+    if (blocajRef.current) { arata(`Nu s-a ${inapoi ? 'anulat' : 'refăcut'} nimic: ` + blocajRef.current, 'err'); return }
     const z = ziuaCurenta()
     if (!z) return
     const nou = inapoi ? anuleaza(cur) : reface(cur)
@@ -454,16 +508,79 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   const dif = useMemo(() => (modificat ? diferente(date.plan0, plan) : null), [modificat, date, plan])
 
   // schimbarea săptămânii: în simulare săptămâna modificată rămâne în memoria simulării (ca următoarea s-o preia); altfel se întreabă
+  // cât o salvare e în zbor sau nelămurită, săptămâna / simularea / sursa nu se schimbă (rezultatul ei trebuie lămurit pe ACEST plan)
+  const salvareOcupata = () => {
+    const s = salvRef.current?.stare
+    if (s !== 'trimite' && s !== 'necunoscut') return false
+    arata(s === 'trimite' ? 'Așteaptă să se termine salvarea.' : 'Lămurește întâi salvarea de mai devreme (reîncearcă sau reîncarcă planul).', 'err')
+    return true
+  }
   const schimbaSaptamana = d => {
-    if (!potOpriExportul()) return
+    if (salvareOcupata() || !potOpriExportul()) return
     if (simulare) {
       const cur = istRef.current, mem = (memorie.current[cheieMem] ||= {})
       if (cur && dateRef.current && (cur.prezent !== dateRef.current.plan0 || mem[luni])) mem[luni] = cur.prezent
-    } else if (modRefM.current && !window.confirm(TEXT_PARASIRE)) return
+    } else if (modRefM.current && !window.confirm(textParasire.current)) return
     setLuni(l => adaugaZile(l, 7 * d))
   }
-  const comutaSimulare = () => { if (!potPierde()) return; memorie.current = {}; setSimulare(s => !s); setSursa('proiect') }
+  const comutaSimulare = () => { if (salvareOcupata() || !potPierde()) return; memorie.current = {}; setSimulare(s => !s); setSursa('proiect') }
   const alegeSursa = s => { if (s === sursa || !potPierde()) return; memorie.current = {}; setSursa(s) }
+
+  // ── Salvarea (doar cu baza de date și NICIODATĂ în simulare) ──
+  // Cererea = diferente(planul serverului, planul de pe ecran) + versiunea și sursa citite. Cheia: una pe intenție, aleasă ÎNAINTEA primului await;
+  // aceeași cerere (aceeași bază, același conținut) = aceeași cheie (reîncercarea după „ocupat” sau după un rezultat necunoscut nu dublează nimic).
+  // Rezultat necunoscut = planul rămâne blocat până la lămurire (reîncercare identică sau recitire); un refuz = nimic scris, munca rămâne pe ecran.
+  const salveaza = async () => {
+    if (inZbor.current) return                       // dublu-clic = o singură salvare
+    const d = dateRef.current, cur = istRef.current
+    if (simulare || !d || !cur || d.server?.disponibil !== true || d.server.poateScrie !== true) return
+    const dif = diferente(d.planBaza, cur.prezent)
+    if (dif.mutari.length > MAX_MUTARI) { setSalv({ stare: 'refuz', cod: 'PLAN_PREA_MULTE_MUTARI', ...TEXTE_REFUZ.PLAN_PREA_MULTE_MUTARI }); return }
+    const fara = cerereSalvare({ proiectId, luni: d.planBaza.saptamana, versiune: d.server.versiune, sursa: d.server.sursa, diferente: dif, cheie: null })
+    const json = JSON.stringify(fara)
+    let it = intentie.current
+    if (!(it && it.date === d && it.json === json)) {
+      // altă intenție; una nelămurită nu se înlocuiește (planul e blocat cât e nelămurită, deci nu se ajunge aici)
+      if (it?.necunoscut) { arata('Lămurește întâi salvarea de mai devreme (reîncearcă sau reîncarcă planul).', 'err'); return }
+      it = { cheie: cheieNoua(), json, date: d, necunoscut: false }
+      intentie.current = it
+    }
+    inZbor.current = true
+    setSalv({ stare: 'trimite' }); setMesaj(null)
+    const planTrimis = cur.prezent
+    let r
+    try {
+      r = await salveazaPlanServer(client, { ...fara, cheie: it.cheie }, { timpMs: timpSalvareMs, dupaNecunoscut: it.necunoscut })
+    } finally { inZbor.current = false }
+    if (!montat.current || dateRef.current !== d) return
+    if (r.rez === 'ok') {
+      intentie.current = null
+      dupaIncarcare.current = { planTrimis, deja: r.raspuns.deja === true }
+      setSalv(null)
+      setReincarcare(k => k + 1)                     // planul se recitește din baza de date (versiunea nouă, id-urile reale)
+      return
+    }
+    if (r.rez === 'necunoscut') { it.necunoscut = true; setSalv({ stare: 'necunoscut', text: r.text }); return }
+    // refuz sigur: nimic scris
+    if (r.actiune !== 'reincearca' && r.actiune !== 'relogare') intentie.current = null
+    if (r.actiune === 'fara_drept') setDate(x => (x === d ? { ...x, server: { ...x.server, poateScrie: false } } : x))
+    if (r.actiune === 'conflict') {
+      setSalv({ stare: 'conflict', cod: r.cod, text: r.text, lamurire: null })
+      const l = await lamuresteConflict(client, { proiectId, luni: d.planBaza.saptamana, resurse: cur.prezent.ordine.map(c => cur.prezent.resurse[c]), curent: istRef.current?.prezent || cur.prezent })
+      if (montat.current && dateRef.current === d) setSalv(s => (s?.stare === 'conflict' ? { ...s, lamurire: l } : s))
+      return
+    }
+    setSalv({ stare: 'refuz', cod: r.cod, actiune: r.actiune, text: r.text })
+  }
+  // recitirea planului din baza de date (după conflict, refuz sau rezultat necunoscut); pierde ce e nesalvat pe ecran → întrebare
+  const reincarcaPlan = () => {
+    if (inZbor.current) return
+    const s = salvRef.current
+    const intreb = s?.stare === 'necunoscut' ? 'Dacă salvarea de mai devreme n-a ajuns, modificările de pe ecran se pierd (le poți exporta înainte). Reîncarci planul din baza de date?'
+      : modRefM.current ? 'Modificările tale de pe ecran se pierd (le poți exporta înainte). Reîncarci planul din baza de date?' : null
+    if (intreb && !window.confirm(intreb)) return
+    intentie.current = null; setSalv(null); setReincarcare(k => k + 1)
+  }
 
   const adaugaEchipa = () => { const r = ruleaza((p, z) => echipaNoua(p, numeNou, null, { azi: z }), 'Echipă nouă adăugată'); if (r?.ok) setNumeNou(null) }
   const ruleazaGenerator = () => {
@@ -473,13 +590,37 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
     setRaport({ ...ruleazaMutariAleatoare(plan, harta, { n, samanta: sam, ceas, azi }), n, samanta: sam })
   }
 
-  if (!isOwner) {
+  if (!vede) {
     return <div data-test="echipe-ascunsa" style={{ padding: '24px 28px', color: G.muted, fontSize: 13 }}>Fila „Echipe” e în pregătire; deocamdată o vede doar administratorul.</div>
   }
 
   const zile = plan?.zile || []
   const nrSel = selectie.size
   const saptTrecuta = !!plan && zile[6] < azi
+  // ce se salvează: diferența față de planul SERVERULUI; o săptămână nesalvată se poate salva și fără modificări (preluarea / propunerea rămân)
+  const difSalvare = modServer && plan && date ? diferente(date.planBaza, plan) : null
+  const deMaterializat = modServer && !!plan && srv.versiune === 0 && (srv.sursa !== null || plan.echipe.length > 0)
+  const areCeSalva = !!difSalvare && (!difSalvare.gol || deMaterializat)
+  const necunoscut = salv?.stare === 'necunoscut'
+  const motivSalvareOprita = !modServer ? null
+    : doarCitire ? 'Doar citire: contul nu are drept de modificare pe acest proiect'
+      : saptTrecuta ? 'Săptămâna s-a încheiat: planul ei rămâne doar de citit'
+        : salv?.stare === 'trimite' ? 'Se salvează…'
+          : salv?.stare === 'conflict' || salv?.actiune === 'reincarca' ? 'Reîncarcă întâi planul din baza de date'
+            : !areCeSalva && !necunoscut ? 'Nimic de salvat' : null
+  const butonSalveaza = !modServer
+    ? (<>
+      <button disabled title={simulare ? 'În simulare nu se salvează nimic' : 'Salvarea vine în pasul următor'} data-test="buton-salveaza" style={{ ...S.btn, opacity: 0.55, cursor: 'not-allowed' }}>💾 Salvează</button>
+      <span style={{ fontSize: 11, color: G.muted }}>{simulare ? 'Simulare: nu se salvează nimic' : 'Salvarea vine în pasul următor'}</span>
+    </>)
+    : (<>
+      <button disabled={!!motivSalvareOprita} onClick={salveaza} data-test="buton-salveaza" data-necunoscut={necunoscut ? '1' : undefined}
+        title={motivSalvareOprita || (necunoscut ? 'Retrimite aceeași salvare (nu se face de două ori)' : 'Salvează planul săptămânii')}
+        style={{ ...S.btn, ...(motivSalvareOprita ? { opacity: 0.55, cursor: 'not-allowed' } : { background: G.green, color: G.bg, borderColor: G.green }) }}>
+        {salv?.stare === 'trimite' ? '⏳ Se salvează…' : necunoscut ? '↻ Reîncearcă salvarea' : '💾 Salvează'}
+      </button>
+      {motivSalvareOprita && salv?.stare !== 'trimite' && <span data-test="salvare-motiv" style={{ fontSize: 11, color: G.muted }}>{motivSalvareOprita}</span>}
+    </>)
   const ziBlocata = !!plan && ziTrecuta(plan, ziIdx, azi)
   const butonAnuleaza = <button style={S.btn} disabled={!ist?.trecut.length} onClick={() => pasIstoric(true)} data-test="anuleaza" title="Anulează ultima modificare" aria-label="Anulează">↶{ingust ? '' : ' Anulează'}</button>
   const butonReface = <button style={S.btn} disabled={!ist?.viitor.length} onClick={() => pasIstoric(false)} data-test="reface" title="Refă" aria-label="Refă">↷{ingust ? '' : ' Refă'}</button>
@@ -503,9 +644,14 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
         </button>
         <button disabled={!plan} onClick={() => setExportDeschis(true)} data-test="buton-export" title="Excel sau PDF; apoi îl trimiți tu: telefon, chat-ul ERP, mail, WhatsApp"
           style={{ ...S.btn, color: G.teal, borderColor: G.teal + '88' }}>📤 Exportă / Trimite</button>
-        <button disabled title="Salvarea vine în pasul următor" data-test="buton-salveaza" style={{ ...S.btn, opacity: 0.55, cursor: 'not-allowed' }}>💾 Salvează</button>
-        <span style={{ fontSize: 11, color: G.muted }}>Salvarea vine în pasul următor</span>
+        {butonSalveaza}
       </div>
+      {modServer && doarCitire && (
+        <div data-test="doar-citire" style={{ fontSize: 12, color: G.muted, background: G.surface, border: `1px solid ${G.border}`, borderRadius: 8, padding: '6px 10px', marginBottom: 10 }}>
+          👁 Doar citire: poți vedea și exporta planul, dar contul tău nu are drept să-l modifice pe acest proiect.
+        </div>
+      )}
+      {salv && salv.stare !== 'trimite' && <BandaSalvare salv={salv} onReincearca={salveaza} onReincarca={reincarcaPlan} />}
 
       {simulare && cuUnelte && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10, fontSize: 12.5 }}>
@@ -540,7 +686,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
       {!plan && !eroare && <div data-test="echipe-incarcare" style={{ color: G.muted, fontSize: 13, padding: '20px 0' }}>Se încarcă planul…</div>}
 
       {plan && (<>
-        <BandaPreluare plan={plan} date={date} saptTrecuta={saptTrecuta} modificat={modificat} />
+        <BandaPreluare plan={plan} date={date} saptTrecuta={saptTrecuta} modificat={modificat} server={modServer ? srv : null} />
         {plan.echipe.length > 0 && (() => {
           const n = echipeComplete(plan)
           return <div data-test="numarator-complete" style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8, color: n.complete === n.total ? G.green : G.text }}>
@@ -586,7 +732,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
               style={{ ...S.chip, opacity: tipuri[k] ? 1 : 0.45, borderColor: tipuri[k] ? G.blue : G.border }}>{t}</button>
           ))}
           {!ingust && butonAnuleaza}{!ingust && butonReface}
-          {!saptTrecuta && (numeNou === null
+          {!saptTrecuta && !doarCitire && (numeNou === null
             ? <button style={{ ...S.btn, color: G.green }} onClick={() => setNumeNou('')} data-test="echipa-noua">＋ Echipă nouă</button>
             : (
               <span style={{ display: 'inline-flex', gap: 6 }}>
@@ -603,7 +749,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
         <RezumatVerificari ctx={date.ctx} liste={liste} rezumat={rezumat} corectii={date.corectii} zi={zile[ziIdx]} resurseNeverificate={resurseNeverificate} compact={ingust} />
 
         {/* ── selecția + alternativa fără tras ── */}
-        {nrSel > 0 && (
+        {nrSel > 0 && !doarCitire && (
           <div data-test="bara-selectie" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', background: G.blue + '18', border: `1px solid ${G.blue}55`, borderRadius: 10, padding: '6px 10px', marginBottom: 8, position: ingust ? 'sticky' : 'static', top: 60, zIndex: 20 }}>
             <b style={{ fontSize: 12.5 }}>{nrSel} selectat{nrSel === 1 ? '' : 'e'}</b>
             <select value={mutaIn} onChange={e => setMutaIn(e.target.value)} aria-label="Mută în" data-test="muta-in" style={S.input}>
@@ -628,7 +774,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
               <Coloana key={id} idTinta={e ? e.id : TINTA_NEALOCATI} echipa={e} chei={filtrate[id]} sectiuni={e ? null : sectiuni} deschise={deschise} onPliaza={laPliere}
                 cautareActiva={!!cautare.trim()} totalChei={coloane[id].length} resurse={plan.resurse} harta={harta} marcaje={marcaje} plan={plan} ziIdx={ziIdx}
                 selectie={selectie} onComuta={comuta} onApasa={laApasare} nr={numaratori(plan, coloane[id])} rez={e ? rezumat?.peEchipa[e.id] : null} ingust={ingust}
-                onEditeaza={laEditare} onDizolva={laDizolvare} onCompleta={laCompleta} blocat={saptTrecuta} />
+                onEditeaza={laEditare} onDizolva={laDizolvare} onCompleta={laCompleta} blocat={saptTrecuta || doarCitire} />
             )
           })}
         </div>
@@ -683,12 +829,16 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
 
 // banda discretă „Preluat din <zi>”: de unde a pornit săptămâna (ultima zi planificată / ultima zi cu pontaj) + săptămâna trecută = doar citire
 // Ziua de referință fără echipe în instruiri (runda 2, varianta B): echipele vin din ultima zi anterioară cu echipe, iar banda o spune clar (galben).
-function BandaPreluare({ plan, date, saptTrecuta, modificat }) {
+// Cu baza de date (`server`): săptămâna salvată = „Plan salvat …”; cea nesalvată (preluată / propusă din pontaj) o spune („Salvează” o păstrează).
+function BandaPreluare({ plan, date, saptTrecuta, modificat, server = null }) {
   const p = plan.preluatDin
   const ins = date?.liste?.instruiri
   const dinAltaZi = plan.sursaPreluare === 'pontaj' && !date?.dinMemorie && ins?.stare === 'ok' && ins.cautatInapoi === true
   const fereastra = 'ultimele ' + FEREASTRA_PONTAJ_ZILE + ' de zile'
-  const text = date?.dinMemorie ? 'Săptămână planificată în simularea curentă'
+  const nesalvat = server && server.versiune === 0 ? (p || plan.echipe.length ? ' · nesalvat încă: „Salvează” îl păstrează' : '') : ''
+  const text = server && server.versiune > 0
+    ? `Plan salvat${server.modificatLa ? ' (ultima salvare ' + fmtMoment(server.modificatLa) + ')' : ''}${server.preluatDin ? ` · pornit din ${numeZi(server.preluatDin)}` : ''}`
+    : date?.dinMemorie ? 'Săptămână planificată în simularea curentă'
     : !p ? `Nicio zi planificată și nicio zi cu pontaj în ${fereastra}: echipele pornesc goale`
       : plan.sursaPreluare === 'pontaj' ? `Preluat din ${numeZi(p)} (ultima zi cu oameni pontați; ${
         ins?.stare && ins.stare !== 'ok' ? 'echipele din instruiri nu s-au putut citi'
@@ -702,7 +852,30 @@ function BandaPreluare({ plan, date, saptTrecuta, modificat }) {
     <div data-test="banda-preluare" data-alta-zi={dinAltaZi ? '1' : undefined}
       style={dinAltaZi ? { fontSize: 12, color: G.yellow, background: G.yellow + '18', border: `1px solid ${G.yellow}`, borderRadius: 8, padding: '6px 10px', marginBottom: 8 }
         : { fontSize: 11.5, color: G.muted, marginBottom: 8 }}>
-      ↪ {text}{modificat ? ' · modificat' : ''}{saptTrecuta ? ' · săptămână trecută: doar citire' : ''}
+      ↪ {text}{nesalvat}{modificat ? ' · modificat' : ''}{saptTrecuta ? ' · săptămână trecută: doar citire' : ''}
+    </div>
+  )
+}
+
+// Starea salvării, pentru om (fără termeni tehnici): rezultat necunoscut (reîncercare identică / recitire), conflict (cine / când a salvat,
+// munca rămâne pe ecran, reîncărcarea la cerere), refuz (ce s-a întâmplat și ce poate face omul). Codul stabil stă doar în data-cod (pentru teste).
+function BandaSalvare({ salv, onReincearca, onReincarca }) {
+  const l = salv.lamurire
+  const cul = salv.stare === 'necunoscut' || salv.stare === 'conflict' ? G.yellow : G.red
+  const detaliu = salv.stare !== 'conflict' ? null
+    : !l ? 'Caut ce s-a schimbat…'
+      : [l.cine || l.la ? `Ultima salvare: ${[l.cine, l.la && fmtMoment(l.la)].filter(Boolean).join(', ')}.` : 'Nu am putut afla cine a salvat.',
+        l.identic ? 'Planul salvat e deja la fel cu cel de pe ecran: îl poți reîncărca fără să pierzi nimic.' : 'Ca să vezi planul salvat, reîncarcă-l (modificările de pe ecran se pierd; le poți exporta înainte).'].join(' ')
+  return (
+    <div data-test="banda-salvare" data-stare={salv.stare} data-cod={salv.cod || undefined}
+      style={{ background: cul + '18', border: `1px solid ${cul}`, color: cul, borderRadius: 10, padding: '8px 12px', marginBottom: 10, fontSize: 12.5, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+      <span style={{ flex: '1 1 260px' }}>{salv.text}{detaliu && <span data-test="salvare-detaliu" style={{ display: 'block', marginTop: 3, color: G.text }}>{detaliu}</span>}</span>
+      {(salv.stare === 'necunoscut' || salv.actiune === 'reincearca') && (
+        <button data-test="salvare-reincearca" style={{ ...S.btn, background: G.green, color: G.bg, borderColor: G.green }} onClick={onReincearca}>↻ Încearcă din nou</button>
+      )}
+      {(salv.stare === 'necunoscut' || salv.stare === 'conflict' || salv.actiune === 'reincarca') && (
+        <button data-test="salvare-reincarca" style={S.btn} onClick={onReincarca}>↻ Reîncarcă planul salvat</button>
+      )}
     </div>
   )
 }

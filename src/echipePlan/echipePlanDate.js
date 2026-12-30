@@ -14,6 +14,7 @@ import { activa } from '../instruiriZilnice/utilajeMpApi.js'
 import { citesteToate } from '../lib/citireCompleta.js'
 import { creeazaPlan, preiaPlan, zileSaptamana, adaugaZile, cheieOm, cheieActiv, tipResursaDinCategorie, eSudor } from './echipePlanLogica.js'
 import { pontajPeZile, ziReferinta, samantaDinPontaj, ordineUtilaje, literePeOm, ultimaZiCuEchipe } from './echipePlanListe.js'
+import { planDinServer, resurseDinStare } from './echipePlanServer.js'
 
 const curat = s => String(s ?? '').replace(/\s+/g, ' ').trim()
 const mesaj = e => curat(e?.message || e) || 'eroare necunoscută'
@@ -41,7 +42,9 @@ async function verificare(fn) {
 //   pornește din ULTIMA zi planificată dinaintea ei; dacă nu există niciuna, din ultima zi anterioară cu oameni prezenți (grupați după instruiri).
 //   ziPreluare: { zi, echipe, baza } — ziua din care se preia (calculată de apelant cu ultimaZiPlanificata), sau null.
 //   azi: ziua de azi (ora României) — doar pentru ordinea utilajelor și etichetele „alimentat ieri”.
-export async function incarcaPlanProiect(client, { proiectId, luni, esteOwner = false, ziPreluare = null, azi = null }) {
+//   stareServer: `stare` din fn_executie_plan_citeste (PR 3) sau null (funcția lipsește / simulare cu memorie). Cu plan în server (salvat sau
+//   preluat de server) planul vine EXACT de acolo (planDinServer); fără plan în server, săptămâna pornește ca înainte din pontaj (propunere nesalvată).
+export async function incarcaPlanProiect(client, { proiectId, luni, esteOwner = false, ziPreluare = null, azi = null, stareServer = null }) {
   const pid = Number(proiectId)
   if (!Number.isInteger(pid) || pid <= 0) throw new Error('proiect invalid')
   const zile = zileSaptamana(luni), dum = zile[6]
@@ -79,9 +82,11 @@ export async function incarcaPlanProiect(client, { proiectId, luni, esteOwner = 
   const pz = rPontaj.stare === 'ok' ? pontajPeZile(rPontaj.date, site) : null
 
   // ── de unde pornește săptămâna: ultima zi planificată, altfel ultima zi cu prezenți (echipele din instruiri) ──
-  let sursa = ziPreluare, sursaPreluare = ziPreluare ? 'plan' : null, instruiri = { stare: 'ok' }, faraEchipa = []
+  const arePlanServer = !!stareServer && (stareServer.versiune > 0 || stareServer.sursa !== null)
+  const dinServer = stareServer ? resurseDinStare(stareServer) : { employeeIds: [], activeIds: [] }
+  let sursa = arePlanServer ? null : ziPreluare, sursaPreluare = sursa ? 'plan' : null, instruiri = { stare: 'ok' }, faraEchipa = []
   let ordineSursa = []
-  if (!sursa && pz) {
+  if (!sursa && pz && !arePlanServer) {
     const R = ziReferinta(pz, luni)
     if (R) {
       const ri = await verificare(() => toate(() => client.from('instruiri_prezenta').select('id,employee_id,echipa,prezent').eq('proiect_id', pid).eq('data', R)))
@@ -106,7 +111,7 @@ export async function incarcaPlanProiect(client, { proiectId, luni, esteOwner = 
 
   // ── oamenii: angajații activi + cei din pontajul ferestrei + alocații pe proiect + cei din ziua preluată (nimeni nu dispare singur din echipă) ──
   const ang = new Map(angActivi.map(a => [Number(a.id), a]))
-  const idsSursa = Object.keys(sursa?.baza || {}).filter(c => c.startsWith('o:')).map(c => Number(c.slice(2)))
+  const idsSursa = unice([...Object.keys(sursa?.baza || {}).filter(c => c.startsWith('o:')).map(c => Number(c.slice(2))), ...dinServer.employeeIds])
   const idsPontaj = pz ? unice([...pz.zile.values()].flatMap(z => [...z.prezenti, ...z.absenti])) : []
   const lipsa = unice([...idsSursa, ...idsPontaj, ...alocP.map(a => Number(a.employee_id))]).filter(id => !ang.has(id)).sort((a, b) => a - b)
   if (lipsa.length) for (const a of await toateIn(l => client.from('employees').select('id,name,functie').in('id', l), lipsa)) ang.set(Number(a.id), a)
@@ -115,7 +120,7 @@ export async function incarcaPlanProiect(client, { proiectId, luni, esteOwner = 
 
   // ── utilajele / mașinile: toate cele nevândute înaintea săptămânii (+ cele din ziua preluată) ──
   const tipCat = new Map(cats.map(c => [c.id, c.tip]))
-  const idsActiveSursa = new Set(Object.keys(sursa?.baza || {}).filter(c => !c.startsWith('o:')).map(c => Number(c.slice(2))))
+  const idsActiveSursa = new Set([...Object.keys(sursa?.baza || {}).filter(c => !c.startsWith('o:')).map(c => Number(c.slice(2))), ...dinServer.activeIds])
   const activeAlese = acts.filter(a => !(a.vandut === true && (!a.data_vanzare || a.data_vanzare < luni)) || idsActiveSursa.has(Number(a.id)))
   const activeMeta = activeAlese.map(a => ({ id: Number(a.id), vandut: a.vandut === true, data_vanzare: a.data_vanzare || null, faraAlimentare: a.non_motor === true }))
   const alimentari = rAlim.stare === 'ok' ? rAlim.date : null
@@ -163,9 +168,11 @@ export async function incarcaPlanProiect(client, { proiectId, luni, esteOwner = 
     for (const [c, e] of Object.entries(sursa.baza || {})) b[c.startsWith('o:') ? c : cheiePeId.get(c.slice(2)) || c] = e
     sursa = { ...sursa, baza: b }
   }
-  const { plan, corectii } = sursa?.zi
-    ? preiaPlan({ sursa, saptamana: luni, resurse, sursaPreluare })
-    : creeazaPlan({ saptamana: luni, resurse, echipe: [], alocare: {} })
+  const { plan, corectii } = arePlanServer
+    ? planDinServer({ stare: stareServer, resurse })
+    : sursa?.zi
+      ? preiaPlan({ sursa, saptamana: luni, resurse, sursaPreluare })
+      : creeazaPlan({ saptamana: luni, resurse, echipe: [], alocare: {} })
 
   // ── verificările (fiecare poate eșua separat → „neverificat”) ──
   const empIds = resurse.filter(r => r.cheie.startsWith('o:')).map(r => Number(r.cheie.slice(2)))

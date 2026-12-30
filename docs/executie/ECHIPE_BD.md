@@ -1,6 +1,6 @@
 # Execuție → proiect → fila „Echipe”: baza de date (PR 2)
 
-Stare: **migrarea `20270328a_executie_plan_echipe` e NEAPLICATĂ.** Se aplică doar prin runner-ul oficial (`scripts/livrare_migrare.sh`), după proba pe clonă, review și „da”-ul owner-ului. Ecranul (PR #1559 + #1561, deja în `main`) lucrează azi în mod simulare. Când migrarea e aplicată, ecranul trimite exact `diferente()` din `src/echipePlan/echipePlanLogica.js`, iar serverul o aplică după aceleași reguli ca `aplicaDiferente()`.
+Stare: **migrarea `20270328a_executie_plan_echipe` e NEAPLICATĂ.** Se aplică doar prin runner-ul oficial (`scripts/livrare_migrare.sh`), după proba pe clonă, review și „da”-ul owner-ului. Ecranul (PR #1559 + #1561, deja în `main`) lucrează azi în mod simulare. Când migrarea e aplicată, ecranul trimite exact `diferente()` din `src/echipePlan/echipePlanLogica.js`, iar serverul o aplică după aceleași reguli ca `aplicaDiferente()`. Legarea ecranului de aceste funcții (PR 3): `src/echipePlan/echipePlanServer.js`, descrisă în `ECHIPE_PLANIFICARE_SPEC.md`, secțiunea „Salvarea (PR 3)”.
 
 Fișiere:
 
