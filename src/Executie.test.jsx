@@ -182,10 +182,10 @@ dom(numeDom('Execuție — navigarea între file și sub-file (jsdom + react-dom
 })
 
 // „👥 Echipe” (PR 1): fila doar pentru owner (is_owner), după „Șantiere”; garda „modificări nesalvate” oprește schimbarea filei
-dom(numeDom('Execuție — fila „👥 Echipe”: doar owner; garda de părăsire'), () => {
-  const TITLU = 'Planificare pe echipe: oameni · utilaje · mașini, pe săptămână (în pregătire, doar owner)'
+dom(numeDom('Execuție — fila „👥 Echipe”: cei cu acces la proiect; garda de părăsire'), () => {
+  const TITLU = 'Planificare pe echipe: oameni · utilaje · mașini, pe săptămână'
   const asteaptaEcran = async (u, n = 20) => { for (let i = 0; i < n && !u.ecrane().includes('echipe'); i++) await u.apasa(u.d.body) }
-  it('owner: fila apare imediat după „Șantiere” și deschide ecranul; non-owner: fila lipsește, linkul direct dă ecranului isOwner=false', async () => {
+  it('owner: fila apare imediat după „Șantiere” și deschide ecranul; non-owner cu proiectul în Execuție: o vede și el, ecranul primește isOwner=false', async () => {
     const u = await monteaza('/executie?proiect=1&tab=proiect')
     const titluri = [...u.d.querySelectorAll('button[title]')].map(b => b.getAttribute('title'))
     expect(titluri[titluri.indexOf('Personal tură · Utilaje') + 1]).toBe(TITLU)
@@ -196,7 +196,7 @@ dom(numeDom('Execuție — fila „👥 Echipe”: doar owner; garda de părăsi
     expect(u.d.querySelector('[data-ecran="echipe"]').getAttribute('data-owner')).toBe('true')
     curata.pop()()
     const v = await monteaza('/executie?proiect=1&tab=echipe', { owner: false })
-    expect([...v.d.querySelectorAll('button[title]')].some(b => b.getAttribute('title') === TITLU)).toBe(false)
+    expect([...v.d.querySelectorAll('button[title]')].some(b => b.getAttribute('title') === TITLU)).toBe(true)
     await asteaptaEcran(v)
     expect(v.d.querySelector('[data-ecran="echipe"]').getAttribute('data-owner')).toBe('false')
   })

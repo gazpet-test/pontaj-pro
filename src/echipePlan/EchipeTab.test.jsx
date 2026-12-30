@@ -169,9 +169,9 @@ async function trageMouse(u, cheie, tinta) {
 }
 
 dom('EchipeTab — fila „👥 Echipe” (doar citiri + simulare; echipele rămân de pe o zi pe alta)', () => {
-  it('non-owner: fila nu se încarcă (doar mesajul), nicio citire și nicio scriere', async () => {
+  it('fără acces la proiect: fila nu se încarcă (doar mesajul), nicio citire și nicio scriere', async () => {
     const c = clientFals(); const u = await monteaza(c, { isOwner: false })
-    expect(u.q('echipe-ascunsa').textContent).toMatch(/doar administratorul/)
+    expect(u.q('echipe-ascunsa').textContent).toMatch(/nu are acces la fila/)
     expect(u.q('echipe-tab')).toBeNull(); expect(c.citiri).toEqual([]); expect(c.scrieri).toEqual([])
   })
   it('fără zi planificată: echipele pornesc din ultima zi cu pontaj (instruiri A / B); banda „Preluat din”; modul implicit „de la ziua asta încolo”', async () => {

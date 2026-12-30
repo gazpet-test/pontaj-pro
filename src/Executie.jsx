@@ -119,9 +119,9 @@ const CONTEXT_TABS = [
 // „💰 Rest de decontat” (20270105a): fila apare DOAR când BD-ul răspunde că contul poate citi restul proiectului (fn_rest_decontat_drept, prin RPC;
 // accesul general la Execuție nu ajunge), imediat după „Situații plată”
 const TAB_REST_DECONTAT = { key: 'rest_decontat', label: 'Rest de decontat', icon: '💰', color: G.green, desc: 'Ofertă + acte − situații confirmate · pe articol, obiect, proiect · Excel (owner, MP, acces „Rest de decontat”)' }
-// „👥 Echipe”: fila o vede DOAR owner-ul (is_owner) până la decizia owner-ului; regula stă într-un singur loc (echipePlan/echipeVizibilitate.js),
+// „👥 Echipe”: fila o văd owner-ul și cei cu acces la proiect (decizia owner-ului 30.12.2026); regula stă într-un singur loc (echipePlan/echipeVizibilitate.js),
 // imediat după „Șantiere”. Citirea / salvarea planului le decide serverul (dreptul pe proiect).
-const TAB_ECHIPE = { key: 'echipe', label: 'Echipe', icon: '👥', color: G.purple, desc: 'Planificare pe echipe: oameni · utilaje · mașini, pe săptămână (în pregătire, doar owner)' }
+const TAB_ECHIPE = { key: 'echipe', label: 'Echipe', icon: '👥', color: G.purple, desc: 'Planificare pe echipe: oameni · utilaje · mașini, pe săptămână' }
 const fileContext = (arataRest, arataEchipe = false) => CONTEXT_TABS.flatMap(t => [t,
   ...(arataRest && t.key === 'situatii_plata' ? [TAB_REST_DECONTAT] : []),
   ...(arataEchipe && t.key === 'santiere' ? [TAB_ECHIPE] : []),
@@ -425,7 +425,6 @@ function ProiectContextView({ proiectId, tab, onBack, onSubTab, canEdit, acces, 
       {tab === 'grafic'         && <ExecutieGrafic proiectId={Number(proiectId)} client={supabase} />}
       {tab === 'deviz'          && <DevizVsExecutatTab proiectId={Number(proiectId)} codProiect={proiect?.cod_intern} client={supabase} />}
       {tab === 'santiere'       && <TabSantiere      proiectId={proiectId} />}
-      {/* non-owner cu link direct: fila arată doar mesajul „în pregătire”, fără nicio citire */}
       {tab === 'echipe'         && <Suspense fallback={<div style={{ padding: '24px 28px', fontSize: 13, color: G.muted }}>Se încarcă…</div>}><EchipeTab proiect={proiect} client={supabase} isOwner={isOwner} vede={vedeFilaEchipe({ isOwner, areAccesProiect: true })} /></Suspense>}
       {tab === 'situatii_plata' && <TabSituatiiPlata proiectId={proiectId} />}
       {/* fără drept de citire tab-ul arată doar mesajul (un link vechi cu tab=rest_decontat nu deschide nimic); datele le filtrează oricum BD-ul */}

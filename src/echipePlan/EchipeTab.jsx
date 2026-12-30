@@ -1,7 +1,7 @@
 // EchipeTab.jsx — fila „👥 Echipe” din Execuție: planificarea oamenilor, utilajelor și mașinilor pe echipe, pe săptămână, cu modificări pe zi.
 // DOAR planificare. Cu baza de date (migrarea 20270328a, PR 3): citirea prin fn_executie_plan_citeste, salvarea DOAR prin fn_executie_plan_salveaza_lot
 // (diferente() + versiune + cheie per intenție; echipePlanServer.js); funcția lipsă = modul de dinainte (doar simulare, „Salvează” oprit).
-// Cine vede fila: o singură regulă (echipeVizibilitate.js), azi doar owner-ul; ce poate face decide serverul (`poate_scrie`).
+// Cine vede fila: o singură regulă (echipeVizibilitate.js): owner-ul și cei cu acces la proiect; ce poate face decide serverul (`poate_scrie`).
 // Echipele rămân de pe o zi pe alta: săptămâna fără plan propriu pornește din ultima zi planificată (banda „Preluat din …”); zilele trecute nu se schimbă.
 // Oamenii în ordinea pontării din ultima zi cu prezenți, utilajele în ordinea alimentărilor pe șantier (echipePlanListe.js), ca nimeni să nu caute prin sute.
 // Tras cu degetul / mouse-ul (tragere.js, fără librărie) + alternativa fără tras („Mută în…”, pentru tastatură și telefoane slabe).
@@ -699,7 +699,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, vede = ved
   }
 
   if (!vede) {
-    return <div data-test="echipe-ascunsa" style={{ padding: '24px 28px', color: G.muted, fontSize: 13 }}>Fila „Echipe” e în pregătire; deocamdată o vede doar administratorul.</div>
+    return <div data-test="echipe-ascunsa" style={{ padding: '24px 28px', color: G.muted, fontSize: 13 }}>Contul tău nu are acces la fila „Echipe” pe acest proiect.</div>
   }
 
   const zile = plan?.zile || []
