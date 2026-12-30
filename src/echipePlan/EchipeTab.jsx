@@ -502,7 +502,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
           <b>Raport ({raport.n} încercări, sămânța {raport.samanta}):</b> mutări aplicate {raport.mutari} · refuzate {raport.refuzate} · pierduți {raport.pierduti} · dublați {raport.dublati}
           {' '}· zile trecute schimbate {raport.trecutSchimbat} · avertismente grave întâlnite {raport.avertismenteGrave} · timp {Math.round(raport.timpMs)} ms
           {' '}· anulare până la început: {raport.anulareCompleta ? 'da' : 'NU'} · preluarea în săptămâna următoare: {raport.preluareCorecta ? 'corectă' : 'GREȘITĂ'}
-          {' '}· diferența de salvat reface planul: {raport.diferentaCorecta ? 'da' : 'NU'}
+          {' '}· diferența de salvat reface planul: {raport.diferentaCorecta ? 'da' : 'NU'} · bife „completă” schimbate {raport.bife ?? 0} · editări de echipă {raport.editari ?? 0}
           <span style={{ color: G.muted }}> (planul de pe ecran nu s-a schimbat)</span>
         </div>
       )}

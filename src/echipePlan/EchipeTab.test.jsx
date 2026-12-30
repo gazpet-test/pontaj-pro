@@ -771,6 +771,47 @@ dom('EchipeTab — „Echipă completă”, export, trimitere (omul alege canalu
     u.j.window.__raspuns = true; await u.apasa(u.q('buton-simulare'))
     expect(c.scrieri).toEqual([])
   })
+  it('editorul (nume + sarcină) pe echipa bifată: bifa se scoate O dată, un mesaj galben; UN pas de anulare readuce numele, sarcina și bifa; sarcina prea lungă = refuz, editorul rămâne', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    await u.apasa(bifa(u, 'p:A')); await u.apasa(u.q('completa-da'))
+    expect(bifa(u, 'p:A').checked).toBe(true)
+    await u.apasa(u.q('edit-p:A')); await u.scrieText(u.q('antet-nume'), 'Echipa Sudură'); await u.scrieText(u.q('antet-sarcina'), 'T7'); await u.apasa(u.q('antet-salveaza'))
+    expect(u.q('antet-nume')).toBeNull(); expect(u.coloana('p:A').textContent).toMatch(/Echipa Sudură.*T7/); expect(bifa(u, 'p:A').checked).toBe(false)
+    const m = u.q('echipe-mesaj'); expect(m.getAttribute('data-tip')).toBe('warn')
+    expect(m.textContent.match(/nu mai e marcată completă/g)).toHaveLength(1)
+    await u.apasa(u.q('anuleaza'))
+    expect(u.coloana('p:A').textContent).not.toMatch(/Echipa Sudură|T7/); expect(bifa(u, 'p:A').checked).toBe(true)
+    await u.apasa(u.q('anuleaza')); expect(bifa(u, 'p:A').checked).toBe(false); expect(u.q('nesalvat')).toBeNull()
+    // P3: sarcina de 201 de caractere (câmpul are maxLength, dar valoarea poate veni și altfel) + redenumire = nimic aplicat
+    await u.apasa(u.q('edit-p:A')); await u.scrieText(u.q('antet-nume'), 'Alt nume'); await u.scrieText(u.q('antet-sarcina'), 'x'.repeat(201)); await u.apasa(u.q('antet-salveaza'))
+    expect(u.q('echipe-mesaj').textContent).toMatch(/peste 200/); expect(u.q('antet-nume').value).toBe('Alt nume'); expect(u.q('nesalvat')).toBeNull()
+    expect(c.scrieri).toEqual([])
+  })
+  it('săptămâna trecută: bifa e doar de citit; miezul nopții duminică → luni cât fereastra de confirmare e deschisă = bifa nu se pune', async () => {
+    // luni 29.03, 10:00: săptămâna 22–28.03 (cu echipele A / B) e trecută
+    const c = clientFals()
+    let u = await monteaza(c, { acum: () => new Date('2027-03-29T07:00:00Z') })
+    await u.apasa(u.q('sapt-inapoi')); expect(u.q('saptamana').textContent).toBe('22.03 – 28.03.2027')
+    const echipeTrecute = [...u.d.querySelectorAll('[data-test^="completa-"] input')]
+    expect(echipeTrecute.length).toBeGreaterThan(0); expect(echipeTrecute.every(x => x.disabled)).toBe(true)
+    // duminică 23:50 (ora de vară, UTC+3): bifa apăsată după miezul nopții, fără nicio re-randare între timp = nimic
+    const ceas = { t: new Date('2027-03-28T20:50:00Z') }
+    u = await monteaza(c, { acum: () => ceas.t })
+    expect(bifa(u, 'p:B').disabled).toBe(false)
+    ceas.t = new Date('2027-03-28T21:05:00Z'); await u.apasa(bifa(u, 'p:B'))
+    expect(u.q('confirmare-completa')).toBeNull(); expect(u.q('echipe-mesaj').textContent).toMatch(/miezul nopții/); expect(u.q('nesalvat')).toBeNull()
+    expect(u.q('numarator-complete').textContent).toMatch(/0 din 2/); expect(bifa(u, 'p:B').disabled).toBe(true)
+    expect(c.scrieri).toEqual([])
+    // fereastra pentru avertismentele grave (concediu aprobat duminică, în echipa A) deschisă duminică, confirmată după miezul nopții = bifa nu se pune
+    const T = tabeleDeBaza(); T.hr_cereri_concediu.push({ id: 2, employee_id: 102, data_start: '2027-03-28', data_sfarsit: '2027-03-28', status: 'aprobata' })
+    const c2 = clientFals({ T })
+    ceas.t = new Date('2027-03-28T20:50:00Z'); u = await monteaza(c2, { acum: () => ceas.t })
+    await u.apasa(bifa(u, 'p:A')); expect(u.q('confirmare-completa')).not.toBeNull()
+    ceas.t = new Date('2027-03-28T21:05:00Z'); await u.apasa(u.q('completa-da'))
+    expect(u.q('confirmare-completa')).toBeNull(); expect(u.q('echipe-mesaj').textContent).toMatch(/miezul nopții/)
+    expect(u.q('numarator-complete').textContent).toMatch(/0 din 2/); expect(u.q('nesalvat')).toBeNull(); expect(bifa(u, 'p:A').disabled).toBe(true)
+    expect(c2.scrieri).toEqual([])
+  })
   it('export Excel: echipele nebifate = CIORNA; fiecare om o singură dată; fără concedii, absențe, avertismente; mail = doar textul, cu mesajul că fișierul se atașează de mână', async () => {
     const c = clientFals(); const mf = motorFals(); const t2 = navFals()
     const u2 = await monteaza(c, { nav: t2.nav, creeazaMotor: mf.fabrica }); t2.fereastra(u2.j.window)
