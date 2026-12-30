@@ -7,6 +7,8 @@ export const LISTA_ALBA = [
   { fisier: 'AppMobilManageri.jsx', tabel: '*', motiv: 'în lucru la alt PR (brief 26.12.2026): nu se atinge aici' },
   { fisier: 'Financiar.jsx', tabel: '*', motiv: 'în lucru la alt PR (brief 26.12.2026): nu se atinge aici' },
   { fisier: 'Magazie.jsx', tabel: '*', motiv: 'în lucru la alt PR (brief 26.12.2026): nu se atinge aici' },
+  { fisier: 'echipePlan/echipePlanDate.js', tabel: 'hr_cereri_concediu', motiv: 'paginat: toateIn (instruiriApi.js) = keyset pe id + bucăți de 100 de angajați; scanerul nu cunoaște numele ajutorului',
+    semn: ".from('hr_cereri_concediu') .select('id,employee_id,data_start,data_sfarsit,status') .in('employee_id', l) .lte('data_start', dum) .gte('data_sfarsit', luni)" },
   { fisier: 'App.jsx', tabel: 'notifications', motiv: 'notificările unui singur utilizator: pot trece de 1000 la conturile vechi — de limitat / paginat (Panou, alt PR)',
     semn: ".from('notifications') .select('id, type, modul, title, message, link_to, read_at, created_at') .eq('profile_id', profile.id)" },
   { fisier: 'App.jsx', tabel: 'pontaj_records', motiv: 'o singură zi / ultimele 24 h: set mic',

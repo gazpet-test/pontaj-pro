@@ -51,6 +51,11 @@ vi.mock('./TabDocumenteNAS.jsx', marcaj('documente'))
 vi.mock('./CereriInterneProiect.jsx', marcaj('cereri'))
 vi.mock('./ConsumuriBonuriTab.jsx', marcaj('consumuri'))
 vi.mock('./TabSantiere.jsx', marcaj('santiere', { NavetaTura: () => null }))
+// „👥 Echipe” (încărcată leneș): marcaj care arată și ce isOwner primește; garda de părăsire rămâne REALĂ (gardaParasire.js)
+vi.mock('./echipePlan/EchipeTab.jsx', async () => {
+  const R = await import('react')
+  return { default: p => R.createElement('div', { 'data-ecran': 'echipe', 'data-owner': String(p.isOwner) }, 'ECRAN echipe') }
+})
 vi.mock('./Meteo.jsx', () => ({ MeteoToggle: () => null, MeteoSantier: () => null }))
 vi.mock('./CitesteOricePanel.jsx', () => ({ default: () => null }))
 vi.mock('./DocumenteDeRepartizat.jsx', () => ({ default: () => null }))
@@ -77,9 +82,9 @@ const dom = JSDOM ? describe : describe.skip
 const numeDom = t => (JSDOM ? t : `${t} — ${MOTIV_SARIT}`)
 
 // clientul fals: contul u1 (owner), proiectul 1 în v_executie_dashboard; restul tabelelor goale. Lanțul de interogare e generic.
-function clientFals() {
+function clientFals({ owner = true } = {}) {
   const T = {
-    profiles: [{ id: 'u1', is_owner: true, role: 'owner', can_manage_contracts: true }],
+    profiles: [{ id: 'u1', is_owner: owner, role: owner ? 'owner' : 'manager_santier', can_manage_contracts: true }],
     v_executie_dashboard: [{ id: 1, cod_intern: 'T1', nume: 'Proiect test', site_name: null, data_termen: null, zile_pana_termen: null }],
   }
   const interogare = tabel => {
@@ -105,8 +110,8 @@ function SondaUrl() { const l = useLocation(); return <div id="url">{l.pathname 
 let curata = []
 afterEach(() => { [...curata].reverse().forEach(f => f()); curata = []; vi.restoreAllMocks() })
 
-async function monteaza(adresa, { rpc = null } = {}) {
-  fals.cur = clientFals()
+async function monteaza(adresa, { rpc = null, owner = true } = {}) {
+  fals.cur = clientFals({ owner })
   if (rpc) fals.cur.rpc = rpc
   const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true })
   const vechi = { window: globalThis.window, document: globalThis.document }
@@ -173,6 +178,40 @@ dom(numeDom('Execuție — navigarea între file și sub-file (jsdom + react-dom
     const w = await monteaza('/executie?proiect=1&tab=nod')                   // link direct de pe telefon
     expect(w.ecrane()).toEqual(['nod'])
     expect(w.subFilaActiva()).toBe('🔩 Nod cuplare')
+  })
+})
+
+// „👥 Echipe” (PR 1): fila doar pentru owner (is_owner), după „Șantiere”; garda „modificări nesalvate” oprește schimbarea filei
+dom(numeDom('Execuție — fila „👥 Echipe”: doar owner; garda de părăsire'), () => {
+  const TITLU = 'Planificare pe echipe: oameni · utilaje · mașini, pe săptămână (în pregătire, doar owner)'
+  const asteaptaEcran = async (u, n = 20) => { for (let i = 0; i < n && !u.ecrane().includes('echipe'); i++) await u.apasa(u.d.body) }
+  it('owner: fila apare imediat după „Șantiere” și deschide ecranul; non-owner: fila lipsește, linkul direct dă ecranului isOwner=false', async () => {
+    const u = await monteaza('/executie?proiect=1&tab=proiect')
+    const titluri = [...u.d.querySelectorAll('button[title]')].map(b => b.getAttribute('title'))
+    expect(titluri[titluri.indexOf('Personal tură · Utilaje') + 1]).toBe(TITLU)
+    await u.apasa(u.filaPrincipala(TITLU))
+    expect(u.url()).toBe('/executie?proiect=1&tab=echipe')
+    await asteaptaEcran(u)
+    expect(u.ecrane()).toEqual(['echipe'])
+    expect(u.d.querySelector('[data-ecran="echipe"]').getAttribute('data-owner')).toBe('true')
+    curata.pop()()
+    const v = await monteaza('/executie?proiect=1&tab=echipe', { owner: false })
+    expect([...v.d.querySelectorAll('button[title]')].some(b => b.getAttribute('title') === TITLU)).toBe(false)
+    await asteaptaEcran(v)
+    expect(v.d.querySelector('[data-ecran="echipe"]').getAttribute('data-owner')).toBe('false')
+  })
+  it('garda: cu modificări nesalvate, „nu” = rămâi pe filă (URL neschimbat); „da” = pleci', async () => {
+    const { seteazaGarda } = await import('./echipePlan/gardaParasire.js')
+    const u = await monteaza('/executie?proiect=1&tab=echipe')
+    let raspuns = false, intrebari = 0
+    seteazaGarda(() => { intrebari++; return raspuns })
+    try {
+      await u.apasa(u.filaPrincipala('Dashboard · Echipă · ISC · Stadiu'))
+      expect(u.url()).toBe('/executie?proiect=1&tab=echipe'); expect(intrebari).toBe(1)
+      raspuns = true
+      await u.apasa(u.filaPrincipala('Dashboard · Echipă · ISC · Stadiu'))
+      expect(u.url()).toBe('/executie?proiect=1&tab=proiect'); expect(intrebari).toBe(2)
+    } finally { seteazaGarda(null) }
   })
 })
 

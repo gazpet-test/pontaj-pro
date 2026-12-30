@@ -18,6 +18,7 @@ import { calcProbe, fmtH, fmtNr, etichetaDiametru } from './utils/probeCalc.js'
 
 import { instrumenteazaStorageRls } from './lib/storageRls.js'
 import { optiuniClient } from './lib/sesiuneCereri.js'
+import { TIPURI_MASINI } from './lib/tipuriMasini.js'
 
 const supabase = instrumenteazaStorageRls(createClient(
   import.meta.env.VITE_SUPABASE_URL,
@@ -123,8 +124,7 @@ export default function TabSantiere({ proiectId: proiectIdProp }) {
       ])
       setProiecte(pRes.data || [])
       setEmployees(eRes.data || [])
-      const TIPURI_NAVETA = ['Autoturism','Autoutilitară','Autoutilitara','Camion']
-      setMasiniLista((mRes.data || []).filter(m => TIPURI_NAVETA.includes(m.logistica_categorii?.tip)))
+      setMasiniLista((mRes.data || []).filter(m => TIPURI_MASINI.includes(m.logistica_categorii?.tip)))   // aceeași listă ca fila „👥 Echipe”
       if (!proiectIdProp && !proiectId && pRes.data?.length > 0) setProiectId(String(pRes.data[0].id))
     } finally {
       setLoading(false)
