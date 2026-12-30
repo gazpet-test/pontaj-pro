@@ -1,7 +1,10 @@
 # run_paw.ps1 - lansator unic Paw v4.4 (v2-server, 09.10.2026; = v2 de pe laptop 07.10, cai mutate pe serverul AI Gazpet-Claude)
 # Apel: run_paw.cmd <cine> <brief.md> <iesire.log> [model] [imagini.txt]
-#   cine  : jak (Codex CLI, read-only) | cop (Copilot prin Edge CDP 9333; model = id conversatie) | ollie (Ollama local)
+#   cine  : jak (Codex CLI, read-only) | ollie (Ollama local)
 #           | gem (Gemini 4 Argon prin acelasi Edge CDP 9333; model optional: "argon" sau "argon:<eticheta>"; lock global - un apel odata)
+#           | gpt (v4.6.9: ChatGPT obisnuit prin Edge CDP 9333, modelul "6.3 Astra Extra High" verificat de gpt_pw.py; model optional:
+#             "astra" sau "astra:<eticheta>"; lock global lock_gpt - un apel odata) | gpt-inchide <eticheta>
+#           | cop = RETRAS 23.12.2026 (Copilot nefunctional din 05.12): refuz "canal retras 23.12.2026, foloseste gpt"
 #   brief : fisier .md sub C:\Users\Public\paw-data\brief sau C:\Users\Public\erp_review (citit ca DATE)
 #   out   : fisier sub C:\Users\Public\paw-data\out (scris de lansator; ultima linie = PAW_GATA / PAW_EROARE)
 # Reguli (verdict Copilot conv.2 + Jakarinos 07.10): liste inchise, cai canonicalizate (fara UNC/ADS/reparse),
@@ -30,6 +33,15 @@
 #   fara PAW_GATA si fara eliberare explicita a lock-ului (il inchide sistemul la iesirea lansatorului, cand job-ul omoara copiii).
 # v4.3 r6 (dupa Jakarinos r5): orice citire esuata a job-ului (-2), inclusiv prima, -> PAW_EROARE job_interogare_esuata; la prima
 #   detectie a unui driver orfan, jurnalul primeste "<runid> | astept_driver pid=..." (semnal explicit pentru teste/diagnoza).
+# v4.6.9 (23.12.2026, decizia lui Razvan): + gpt = ChatGPT obisnuit prin Edge (gpt_pw.py langa lansator), in locul lui cop.
+#   Aceleasi garzi ca gem: brief / iesire doar in radacini, Job + lock global paw-data\lock_gpt (handle exclusiv, mostenit), fara
+#   driver Playwright orfan inainte de CDP, CDP 9333 doar pe loopback, timeout pe arbore, PAW_GATA / PAW_EROARE. gpt refuza fara
+#   paw-data\gpt_canal_validat ("CANAL_VALIDAT <SHA-256 gpt_pw.py> ...", scris doar dupa testul de canal). Chat nou la fiecare
+#   rulare (tab nou), sau continuare pe eticheta lucrarii (registru propriu state\gpt_lucrari.json, aceeasi forma ca la gem):
+#   intrarea se scoate INAINTE de trimitere (o rulare incerta nu refoloseste conversatia), se rescrie doar dupa succes, cu
+#   url-ul din ULTIMA linie fizica "GPT_CHAT_URL https://chatgpt.com/c/<uuid>" (obligatorie la orice exit 0, cu sau fara
+#   eticheta). Erorile gpt_pw.py devin motivul markerului (PAW_EROARE <id> <cod>, ex. trimitere_incerta = NU se retrimite).
+#   cop iese din lansator (decizia owner-ului C, 21.12): lista si ramura cop scoase; apelul cop = refuz clar.
 # ASCII only. Compatibil Windows PowerShell 5.1.
 param([string]$Cine = "", [string]$Brief = "", [string]$Out = "", [string]$Model = "", [string]$Imagini = "")
 $ErrorActionPreference = "Stop"
@@ -48,18 +60,21 @@ $RUNID = (Get-Date -Format "yyyyMMdd-HHmmss") + "-" + ([guid]::NewGuid().ToStrin
 $T0 = Get-Date
 $script:ImgHandles = @()
 $script:GemCod = $null
+$script:GptCod = $null
 $script:LockFs = $null
 $TOOLS = @{
   cdx = @{ exe = "C:\Program Files\nodejs\node.exe"; modele = @(); timeout = 1200 }
   jak   = @{ exe = "C:\Program Files\nodejs\node.exe"; modele = @("", "gpt-6-astra", "gpt-5.5-codex", "gpt-5.5"); timeout = 1200 }
-  cop   = @{ exe = "C:\Program Files\Python313\python.exe"; modele = @("6abc000f", "6ac5006f", "6ae06a05", "6ae06a54", "6ae9964e", "6ae9a74f", "6ae9a76d", "6ae9a789"); timeout = 1800 }
   ollie = @{ exe = "C:\Users\Gazpet-Ai\AppData\Local\Programs\Ollama\ollama.exe"; modele = @("", "qwen3:14b", "qwen3:4b", "gpt-oss:20b"); timeout = 600 }
   "gem-inchide" = @{ exe = "C:\Program Files\Python313\python.exe"; modele = @(); timeout = 60 }
   gem   = @{ exe = "C:\Program Files\Python313\python.exe"; modele = @("", "argon"); timeout = 1800 }
+  "gpt-inchide" = @{ exe = "C:\Program Files\Python313\python.exe"; modele = @(); timeout = 60 }
+  gpt   = @{ exe = "C:\Program Files\Python313\python.exe"; modele = @(); timeout = 2400 }   # v4.6.9: efortul Extra High poate dura
 }
 $CODEX_JS = $null   # jak: rezolvat exclusiv din instalarea protejata, in validare
-$CGPT = Join-Path $PSScriptRoot "cgpt_pw.py"
 $GEMPW = Join-Path $PSScriptRoot "gemini_pw.py"
+$GPTPW = Join-Path $PSScriptRoot "gpt_pw.py"
+$GPT_NOU = 'https://chatgpt.com/'
 # r4 (Jakarinos r3 P1, varianta A): driverul Node al Playwright din Python-ul folosit de gem/cop (node.exe <driver>\package\cli.js run-driver)
 $PW_DRIVER_EXE = Join-Path (Split-Path $TOOLS.gem.exe) "Lib\site-packages\playwright\driver\node.exe"
 $PW_DRIVER_CLI = Join-Path (Split-Path $PW_DRIVER_EXE) "package\cli.js"
@@ -207,6 +222,15 @@ function VerificaCanalGem() {
   $prim = [string](Get-Content -LiteralPath $m -TotalCount 1 -Encoding ASCII)
   $h = (HashCdx $GEMPW)
   if ($prim -notmatch ('^CANAL_VALIDAT ' + $h + '(\s|$)')) { throw "canal gem validat pentru alta versiune de gemini_pw.py (sau marcaj invalid) - refa testul de canal" }
+}
+function VerificaCanalGpt() {
+  # v4.6.9: ca la gem - gpt refuza pana exista paw-data\gpt_canal_validat, scris DOAR de Razvan dupa testul de canal din
+  # RUNBOOK_V469_GPT.md. Prima linie: "CANAL_VALIDAT <SHA-256 gpt_pw.py> ..." - o versiune noua de gpt_pw.py cere un test nou.
+  $m = CaleSigura (Join-Path $DATA "gpt_canal_validat") @($DATA) $false
+  if (-not (Test-Path -LiteralPath $m -PathType Leaf)) { throw ("canal gpt nevalidat: lipseste " + $m + " (se scrie doar dupa testul de canal)") }
+  $prim = [string](Get-Content -LiteralPath $m -TotalCount 1 -Encoding ASCII)
+  $h = (HashCdx $GPTPW)
+  if ($prim -notmatch ('^CANAL_VALIDAT ' + $h + '(\s|$)')) { throw "canal gpt validat pentru alta versiune de gpt_pw.py (sau marcaj invalid) - refa testul de canal" }
 }
 function EliberezLock() {
   # inchide DOAR handle-ul acestei rulari; fisierul ramane (urmatoarea rulare il deschide)
@@ -571,6 +595,9 @@ function GemEticheta([string]$value) {
  return $value
 }
 function GemUrl([string]$value) {return $value -cmatch '\Ahttps://gemini\.google\.com/app/[0-9a-fA-F]+\z'}
+# v4.6.9: conversatia ChatGPT = https://chatgpt.com/c/<uuid> (litere mici), aceeasi forma ca RE_CONV din gpt_pw.py
+$GPT_URL_RE = 'https://chatgpt\.com/c/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+function GptUrl([string]$value) {return $value -cmatch ('\A' + $GPT_URL_RE + '\z')}
 # r6 (Jakarinos r5 P2 + Copilot r5 P2-01): registrul NU mai trece prin ConvertFrom-Json (PS 5.1 accepta apostrofuri, chei
 # fara ghilimele si chei care difera doar prin majuscule, pastrand tacit ultima valoare). Parser strict, doar forma scrisa de
 # lansator: {"<eticheta>":{"url":"<sir>","schimburi":<0..30>},...}; orice alta sintaxa, escape, cheie repetata (fara diferenta de
@@ -623,9 +650,11 @@ function GemParseRegistru([string]$raw) {
  GJws; if($script:GJp -ne $script:GJs.Length){throw 'gem_registru_invalid'}
  return ,$rows
 }
-function CitesteGemLucrari {
+function CitesteGemLucrari([string]$fisier='gem_lucrari.json') {
+ # v4.6.9: acelasi parser / aceeasi forma si pentru gpt (fisierul gpt_lucrari.json, sub lock_gpt); gem ramane pe gem_lucrari.json
+ if($fisier -cnotin @('gem_lucrari.json','gpt_lucrari.json')){throw 'registru_nepermis'}
  if(-not $script:LockFs){throw 'gem_lock_lipsa'}
- $script:GemRegistry=CaleSigura (Join-Path $DATA 'state\gem_lucrari.json') @($DATA) $false
+ $script:GemRegistry=CaleSigura (Join-Path $DATA ('state\'+$fisier)) @($DATA) $false
  $rows=@{}
  if(Test-Path -LiteralPath $script:GemRegistry){
   AssertCdxSingleFile $script:GemRegistry
@@ -652,6 +681,10 @@ function ScrieGemLucrari($rows) {
  } finally {if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force}}
 }
 
+# v4.6.9: Copilot (custom GPT) nu mai functioneaza din 05.12.2026; canalul e retras. Refuzul vine inaintea ORICAREI alte
+# verificari (inclusiv bariera de instalare), ca mesajul sa fie mereu acesta; nimic nu porneste, niciun fisier nu e atins.
+if ($Cine -ceq "cop") { Eroare "validare: canal retras 23.12.2026, foloseste gpt" }
+
 # Global barrier is held until process exit on ALL channels, before loading helpers.
 # Installer owns the same inode exclusively, and rechecks active launchers after locking.
 try {
@@ -666,24 +699,36 @@ try {
 
 # --- validari ---
 try {
-  if (@($TOOLS.Keys) -cnotcontains $Cine) { throw "cine necunoscut '$Cine' (permis: jak, cop, ollie, gem, cdx)" }
+  if (@($TOOLS.Keys) -cnotcontains $Cine) { throw "cine necunoscut '$Cine' (permis: jak, ollie, gem, gpt, cdx)" }
   $T = $TOOLS[$Cine]
-  if ($Cine -cnotin @("cdx","gem","gem-inchide") -and $T.modele -cnotcontains $Model) { throw "model/tinta nepermis(a) '$Model' pentru $Cine (permis: " + (($T.modele | Where-Object { $_ }) -join ", ") + ")" }
+  if ($Cine -cnotin @("cdx","gem","gem-inchide","gpt","gpt-inchide") -and $T.modele -cnotcontains $Model) { throw "model/tinta nepermis(a) '$Model' pentru $Cine (permis: " + (($T.modele | Where-Object { $_ }) -join ", ") + ")" }
   foreach ($d in @($DATA, "$DATA\brief", $OUT_ROOT)) { if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d | Out-Null } }
   if ($Cine -eq "cdx") {
     if ($Model -cnotmatch '^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$') { throw "cdx_slug_invalid" }
     $BRIEF_ROOTS = @("$DATA\brief")
   }
   $script:GemLabel=$null
+  $script:GptLabel=$null
   if($Cine -ceq 'gem-inchide'){
    $script:GemLabel=GemEticheta $Brief
    if($Model -or $Imagini){throw 'gem_argumente_invalide'}
    $BriefFull=$script:GemLabel
+  } elseif($Cine -ceq 'gpt-inchide'){
+   if($Brief -cnotmatch '\A[a-z0-9][a-z0-9-]{2,39}\z'){throw 'gpt_eticheta_invalida'}
+   $script:GptLabel=$Brief
+   if($Model -or $Imagini){throw 'gpt_argumente_invalide'}
+   $BriefFull=$script:GptLabel
   } else {
    if($Cine -ceq 'gem'){
     if($Model -ceq 'argon' -or $Model -ceq ''){} # compatibilitate v45
     elseif($Model.StartsWith('argon:',[StringComparison]::Ordinal)){$script:GemLabel=GemEticheta $Model.Substring(6)}
     else {throw ("model/tinta nepermis(a) '" + $Model + "' pentru gem")}
+   }
+   if($Cine -ceq 'gpt'){
+    # v4.6.9: "astra" (sau nimic) = chat nou; "astra:<eticheta>" = lucrarea <eticheta>. Modelul REAL il verifica gpt_pw.py pe pagina.
+    if($Model -ceq 'astra' -or $Model -ceq ''){}
+    elseif($Model.StartsWith('astra:',[StringComparison]::Ordinal) -and $Model.Substring(6) -cmatch '\A[a-z0-9][a-z0-9-]{2,39}\z'){$script:GptLabel=$Model.Substring(6)}
+    else {throw ("model/tinta nepermis(a) '" + $Model + "' pentru gpt (permis: astra, astra:<eticheta>)")}
    }
    $BriefFull = CaleSigura $Brief $BRIEF_ROOTS $true
    if ([IO.Path]::GetExtension($BriefFull).ToLower() -ne ".md") { throw "brief-ul trebuie sa fie .md" }
@@ -698,6 +743,8 @@ try {
   $script:Img = $null
   if ($Cine -eq "gem" -and -not (Test-Path -LiteralPath $GEMPW -PathType Leaf)) { throw "lipseste gemini_pw.py langa lansator" }
   if ($Cine -eq "gem") { VerificaCanalGem }
+  if ($Cine -eq "gpt" -and -not (Test-Path -LiteralPath $GPTPW -PathType Leaf)) { throw "lipseste gpt_pw.py langa lansator" }
+  if ($Cine -eq "gpt") { VerificaCanalGpt }
   if ($Imagini) {
     if ($Cine -ne "jak") { throw "imaginile sunt permise doar pentru jak" }
     $script:Img = PregatesteImagini $Imagini
@@ -731,26 +778,51 @@ try {
       $text = Get-Content -LiteralPath $BriefFull -Raw -Encoding UTF8
       $rez = Ruleaza $T.exe @("run", $m) $text $DATA $T.timeout $null
     }
-    "cop" {
+    "gpt-inchide" {
+      LeagaCopiiiDeLansator
+      LuaLock (Join-Path $DATA 'lock_gpt')
+      $rows=CitesteGemLucrari 'gpt_lucrari.json'
+      $rows.Remove($script:GptLabel)
+      ScrieGemLucrari $rows
+      $rez=@{out='GPT_LUCRARE_INCHISA';err='';exit=0;timeout=$false}
+    }
+    "gpt" {
+      # v4.6.9: aceeasi ordine ca la gem: Job -> lock global -> fara driver orfan -> CDP doar loopback -> registru -> gpt_pw.py
+      LeagaCopiiiDeLansator
+      LuaLock (Join-Path $DATA "lock_gpt")
+      AsteaptaFaraDriverRamas
       $ns = (& netstat.exe -ano | Select-String ":9333 " | Select-String "LISTENING")
       if (-not $ns) { throw "Edge CDP 9333 nu asculta" }
       if ($ns | Where-Object { $_ -notmatch "127\.0\.0\.1:9333" }) { throw "CDP 9333 nu e doar pe loopback - refuz" }
-      # v4.3 r2: lock per conversatie = handle exclusiv pe toata rularea (v4.2 stergea dupa cale lock-ul altei rulari)
-      LeagaCopiiiDeLansator   # r3: inainte de lock si de orice copil cgpt_pw.py
-      LuaLock (Join-Path $DATA ("lock_cop_" + $Model))
-      AsteaptaFaraDriverRamas   # r4: inainte de orice contact CDP (stare/trimite)
-      $envc = @{ CGPT_TINTA = $Model }
-      $st = Ruleaza $T.exe @($CGPT, "stare") "" $DATA 60 $envc
-      if ($st.timeout) { throw (MotivOprire $st 60) }
-      $stareTxt = $st.out
-      $stareFis = "C:\Users\Public\cgpt_pw_out_" + $Model + ".txt"
-      if ((Test-Path -LiteralPath $stareFis) -and ((Get-Item -LiteralPath $stareFis).LastWriteTime -gt $T0)) { $stareTxt += (Get-Content -LiteralPath $stareFis -Raw -Encoding UTF8) }
-      if ($stareTxt -notmatch "genereaza: False") { throw ("Copilot nu e liber sau stare necunoscuta: " + ($stareTxt + $st.err).Trim()) }
-      $rez = Ruleaza $T.exe @($CGPT, "trimite", $BriefFull, [string]($T.timeout - 60)) "" $DATA $T.timeout $envc
-      $ultim = "C:\Users\Public\cgpt_ultim_raspuns_" + $Model + ".txt"
-      if ((Test-Path -LiteralPath $ultim) -and ((Get-Item -LiteralPath $ultim).LastWriteTime -gt $T0)) {
-        $rez.out = (Get-Content -LiteralPath $ultim -Raw -Encoding UTF8)
-      } else { $rez.out = "(raspunsul nu a fost capturat in " + $ultim + ")`n" + $rez.out }
+      $target=$GPT_NOU;$count=0;$rows=$null
+      if($script:GptLabel){
+       $rows=CitesteGemLucrari 'gpt_lucrari.json'
+       if($rows.ContainsKey($script:GptLabel)){
+        $entry=$rows[$script:GptLabel]
+        if(-not (GptUrl $entry.url)){[IO.File]::AppendAllText($script:OutFull,"GPT_REGISTRU_REFUZAT url_invalid; chat nou`r`n",(New-Object Text.UTF8Encoding($false)))}
+        elseif($entry.schimburi -lt 30){$target=$entry.url;$count=$entry.schimburi}
+        # scoasa INAINTE de trimitere: o rulare picata / incerta nu continua pe un context nesigur
+        $rows.Remove($script:GptLabel);ScrieGemLucrari $rows
+       }
+      }
+      $rez = Ruleaza $T.exe @($GPTPW, "trimite", $BriefFull, [string]($T.timeout - 60), $target) "" $DATA $T.timeout $null
+      if (-not $rez.timeout -and $rez.exit -eq 0) {
+       # doar ULTIMA linie fizica a protocolului conteaza, niciodata un text din raspuns; obligatorie la orice exit 0
+       $match=[regex]::Match([string]$rez.out,'(?:\r?\n|\A)GPT_CHAT_URL (' + $GPT_URL_RE + ')\r?\n\z')
+       if(-not $match.Success -or ($target -cne $GPT_NOU -and $match.Groups[1].Value -cne $target)){
+        try { Add-Content -LiteralPath $script:OutFull -Value $rez.out -Encoding UTF8 } catch {}   # raspunsul ramane vizibil omului
+        throw 'gpt_url_raspuns_invalid'
+       }
+       if($script:GptLabel){
+        $rows=CitesteGemLucrari 'gpt_lucrari.json'
+        $rows[$script:GptLabel]=@{url=$match.Groups[1].Value;schimburi=($count+1)}
+        ScrieGemLucrari $rows
+       }
+      }
+      if (-not $rez.timeout -and $rez.exit -ne 0) {
+        $mm = [regex]::Matches([string]$rez.out, '(?m)^GPT_EROARE ([a-z_]+)')
+        if ($mm.Count -gt 0) { $script:GptCod = $mm[$mm.Count - 1].Groups[1].Value } else { $script:GptCod = "gpt_pw_exit_" + $rez.exit }
+      }
     }
     "gem-inchide" {
       LeagaCopiiiDeLansator
@@ -811,6 +883,7 @@ try {
   if ($rez.timeout) { Eroare (MotivOprire $rez $T.timeout) }
   # v4.3: la gem, codul de eroare al gemini_pw.py devine motivul markerului (ex. PAW_EROARE <id> fara_tab_gemini)
   if ($Cine -eq "gem" -and $script:GemCod) { Eroare $script:GemCod }
+  if ($Cine -eq "gpt" -and $script:GptCod) { Eroare $script:GptCod }
   if ($Cine -eq 'jak' -and $rez.exit -ne 0) { Eroare ('jak_exit_' + $rez.exit) }
   # v4.2 (Jakarinos P2): o rulare cu imagini care iese nenul (ex. decodare esuata la consumator) nu se raporteaza ca reusita
   if ($ImgFolosite -and $rez.exit -ne 0) { Eroare ("consumatorul a iesit cu " + $rez.exit + " pe o rulare cu imagini") }
