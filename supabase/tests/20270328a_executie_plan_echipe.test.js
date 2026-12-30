@@ -114,7 +114,10 @@ describe('20270328a: amprentele', () => {
                      // jak r3: coloanele evenimentului, trigger-ele interne ale cheilor straine (prin constrangere), setarea de deparsare fixata
                      "' coloane=' || coalesce(tg.tgattr::text, '-')", "'fk '", 'JOIN pg_trigger tg ON tg.tgconstraint = k.oid', 'SET quote_all_identifiers = off AS $str$',
                      // jak r4: regulile, mostenirea, persistenta / identitatea de replicare / optiunile tabelelor
-                     'JOIN pg_rewrite rw ON rw.ev_class = t.oid', 'FROM pg_inherits i', "' persist='", "' replident='", "' optiuni='"]) {
+                     'JOIN pg_rewrite rw ON rw.ev_class = t.oid', 'FROM pg_inherits i', "' persist='", "' replident='", "' optiuni='",
+                     // jak r5: argumentele cu valorile implicite, costul / suportul functiilor; colatia si coloanele generate
+                     "' args=' || pg_get_function_arguments(fn.oid)", "' implicite=' || fn.pronargdefaults::text", "' suport=' || fn.prosupport::regproc::text",
+                     "' gen=' || a.attgenerated::text", "' colatie='"]) {
       expect(b, x).toContain(x)
     }
     // verificarile explicite de drepturi compara si grant option

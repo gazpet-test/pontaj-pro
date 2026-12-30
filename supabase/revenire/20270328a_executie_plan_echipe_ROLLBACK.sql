@@ -93,7 +93,8 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp SET quote_all_identifiers 
           WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn\_executie\_plan\_%' OR p.proname LIKE 'trg\_executie\_plan\_%'))
   SELECT string_agg(q.x, chr(10) ORDER BY q.x COLLATE "C") FROM (
     SELECT 'col ' || t.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod) || ' nn=' || a.attnotnull::text
-           || ' id=' || a.attidentity::text || ' def=' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-')
+           || ' id=' || a.attidentity::text || ' gen=' || a.attgenerated::text || ' def=' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-')
+           || ' colatie=' || coalesce((SELECT co.collname::text FROM pg_collation co WHERE co.oid = a.attcollation), '-')
            || ' acl=' || coalesce((SELECT string_agg(g.x, ',' ORDER BY g.x COLLATE "C") FROM (
                 SELECT (CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee)::text END) || '|' || e.privilege_type || '|' || e.is_grantable::text AS x
                   FROM aclexplode(a.attacl) e) g), '-') AS x
@@ -149,6 +150,9 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp SET quote_all_identifiers 
            || ' ret=' || format_type(fn.prorettype, NULL) || ' setof=' || fn.proretset::text || ' definer=' || fn.prosecdef::text
            || ' kind=' || fn.prokind::text || ' strict=' || fn.proisstrict::text || ' leakproof=' || fn.proleakproof::text
            || ' parallel=' || fn.proparallel::text || ' cfg=' || coalesce(array_to_string(fn.proconfig, ';'), '-')
+           -- argumentele cu valorile lor implicite (expresii executabile, pastrate separat de corp), costul, randurile, functia de suport
+           || ' args=' || pg_get_function_arguments(fn.oid) || ' implicite=' || fn.pronargdefaults::text
+           || ' cost=' || fn.procost::text || ' randuri=' || fn.prorows::text || ' suport=' || fn.prosupport::regproc::text
            || ' acl=' || coalesce((SELECT string_agg(g.x, ',' ORDER BY g.x COLLATE "C") FROM (
                 SELECT (CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee)::text END) || '|' || e.privilege_type || '|' || e.is_grantable::text AS x
                   FROM aclexplode(coalesce(fn.proacl, acldefault('f', fn.proowner))) e) g), '-')
@@ -163,7 +167,7 @@ DECLARE r record; v_acl text[]; s text;
 BEGIN
   -- structura tabelelor: exact cea pusa de migrare (aceeasi amprenta ca postconditia ei); o coloana / constrangere / un index adaugat = analiza intai
   s := pg_temp.structura_20270328a();
-  IF md5(s) IS DISTINCT FROM '3698fa5ab9712629a2ff449ec83ec280' THEN
+  IF md5(s) IS DISTINCT FROM '8b1b42a33eda3fef77c3b6bd27d6f55f' THEN
     RAISE EXCEPTION '20270328a revenire: structura tabelelor planului nu e cea pusa de 20270328a (md5 %); nimic schimbat: %', md5(s), s;
   END IF;
   -- planurile salvate nu se sterg printr-o revenire

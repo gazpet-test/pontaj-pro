@@ -527,6 +527,10 @@ if (ruleaza('t0')) {
     ['o regulă ON INSERT DO INSTEAD NOTHING pe jurnal', 'CREATE RULE proba_fara_jurnal AS ON INSERT TO public.executie_plan_jurnal DO INSTEAD NOTHING', 'DROP RULE proba_fara_jurnal ON public.executie_plan_jurnal'],
     ['un tabel copil care moștenește săptămânile', 'CREATE TABLE public.proba_copil_saptamani () INHERITS (public.executie_plan_saptamani)', 'DROP TABLE public.proba_copil_saptamani'],
     ['identitatea de replicare schimbată', 'ALTER TABLE public.executie_plan_alocari REPLICA IDENTITY FULL', 'ALTER TABLE public.executie_plan_alocari REPLICA IDENTITY DEFAULT'],
+    // jak r5 P2: doar valoarea implicită a unui argument schimbată (corpul, proprietarul, ACL-ul identice: CREATE OR REPLACE)
+    ['valoarea implicită a argumentului din refuz',
+      `DO $m$ BEGIN EXECUTE replace(pg_get_functiondef('public.fn_executie_plan_refuz(text, text, text, jsonb)'::regprocedure), 'DEFAULT NULL::jsonb', 'DEFAULT ''{"x": 1}''::jsonb'); END $m$`,
+      `DO $m$ BEGIN EXECUTE replace(pg_get_functiondef('public.fn_executie_plan_refuz(text, text, text, jsonb)'::regprocedure), 'DEFAULT ''{"x": 1}''::jsonb', 'DEFAULT NULL::jsonb'); END $m$`],
   ]) {
     await caSuper(db, strica)
     const cs = await CATALOG(db)
