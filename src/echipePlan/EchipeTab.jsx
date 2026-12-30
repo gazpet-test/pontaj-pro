@@ -295,28 +295,28 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   }, [aplicaMutarea])
   const cereRef = useRef(cereMutare); cereRef.current = cereMutare
 
-  // contextul gestului (proiect, săptămână, sursa datelor, ziua): o tragere începută într-un context NU se aplică în altul
-  const contextGest = () => `${dateRef.current?.cheie ?? ''}|${ziRef.current}`
+  // contextul gestului = DATELE încărcate (obiectul, nu doar cheia: o reîncărcare a aceleiași săptămâni e alt context) + ziua:
+  // o tragere începută într-un context NU se aplică în altul (proiect, săptămână, sursă, simulare, reîncărcare, zi)
   const gestRef = useRef(null)
   const tragere = useRef(null)
   if (!tragere.current) {
     tragere.current = creeazaTragere({ intarziereTactil, onLasa: (chei, tinta) => {
-      const ctxStart = gestRef.current; gestRef.current = null
-      if (ctxStart !== contextGest()) { arata('Nu s-a schimbat nimic: săptămâna sau ziua s-a schimbat în timpul tragerii', 'err'); return }
+      const g = gestRef.current; gestRef.current = null
+      if (!g || g.date !== dateRef.current || g.zi !== ziRef.current) { arata('Nu s-a schimbat nimic: datele, săptămâna sau ziua s-au schimbat în timpul tragerii', 'err'); return }
       cereRef.current(chei, tinta)
     } })
   }
   useEffect(() => () => tragere.current?.anuleaza(), [])
-  // schimbarea săptămânii / sursei / proiectului / zilei anulează gestul în curs (nimic mutat)
-  useEffect(() => { tragere.current?.anuleaza(); gestRef.current = null }, [date?.cheie, ziIdx])
+  // orice schimbare a datelor (săptămână / sursă / proiect / simulare / reîncărcare) sau a zilei anulează gestul în curs (nimic mutat)
+  useEffect(() => { tragere.current?.anuleaza(); gestRef.current = null }, [date, ziIdx])
   const laApasare = useCallback((e, cheie) => {
     const p = istRef.current?.prezent
     if (!p) return
     const sel = selRef.current
     const chei = sel.has(cheie) ? p.ordine.filter(c => sel.has(c)) : [cheie]
-    gestRef.current = contextGest()
+    gestRef.current = { date: dateRef.current, zi: ziRef.current }
     tragere.current.apasa(e, chei, p.resurse[cheie].eticheta)
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [])
   const comuta = useCallback(cheie => setSelectie(prev => { const n = new Set(prev); if (n.has(cheie)) n.delete(cheie); else n.add(cheie); return n }), [])
 
   const laRedenumire = useCallback((id, nume) => ruleaza(p => redenumeste(p, id, nume), 'Echipa a fost redenumită'), [ruleaza])
@@ -355,6 +355,8 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   }, [plan, coloane, ziIdx, liste, echipaLaZi, utilajeZi, filtreaza])
   const marcaje = useMemo(() => (plan ? marcajeZi({ plan, i: ziIdx, pz: liste?.pz || null, utilaje: utilajeZi }) : {}), [plan, ziIdx, liste, utilajeZi])
   const rezumat = useMemo(() => (plan && harta ? rezumatAvertismente(plan, harta, ziIdx) : null), [plan, harta, ziIdx])
+  // resursele zilei (oricare coloană) cu cel puțin o verificare lipsă: „toate verificările” apare doar la zero
+  const resurseNeverificate = useMemo(() => (date && harta ? date.plan0.ordine.filter(c => (harta[c]?.[ziIdx] || []).some(a => a.nivel === 'neverificat')).length : 0), [date, harta, ziIdx])
   const dif = useMemo(() => (modificat ? diferente(date.plan0, plan) : null), [modificat, date, plan])
 
   // schimbarea săptămânii: în simulare săptămâna modificată rămâne în memoria simulării (ca următoarea s-o preia); altfel se întreabă
@@ -493,7 +495,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
         {modificat && <div data-test="nesalvat" style={{ fontSize: 11.5, color: G.yellow, marginBottom: 6 }}>● {dif ? dif.mutari.length + dif.echipeNoi.length + dif.echipeDizolvate.length + dif.redenumite.length + dif.sarcini.length : 0} modificări nesalvate</div>}
 
         {/* ── rezumatul verificărilor și al avertismentelor zilei ── */}
-        <RezumatVerificari ctx={date.ctx} liste={liste} rezumat={rezumat} corectii={date.corectii} zi={zile[ziIdx]} compact={ingust} />
+        <RezumatVerificari ctx={date.ctx} liste={liste} rezumat={rezumat} corectii={date.corectii} zi={zile[ziIdx]} resurseNeverificate={resurseNeverificate} compact={ingust} />
 
         {/* ── selecția + alternativa fără tras ── */}
         {nrSel > 0 && (
@@ -578,7 +580,7 @@ function BaraEchipe({ plan, coloane, ingust }) {
 }
 
 // rezumatul zilei + starea fiecărei verificări / citiri; pe telefon (compact) se arată doar ce NU s-a putut citi (restul = o bifă)
-function RezumatVerificari({ ctx, liste, rezumat, corectii, zi, compact = false }) {
+function RezumatVerificari({ ctx, liste, rezumat, corectii, zi, resurseNeverificate = 0, compact = false }) {
   // ITP: citire eșuată = eroare; citire fără eroare dar fără unele utilaje / mașini = neverificat (câte lipsesc), nu „✓”
   const u = ctx?.utilaje
   const itp = !u ? null
@@ -595,6 +597,8 @@ function RezumatVerificari({ ctx, liste, rezumat, corectii, zi, compact = false 
     </span>
   }
   const neverificate = verificari.filter(([, st]) => st?.stare !== 'ok')
+  // „✓ toate verificările” = toate citirile reușite ȘI nicio resursă a zilei (din echipe sau din Nealocați) cu ceva neverificat
+  const toateOk = !neverificate.length && resurseNeverificate === 0
   return (
     <div data-test="rezumat" style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', fontSize: 11.5, background: G.surface, border: `1px solid ${G.border}`, borderRadius: 10, padding: '6px 10px', marginBottom: 8 }}>
       <b style={{ fontSize: 12 }}>{fmtZiAn(zi)} în echipe:</b>
@@ -602,9 +606,10 @@ function RezumatVerificari({ ctx, liste, rezumat, corectii, zi, compact = false 
       <span style={{ color: G.yellow }}>⚠ {rezumat?.total.atentie ?? 0} atenție</span>
       <span style={{ color: G.muted }}>? {rezumat?.total.neverificat ?? 0} neverificate</span>
       <span style={{ color: G.border }}>|</span>
-      {compact && !neverificate.length
-        ? <span style={{ color: G.green }} title={verificari.map(([e]) => e).join(', ')}>✓ toate verificările</span>
+      {compact && toateOk
+        ? <span data-test="toate-verificarile" style={{ color: G.green }} title={verificari.map(([e]) => e).join(', ')}>✓ toate verificările</span>
         : (compact ? neverificate : verificari).map(([e, st]) => linie(e, st))}
+      {resurseNeverificate > 0 && <span data-test="resurse-neverificate" style={{ color: G.yellow }}>? {resurseNeverificate} {resurseNeverificate === 1 ? 'resursă' : 'resurse'} cu verificări lipsă (inclusiv în Nealocați)</span>}
       {corectii?.length > 0 && <span style={{ color: G.yellow }}>⚠ {corectii.length} alocări preluate fără echipă / resursă validă (puse la Nealocați)</span>}
     </div>
   )

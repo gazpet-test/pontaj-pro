@@ -133,7 +133,8 @@ async function monteaza(client, props = {}) {
   const tasta = async k => { await act(async () => { d.body.dispatchEvent(new j.window.KeyboardEvent('keydown', { key: k, bubbles: true })) }); await asteapta() }
   const doarma = ms => act(async () => { await new Promise(r => setTimeout(r, ms)) })
   const fereastra = async tip => { await act(async () => { j.window.dispatchEvent(new j.window.Event(tip)) }); await asteapta() }
-  return { j, d, q, apasa, alege, scrieText, card, coloanaLui, sectiuneaLui, coloana, coloaneIds, pointer, subDeget, tasta, doarma, fereastra, asteapta, confirmari, text: () => d.body.textContent }
+  const telefon = async () => { Object.defineProperty(j.window, 'innerWidth', { value: 390, configurable: true }); await fereastra('resize') }
+  return { j, d, q, apasa, alege, scrieText, card, coloanaLui, sectiuneaLui, coloana, coloaneIds, pointer, subDeget, tasta, doarma, fereastra, telefon, asteapta, confirmari, text: () => d.body.textContent }
 }
 // tras cu mouse-ul: apăsare pe cartonaș, mișcare peste 5 px, eliberare peste țintă
 async function trageMouse(u, cheie, tinta) {
@@ -237,6 +238,19 @@ dom('EchipeTab — fila „👥 Echipe” (doar citiri + simulare; echipele răm
     expect(u.card('m:203').textContent).toMatch(/ITP \/ revizia nu s-au putut verifica/)
     const v = await monteaza(clientFals({ T: tabeleDeBaza() }))
     expect(v.q('rezumat').textContent).toMatch(/✓ stare \/ ITP utilaje/)
+    // pe telefon: cu ITP-ul incomplet NU apare „✓ toate verificările”; cu datele complete apare
+    await u.telefon(); expect(u.q('toate-verificarile')).toBeNull(); expect(u.q('rezumat').textContent).toMatch(/stare \/ ITP utilaje: neverificat/)
+    await v.telefon(); expect(v.q('toate-verificarile')).not.toBeNull(); expect(v.q('resurse-neverificate')).toBeNull()
+  })
+  it('„✓ toate verificările” doar dacă FIECARE resursă a zilei e verificată: un sudor din Nealocați cu autorizație fără dată îl oprește', async () => {
+    const T = tabeleDeBaza()
+    T.employees = T.employees.map(e => (e.id === 106 ? { ...e, functie: 'Sudor' } : e))
+    T.hr_autorizatii.push({ id: 2, employee_id: 106, tip_id: 9, data_expirare: null, fara_expirare: false, inlocuita_de_id: null, deleted_at: null })
+    const u = await monteaza(clientFals({ T })); await u.telefon()
+    expect(u.coloanaLui('o:106')).toBe('nealocati')   // nu e în echipe: contorul „în echipe” rămâne 0
+    expect(u.q('rezumat').textContent).toMatch(/\? 0 neverificate/)
+    expect(u.q('toate-verificarile')).toBeNull()
+    expect(u.q('resurse-neverificate').textContent).toBe('? 1 resursă cu verificări lipsă (inclusiv în Nealocați)')
   })
   it('citire eșuată a pontajului / alimentărilor: „nu am putut citi …”, ecranul rămâne folosibil (nu listă goală)', async () => {
     const c = clientFals({ erori: { pontaj_records: 'timeout', logistica_alimentari: 'rețea' } }); const u = await monteaza(c)
@@ -344,6 +358,11 @@ dom('EchipeTab — fila „👥 Echipe” (doar citiri + simulare; echipele răm
     await u.apasa(u.q('zi-3')); u.subDeget(u.coloana('p:A'))
     await u.pointer('pointermove', u.d.body, { x: 200, y: 300 }); await u.pointer('pointerup', u.d.body, { x: 200, y: 300 })
     expect(u.coloanaLui('o:104')).toBe('nealocati'); await u.apasa(u.q('zi-2')); expect(u.coloanaLui('o:104')).toBe('nealocati')
+    // reîncărcarea datelor (intrarea în simulare = aceleași date citite din nou): gestul vechi nu se aplică
+    await u.pointer('pointerdown', u.card('o:104'), { x: 100, y: 300 }); await u.pointer('pointermove', u.d.body, { x: 140, y: 300 })
+    await u.apasa(u.q('buton-simulare')); expect(u.d.querySelector('[data-fantoma]')).toBeNull()
+    u.subDeget(u.coloana('p:A')); await u.pointer('pointermove', u.d.body, { x: 200, y: 300 }); await u.pointer('pointerup', u.d.body, { x: 200, y: 300 })
+    expect(u.coloanaLui('o:104')).toBe('nealocati'); expect(u.q('modificat')).toBeNull()
     expect(c.scrieri).toEqual([])
   })
   it('selecție multiplă + tras grupul; „Mută în…” fără tras; „doar ziua” (excepție marcată „1 zi”, ziua următoare neschimbată); zi trecută = refuz; anulare / refacere', async () => {
