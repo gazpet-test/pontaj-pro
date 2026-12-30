@@ -72,17 +72,28 @@ END $lant$;
 -- <<< LANT_DREPT_20270328a
 
 -- >>> STRUCTURA_20270328a (identic in migrare si in revenire)
--- Structura celor 6 tabele ale planului, in forma canonica: coloanele (tip, NOT NULL, identitate, valoarea implicita), constrangerile (fara cele
--- NOT NULL, care pe PG 18 apar si in pg_constraint) si indecsii. Postconditia migrarii si revenirea compara md5-ul ei cu aceeasi valoare.
+-- Structura si securitatea obiectelor planului, in forma canonica: coloanele (tip, NOT NULL, identitate, valoarea implicita), constrangerile
+-- (fara cele NOT NULL, care pe PG 18 apar si in pg_constraint), indecsii, apoi pe fiecare tabel proprietarul, RLS / FORCE RLS si drepturile
+-- (rol|drept|grant option), drepturile pe coloane, secventele (proprietar + drepturi), politicile, trigger-ele si toate functiile planului
+-- (proprietar, limbaj, volatilitate, tip intors, DEFINER, strict / leakproof / parallel, proconfig, EXECUTE cu grant option). Postconditia
+-- migrarii si revenirea compara md5-ul ei cu ACEEASI valoare: o deriva oriunde aici = aplicarea pica / revenirea refuza (corpurile functiilor
+-- au amprentele lor separate).
 CREATE FUNCTION pg_temp.structura_20270328a() RETURNS text
 LANGUAGE sql STABLE SET search_path = public, pg_temp AS $str$
-  WITH t AS (SELECT c.oid, c.relname FROM pg_class c
+  WITH t AS (SELECT c.oid, c.relname, c.relowner, c.relrowsecurity, c.relforcerowsecurity, c.relacl FROM pg_class c
               WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
                 AND c.relname IN ('executie_plan_saptamani', 'executie_plan_echipe', 'executie_plan_echipe_zile', 'executie_plan_alocari',
-                                  'executie_plan_operatii', 'executie_plan_jurnal'))
+                                  'executie_plan_operatii', 'executie_plan_jurnal')),
+  sq AS (SELECT c.oid, c.relname, c.relowner, c.relacl FROM pg_class c
+          WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'S' AND c.relname LIKE 'executie\_plan\_%'),
+  fn AS (SELECT p.* FROM pg_proc p
+          WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn\_executie\_plan\_%' OR p.proname LIKE 'trg\_executie\_plan\_%'))
   SELECT string_agg(q.x, chr(10) ORDER BY q.x COLLATE "C") FROM (
     SELECT 'col ' || t.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod) || ' nn=' || a.attnotnull::text
-           || ' id=' || a.attidentity::text || ' def=' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-') AS x
+           || ' id=' || a.attidentity::text || ' def=' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-')
+           || ' acl=' || coalesce((SELECT string_agg(g.x, ',' ORDER BY g.x COLLATE "C") FROM (
+                SELECT (CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee)::text END) || '|' || e.privilege_type || '|' || e.is_grantable::text AS x
+                  FROM aclexplode(a.attacl) e) g), '-') AS x
       FROM t JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum > 0 AND NOT a.attisdropped
       LEFT JOIN pg_attrdef d ON d.adrelid = t.oid AND d.adnum = a.attnum
     UNION ALL
@@ -90,6 +101,38 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $str$
       FROM t JOIN pg_constraint k ON k.conrelid = t.oid WHERE k.contype <> 'n'
     UNION ALL
     SELECT 'idx ' || pg_get_indexdef(i.indexrelid) || ' valid=' || i.indisvalid::text FROM t JOIN pg_index i ON i.indrelid = t.oid
+    UNION ALL
+    SELECT 'tab ' || t.relname || ' owner=' || pg_get_userbyid(t.relowner)::text || ' rls=' || t.relrowsecurity::text
+           || ' force=' || t.relforcerowsecurity::text
+           || ' acl=' || coalesce((SELECT string_agg(g.x, ',' ORDER BY g.x COLLATE "C") FROM (
+                SELECT (CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee)::text END) || '|' || e.privilege_type || '|' || e.is_grantable::text AS x
+                  FROM aclexplode(coalesce(t.relacl, acldefault('r', t.relowner))) e) g), '-')
+      FROM t
+    UNION ALL
+    SELECT 'seq ' || sq.relname || ' owner=' || pg_get_userbyid(sq.relowner)::text
+           || ' acl=' || coalesce((SELECT string_agg(g.x, ',' ORDER BY g.x COLLATE "C") FROM (
+                SELECT (CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee)::text END) || '|' || e.privilege_type || '|' || e.is_grantable::text AS x
+                  FROM aclexplode(coalesce(sq.relacl, acldefault('s', sq.relowner))) e) g), '-')
+      FROM sq
+    UNION ALL
+    SELECT 'pol ' || t.relname || '.' || po.polname || ' cmd=' || po.polcmd::text || ' perm=' || po.polpermissive::text
+           || ' roluri=' || array_to_string(ARRAY(SELECT CASE WHEN x = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(x)::text END FROM unnest(po.polroles) x ORDER BY 1), '+')
+           || ' using=' || coalesce(pg_get_expr(po.polqual, po.polrelid), '-') || ' check=' || coalesce(pg_get_expr(po.polwithcheck, po.polrelid), '-')
+      FROM t JOIN pg_policy po ON po.polrelid = t.oid
+    UNION ALL
+    SELECT 'trg ' || t.relname || '.' || tg.tgname || ' tip=' || tg.tgtype::text || ' activ=' || tg.tgenabled::text || ' fn=' || tg.tgfoid::regprocedure::text
+           || ' nargs=' || tg.tgnargs::text || ' cond=' || (tg.tgqual IS NOT NULL)::text || ' intern=' || tg.tgisinternal::text
+      FROM t JOIN pg_trigger tg ON tg.tgrelid = t.oid AND NOT tg.tgisinternal
+    UNION ALL
+    SELECT 'fn ' || fn.oid::regprocedure::text || ' owner=' || pg_get_userbyid(fn.proowner)::text
+           || ' lang=' || (SELECT l.lanname::text FROM pg_language l WHERE l.oid = fn.prolang) || ' vol=' || fn.provolatile::text
+           || ' ret=' || format_type(fn.prorettype, NULL) || ' setof=' || fn.proretset::text || ' definer=' || fn.prosecdef::text
+           || ' kind=' || fn.prokind::text || ' strict=' || fn.proisstrict::text || ' leakproof=' || fn.proleakproof::text
+           || ' parallel=' || fn.proparallel::text || ' cfg=' || coalesce(array_to_string(fn.proconfig, ';'), '-')
+           || ' acl=' || coalesce((SELECT string_agg(g.x, ',' ORDER BY g.x COLLATE "C") FROM (
+                SELECT (CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee)::text END) || '|' || e.privilege_type || '|' || e.is_grantable::text AS x
+                  FROM aclexplode(coalesce(fn.proacl, acldefault('f', fn.proowner))) e) g), '-')
+      FROM fn
   ) q
 $str$;
 -- <<< STRUCTURA_20270328a
@@ -100,7 +143,7 @@ DECLARE r record; v_acl text[]; s text;
 BEGIN
   -- structura tabelelor: exact cea pusa de migrare (aceeasi amprenta ca postconditia ei); o coloana / constrangere / un index adaugat = analiza intai
   s := pg_temp.structura_20270328a();
-  IF md5(s) IS DISTINCT FROM '58fe0ec55297bc8faa8f0b9ed31bb710' THEN
+  IF md5(s) IS DISTINCT FROM 'f2d2a422519ddca7e3ee881ad8ab1aab' THEN
     RAISE EXCEPTION '20270328a revenire: structura tabelelor planului nu e cea pusa de 20270328a (md5 %); nimic schimbat: %', md5(s), s;
   END IF;
   -- planurile salvate nu se sterg printr-o revenire
@@ -126,10 +169,10 @@ BEGIN
       ('public.fn_executie_plan_aplica(jsonb, text, text, date, jsonb)', '122d6bc721d6c52909f4f0ba44528e0d', false, false),
       ('public.fn_executie_plan_citeste(bigint, date, jsonb)', '05b5c6376b3e10d1c578182a37434598', true, true),
       ('public.fn_executie_plan_salveaza_lot(jsonb)', 'b55e9d803018b6fcaac2949d81b8df88', true, true),
-      ('public.fn_executie_plan_copiaza_saptamana(jsonb)', '634bef6adacec5b0bcd0923788a836be', true, true)
+      ('public.fn_executie_plan_copiaza_saptamana(jsonb)', '8c3329dba4f57263cf91a34ddacdc111', true, true)
     ) v(semnatura, amprenta, definer, rpc) LOOP
     SELECT array_agg(q.x ORDER BY q.x COLLATE "C") INTO v_acl FROM (
-      SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type AS x
+      SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
         FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
        WHERE p.oid = to_regprocedure(r.semnatura)) q;
     IF to_regprocedure(r.semnatura) IS NULL
@@ -139,7 +182,7 @@ BEGIN
        OR (SELECT p.proconfig FROM pg_proc p WHERE p.oid = to_regprocedure(r.semnatura))
             IS DISTINCT FROM (CASE WHEN r.semnatura ~ '^public\.fn_executie_plan_(salveaza_lot|copiaza_saptamana)\('
                                    THEN ARRAY['search_path=public, pg_temp', 'lock_timeout=1s'] ELSE ARRAY['search_path=public, pg_temp'] END)
-       OR v_acl IS DISTINCT FROM (CASE WHEN r.rpc THEN ARRAY['authenticated|EXECUTE', 'postgres|EXECUTE'] ELSE ARRAY['postgres|EXECUTE'] END)::text[] THEN
+       OR v_acl IS DISTINCT FROM (CASE WHEN r.rpc THEN ARRAY['authenticated|EXECUTE|false', 'postgres|EXECUTE|false'] ELSE ARRAY['postgres|EXECUTE|false'] END)::text[] THEN
       RAISE EXCEPTION '20270328a revenire: functia % nu e cea pusa de 20270328a (corp / securitate / proprietar / setari / drepturi: %); nimic schimbat',
         r.semnatura, v_acl;
     END IF;

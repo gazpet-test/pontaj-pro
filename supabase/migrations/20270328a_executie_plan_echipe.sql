@@ -93,17 +93,28 @@ END $lant$;
 -- <<< LANT_DREPT_20270328a
 
 -- >>> STRUCTURA_20270328a (identic in migrare si in revenire)
--- Structura celor 6 tabele ale planului, in forma canonica: coloanele (tip, NOT NULL, identitate, valoarea implicita), constrangerile (fara cele
--- NOT NULL, care pe PG 18 apar si in pg_constraint) si indecsii. Postconditia migrarii si revenirea compara md5-ul ei cu aceeasi valoare.
+-- Structura si securitatea obiectelor planului, in forma canonica: coloanele (tip, NOT NULL, identitate, valoarea implicita), constrangerile
+-- (fara cele NOT NULL, care pe PG 18 apar si in pg_constraint), indecsii, apoi pe fiecare tabel proprietarul, RLS / FORCE RLS si drepturile
+-- (rol|drept|grant option), drepturile pe coloane, secventele (proprietar + drepturi), politicile, trigger-ele si toate functiile planului
+-- (proprietar, limbaj, volatilitate, tip intors, DEFINER, strict / leakproof / parallel, proconfig, EXECUTE cu grant option). Postconditia
+-- migrarii si revenirea compara md5-ul ei cu ACEEASI valoare: o deriva oriunde aici = aplicarea pica / revenirea refuza (corpurile functiilor
+-- au amprentele lor separate).
 CREATE FUNCTION pg_temp.structura_20270328a() RETURNS text
 LANGUAGE sql STABLE SET search_path = public, pg_temp AS $str$
-  WITH t AS (SELECT c.oid, c.relname FROM pg_class c
+  WITH t AS (SELECT c.oid, c.relname, c.relowner, c.relrowsecurity, c.relforcerowsecurity, c.relacl FROM pg_class c
               WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
                 AND c.relname IN ('executie_plan_saptamani', 'executie_plan_echipe', 'executie_plan_echipe_zile', 'executie_plan_alocari',
-                                  'executie_plan_operatii', 'executie_plan_jurnal'))
+                                  'executie_plan_operatii', 'executie_plan_jurnal')),
+  sq AS (SELECT c.oid, c.relname, c.relowner, c.relacl FROM pg_class c
+          WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'S' AND c.relname LIKE 'executie\_plan\_%'),
+  fn AS (SELECT p.* FROM pg_proc p
+          WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn\_executie\_plan\_%' OR p.proname LIKE 'trg\_executie\_plan\_%'))
   SELECT string_agg(q.x, chr(10) ORDER BY q.x COLLATE "C") FROM (
     SELECT 'col ' || t.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod) || ' nn=' || a.attnotnull::text
-           || ' id=' || a.attidentity::text || ' def=' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-') AS x
+           || ' id=' || a.attidentity::text || ' def=' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-')
+           || ' acl=' || coalesce((SELECT string_agg(g.x, ',' ORDER BY g.x COLLATE "C") FROM (
+                SELECT (CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee)::text END) || '|' || e.privilege_type || '|' || e.is_grantable::text AS x
+                  FROM aclexplode(a.attacl) e) g), '-') AS x
       FROM t JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum > 0 AND NOT a.attisdropped
       LEFT JOIN pg_attrdef d ON d.adrelid = t.oid AND d.adnum = a.attnum
     UNION ALL
@@ -111,6 +122,38 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $str$
       FROM t JOIN pg_constraint k ON k.conrelid = t.oid WHERE k.contype <> 'n'
     UNION ALL
     SELECT 'idx ' || pg_get_indexdef(i.indexrelid) || ' valid=' || i.indisvalid::text FROM t JOIN pg_index i ON i.indrelid = t.oid
+    UNION ALL
+    SELECT 'tab ' || t.relname || ' owner=' || pg_get_userbyid(t.relowner)::text || ' rls=' || t.relrowsecurity::text
+           || ' force=' || t.relforcerowsecurity::text
+           || ' acl=' || coalesce((SELECT string_agg(g.x, ',' ORDER BY g.x COLLATE "C") FROM (
+                SELECT (CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee)::text END) || '|' || e.privilege_type || '|' || e.is_grantable::text AS x
+                  FROM aclexplode(coalesce(t.relacl, acldefault('r', t.relowner))) e) g), '-')
+      FROM t
+    UNION ALL
+    SELECT 'seq ' || sq.relname || ' owner=' || pg_get_userbyid(sq.relowner)::text
+           || ' acl=' || coalesce((SELECT string_agg(g.x, ',' ORDER BY g.x COLLATE "C") FROM (
+                SELECT (CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee)::text END) || '|' || e.privilege_type || '|' || e.is_grantable::text AS x
+                  FROM aclexplode(coalesce(sq.relacl, acldefault('s', sq.relowner))) e) g), '-')
+      FROM sq
+    UNION ALL
+    SELECT 'pol ' || t.relname || '.' || po.polname || ' cmd=' || po.polcmd::text || ' perm=' || po.polpermissive::text
+           || ' roluri=' || array_to_string(ARRAY(SELECT CASE WHEN x = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(x)::text END FROM unnest(po.polroles) x ORDER BY 1), '+')
+           || ' using=' || coalesce(pg_get_expr(po.polqual, po.polrelid), '-') || ' check=' || coalesce(pg_get_expr(po.polwithcheck, po.polrelid), '-')
+      FROM t JOIN pg_policy po ON po.polrelid = t.oid
+    UNION ALL
+    SELECT 'trg ' || t.relname || '.' || tg.tgname || ' tip=' || tg.tgtype::text || ' activ=' || tg.tgenabled::text || ' fn=' || tg.tgfoid::regprocedure::text
+           || ' nargs=' || tg.tgnargs::text || ' cond=' || (tg.tgqual IS NOT NULL)::text || ' intern=' || tg.tgisinternal::text
+      FROM t JOIN pg_trigger tg ON tg.tgrelid = t.oid AND NOT tg.tgisinternal
+    UNION ALL
+    SELECT 'fn ' || fn.oid::regprocedure::text || ' owner=' || pg_get_userbyid(fn.proowner)::text
+           || ' lang=' || (SELECT l.lanname::text FROM pg_language l WHERE l.oid = fn.prolang) || ' vol=' || fn.provolatile::text
+           || ' ret=' || format_type(fn.prorettype, NULL) || ' setof=' || fn.proretset::text || ' definer=' || fn.prosecdef::text
+           || ' kind=' || fn.prokind::text || ' strict=' || fn.proisstrict::text || ' leakproof=' || fn.proleakproof::text
+           || ' parallel=' || fn.proparallel::text || ' cfg=' || coalesce(array_to_string(fn.proconfig, ';'), '-')
+           || ' acl=' || coalesce((SELECT string_agg(g.x, ',' ORDER BY g.x COLLATE "C") FROM (
+                SELECT (CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee)::text END) || '|' || e.privilege_type || '|' || e.is_grantable::text AS x
+                  FROM aclexplode(coalesce(fn.proacl, acldefault('f', fn.proowner))) e) g), '-')
+      FROM fn
   ) q
 $str$;
 -- <<< STRUCTURA_20270328a
@@ -926,6 +969,7 @@ BEGIN
   END IF;
   v_delta := v_tinta - v_sursa;
   -- cererea de salvare echivalenta (aceeasi forma ca a ecranului; echipele sursei devin echipe noi, ref = 's<id sursa>')
+  -- si contorul alocarilor sarite (zilele tinta < azi), in ACEEASI instructiune = aceeasi fotografie a sursei
   SELECT jsonb_build_object('proiect_id', v_proiect, 'luni', v_tinta, 'versiune', (p_cerere ->> 'versiune')::bigint, 'cheie', p_cerere ->> 'cheie',
     'echipe', coalesce((SELECT jsonb_agg(jsonb_build_object('id', NULL, 'ref', 's' || e.id, 'denumire', e.denumire, 'ordine', e.ordine, 'sarcina', e.sarcina,
         'zile', coalesce((SELECT jsonb_agg(jsonb_build_object('data', z.data + v_delta, 'sarcina', z.sarcina) ORDER BY z.data)
@@ -935,13 +979,13 @@ BEGIN
                                FROM public.executie_plan_alocari a WHERE a.echipa_id = e.id AND a.data + v_delta >= v_azi), '[]'::jsonb))
       ORDER BY e.ordine, e.id)
       FROM public.executie_plan_echipe e JOIN public.executie_plan_saptamani s ON s.id = e.saptamana_id
-     WHERE s.proiect_id = v_proiect AND s.luni = v_sursa), '[]'::jsonb))
-    INTO v_p;
+     WHERE s.proiect_id = v_proiect AND s.luni = v_sursa), '[]'::jsonb)),
+         (SELECT count(*)::integer FROM public.executie_plan_alocari a JOIN public.executie_plan_saptamani s ON s.id = a.saptamana_id
+           WHERE s.proiect_id = v_proiect AND s.luni = v_sursa AND a.data + v_delta < v_azi)
+    INTO v_p, v_sarite;
   IF jsonb_array_length(v_p -> 'echipe') = 0 THEN
     PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_SURSA_GOALA', 'Săptămâna din care copiezi nu are nicio echipă.');
   END IF;
-  SELECT count(*) INTO v_sarite FROM public.executie_plan_alocari a JOIN public.executie_plan_saptamani s ON s.id = a.saptamana_id
-   WHERE s.proiect_id = v_proiect AND s.luni = v_sursa AND a.data + v_delta < v_azi;
   PERFORM public.fn_executie_plan_valideaza(v_p);
   v_rez := public.fn_executie_plan_aplica(v_p, 'copiaza', v_amprenta, v_sursa, jsonb_build_object('alocari_sarite_trecut', v_sarite));
   RETURN v_rez || public.fn_executie_plan_raspuns((v_rez ->> 'proiect_id')::bigint, (v_rez ->> 'luni')::date, NULL, NULL);
@@ -967,19 +1011,19 @@ BEGIN
   END IF;
   -- structura tabelelor: exact cea revizuita (aceeasi amprenta o cere revenirea)
   s := pg_temp.structura_20270328a();
-  IF md5(s) IS DISTINCT FROM '58fe0ec55297bc8faa8f0b9ed31bb710' THEN
+  IF md5(s) IS DISTINCT FROM 'f2d2a422519ddca7e3ee881ad8ab1aab' THEN
     RAISE EXCEPTION '20270328a post: structura tabelelor planului difera de cea revizuita (md5 %): %', md5(s), s;
   END IF;
   -- tabelele: proprietar postgres, RLS activ (fara FORCE), drepturile exacte (SELECT doar authenticated, pe 5 tabele; operatii: nimic)
   FOR s IN SELECT unnest(ARRAY['executie_plan_saptamani', 'executie_plan_echipe', 'executie_plan_echipe_zile', 'executie_plan_alocari',
                                'executie_plan_operatii', 'executie_plan_jurnal']) LOOP
     SELECT array_agg(q.x ORDER BY q.x COLLATE "C") INTO v_acl FROM (
-      SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type AS x
+      SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
         FROM pg_class c CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a
        WHERE c.oid = ('public.' || s)::regclass AND a.grantee <> c.relowner) q;
     IF (SELECT pg_get_userbyid(c.relowner) FROM pg_class c WHERE c.oid = ('public.' || s)::regclass) IS DISTINCT FROM 'postgres'
        OR (SELECT c.relrowsecurity AND NOT c.relforcerowsecurity FROM pg_class c WHERE c.oid = ('public.' || s)::regclass) IS NOT TRUE
-       OR v_acl IS DISTINCT FROM (CASE WHEN s = 'executie_plan_operatii' THEN NULL ELSE ARRAY['authenticated|SELECT'] END)::text[]
+       OR v_acl IS DISTINCT FROM (CASE WHEN s = 'executie_plan_operatii' THEN NULL ELSE ARRAY['authenticated|SELECT|false'] END)::text[]
        OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = ('public.' || s)::regclass AND a.attacl IS NOT NULL) THEN
       RAISE EXCEPTION '20270328a post: tabelul % nu are proprietarul / RLS-ul / drepturile declarate (%)', s, v_acl;
     END IF;
@@ -1043,7 +1087,7 @@ BEGIN
       ('public.fn_executie_plan_copiaza_saptamana(jsonb)', 'plpgsql', 'v', 'jsonb', true, true)
     ) v(semnatura, limbaj, volatil, intoarce, rpc, cu_lock) LOOP
     SELECT array_agg(q.x ORDER BY q.x COLLATE "C") INTO v_acl FROM (
-      SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type AS x
+      SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
         FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
        WHERE p.oid = to_regprocedure(r.semnatura)) q;
     IF to_regprocedure(r.semnatura) IS NULL
@@ -1054,7 +1098,7 @@ BEGIN
                          AND p.prosecdef = r.rpc AND p.prokind = 'f'
                          AND p.proconfig IS NOT DISTINCT FROM (CASE WHEN r.cu_lock THEN ARRAY['search_path=public, pg_temp', 'lock_timeout=1s']
                                                                   ELSE ARRAY['search_path=public, pg_temp'] END))
-       OR v_acl IS DISTINCT FROM (CASE WHEN r.rpc THEN ARRAY['authenticated|EXECUTE', 'postgres|EXECUTE'] ELSE ARRAY['postgres|EXECUTE'] END)::text[] THEN
+       OR v_acl IS DISTINCT FROM (CASE WHEN r.rpc THEN ARRAY['authenticated|EXECUTE|false', 'postgres|EXECUTE|false'] ELSE ARRAY['postgres|EXECUTE|false'] END)::text[] THEN
       RAISE EXCEPTION '20270328a post: functia % nu are proprietarul / limbajul / volatilitatea / securitatea / setarile / drepturile declarate (%)',
         r.semnatura, v_acl;
     END IF;

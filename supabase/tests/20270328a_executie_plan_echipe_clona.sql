@@ -150,7 +150,7 @@ BEGIN
       ('public.fn_executie_plan_aplica(jsonb, text, text, date, jsonb)', '122d6bc721d6c52909f4f0ba44528e0d', false),
       ('public.fn_executie_plan_citeste(bigint, date, jsonb)', '05b5c6376b3e10d1c578182a37434598', true),
       ('public.fn_executie_plan_salveaza_lot(jsonb)', 'b55e9d803018b6fcaac2949d81b8df88', true),
-      ('public.fn_executie_plan_copiaza_saptamana(jsonb)', '634bef6adacec5b0bcd0923788a836be', true)) v(s, m, rpc) LOOP
+      ('public.fn_executie_plan_copiaza_saptamana(jsonb)', '8c3329dba4f57263cf91a34ddacdc111', true)) v(s, m, rpc) LOOP
     IF to_regprocedure(r.s) IS NULL
        OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure(r.s)) IS DISTINCT FROM r.m
        OR (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = to_regprocedure(r.s)) IS DISTINCT FROM r.rpc
@@ -429,49 +429,51 @@ END $s5$;
 -- -- S5b sursele cu text sensibil, pe randuri REALE ale clonei: semnalul apare, textul nu --------------------------------------------------
 -- (cererea de concediu cu observatii, autorizatia cu numar): se citeste saptamana in care randul da semnal, cu omul lui ca candidat
 DO $s5b$
-DECLARE p1 bigint := current_setting('proba.p1')::bigint; ow text := current_setting('proba.owner'); v_q record; v jsonb; v_l date; v_tip text;
+DECLARE p1 bigint := current_setting('proba.p1')::bigint; ow text := current_setting('proba.owner'); v jsonb; v_l date; v_tip text;
+  -- variabile scalare initializate (NULL): o coloana optionala lipsa = ramura NEACOPERIT, nu eroare pe un record neinitializat
+  v_e integer := NULL; v_d0 date := NULL; v_d1 date := NULL; v_st text := NULL; v_sec text := NULL;
 BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_schema = 'public' AND c.table_name = 'hr_cereri_concediu' AND c.column_name = 'observatii') THEN
     EXECUTE 'SELECT c.employee_id::integer AS e, c.data_start AS d0, c.data_sfarsit AS d1, c.status::text AS st, btrim(c.observatii::text) AS secret
                FROM public.hr_cereri_concediu c
               WHERE c.status IN (''aprobata'', ''aprobata_mp'', ''depusa'') AND c.data_start IS NOT NULL AND c.data_sfarsit >= c.data_start
                 AND length(btrim(coalesce(c.observatii::text, ''''))) >= 8 AND position(chr(34) IN c.observatii::text) = 0 AND position(chr(92) IN c.observatii::text) = 0
-              ORDER BY c.data_start DESC, c.id DESC LIMIT 1' INTO v_q;
+              ORDER BY c.data_start DESC, c.id DESC LIMIT 1' INTO v_e, v_d0, v_d1, v_st, v_sec;
   END IF;
-  IF v_q.e IS NULL THEN
+  IF v_e IS NULL THEN
     PERFORM pg_temp.p_neacoperit('S5b: nicio cerere de concediu cu observatii pe clona (proba PGlite o acopera)');
   ELSE
-    v_l := v_q.d0 - (EXTRACT(ISODOW FROM v_q.d0)::integer - 1);
-    v_tip := CASE WHEN v_q.st = 'aprobata' THEN 'concediu' ELSE 'concediu_cerut' END;
-    v := pg_temp.p_rpc('authenticated', ow, 'citeste', jsonb_build_object('employee_ids', jsonb_build_array(v_q.e)), p1, v_l);
+    v_l := v_d0 - (EXTRACT(ISODOW FROM v_d0)::integer - 1);
+    v_tip := CASE WHEN v_st = 'aprobata' THEN 'concediu' ELSE 'concediu_cerut' END;
+    v := pg_temp.p_rpc('authenticated', ow, 'citeste', jsonb_build_object('employee_ids', jsonb_build_array(v_e)), p1, v_l);
     IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v #> '{r,disponibilitate}') x(s)
-                    WHERE x.s ->> 'resursa' = 'persoana' AND (x.s ->> 'id')::integer = v_q.e AND x.s ->> 'tip' = v_tip
-                      AND x.s ->> 'de_la' = v_q.d0::text AND x.s ->> 'pana_la' = v_q.d1::text) THEN
+                    WHERE x.s ->> 'resursa' = 'persoana' AND (x.s ->> 'id')::integer = v_e AND x.s ->> 'tip' = v_tip
+                      AND x.s ->> 'de_la' = v_d0::text AND x.s ->> 'pana_la' = v_d1::text) THEN
       RAISE EXCEPTION 'PROBA S5b: cererea de concediu nu da semnalul % cu perioada exacta', v_tip;
     END IF;
-    IF position(v_q.secret IN v::text) > 0 OR position('"motiv' IN lower(v::text)) > 0 OR position('"observatii"' IN lower(v::text)) > 0 THEN
+    IF position(v_sec IN v::text) > 0 OR position('"motiv' IN lower(v::text)) > 0 OR position('"observatii"' IN lower(v::text)) > 0 THEN
       RAISE EXCEPTION 'PROBA S5b: observatiile cererii de concediu apar in raspuns';
     END IF;
     RAISE NOTICE 'OK S5b: concediu (%): semnal cu perioada exacta, fara observatii', v_tip;
   END IF;
-  v_q := NULL;
+  v_e := NULL; v_d0 := NULL; v_d1 := NULL; v_st := NULL; v_sec := NULL;
   IF EXISTS (SELECT 1 FROM information_schema.columns c WHERE c.table_schema = 'public' AND c.table_name = 'hr_autorizatii' AND c.column_name = 'numar_autorizatie') THEN
     EXECUTE 'SELECT h.employee_id::integer AS e, h.data_expirare AS d0, btrim(h.numar_autorizatie::text) AS secret FROM public.hr_autorizatii h
               WHERE h.deleted_at IS NULL AND h.inlocuita_de_id IS NULL AND h.fara_expirare IS NOT TRUE AND h.data_expirare IS NOT NULL
                 AND length(btrim(coalesce(h.numar_autorizatie::text, ''''))) >= 5 AND btrim(h.numar_autorizatie::text) !~ ''^[0-9 .-]+$''
                 AND position(chr(34) IN h.numar_autorizatie::text) = 0 AND position(chr(92) IN h.numar_autorizatie::text) = 0
-              ORDER BY h.data_expirare DESC, h.id DESC LIMIT 1' INTO v_q;
+              ORDER BY h.data_expirare DESC, h.id DESC LIMIT 1' INTO v_e, v_d0, v_sec;
   END IF;
-  IF v_q.e IS NULL THEN
+  IF v_e IS NULL THEN
     PERFORM pg_temp.p_neacoperit('S5b: nicio autorizatie cu numar pe clona (proba PGlite o acopera)');
   ELSE
-    v_l := (v_q.d0 + 1) - (EXTRACT(ISODOW FROM v_q.d0 + 1)::integer - 1);
-    v := pg_temp.p_rpc('authenticated', ow, 'citeste', jsonb_build_object('employee_ids', jsonb_build_array(v_q.e)), p1, v_l);
+    v_l := (v_d0 + 1) - (EXTRACT(ISODOW FROM v_d0 + 1)::integer - 1);
+    v := pg_temp.p_rpc('authenticated', ow, 'citeste', jsonb_build_object('employee_ids', jsonb_build_array(v_e)), p1, v_l);
     IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v #> '{r,disponibilitate}') x(s)
-                    WHERE x.s ->> 'resursa' = 'persoana' AND (x.s ->> 'id')::integer = v_q.e AND x.s ->> 'tip' = 'autorizatie') THEN
+                    WHERE x.s ->> 'resursa' = 'persoana' AND (x.s ->> 'id')::integer = v_e AND x.s ->> 'tip' = 'autorizatie') THEN
       RAISE EXCEPTION 'PROBA S5b: autorizatia care expira nu da semnal';
     END IF;
-    IF position(v_q.secret IN v::text) > 0 THEN RAISE EXCEPTION 'PROBA S5b: numarul autorizatiei apare in raspuns'; END IF;
+    IF position(v_sec IN v::text) > 0 THEN RAISE EXCEPTION 'PROBA S5b: numarul autorizatiei apare in raspuns'; END IF;
     RAISE NOTICE 'OK S5b: autorizatie care expira: semnal, fara numar';
   END IF;
 END $s5b$;

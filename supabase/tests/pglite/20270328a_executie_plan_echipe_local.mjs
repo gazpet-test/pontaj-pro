@@ -334,6 +334,20 @@ async function verificaPasi(db, ab, { masoara = false } = {}) {
   const s8 = await salveaza(db, U.editor, cerere(1, W0, s7.r?.versiune, dinStare(s7.r.stare).map((e, i) => i === 0 ? { ...e, zile: e.zile.filter(z => z.data !== AZI) } : e)))
   const j8 = await val(db, `SELECT sarcini_zi -> 'scoase' AS z FROM public.executie_plan_jurnal ORDER BY id DESC LIMIT 1`)
   cere(s8.r?.ok && j8 && j8.length === 1 && j8[0].data === AZI && j8[0].sarcina === 'Proba de presiune', 'sarcina pe zi de azi scoasă: acceptată, textul ei în jurnal: ' + JSON.stringify(j8 || s8))
+  // ── tranziția „fără sarcină” → text în mijlocul săptămânii (jak r2, P2): echipa există de luni (simulat), sarcina săptămânii NULL ──
+  await caSuper(db, `UPDATE public.executie_plan_echipe SET prima_zi = DATE '${W0}', sarcina = NULL WHERE id = ${eM?.id || 0}`)
+  const st9 = (await citire(db, U.editor, 1, W0)).r.stare
+  const e9 = st9.echipe.find(e => e.id === eM?.id)
+  cere(e9 && e9.sarcina === null && e9.prima_zi === W0 && e9.zile.length === 0, 'echipa Miercuri: de luni, fără sarcină, fără sarcini pe zi')
+  const f9 = await FOTO(db)
+  const cu9 = fn => cerere(1, W0, st9.versiune, dinStare(st9).map(e => e.id === eM?.id ? fn(e) : e))
+  cere((await salveaza(db, U.editor, cu9(e => ({ ...e, sarcina: 'Montaj nou' })))).hint === 'PLAN_ZI_TRECUTA' && await FOTO(db) === f9,
+    'sarcina săptămânii pusă miercuri pe o echipă fără sarcină (luni / marți ar lua-o): PLAN_ZI_TRECUTA, nimic schimbat')
+  const zileViit = [2, 3, 4, 5, 6].map(g => ({ data: zi(W0, g), sarcina: 'Montaj nou' }))
+  const s9 = await salveaza(db, U.editor, cu9(e => ({ ...e, sarcina: null, zile: zileViit })))
+  const e9b = s9.r?.stare.echipe.find(e => e.id === eM?.id)
+  cere(e9b && e9b.sarcina === null && e9b.zile.map(z => z.data).join(',') === zileViit.map(z => z.data).join(',') && e9b.zile.every(z => z.sarcina === 'Montaj nou'),
+    'calea ecranului: sarcina săptămânii rămâne goală, sarcina pe zile de azi înainte: acceptată, luni / marți tot fără sarcină ' + (s9.hint || ''))
   // ── avertismentele + date sensibile ──
   const W1e = [ech({ ref: 'p', denumire: 'Echipa P', alocari: [om(zi(W1, 0), 10), om(zi(W1, 0), 11), om(zi(W1, 0), 6), om(zi(W1, 0), 7), om(zi(W1, 0), 8), om(zi(W1, 0), 13),
     om(zi(W1, 0), 14), om(zi(W1, 0), 15), ut(zi(W1, 0), 1), ut(zi(W1, 0), 2), ut(zi(W1, 0), 3), ut(zi(W1, 0), 4), ut(zi(W1, 0), 5), ut(zi(W1, 0), 6), ut(zi(W1, 0), 7), ut(zi(W1, 0), 8)] })]
@@ -487,16 +501,43 @@ if (ruleaza('t0')) {
   await caSuper(db, 'ALTER TABLE public.executie_plan_jurnal ADD COLUMN proba_x integer')
   ok(/structura tabelelor planului nu e cea pusa/.test(await eroare(revino(db)) || ''), 'revenire pe o structură schimbată (coloană adăugată): refuz')
   await caSuper(db, 'ALTER TABLE public.executie_plan_jurnal DROP COLUMN proba_x')
-  // o politică cu alt rol / un trigger dezactivat: revenirea refuză
-  await caSuper(db, 'ALTER TABLE public.executie_plan_jurnal DISABLE TRIGGER executie_plan_jurnal_imuabil')
-  ok(/trigger-ele tabelelor planului nu sunt/.test(await eroare(revino(db)) || ''), 'revenire cu un trigger dezactivat: refuz')
-  await caSuper(db, 'ALTER TABLE public.executie_plan_jurnal ENABLE TRIGGER executie_plan_jurnal_imuabil')
-  await caSuper(db, 'ALTER POLICY executie_plan_jurnal_citire ON public.executie_plan_jurnal TO authenticated, anon')
-  ok(/politicile tabelelor planului nu sunt/.test(await eroare(revino(db)) || ''), 'revenire cu o politică extinsă la anon: refuz')
-  await caSuper(db, 'ALTER POLICY executie_plan_jurnal_citire ON public.executie_plan_jurnal TO authenticated')
-  await caSuper(db, "ALTER FUNCTION public.fn_executie_plan_salveaza_lot(jsonb) RESET lock_timeout")
-  ok(/nu e cea pusa de 20270328a/.test(await eroare(revino(db)) || ''), 'revenire cu lock_timeout scos de pe salvare: refuz')
+  // deriva de securitate pe tabele goale (Jakarinos r1 P2-4 + r2 P2-1): revenirea refuză ÎNAINTE de DROP, catalogul rămâne neschimbat
+  const catAplicat = await CATALOG(db)
+  for (const [nume, strica, repara] of [
+    ['un trigger dezactivat', 'ALTER TABLE public.executie_plan_jurnal DISABLE TRIGGER executie_plan_jurnal_imuabil', 'ALTER TABLE public.executie_plan_jurnal ENABLE TRIGGER executie_plan_jurnal_imuabil'],
+    ['o politică extinsă la anon', 'ALTER POLICY executie_plan_jurnal_citire ON public.executie_plan_jurnal TO authenticated, anon', 'ALTER POLICY executie_plan_jurnal_citire ON public.executie_plan_jurnal TO authenticated'],
+    ['RLS oprit pe alocări', 'ALTER TABLE public.executie_plan_alocari DISABLE ROW LEVEL SECURITY', 'ALTER TABLE public.executie_plan_alocari ENABLE ROW LEVEL SECURITY'],
+    ['FORCE RLS pe săptămâni', 'ALTER TABLE public.executie_plan_saptamani FORCE ROW LEVEL SECURITY', 'ALTER TABLE public.executie_plan_saptamani NO FORCE ROW LEVEL SECURITY'],
+    ['INSERT acordat pe alocări', 'GRANT INSERT ON public.executie_plan_alocari TO authenticated', 'REVOKE INSERT ON public.executie_plan_alocari FROM authenticated'],
+    ['SELECT WITH GRANT OPTION', 'GRANT SELECT ON public.executie_plan_saptamani TO authenticated WITH GRANT OPTION', 'REVOKE GRANT OPTION FOR SELECT ON public.executie_plan_saptamani FROM authenticated'],
+    ['drept pe o coloană', 'GRANT UPDATE (sarcina) ON public.executie_plan_echipe TO authenticated', 'REVOKE UPDATE (sarcina) ON public.executie_plan_echipe FROM authenticated'],
+    ['drept pe o secvență', 'GRANT USAGE ON SEQUENCE public.executie_plan_alocari_id_seq TO anon', 'REVOKE USAGE ON SEQUENCE public.executie_plan_alocari_id_seq FROM anon'],
+    ['volatilitatea unei funcții', 'ALTER FUNCTION public.fn_executie_plan_stare(bigint, date) VOLATILE', 'ALTER FUNCTION public.fn_executie_plan_stare(bigint, date) STABLE'],
+    ['o funcție internă făcută DEFINER', 'ALTER FUNCTION public.fn_executie_plan_valideaza(jsonb) SECURITY DEFINER', 'ALTER FUNCTION public.fn_executie_plan_valideaza(jsonb) SECURITY INVOKER'],
+    ['EXECUTE cu grant option', 'GRANT EXECUTE ON FUNCTION public.fn_executie_plan_citeste(bigint, date, jsonb) TO authenticated WITH GRANT OPTION', 'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.fn_executie_plan_citeste(bigint, date, jsonb) FROM authenticated'],
+    ['lock_timeout scos de pe salvare', 'ALTER FUNCTION public.fn_executie_plan_salveaza_lot(jsonb) RESET lock_timeout', "ALTER FUNCTION public.fn_executie_plan_salveaza_lot(jsonb) SET lock_timeout = '1s'"],
+  ]) {
+    await caSuper(db, strica)
+    const cs = await CATALOG(db)
+    const e = await eroare(revino(db)) || ''
+    const neatins = (await CATALOG(db)) === cs
+    await caSuper(db, repara)
+    ok(/structura tabelelor planului nu e cea pusa de 20270328a/.test(e) && neatins, `revenire cu ${nume}: refuz, nimic șters (${e.slice(0, 90) || 'TRECE'})`)
+  }
+  ok(await CATALOG(db) === catAplicat, 'după reparările probelor de derivă, catalogul e cel aplicat')
   db.close()
+  // aplicarea: un drept cu grant option strecurat înaintea postcondițiilor = refuz (postcondiția compară și grant option)
+  {
+    const db2 = await bazaNoua()
+    const mGo = MIG.replace('-- ── 6. Postconditii', 'GRANT SELECT ON public.executie_plan_alocari TO authenticated WITH GRANT OPTION;\n-- ── 6. Postconditii')
+    ok(mGo !== MIG && /20270328a post: structura tabelelor planului difera/.test(await eroare(aplicaMig(db2, mGo)) || ''), 'aplicare cu SELECT WITH GRANT OPTION: refuz în postcondiție (amprenta)')
+    db2.close()
+    // și verificarea explicită a drepturilor, singură (amprenta neutralizată), vede grant option
+    const db3 = await bazaNoua()
+    const fara = mGo.replace(/IF md5\(s\) IS DISTINCT FROM '[0-9a-f]{32}' THEN/, 'IF false THEN')
+    ok(fara !== mGo && /20270328a post: tabelul executie_plan_alocari nu are/.test(await eroare(aplicaMig(db3, fara)) || ''), 'aplicare cu SELECT WITH GRANT OPTION, fără amprentă: refuz în verificarea drepturilor')
+    db3.close()
+  }
 }
 if (ruleaza('t1')) {
   console.log('t1 — comportamentul')
@@ -588,6 +629,16 @@ if (ruleaza('t6')) {
     ok(!r.err && /^PROBA_20270328a_GATA neacoperite=\d+$/.test(r.fin || ''), 'proba pentru clonă: trece pe migrarea livrată ' + (r.err || r.fin))
     ok(r.note.filter(n => /^OK S\d+:/.test(n)).length + r.note.filter(n => /^NEACOPERIT S/.test(n)).length >= 10, 'proba pentru clonă: toate scenariile S0..S9 raportate')
     ok(await FOTO(db) === f0, 'proba pentru clonă: nimic rămas după ROLLBACK')
+    db.close()
+  }
+  {
+    // clona fără coloanele opționale citite de S5b: ramura NEACOPERIT, nu eroare (Jakarinos r2 P2-4)
+    const db = await bazaNoua(); await aplicaMig(db)
+    await db.exec('RESET ROLE; ALTER TABLE public.hr_cereri_concediu DROP COLUMN observatii; ALTER TABLE public.hr_autorizatii DROP COLUMN numar_autorizatie;')
+    const r = await rulClona(db)
+    const n5b = r.note.filter(n => /^NEACOPERIT S5b:/.test(n)).length
+    ok(!r.err && /^PROBA_20270328a_GATA neacoperite=\d+$/.test(r.fin || '') && n5b === 2,
+      `proba pentru clonă fără coloanele opționale: trece, S5b NEACOPERIT de 2 ori (${r.err || r.fin}; ${n5b})`)
     db.close()
   }
   for (const [nume, din, in_] of [

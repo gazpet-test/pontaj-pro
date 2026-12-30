@@ -106,6 +106,18 @@ describe('20270328a: amprentele', () => {
     expect(am(MIG)).toHaveLength(1)
     expect(am(REV)).toEqual(am(MIG))
     for (const t of [MIG, REV]) expect(t).toContain('DROP FUNCTION pg_temp.structura_20270328a();')
+    // amprenta acopera si securitatea (jak r2 P2-1): proprietar, RLS / FORCE, drepturi cu grant option pe tabele / coloane / secvente,
+    // politici, trigger-e, proprietatile si EXECUTE-ul functiilor
+    const b = bloc(MIG)
+    for (const x of ["'tab '", "' rls='", "' force='", "'seq '", "'pol '", "'trg '", "'fn '", "' vol='", "' definer='", "' cfg='",
+                     'aclexplode(a.attacl)', 'e.is_grantable::text', "acldefault('r', t.relowner)", "acldefault('s', sq.relowner)", "acldefault('f', fn.proowner)"]) {
+      expect(b, x).toContain(x)
+    }
+    // verificarile explicite de drepturi compara si grant option
+    expect(MIG.split("|| '|' || a.privilege_type || '|' || a.is_grantable::text AS x").length - 1).toBe(2)
+    expect(REV.split("|| '|' || a.privilege_type || '|' || a.is_grantable::text AS x").length - 1).toBe(1)
+    expect(MIG).not.toContain("|| '|' || a.privilege_type AS x")
+    expect(REV).not.toContain("|| '|' || a.privilege_type AS x")
   })
   it('postconditia si revenirea compara EXACT politicile (rolurile, WITH CHECK), trigger-ele (tgenabled) si setarile functiilor (lock_timeout)', () => {
     for (const t of [MIG, REV]) {
@@ -192,6 +204,12 @@ describe('20270328a: regulile, citite din text', () => {
     expect(i('IF v_gasit THEN')).toBeLessThan(i("'PLAN_SURSA_GOALA'"))
     expect(i('IF public.fn_executie_nod_drept(v_proiect, true) IS NOT TRUE THEN')).toBeLessThan(i('pg_advisory_xact_lock('))
     expect(c).toContain("jsonb_build_object('alocari_sarite_trecut', v_sarite));")
+    // copia si contorul alocarilor sarite: o SINGURA instructiune (aceeasi fotografie a sursei, jak r2 P2-3)
+    const sel = c.slice(c.indexOf("SELECT jsonb_build_object('proiect_id', v_proiect"), c.indexOf('INTO v_p, v_sarite;'))
+    expect(sel.length).toBeGreaterThan(200)
+    expect(sel).not.toContain(';')
+    expect(sel).toContain('(SELECT count(*)::integer FROM public.executie_plan_alocari a')
+    expect(c.split('v_sarite').length - 1).toBe(3)
     // acelasi lock ca in nucleu
     expect(c).toContain("hashtextextended('executie_plan.cheie:' || auth.uid()::text || ':' || (p_cerere ->> 'cheie'), 0)")
     expect(CORPURI.fn_executie_plan_aplica).toContain("hashtextextended('executie_plan.cheie:' || v_uid::text || ':' || v_cheie::text, 0)")
