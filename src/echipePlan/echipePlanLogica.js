@@ -168,7 +168,11 @@ function valideazaNume(plan, nume, exceptId = null) {
   if (plan.echipe.some(e => e.id !== exceptId && cheieNume(e.nume) === cheieNume(n))) return [null, 'există deja o echipă cu acest nume']
   return [n, null]
 }
-export function echipaNoua(plan, nume, sarcina = null) {
+// Numele, sarcina și echipele noi țin de toată săptămâna: o săptămână trecută în întregime (față de `azi`, ora României) nu se mai schimbă.
+const saptamanaTrecuta = (plan, azi) => !!azi && plan.zile[6] < azi
+const MOTIV_SAPT_TRECUTA = 'săptămâna a trecut: nu se mai schimbă'
+export function echipaNoua(plan, nume, sarcina = null, { azi = null } = {}) {
+  if (saptamanaTrecuta(plan, azi)) return refuz(plan, MOTIV_SAPT_TRECUTA)
   const [n, err] = valideazaNume(plan, nume)
   if (err) return refuz(plan, err)
   let k = plan.urmator, id = 'n' + k
@@ -176,17 +180,19 @@ export function echipaNoua(plan, nume, sarcina = null) {
   const e = Object.freeze({ id, nume: n, sarcina: sarcinaCurata(sarcina) })
   return { ...reusit(cuPlan(plan, { echipe: Object.freeze([...plan.echipe, e]), urmator: k + 1 })), id }
 }
-export function redenumeste(plan, id, nume) {
+export function redenumeste(plan, id, nume, { azi = null } = {}) {
   const e = echipaDupaId(plan, id)
   if (!e) return refuz(plan, 'echipa nu există')
+  if (saptamanaTrecuta(plan, azi)) return refuz(plan, MOTIV_SAPT_TRECUTA)
   const [n, err] = valideazaNume(plan, nume, id)
   if (err) return refuz(plan, err)
   if (n === e.nume) return refuz(plan, 'același nume')
   return reusit(cuPlan(plan, { echipe: Object.freeze(plan.echipe.map(x => (x.id === id ? Object.freeze({ ...x, nume: n }) : x))) }))
 }
-export function seteazaSarcina(plan, id, sarcina) {
+export function seteazaSarcina(plan, id, sarcina, { azi = null } = {}) {
   const e = echipaDupaId(plan, id)
   if (!e) return refuz(plan, 'echipa nu există')
+  if (saptamanaTrecuta(plan, azi)) return refuz(plan, MOTIV_SAPT_TRECUTA)
   if (sarcina && !TIPURI_SARCINA.includes(sarcina.tip)) return refuz(plan, 'tip de sarcină necunoscut')
   if (sarcina && numeCurat(sarcina.valoare).length > SARCINA_MAX) return refuz(plan, `sarcina are peste ${SARCINA_MAX} de caractere`)
   const s = sarcinaCurata(sarcina)
@@ -307,8 +313,27 @@ export function reface(ist) {
   if (!ist.viitor.length) return ist
   return Object.freeze({ trecut: Object.freeze([...ist.trecut, ist.prezent]), prezent: ist.viitor[0], viitor: Object.freeze(ist.viitor.slice(1)) })
 }
+// Trecerea de la planul `a` la planul `b` (un pas de anulare / refacere) ar schimba o zi dinaintea lui `azi`? (ce se vede SAU baza; iar dacă toată
+// săptămâna a trecut, și echipele: nume, sarcini, echipe noi / dizolvate). Fila poate sta deschisă peste miezul nopții: un pas făcut ieri pe ziua
+// de ieri nu se mai anulează azi.
+export function schimbaTrecutul(a, b, azi) {
+  if (!azi || a === b) return false
+  const trecute = TOATE.filter(i => a.zile[i] < azi)
+  if (!trecute.length) return false
+  for (const c of new Set([...a.ordine, ...b.ordine])) {
+    for (const i of trecute) if (a.alocare[c]?.[i] !== b.alocare[c]?.[i] || a.baza[c]?.[i] !== b.baza[c]?.[i]) return true
+  }
+  if (trecute.length === 7) {
+    const amprenta = p => JSON.stringify(p.echipe.map(e => [e.id, e.nume, e.sarcina]))
+    if (amprenta(a) !== amprenta(b)) return true
+  }
+  return false
+}
 
 // ── Diferența față de planul inițial (ce va trimite salvarea din pasul 2) ───────────────────────────────────────────────────────
+// Fiecare mutare pe zi poartă AMBELE valori, explicit: `de` / `la` = ce se vede în ziua aceea, `deBaza` / `laBaza` = componenta care se preia
+// mai departe. Doar ce se vede NU ajunge: „doar ziua → C” și „de la ziua asta → B, apoi doar ziua → C” arată la fel, dar preiau A, respectiv B.
+// `exceptie` = (la ≠ laBaza), redundant, ca verificare (aplicaDiferente refuză un payload în care nu se potrivește).
 export function diferente(initial, curent) {
   const ini = new Map(initial.echipe.map(e => [e.id, e])), cur = new Map(curent.echipe.map(e => [e.id, e]))
   const echipeNoi = curent.echipe.filter(e => !ini.has(e.id)).map(e => ({ id: e.id, nume: e.nume, sarcina: e.sarcina }))
@@ -326,10 +351,35 @@ export function diferente(initial, curent) {
     for (const c of curent.ordine) {
       const a = initial.alocare[c], b = curent.alocare[c], ab = initial.baza?.[c] || a, bb = curent.baza?.[c] || b
       if (!a) continue
-      for (let i = 0; i < 7; i++) if (a[i] !== b[i] || ab[i] !== bb[i]) mutari.push({ cheie: c, zi: curent.zile[i], de: a[i], la: b[i], exceptie: b[i] !== bb[i] })
+      for (let i = 0; i < 7; i++) if (a[i] !== b[i] || ab[i] !== bb[i]) mutari.push({ cheie: c, zi: curent.zile[i], de: a[i], la: b[i], deBaza: ab[i], laBaza: bb[i], exceptie: b[i] !== bb[i] })
     }
   }
   return { echipeNoi, echipeDizolvate, redenumite, sarcini, mutari, gol: !echipeNoi.length && !echipeDizolvate.length && !redenumite.length && !sarcini.length && !mutari.length }
+}
+// Aplică o diferență peste planul inițial = ce va face RPC-ul din pasul 2 (aici: dovada că payload-ul ajunge ca să refacă EXACT ce se vede și baza).
+// Refuz (excepție, nimic aplicat pe jumătate): mutare care nu pornește din planul inițial (de / deBaza), `exceptie` contradictoriu, echipă necunoscută,
+// zi / resursă necunoscută, echipă dizolvată / redenumită care nu există, echipă nouă cu id deja folosit.
+export function aplicaDiferente(initial, dif) {
+  const dizolvate = new Set()
+  for (const e of dif.echipeDizolvate || []) { if (!echipaDupaId(initial, e.id)) throw new Error('echipă dizolvată necunoscută: ' + e.id); dizolvate.add(e.id) }
+  const nume = new Map((dif.redenumite || []).map(r => [r.id, r])), sarc = new Map((dif.sarcini || []).map(s => [s.id, s]))
+  for (const [id, r] of nume) { const e = echipaDupaId(initial, id); if (!e || dizolvate.has(id) || e.nume !== r.de) throw new Error('redenumire care nu pornește din planul inițial: ' + id) }
+  for (const [id, s] of sarc) { const e = echipaDupaId(initial, id); if (!e || dizolvate.has(id) || JSON.stringify(e.sarcina) !== JSON.stringify(s.de)) throw new Error('sarcină care nu pornește din planul inițial: ' + id) }
+  const echipe = initial.echipe.filter(e => !dizolvate.has(e.id)).map(e => ({ id: e.id, nume: nume.get(e.id)?.la ?? e.nume, sarcina: sarc.has(e.id) ? sarc.get(e.id).la : e.sarcina }))
+  for (const e of dif.echipeNoi || []) { if (echipaDupaId(initial, e.id)) throw new Error('echipă nouă cu id existent: ' + e.id); echipe.push({ id: e.id, nume: e.nume, sarcina: e.sarcina }) }
+  const ids = new Set(echipe.map(e => e.id))
+  const al = {}, bz = {}
+  for (const c of initial.ordine) { al[c] = [...initial.alocare[c]]; bz[c] = [...initial.baza[c]] }
+  for (const m of dif.mutari || []) {
+    const i = initial.zile.indexOf(m.zi)
+    if (i < 0 || !al[m.cheie]) throw new Error('mutare pe o zi / resursă necunoscută: ' + m.cheie + ' ' + m.zi)
+    if (initial.alocare[m.cheie][i] !== m.de || initial.baza[m.cheie][i] !== m.deBaza) throw new Error('mutare care nu pornește din planul inițial: ' + m.cheie + ' ' + m.zi)
+    for (const x of [m.la, m.laBaza]) if (x !== null && !ids.has(x)) throw new Error('mutare spre o echipă necunoscută: ' + x)
+    if (m.exceptie !== (m.la !== m.laBaza)) throw new Error('exceptie contradictorie: ' + m.cheie + ' ' + m.zi)
+    al[m.cheie][i] = m.la; bz[m.cheie][i] = m.laBaza
+  }
+  return creeazaPlan({ saptamana: initial.saptamana, resurse: initial.ordine.map(c => initial.resurse[c]), echipe, alocare: al, baza: bz,
+    preluatDin: initial.preluatDin, sursaPreluare: initial.sursaPreluare }).plan
 }
 
 // ── Avertismente ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -551,6 +601,12 @@ export function ruleazaMutariAleatoare(plan, harta, { n = 1000, samanta = 7, cea
   const fin = ist.prezent
   const urm = preiaPlan({ sursa: ziPlanificata(fin, 6), saptamana: adaugaZile(fin.saptamana, 7), resurse: fin.ordine.map(c => fin.resurse[c]) }).plan
   const preluareCorecta = fin.ordine.every(c => urm.alocare[c].every(x => x === fin.baza[c][6]))
+  // payload-ul salvării (diferența față de planul de pornire) reface exact ce se vede ȘI baza
+  let diferentaCorecta = false
+  try {
+    const q = aplicaDiferente(plan, diferente(plan, fin))
+    diferentaCorecta = fin.ordine.every(c => TOATE.every(i => q.alocare[c][i] === fin.alocare[c][i] && q.baza[c][i] === fin.baza[c][i]))
+  } catch { diferentaCorecta = false }
   while (ist.trecut.length) ist = anuleaza(ist)
-  return { mutari, refuzate, refuzuriCuSchimbare, pierduti, dublati, trecutSchimbat, preluareCorecta, avertismenteGrave: grave, timpMs: Math.max(0, ceas() - t0), anulareCompleta: ist.prezent === plan }
+  return { mutari, refuzate, refuzuriCuSchimbare, pierduti, dublati, trecutSchimbat, preluareCorecta, diferentaCorecta, avertismenteGrave: grave, timpMs: Math.max(0, ceas() - t0), anulareCompleta: ist.prezent === plan }
 }

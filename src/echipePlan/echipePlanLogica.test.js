@@ -5,7 +5,7 @@ import {
   ziRoAzi, adaugaZile, luniaSaptamanii, zileSaptamana, creeazaPlan, muta, echipaNoua, redenumeste, seteazaSarcina, dizolva,
   coloaneZi, verificaInvariante, istoricNou, aplica, anuleaza, reface, diferente, avertismenteResursa, calculeazaAvertismente,
   rezumatAvertismente, graveDeConfirmat, numaratori, potrivesteFiltru, prng, genereazaSintetic, ruleazaMutariAleatoare, eSudor, indiciZile,
-  MODURI, MOD_IMPLICIT, preiaPlan, ziPlanificata, ultimaZiPlanificata, eExceptie, ziTrecuta,
+  MODURI, MOD_IMPLICIT, preiaPlan, ziPlanificata, ultimaZiPlanificata, eExceptie, ziTrecuta, aplicaDiferente, schimbaTrecutul,
 } from './echipePlanLogica.js'
 
 const LUNI = '2027-03-22'   // săptămâna cu trecerea la ora de vară (duminică 28.03.2027)
@@ -165,8 +165,9 @@ describe('anulare / refacere și diferența față de planul inițial', () => {
     expect(d.redenumite).toEqual([{ id: 'a', de: 'Echipa A', la: 'Echipa Sudură' }])
     expect(d.sarcini).toEqual([{ id: 'b', de: { tip: 'tronson', valoare: 'T1' }, la: { tip: 'text', valoare: 'Probe' } }])
     expect(d.mutari).toEqual([
-      { cheie: 'o:2', zi: '2027-03-23', de: 'b', la: 'a', exceptie: true },
-      { cheie: 'u:10', zi: '2027-03-27', de: null, la: n.id, exceptie: false }, { cheie: 'u:10', zi: '2027-03-28', de: null, la: n.id, exceptie: false },
+      { cheie: 'o:2', zi: '2027-03-23', de: 'b', la: 'a', deBaza: 'b', laBaza: 'b', exceptie: true },
+      { cheie: 'u:10', zi: '2027-03-27', de: null, la: n.id, deBaza: null, laBaza: n.id, exceptie: false },
+      { cheie: 'u:10', zi: '2027-03-28', de: null, la: n.id, deBaza: null, laBaza: n.id, exceptie: false },
     ])
     const dz = diferente(p0, dizolva(p0, 'a').plan)
     expect(dz.echipeDizolvate).toEqual([{ id: 'a', nume: 'Echipa A' }]); expect(dz.mutari.length).toBe(5)
@@ -175,7 +176,72 @@ describe('anulare / refacere și diferența față de planul inițial', () => {
     const e1 = muta(p0, ['o:2'], 'a', { mod: 'zi', zi: '2027-03-24' }).plan
     const e2 = muta(e1, ['o:2'], 'a', { mod: 'de_la', zi: '2027-03-23' }).plan
     expect(diferente(e1, e2).mutari.map(m => m.zi)).toEqual(['2027-03-23', '2027-03-24', '2027-03-25', '2027-03-26', '2027-03-27', '2027-03-28'])
-    expect(diferente(e1, e2).mutari[1]).toEqual({ cheie: 'o:2', zi: '2027-03-24', de: 'a', la: 'a', exceptie: false })
+    expect(diferente(e1, e2).mutari[1]).toEqual({ cheie: 'o:2', zi: '2027-03-24', de: 'a', la: 'a', deBaza: 'b', laBaza: 'a', exceptie: false })
+  })
+  it('diferența poartă și BAZA: două secvențe care arată la fel duminică (dar preiau altceva) dau payload diferit; aplicarea reface exact planul', () => {
+    // din A: (1) duminică „doar ziua” → C (baza rămâne A); (2) duminică „de la” → B, apoi „doar ziua” → C (baza devine B)
+    const p0 = creeazaPlan({ saptamana: LUNI, resurse: [{ cheie: 'o:1' }], echipe: [{ id: 'A', nume: 'A' }, { id: 'B', nume: 'B' }, { id: 'C', nume: 'C' }],
+      alocare: { 'o:1': Array(7).fill('A') } }).plan
+    const DU = '2027-03-28'
+    const s1 = muta(p0, ['o:1'], 'C', { mod: 'zi', zi: DU }).plan
+    const s2 = muta(muta(p0, ['o:1'], 'B', { mod: 'de_la', zi: DU }).plan, ['o:1'], 'C', { mod: 'zi', zi: DU }).plan
+    expect(s1.alocare['o:1']).toEqual(s2.alocare['o:1']); expect(s1.baza['o:1'][6]).toBe('A'); expect(s2.baza['o:1'][6]).toBe('B')
+    const d1 = diferente(p0, s1), d2 = diferente(p0, s2)
+    expect(JSON.stringify(d1)).not.toBe(JSON.stringify(d2))
+    expect(d1.mutari).toEqual([{ cheie: 'o:1', zi: DU, de: 'A', la: 'C', deBaza: 'A', laBaza: 'A', exceptie: true }])
+    expect(d2.mutari).toEqual([{ cheie: 'o:1', zi: DU, de: 'A', la: 'C', deBaza: 'A', laBaza: 'B', exceptie: true }])
+    for (const [d, s] of [[d1, s1], [d2, s2]]) {
+      const r = aplicaDiferente(p0, d)
+      expect(r.alocare).toEqual(s.alocare); expect(r.baza).toEqual(s.baza)
+      // săptămâna următoare preia ce trebuie: A după (1), B după (2)
+      expect(preiaPlan({ sursa: ziPlanificata(r, 6), saptamana: '2027-03-29', resurse: [{ cheie: 'o:1' }] }).plan.alocare['o:1']).toEqual(Array(7).fill(s.baza['o:1'][6]))
+    }
+    // payload contradictoriu sau care nu pornește din planul inițial = refuz (nu se aplică pe jumătate)
+    expect(() => aplicaDiferente(p0, { ...d2, mutari: [{ ...d2.mutari[0], exceptie: false }] })).toThrow(/exceptie/)
+    expect(() => aplicaDiferente(s1, d2)).toThrow(/nu pornește/)
+    expect(() => aplicaDiferente(p0, { ...d2, mutari: [{ ...d2.mutari[0], laBaza: 'Z' }] })).toThrow(/echipă/)
+  })
+  it('aplicarea diferenței reface planul după operații ALEATOARE (mutări, echipe noi, dizolvări, redenumiri, sarcini)', () => {
+    const { plan: p0 } = genereazaSintetic({ oameni: 40, utilaje: 15, masini: 5, echipe: 5, samanta: 11, saptamana: LUNI })
+    const rnd = prng(404), pick = a => a[Math.floor(rnd() * a.length)]
+    let p = p0, verificate = 0, exceptii = 0
+    for (let k = 0; k < 1500; k++) {
+      const x = rnd()
+      const r = x < 0.75 ? muta(p, [...new Set([pick(p.ordine), pick(p.ordine)])], rnd() < 0.15 ? null : pick(p.echipe.length ? p.echipe : [{ id: null }]).id, { mod: pick(['de_la', 'zi', 'zi', 'saptamana']), zi: pick(p.zile), azi: '2027-03-24' })
+        : x < 0.82 ? echipaNoua(p, 'Echipa nouă ' + k)
+          : x < 0.88 && p.echipe.length ? dizolva(p, pick(p.echipe).id, { azi: '2027-03-24' })
+            : x < 0.94 && p.echipe.length ? redenumeste(p, pick(p.echipe).id, 'Redenumită ' + k)
+              : p.echipe.length ? seteazaSarcina(p, pick(p.echipe).id, rnd() < 0.3 ? null : { tip: pick(['tronson', 'text']), valoare: 'S' + k }) : { ok: false, plan: p }
+      if (r.ok) p = r.plan
+      if (k % 50 === 49 || k === 1499) {
+        const d = diferente(p0, p), q = aplicaDiferente(p0, d)
+        expect(q.alocare).toEqual(p.alocare); expect(q.baza).toEqual(p.baza)
+        expect(q.echipe.map(e => [e.id, e.nume, e.sarcina])).toEqual(p.echipe.map(e => [e.id, e.nume, e.sarcina]))
+        verificate++
+      }
+    }
+    for (const c of p.ordine) for (let i = 0; i < 7; i++) if (p.alocare[c][i] !== p.baza[c][i]) exceptii++
+    expect(verificate).toBe(30); expect(exceptii).toBeGreaterThan(10)
+  })
+  it('schimbaTrecutul: anularea / refacerea care atinge o zi devenită trecută se vede', () => {
+    const p0 = planMic()
+    const p1 = muta(p0, ['o:2'], 'a', { mod: 'de_la', zi: '2027-03-23' }).plan   // de marți încolo
+    expect(schimbaTrecutul(p1, p0, '2027-03-23')).toBe(false)   // azi marți: marțea încă se schimbă
+    expect(schimbaTrecutul(p1, p0, '2027-03-24')).toBe(true)    // după miezul nopții marțea a trecut
+    expect(schimbaTrecutul(p0, p1, '2027-03-24')).toBe(true)
+    const p2 = muta(p0, ['o:2'], 'a', { mod: 'zi', zi: '2027-03-26' }).plan
+    expect(schimbaTrecutul(p2, p0, '2027-03-24')).toBe(false)
+    // pas care schimbă DOAR baza unei zile trecute: excepția de miercuri devine regula de miercuri încolo (ce se vede miercuri e același)
+    const e1 = muta(p0, ['o:2'], 'a', { mod: 'zi', zi: '2027-03-24' }).plan, e2 = muta(e1, ['o:2'], 'a', { mod: 'de_la', zi: '2027-03-24' }).plan
+    expect(e2.alocare['o:2'][2]).toBe(e1.alocare['o:2'][2]); expect(e2.baza['o:2'][2]).not.toBe(e1.baza['o:2'][2])
+    expect(schimbaTrecutul(e2, e1, '2027-03-25')).toBe(true); expect(schimbaTrecutul(e2, e1, '2027-03-24')).toBe(false)
+    // săptămâna întreagă trecută: nici numele / sarcina echipelor nu se mai schimbă
+    const r = redenumeste(p0, 'a', 'Alt nume').plan
+    expect(schimbaTrecutul(r, p0, '2027-03-28')).toBe(false); expect(schimbaTrecutul(r, p0, '2027-03-29')).toBe(true)
+    expect(redenumeste(p0, 'a', 'Alt nume', { azi: '2027-03-29' }).ok).toBe(false)
+    expect(seteazaSarcina(p0, 'a', { tip: 'text', valoare: 'x' }, { azi: '2027-03-29' }).ok).toBe(false)
+    expect(echipaNoua(p0, 'Nouă', null, { azi: '2027-03-29' }).ok).toBe(false)
+    expect(echipaNoua(p0, 'Nouă', null, { azi: '2027-03-28' }).ok).toBe(true)
   })
 })
 
@@ -374,6 +440,11 @@ describe('5.000 de mutări aleatoare pe 150 de oameni / 80 de utilaje / 12 echip
         for (const i of TRECUT) if (ist.prezent.alocare[c][i] !== p0.alocare[c][i] || ist.prezent.baza[c][i] !== p0.baza[c][i]) trecut++
       }
       if (abateri || lipsa || dubluri || trecut) expect({ mutarea: k, abateri, lipsa, dubluri, trecut }).toEqual({ mutarea: k, abateri: 0, lipsa: 0, dubluri: 0, trecut: 0 })
+      // diferența față de planul inițial (payload-ul salvării) reface EXACT ce se vede și baza, la fiecare 250 de mutări
+      if (k % 250 === 249) {
+        const q = aplicaDiferente(p0, diferente(p0, ist.prezent))
+        for (const c of p0.ordine) { expect(q.alocare[c]).toEqual(model.get(c)); expect(q.baza[c]).toEqual(modelB.get(c)) }
+      }
     }
     for (const c of p0.ordine) for (let i = 0; i < 7; i++) if (model.get(c)[i] !== modelB.get(c)[i]) exceptii++
     expect(aplicate).toBeGreaterThan(2500); expect(refuzate).toBeGreaterThan(300); expect(refuzTrecut).toBeGreaterThan(50); expect(exceptii).toBeGreaterThan(50)
@@ -399,7 +470,7 @@ describe('5.000 de mutări aleatoare pe 150 de oameni / 80 de utilaje / 12 echip
     const h = calculeazaAvertismente(a.plan, a.ctx)
     let t = 100
     const rap = ruleazaMutariAleatoare(a.plan, h, { n: 2000, samanta: 9, ceas: () => (t += 5), azi: '2027-03-24' })
-    expect(rap).toMatchObject({ pierduti: 0, dublati: 0, refuzuriCuSchimbare: 0, trecutSchimbat: 0, preluareCorecta: true, anulareCompleta: true })
+    expect(rap).toMatchObject({ pierduti: 0, dublati: 0, refuzuriCuSchimbare: 0, trecutSchimbat: 0, preluareCorecta: true, diferentaCorecta: true, anulareCompleta: true })
     expect(rap.mutari + rap.refuzate).toBe(2000); expect(rap.mutari).toBeGreaterThan(1500); expect(rap.avertismenteGrave).toBeGreaterThan(0)
     expect(rap.timpMs).toBe(5)
     expect(ruleazaMutariAleatoare(a.plan, h, { n: 300, samanta: 9 }).mutari).toBe(ruleazaMutariAleatoare(a.plan, h, { n: 300, samanta: 9 }).mutari)

@@ -9,7 +9,7 @@ import { useState, useEffect, useMemo, useRef, useCallback, memo } from 'react'
 import {
   ziRoAzi, luniaSaptamanii, adaugaZile, ZILE_SCURT, fmtZi, fmtZiAn, MODURI, MOD_IMPLICIT, TIPURI_SARCINA, muta, echipaNoua, redenumeste, seteazaSarcina, dizolva,
   coloaneZi, istoricNou, aplica, anuleaza, reface, diferente, calculeazaAvertismente, rezumatAvertismente, graveDeConfirmat, NIVELURI,
-  numaratori, potrivesteFiltru, numeEchipa, eSudor, genereazaSintetic, ruleazaMutariAleatoare, preiaPlan, ultimaZiPlanificata, ziTrecuta, eExceptie,
+  numaratori, potrivesteFiltru, numeEchipa, eSudor, genereazaSintetic, ruleazaMutariAleatoare, preiaPlan, ultimaZiPlanificata, ziTrecuta, eExceptie, schimbaTrecutul,
 } from './echipePlanLogica.js'
 import { incarcaPlanProiect } from './echipePlanDate.js'
 import { pontajPeZile, ordineUtilaje, sectiuniNealocati, marcajeZi } from './echipePlanListe.js'
@@ -170,7 +170,7 @@ const Coloana = memo(function Coloana({ idTinta, echipa, chei, sectiuni, deschis
   )
 })
 
-export default function EchipeTab({ proiect, client, isOwner = false, acum = () => new Date(), intarziereTactil = 400 }) {
+export default function EchipeTab({ proiect, client, isOwner = false, acum = () => new Date(), intarziereTactil = 400, verificaZiMs = 60000 }) {
   const proiectId = proiect?.id ?? null
   const [luni, setLuni] = useState(() => luniaSaptamanii(ziRoAzi(acum())))
   const [simulare, setSimulare] = useState(false)
@@ -194,7 +194,9 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   const [unelte, setUnelte] = useState(false)     // pe telefon: căutarea, filtrele, echipa nouă, generatorul stau sub „⚙ Unelte”
   const ingust = useIngust()
   const cuUnelte = !ingust || unelte
-  const azi = ziRoAzi(acum())
+  // ziua de azi (ora României) = STARE: ce arată ecranul. Ceasul se recitește la fiecare aplicare (ziuaCurenta) și periodic (miezul nopții cu fila deschisă)
+  const [azi, setAzi] = useState(() => ziRoAzi(acum()))
+  const acumRef = useRef(acum); acumRef.current = acum
 
   // memoria simulării: săptămânile modificate în simulare ({ cheieSursa: { luni: plan } }); NU se scrie nicăieri, se pierde la ieșirea din simulare
   const memorie = useRef({})
@@ -214,6 +216,25 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   const modRefM = useRef(false); modRefM.current = arePierderi
 
   const arata = useCallback((text, tip = 'ok') => setMesaj({ text, tip }), [])
+  // Ziua recitită din ceas în momentul APLICĂRII (mutare, confirmare, anulare, refacere, dizolvare, sarcină, redenumire, echipă nouă).
+  // `vazuta` = ziua pe care o arăta ecranul când omul a pornit operația (implicit: cea randată acum). Dacă între timp a trecut miezul nopții:
+  // NIMIC nu se aplică, ecranul se re-randează cu ziua nouă (zilele de dinainte primesc 🔒) și omul reia operația pe ce vede.
+  const ziuaCurenta = useCallback((vazuta = aziRef.current) => {
+    const z = ziRoAzi(acumRef.current())
+    if (z === vazuta && z === aziRef.current) return z
+    setAzi(z)
+    arata(`Nu s-a schimbat nimic: a trecut miezul nopții (azi e ${numeZi(z)}), iar zilele de dinainte nu se mai schimbă. Ecranul s-a actualizat; reia operația.`, 'err')
+    return null
+  }, [arata])
+  // fila lăsată deschisă peste miezul nopții, fără nicio acțiune: ecranul se actualizează singur
+  useEffect(() => {
+    if (!isOwner) return undefined
+    const t = setInterval(() => {
+      const z = ziRoAzi(acumRef.current())
+      if (z !== aziRef.current) { setAzi(z); arata(`A trecut miezul nopții: azi e ${numeZi(z)}; zilele de dinainte nu se mai schimbă.`, 'info') }
+    }, verificaZiMs)
+    return () => clearInterval(t)
+  }, [isOwner, verificaZiMs, arata])
 
   // ── încărcarea (L24: generație + id-ul proiectului; schimbarea proiectului / săptămânii în timpul citirii nu amestecă datele) ──
   const cititor = useRef(null)
@@ -243,6 +264,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
         setIst(istoricNou(rez.plan0))
         const iAzi = rez.plan0.zile.indexOf(aziAcum)
         setZiIdx(iAzi >= 0 ? iAzi : 0)
+        setAzi(aziAcum)   // datele noi se arată cu ziua citită la încărcare
       } catch (e) {
         if (cititor.current.curent(g)) setEroare(e?.message || String(e))
       }
@@ -268,31 +290,37 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   const harta = useMemo(() => (date ? calculeazaAvertismente(date.plan0, date.ctx) : null), [date])
   const hartaRef = useRef(null); hartaRef.current = harta
 
-  // ── operațiile pe plan (refuz = mesaj, planul neschimbat) ──
-  const ruleaza = useCallback((fn, textOk) => {
+  // ── operațiile pe plan (refuz = mesaj, planul neschimbat); `fn(plan, azi)` primește ziua RECITITĂ din ceas (null = a trecut miezul nopții: nimic) ──
+  const ruleaza = useCallback((fn, textOk, { vazuta } = {}) => {
     const cur = istRef.current
     if (!cur) return null
-    const r = fn(cur.prezent)
+    const z = ziuaCurenta(vazuta)
+    if (!z) return null
+    const r = fn(cur.prezent, z)
     if (!r.ok) { arata('Nu s-a schimbat nimic: ' + r.motiv, r.motiv === 'deja acolo' ? 'info' : 'err'); return r }
     const nou = aplica(cur, r, { limita: LIMITA_ISTORIC })
     istRef.current = nou; setIst(nou)
     if (textOk) arata(typeof textOk === 'function' ? textOk(r) : textOk)
     return r
-  }, [arata])
+  }, [arata, ziuaCurenta])
+  // `optiuni.azi` = ziua cu care s-a cerut mutarea (și s-au calculat avertismentele de confirmat): dacă ceasul a trecut între timp de miezul nopții
+  // (ex. confirmarea apăsată după 00:00), mutarea NU se aplică
   const aplicaMutarea = useCallback((chei, tinta, optiuni) => {
     const p0 = istRef.current?.prezent
-    const r = ruleaza(p => muta(p, chei, tinta, optiuni), () => `${chei.length === 1 ? p0.resurse[chei[0]].eticheta : chei.length + ' resurse'} → ${numeEchipa(p0, tinta)} (${MODURI[optiuni.mod].toLowerCase()}${optiuni.mod === 'saptamana' ? '' : ', ' + fmtZi(optiuni.zi)})`)
+    const r = ruleaza((p, z) => muta(p, chei, tinta, { ...optiuni, azi: z }), () => `${chei.length === 1 ? p0.resurse[chei[0]].eticheta : chei.length + ' resurse'} → ${numeEchipa(p0, tinta)} (${MODURI[optiuni.mod].toLowerCase()}${optiuni.mod === 'saptamana' ? '' : ', ' + fmtZi(optiuni.zi)})`, { vazuta: optiuni.azi })
     if (r?.ok) setSelectie(new Set())
   }, [ruleaza])
-  // mutarea cerută (tras sau „Mută în…”): avertismentele GRAVE se confirmă, restul nu blochează
-  const cereMutare = useCallback((chei, tinta) => {
+  // mutarea cerută (tras sau „Mută în…”): ziua recitită din ceas ÎNAINTE de avertismente; avertismentele GRAVE se confirmă, restul nu blochează
+  const cereMutare = useCallback((chei, tinta, vazuta = aziRef.current) => {
     const cur = istRef.current
     if (!cur || !chei.length) return
-    const optiuni = { mod: modRef.current, zi: cur.prezent.zile[ziRef.current], azi: aziRef.current }
+    const z = ziuaCurenta(vazuta)
+    if (!z) return
+    const optiuni = { mod: modRef.current, zi: cur.prezent.zile[ziRef.current], azi: z }
     const grave = graveDeConfirmat(cur.prezent, hartaRef.current, chei, tinta, optiuni)
     if (grave.length) { setConfirmare({ chei, tinta, optiuni, grave }); return }
     aplicaMutarea(chei, tinta, optiuni)
-  }, [aplicaMutarea])
+  }, [aplicaMutarea, ziuaCurenta])
   const cereRef = useRef(cereMutare); cereRef.current = cereMutare
 
   // contextul gestului = DATELE încărcate (obiectul, nu doar cheia: o reîncărcare a aceleiași săptămâni e alt context) + ziua:
@@ -303,30 +331,41 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
     tragere.current = creeazaTragere({ intarziereTactil, onLasa: (chei, tinta) => {
       const g = gestRef.current; gestRef.current = null
       if (!g || g.date !== dateRef.current || g.zi !== ziRef.current) { arata('Nu s-a schimbat nimic: datele, săptămâna sau ziua s-au schimbat în timpul tragerii', 'err'); return }
-      cereRef.current(chei, tinta)
+      cereRef.current(chei, tinta, g.azi)   // ziua de azi de la începutul gestului: miezul nopții trecut între timp = nimic mutat
     } })
   }
   useEffect(() => () => tragere.current?.anuleaza(), [])
-  // orice schimbare a datelor (săptămână / sursă / proiect / simulare / reîncărcare) sau a zilei anulează gestul în curs (nimic mutat)
-  useEffect(() => { tragere.current?.anuleaza(); gestRef.current = null }, [date, ziIdx])
+  // orice schimbare a datelor (săptămână / sursă / proiect / simulare / reîncărcare), a zilei alese sau a zilei de azi (miezul nopții) anulează gestul în curs
+  useEffect(() => { tragere.current?.anuleaza(); gestRef.current = null }, [date, ziIdx, azi])
   const laApasare = useCallback((e, cheie) => {
     const p = istRef.current?.prezent
     if (!p) return
     const sel = selRef.current
     const chei = sel.has(cheie) ? p.ordine.filter(c => sel.has(c)) : [cheie]
-    gestRef.current = { date: dateRef.current, zi: ziRef.current }
+    gestRef.current = { date: dateRef.current, zi: ziRef.current, azi: aziRef.current }
     tragere.current.apasa(e, chei, p.resurse[cheie].eticheta)
   }, [])
   const comuta = useCallback(cheie => setSelectie(prev => { const n = new Set(prev); if (n.has(cheie)) n.delete(cheie); else n.add(cheie); return n }), [])
 
-  const laRedenumire = useCallback((id, nume) => ruleaza(p => redenumeste(p, id, nume), 'Echipa a fost redenumită'), [ruleaza])
-  const laSarcina = useCallback((id, s) => ruleaza(p => seteazaSarcina(p, id, s), 'Sarcina a fost schimbată'), [ruleaza])
+  const laRedenumire = useCallback((id, nume) => ruleaza((p, z) => redenumeste(p, id, nume, { azi: z }), 'Echipa a fost redenumită'), [ruleaza])
+  const laSarcina = useCallback((id, s) => ruleaza((p, z) => seteazaSarcina(p, id, s, { azi: z }), 'Sarcina a fost schimbată'), [ruleaza])
   const laDizolvare = useCallback(id => {
     const p = istRef.current?.prezent
     const e = p?.echipe.find(x => x.id === id)
+    const vazuta = aziRef.current   // ziua de când s-a deschis întrebarea (miezul nopții poate trece cât stă deschisă)
     if (!e || !window.confirm(`Dizolvi „${e.nume}” de azi încolo? Membrii ei merg la Nealocați; zilele trecute rămân cum au fost. Se poate anula.`)) return
-    ruleaza(x => dizolva(x, id, { azi: aziRef.current }), r => (r.ramane ? `„${e.nume}” e goală de azi încolo (rămâne în zilele trecute)` : `„${e.nume}” dizolvată; membrii sunt la Nealocați`))
+    ruleaza((x, z) => dizolva(x, id, { azi: z }), r => (r.ramane ? `„${e.nume}” e goală de azi încolo (rămâne în zilele trecute)` : `„${e.nume}” dizolvată; membrii sunt la Nealocați`), { vazuta })
   }, [ruleaza])
+  // anulare / refacere: ziua recitită; un pas care ar schimba o zi devenită între timp trecută NU se face (rămâne în istoric)
+  const pasIstoric = useCallback(inapoi => {
+    const cur = istRef.current
+    if (!cur || !(inapoi ? cur.trecut.length : cur.viitor.length)) return
+    const z = ziuaCurenta()
+    if (!z) return
+    const nou = inapoi ? anuleaza(cur) : reface(cur)
+    if (schimbaTrecutul(cur.prezent, nou.prezent, z)) { arata(`Nu s-a ${inapoi ? 'anulat' : 'refăcut'} nimic: pasul acesta schimbă o zi care a trecut între timp (zilele trecute nu se mai schimbă).`, 'err'); return }
+    istRef.current = nou; setIst(nou)
+  }, [arata, ziuaCurenta])
   const laPliere = useCallback((s, deschisa) => setDeschise(prev => ({ ...prev, [s.id]: !deschisa })), [])
   // căutarea nouă: secțiunile revin la implicit (toate deschise cât se caută), ca rezultatul să nu stea ascuns într-o secțiune pliată
   useEffect(() => { setDeschise({}) }, [cautare])
@@ -370,7 +409,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   const comutaSimulare = () => { if (!potPierde()) return; memorie.current = {}; setSimulare(s => !s); setSursa('proiect') }
   const alegeSursa = s => { if (s === sursa || !potPierde()) return; memorie.current = {}; setSursa(s) }
 
-  const adaugaEchipa = () => { const r = ruleaza(p => echipaNoua(p, numeNou), 'Echipă nouă adăugată'); if (r?.ok) setNumeNou(null) }
+  const adaugaEchipa = () => { const r = ruleaza((p, z) => echipaNoua(p, numeNou, null, { azi: z }), 'Echipă nouă adăugată'); if (r?.ok) setNumeNou(null) }
   const ruleazaGenerator = () => {
     const n = Math.trunc(Number(gen.n)), sam = Math.trunc(Number(gen.samanta))
     if (!Number.isFinite(n) || n < 1 || n > 20000 || !Number.isFinite(sam)) { arata('Alege între 1 și 20.000 de mutări și o sămânță numerică', 'err'); return }
@@ -386,8 +425,8 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   const nrSel = selectie.size
   const saptTrecuta = !!plan && zile[6] < azi
   const ziBlocata = !!plan && ziTrecuta(plan, ziIdx, azi)
-  const butonAnuleaza = <button style={S.btn} disabled={!ist?.trecut.length} onClick={() => setIst(anuleaza)} data-test="anuleaza" title="Anulează ultima modificare" aria-label="Anulează">↶{ingust ? '' : ' Anulează'}</button>
-  const butonReface = <button style={S.btn} disabled={!ist?.viitor.length} onClick={() => setIst(reface)} data-test="reface" title="Refă" aria-label="Refă">↷{ingust ? '' : ' Refă'}</button>
+  const butonAnuleaza = <button style={S.btn} disabled={!ist?.trecut.length} onClick={() => pasIstoric(true)} data-test="anuleaza" title="Anulează ultima modificare" aria-label="Anulează">↶{ingust ? '' : ' Anulează'}</button>
+  const butonReface = <button style={S.btn} disabled={!ist?.viitor.length} onClick={() => pasIstoric(false)} data-test="reface" title="Refă" aria-label="Refă">↷{ingust ? '' : ' Refă'}</button>
   const tinteMuta = plan ? [{ id: TINTA_NEALOCATI, nume: 'Nealocați' }, ...plan.echipe] : []
 
   return (
@@ -426,10 +465,11 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
         </div>
       )}
       {raport && (
-        <div data-test="raport-generator" style={{ background: G.card, border: `1px solid ${raport.pierduti || raport.dublati || raport.refuzuriCuSchimbare || raport.trecutSchimbat || !raport.anulareCompleta || !raport.preluareCorecta ? G.red : G.green}`, borderRadius: 10, padding: '8px 12px', marginBottom: 10, fontSize: 12.5 }}>
+        <div data-test="raport-generator" style={{ background: G.card, border: `1px solid ${raport.pierduti || raport.dublati || raport.refuzuriCuSchimbare || raport.trecutSchimbat || !raport.anulareCompleta || !raport.preluareCorecta || !raport.diferentaCorecta ? G.red : G.green}`, borderRadius: 10, padding: '8px 12px', marginBottom: 10, fontSize: 12.5 }}>
           <b>Raport ({raport.n} încercări, sămânța {raport.samanta}):</b> mutări aplicate {raport.mutari} · refuzate {raport.refuzate} · pierduți {raport.pierduti} · dublați {raport.dublati}
           {' '}· zile trecute schimbate {raport.trecutSchimbat} · avertismente grave întâlnite {raport.avertismenteGrave} · timp {Math.round(raport.timpMs)} ms
           {' '}· anulare până la început: {raport.anulareCompleta ? 'da' : 'NU'} · preluarea în săptămâna următoare: {raport.preluareCorecta ? 'corectă' : 'GREȘITĂ'}
+          {' '}· diferența de salvat reface planul: {raport.diferentaCorecta ? 'da' : 'NU'}
           <span style={{ color: G.muted }}> (planul de pe ecran nu s-a schimbat)</span>
         </div>
       )}
