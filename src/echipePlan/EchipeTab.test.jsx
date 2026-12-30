@@ -5,61 +5,90 @@ import { afterEach, describe, it, expect } from 'vitest'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import EchipeTab from './EchipeTab.jsx'
-import { poatePleca } from './gardaParasire.js'
+import { poatePleca, armeazaInapoi } from './gardaParasire.js'
 
 let JSDOM = null
 for (const s of [import.meta.url, process.env.REDARI_JSDOM_DIR && path.join(process.env.REDARI_JSDOM_DIR, 'package.json')].filter(Boolean)) { try { JSDOM = createRequire(s)('jsdom').JSDOM; break } catch { /* următoarea sursă */ } }
 if (!JSDOM) console.warn('[EchipeTab.test] SĂRIT: lipsește jsdom (rulează cu REDARI_JSDOM_DIR=<dir cu jsdom instalat>)')
 const dom = JSDOM ? describe : describe.skip
 
-const ACUM = () => new Date('2027-03-24T09:00:00Z')   // miercuri; săptămâna 22–28.03.2027 (cu trecerea la ora de vară)
+const ACUM = () => new Date('2027-03-24T09:00:00Z')   // miercuri; săptămâna 22–28.03.2027 (cu trecerea la ora de vară); luni și marți = trecute
 const PROIECT = { id: 7, cod_intern: 'P-TEST', nume: 'Proiect sintetic' }
 const per = (o = {}) => ({ data_start: '2027-03-01', data_end: '2027-04-30', proiect_id: 7, ...o })
+let idP = 0
+const pon = (employee_id, date, norma = null, ora = '07:00', site_id = 4) => ({ id: ++idP, employee_id, date, norma, site_id, created_at: `${date}T${ora}:00Z` })
 function tabeleDeBaza() {
+  idP = 0
   return {
     executie_proiecte: [{ id: 7, cod_intern: 'P-TEST', nume: 'Proiect sintetic', site_id: 4 }, { id: 8, cod_intern: 'P-ALT', nume: 'Alt proiect', site_id: 5 }],
     executie_alocari_personal: [
-      per({ id: 1, employee_id: 101, echipa: 'Echipa 1', meserie: 'sudor' }), per({ id: 2, employee_id: 102, echipa: 'Echipa 1', meserie: 'muncitor_izolator' }),
-      per({ id: 3, employee_id: 103, echipa: 'Echipa 2', meserie: 'muncitor_izolator' }), per({ id: 4, employee_id: 104, echipa: null, meserie: 'sofer' }),
-      per({ id: 5, employee_id: 105, echipa: 'Echipa 2', meserie: 'sudor' }), per({ id: 6, employee_id: 103, proiect_id: 8, echipa: 'Echipa 9' }),
-      per({ id: 7, employee_id: 104, echipa: 'Echipa 2', data_start: '2027-03-15', data_end: '2027-03-21' }),
+      per({ id: 1, employee_id: 101, meserie: 'sudor' }), per({ id: 2, employee_id: 102, meserie: 'muncitor_izolator' }),
+      per({ id: 3, employee_id: 103, meserie: 'muncitor_izolator' }), per({ id: 4, employee_id: 104, meserie: 'sofer' }),
+      per({ id: 5, employee_id: 105, meserie: 'sudor' }), per({ id: 6, employee_id: 103, proiect_id: 8 }),
     ],
-    employees: [101, 102, 103, 104, 105].map(id => ({ id, name: 'Om ' + id, functie: id === 101 || id === 105 ? 'Sudor' : 'Muncitor' })),
+    employees: [101, 102, 103, 104, 105, 106, 107].map(id => ({ id, name: 'Om ' + id, functie: id === 101 || id === 105 ? 'Sudor' : 'Muncitor', active: true })),
+    // pontajul șantierului 4: vineri 19 (ziua de referință a săptămânii), luni 22, marți 23 complete; miercuri 24 parțial (106 nou, 101 în CO, 103 încă nepontat);
+    // vineri 26: doar 104 (echipa C în instruiri) — de acolo pornește săptămâna 29.03
+    pontaj_records: [
+      ...['2027-03-19', '2027-03-22', '2027-03-23'].flatMap(z => [pon(104, z, null, '06:50'), pon(101, z), pon(102, z, null, '07:01'), pon(103, z, null, '07:02'), pon(105, z, null, '07:03')]),
+      pon(104, '2027-03-24', null, '06:40'), pon(102, '2027-03-24'), pon(105, '2027-03-24'), pon(106, '2027-03-24', null, '07:30'), pon(101, '2027-03-24', 'CO'),
+      pon(104, '2027-03-26'), pon(101, '2027-03-19', null, '07:00', 5),
+    ],
+    instruiri_prezenta: [{ id: 1, proiect_id: 7, data: '2027-03-19', employee_id: 101, echipa: 'A', prezent: true }, { id: 2, proiect_id: 7, data: '2027-03-19', employee_id: 102, echipa: 'A', prezent: true },
+      { id: 3, proiect_id: 7, data: '2027-03-19', employee_id: 103, echipa: 'B', prezent: true }, { id: 4, proiect_id: 7, data: '2027-03-19', employee_id: 105, echipa: 'B', prezent: true },
+      { id: 5, proiect_id: 7, data: '2027-03-19', employee_id: 104, echipa: null, prezent: true }, { id: 6, proiect_id: 7, data: '2027-03-26', employee_id: 104, echipa: 'C', prezent: true }],
     logistica_alocari: [{ id: 50, active_id: 201, site_id: 4, status: 'aprobata', data_start: '2027-01-01', data_end: null, data_finalizare: null },
       { id: 51, active_id: 202, site_id: 4, status: 'aprobata', data_start: '2027-01-01', data_end: null, data_finalizare: null },
       { id: 52, active_id: 203, site_id: 4, status: 'aprobata', data_start: '2027-01-01', data_end: null, data_finalizare: null }],
-    logistica_active: [{ id: 201, nr_inmatriculare: null, nr_inventar: 'U1', marca: 'Marca', model: 'A', categorie_id: 1, stare: 'Functional', vandut: false },
-      { id: 202, nr_inmatriculare: null, nr_inventar: 'U2', marca: 'Marca', model: 'B', categorie_id: 1, stare: 'Nefunctional', vandut: false },
-      { id: 203, nr_inmatriculare: 'TEST-01', marca: 'Marca', model: 'C', categorie_id: 2, stare: 'Functional', vandut: false }],
-    logistica_categorii: [{ id: 1, tip: 'Excavator' }, { id: 2, tip: 'Autoturism' }],
+    logistica_active: [{ id: 201, nr_inmatriculare: null, nr_inventar: 'U1', marca: 'Marca', model: 'A', categorie_id: 1, stare: 'Functional', vandut: false, non_motor: false },
+      { id: 202, nr_inmatriculare: null, nr_inventar: 'U2', marca: 'Marca', model: 'B', categorie_id: 1, stare: 'Nefunctional', vandut: false, non_motor: false },
+      { id: 203, nr_inmatriculare: 'TEST-01', marca: 'Marca', model: 'C', categorie_id: 2, stare: 'Functional', vandut: false, non_motor: false },
+      { id: 204, nr_inmatriculare: null, nr_inventar: 'U4', marca: 'Marca', model: 'D', categorie_id: 1, stare: 'Functional', vandut: false, non_motor: false },
+      { id: 205, nr_inmatriculare: null, nr_inventar: 'R5', marca: 'Marca', model: 'E', categorie_id: 3, stare: 'Functional', vandut: false, non_motor: true },
+      { id: 206, nr_inmatriculare: null, nr_inventar: 'U6', marca: 'Marca', model: 'F', categorie_id: 1, stare: 'Functional', vandut: true, data_vanzare: '2027-01-10', non_motor: false }],
+    logistica_categorii: [{ id: 1, tip: 'Excavator' }, { id: 2, tip: 'Autoturism' }, { id: 3, tip: 'Remorcă' }],
+    // alimentări: pe șantierul 4 în 23, 22, 20 (zilele „recente”) și 01.03 (veche); 203 alimentată apoi pe șantierul 5; o alimentare fără șantier
+    logistica_alimentari: [{ id: 1, active_id: 201, site_id: 4, data_alimentare: '2027-03-23' }, { id: 2, active_id: 203, site_id: 4, data_alimentare: '2027-03-22' },
+      { id: 3, active_id: 203, site_id: 5, data_alimentare: '2027-03-24' }, { id: 4, active_id: 204, site_id: 4, data_alimentare: '2027-03-20' },
+      { id: 5, active_id: 202, site_id: 4, data_alimentare: '2027-03-01' }, { id: 6, active_id: 204, site_id: null, data_alimentare: '2027-03-10' }],
     v_declaratie_tehnica_status: [{ activ_id: 201, clasa: 'utilaj', service_ok: true, itp_ok: false, itp_exp: null }, { activ_id: 202, clasa: 'utilaj', service_ok: true },
-      { activ_id: 203, clasa: 'auto', service_ok: true, itp_ok: true, itp_exp: '2027-03-25' }],
+      { activ_id: 203, clasa: 'auto', service_ok: true, itp_ok: true, itp_exp: '2027-03-25' }, { activ_id: 204, clasa: 'utilaj', service_ok: true }, { activ_id: 205, clasa: 'tractat', service_ok: true, itp_ok: true, itp_exp: '2028-01-01' }],
     hr_cereri_concediu: [{ id: 1, employee_id: 102, data_start: '2027-03-24', data_sfarsit: '2027-03-26', status: 'aprobata' }],
     hr_autorizatii_tipuri: [{ id: 9, categorie: 'sudura' }],
     hr_autorizatii: [{ id: 1, employee_id: 101, tip_id: 9, data_expirare: '2028-01-01', fara_expirare: false, inlocuita_de_id: null, deleted_at: null }],
   }
 }
-// client fals: citiri cu filtrele folosite de echipePlanDate.js; ORICE scriere = excepție + înregistrată
-function clientFals({ T = tabeleDeBaza(), erori = {}, poarta = null } = {}) {
+// client fals: citiri cu filtrele folosite de echipePlanDate.js (inclusiv `or(...)` pe șantier / dată de final); ORICE scriere = excepție + înregistrată.
+// `erori` se poate schimba în timpul testului (citire eșuată la încărcarea următoare); `limita` = plafonul serverului (ca max-rows).
+function clientFals({ T = tabeleDeBaza(), erori = {}, poarta = null, limita = 1000 } = {}) {
   const scrieri = [], citiri = []
   const scrie = nume => (...a) => { scrieri.push([nume, ...a]); throw new Error('SCRIERE INTERZISĂ: ' + nume) }
+  const conditie = s => {
+    const [c, op, ...rest] = s.split('.'), v = rest.join('.')
+    if (op === 'is' && v === 'null') return r => r[c] == null
+    if (op === 'neq') return r => r[c] != null && String(r[c]) !== v
+    if (op === 'gte') return r => r[c] != null && r[c] >= v
+    throw new Error('filtru or() necunoscut în clientul fals: ' + s)
+  }
   const from = t => {
-    const f = []
+    const f = [], cols = []
     let lim = Infinity, unul = false
     const q = {
       select: () => q, order: () => q, limit: n => { lim = n; return q },
-      eq: (c, v) => { f.push(r => r[c] === v); return q }, neq: (c, v) => { f.push(r => r[c] !== v); return q },
-      in: (c, v) => { f.push(r => v.includes(r[c])); return q }, gt: (c, v) => { f.push(r => r[c] > v); return q },
+      eq: (c, v) => { f.push(r => r[c] === v); return q }, neq: (c, v) => { f.push(r => r[c] != null && r[c] !== v); return q },
+      in: (c, v) => { cols.push(c); f.push(r => v.includes(r[c])); return q }, gt: (c, v) => { f.push(r => r[c] > v); return q },
       lte: (c, v) => { f.push(r => r[c] != null && r[c] <= v); return q }, gte: (c, v) => { f.push(r => r[c] != null && r[c] >= v); return q },
       is: (c, v) => { f.push(r => (r[c] ?? null) === v); return q },
-      or: s => { const m = /^(\w+)\.is\.null,(\w+)\.gte\.(.+)$/.exec(s); f.push(r => r[m[1]] == null || r[m[2]] >= m[3]); return q },
+      or: s => { const ps = s.split(',').map(conditie); f.push(r => ps.some(p => p(r))); return q },
       maybeSingle: () => { unul = true; return q },
       insert: scrie(t + '.insert'), update: scrie(t + '.update'), upsert: scrie(t + '.upsert'), delete: scrie(t + '.delete'),
       then: (a, b) => {
         citiri.push(t)
         const rezolva = () => {
-          if (erori[t]) return { data: null, error: { message: erori[t] } }
-          const r = (T[t] || []).filter(x => f.every(p => p(x))).sort((x, y) => (x.id ?? 0) - (y.id ?? 0)).slice(0, lim).map(x => ({ ...x }))
+          // `erori['tabel']` = orice citire din tabel; `erori['tabel#coloana']` = doar citirile cu `.in(coloana, …)` (ex. verificarea pe utilaje)
+          const e = erori[t] || cols.map(c => erori[t + '#' + c]).find(Boolean)
+          if (e) return { data: null, error: { message: e } }
+          const r = (T[t] || []).filter(x => f.every(p => p(x))).sort((x, y) => (x.id ?? 0) - (y.id ?? 0)).slice(0, Math.min(lim, limita)).map(x => ({ ...x }))
           return { data: unul ? r[0] || null : r, error: null }
         }
         const g = poarta && poarta(t, f)
@@ -68,13 +97,13 @@ function clientFals({ T = tabeleDeBaza(), erori = {}, poarta = null } = {}) {
     }
     return q
   }
-  return { scrieri, citiri, from, rpc: scrie('rpc'), storage: { from: () => ({ upload: scrie('storage.upload'), remove: scrie('storage.remove') }) }, functions: { invoke: scrie('functions.invoke') } }
+  return { scrieri, citiri, erori, from, rpc: scrie('rpc'), storage: { from: () => ({ upload: scrie('storage.upload'), remove: scrie('storage.remove') }) }, functions: { invoke: scrie('functions.invoke') } }
 }
 
 let curata = []
 afterEach(() => { [...curata].reverse().forEach(f => f()); curata = [] })
 async function monteaza(client, props = {}) {
-  const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true })
+  const j = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true, url: 'https://erp.test/executie?proiect=7&tab=echipe' })
   const vechi = { window: globalThis.window, document: globalThis.document }
   Object.assign(globalThis, { window: j.window, document: j.window.document }); globalThis.IS_REACT_ACT_ENVIRONMENT = true
   const { createRoot } = await import('react-dom/client'); const act = React.act || (await import('react-dom/test-utils')).act
@@ -91,18 +120,20 @@ async function monteaza(client, props = {}) {
   const scrieText = async (inp, val) => { const set = Object.getOwnPropertyDescriptor(j.window.HTMLInputElement.prototype, 'value').set; await act(async () => { set.call(inp, val); inp.dispatchEvent(new j.window.Event('input', { bubbles: true })) }); await asteapta() }
   const card = c => d.querySelector(`[data-cartonas="${c}"]`)
   const coloanaLui = c => card(c)?.closest('[data-coloana]')?.getAttribute('data-coloana') ?? null
+  const sectiuneaLui = c => card(c)?.closest('[data-sectiune]')?.getAttribute('data-sectiune') ?? null
   const coloana = id => { const el = d.querySelector(`[data-coloana="${id}"]`); if (el && el.getAttribute('data-coloana') !== id) throw new Error('selector greșit pentru coloana ' + id); return el }
+  const coloaneIds = () => [...d.querySelectorAll('[data-coloana]')].map(e => e.getAttribute('data-coloana'))
   // evenimente pointer (jsdom nu are PointerEvent: MouseEvent cu pointerId / pointerType puse pe instanță)
-  const pointer = async (tip, tinta, { x = 300, y = 300, pointerType = 'mouse', id = 1 } = {}) => {
+  const pointer = async (tip, tinta, { x = 300, y = 300, pointerType = 'mouse', id = 1, primar = true } = {}) => {
     const ev = new j.window.MouseEvent(tip, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })
-    Object.defineProperty(ev, 'pointerId', { value: id }); Object.defineProperty(ev, 'pointerType', { value: pointerType })
+    Object.defineProperty(ev, 'pointerId', { value: id }); Object.defineProperty(ev, 'pointerType', { value: pointerType }); Object.defineProperty(ev, 'isPrimary', { value: primar })
     await act(async () => { tinta.dispatchEvent(ev) }); await asteapta()
   }
   const subDeget = el => { d.elementFromPoint = () => el }
   const tasta = async k => { await act(async () => { d.body.dispatchEvent(new j.window.KeyboardEvent('keydown', { key: k, bubbles: true })) }); await asteapta() }
   const doarma = ms => act(async () => { await new Promise(r => setTimeout(r, ms)) })
   const fereastra = async tip => { await act(async () => { j.window.dispatchEvent(new j.window.Event(tip)) }); await asteapta() }
-  return { j, d, q, apasa, alege, scrieText, card, coloanaLui, coloana, pointer, subDeget, tasta, doarma, fereastra, asteapta, confirmari, text: () => d.body.textContent }
+  return { j, d, q, apasa, alege, scrieText, card, coloanaLui, sectiuneaLui, coloana, coloaneIds, pointer, subDeget, tasta, doarma, fereastra, asteapta, confirmari, text: () => d.body.textContent }
 }
 // tras cu mouse-ul: apăsare pe cartonaș, mișcare peste 5 px, eliberare peste țintă
 async function trageMouse(u, cheie, tinta) {
@@ -112,134 +143,274 @@ async function trageMouse(u, cheie, tinta) {
   await u.pointer('pointerup', u.d.body, { x: 130, y: 310 })
 }
 
-dom('EchipeTab — fila „👥 Echipe” (PR 1: doar citiri + simulare)', () => {
+dom('EchipeTab — fila „👥 Echipe” (doar citiri + simulare; echipele rămân de pe o zi pe alta)', () => {
   it('non-owner: fila nu se încarcă (doar mesajul), nicio citire și nicio scriere', async () => {
     const c = clientFals(); const u = await monteaza(c, { isOwner: false })
     expect(u.q('echipe-ascunsa').textContent).toMatch(/doar administratorul/)
     expect(u.q('echipe-tab')).toBeNull(); expect(c.citiri).toEqual([]); expect(c.scrieri).toEqual([])
   })
-  it('încărcare din datele proiectului: Nealocați + echipele din alocările existente; „Salvează” dezactivat; avertismentele se văd pe cartonaș și în rezumat', async () => {
+  it('fără zi planificată: echipele pornesc din ultima zi cu pontaj (instruiri A / B); banda „Preluat din”; modul implicit „de la ziua asta încolo”', async () => {
     const c = clientFals(); const u = await monteaza(c)
     expect(u.q('saptamana').textContent).toBe('22.03 – 28.03.2027')
-    expect([...u.d.querySelectorAll('[data-coloana]')].map(e => e.getAttribute('data-coloana'))).toEqual(['nealocati', 'd:Echipa 1', 'd:Echipa 2'])
-    expect(u.coloanaLui('o:101')).toBe('d:Echipa 1'); expect(u.coloanaLui('o:104')).toBe('nealocati'); expect(u.coloanaLui('u:202')).toBe('nealocati'); expect(u.coloanaLui('m:203')).toBe('nealocati')
-    const s = u.q('buton-salveaza'); expect(s.disabled).toBe(true); expect(u.text()).toContain('Salvarea vine în pasul următor')
+    expect(u.q('banda-preluare').textContent).toMatch(/Preluat din vineri 19\.03\.2027 \(ultima zi cu oameni pontați; echipele din instruiri\)/)
+    expect(u.coloaneIds()).toEqual(['nealocati', 'p:A', 'p:B'])
+    expect(u.coloanaLui('o:101')).toBe('p:A'); expect(u.coloanaLui('o:102')).toBe('p:A'); expect(u.coloanaLui('o:103')).toBe('p:B'); expect(u.coloanaLui('o:105')).toBe('p:B')
+    expect(u.q('mod-de_la').getAttribute('aria-pressed')).toBe('true'); expect(u.q('mod-saptamana').getAttribute('aria-pressed')).toBe('false')
+    expect([...u.d.querySelectorAll('[data-test^="mod-"]')].map(e => e.getAttribute('data-test'))).toEqual(['mod-de_la', 'mod-zi', 'mod-saptamana'])
     expect(u.q('zi-2').getAttribute('aria-pressed')).toBe('true')   // azi = miercuri
-    // avertismente: concediu aprobat (o:102, miercuri), sudor fără autorizație (o:105), alt proiect (o:103), utilaj nefuncțional (u:202)
-    expect(u.card('o:102').textContent).toMatch(/concediu aprobat/); expect(u.card('o:105').textContent).toMatch(/fără autorizație/)
-    expect(u.card('o:103').textContent).toMatch(/P-ALT/); expect(u.card('u:202').textContent).toMatch(/Nefuncțional/)
-    expect(u.card('o:101').textContent).not.toMatch(/⛔|\?/)
-    expect(u.q('rezumat-grav').textContent).toBe('⛔ 3 grave')   // doar cei din echipe: 102, 103, 105
-    expect(u.q('rezumat').textContent).toMatch(/✓ concedii/); expect(u.q('rezumat').textContent).toMatch(/✓ autorizații sudori/)
+    expect(u.q('zi-0').textContent).toMatch(/🔒/); expect(u.q('zi-2').textContent).not.toMatch(/🔒/)
+    const s = u.q('buton-salveaza'); expect(s.disabled).toBe(true); expect(u.text()).toContain('Salvarea vine în pasul următor')
+    expect(u.q('copiaza')).toBeNull()   // „Copiază săptămâna trecută” a fost înlocuit de preluarea automată
     expect(c.scrieri).toEqual([])
   })
-  it('date necitite = „neverificat” vizibil (niciodată „în regulă”); eroarea citirilor de bază = mesaj, nu listă goală', async () => {
-    const c = clientFals({ erori: { hr_cereri_concediu: 'permission denied', v_declaratie_tehnica_status: 'timeout' } }); const u = await monteaza(c)
-    expect(u.q('rezumat').textContent).toMatch(/\? concedii: neverificat \(permission denied\)/)
-    expect(u.q('rezumat').textContent).toMatch(/\? stare \/ ITP utilaje: neverificat \(timeout\)/)
-    expect(u.card('o:102').textContent).toMatch(/Concediile nu s-au putut verifica/)
-    expect(u.card('m:203').textContent).toMatch(/ITP \/ revizia nu s-au putut verifica/)
-    const c2 = clientFals({ erori: { executie_alocari_personal: 'conexiune căzută' } }); const v = await monteaza(c2)
-    expect(v.q('echipe-eroare').textContent).toMatch(/conexiune căzută/); expect(v.d.querySelector('[data-coloana]')).toBeNull()
-  })
-  it('tras cu MOUSE-ul: cartonașul ajunge în echipa țintă; Escape / eliberare în afara țintei = nimic mutat', async () => {
+  it('oamenii: nou pontat azi sus cu „nou”; absent rămâne în echipă marcat; nepontatul din echipă = „nepontat <zi>”; restul pliat la „Alți angajați”', async () => {
     const c = clientFals(); const u = await monteaza(c)
-    await trageMouse(u, 'o:104', u.coloana('d:Echipa 1'))
-    expect(u.coloanaLui('o:104')).toBe('d:Echipa 1'); expect(u.q('echipe-mesaj').textContent).toMatch(/Om 104 → Echipa 1/)
+    const nea = u.coloana('nealocati')
+    expect([...nea.querySelectorAll('[data-sectiune]')].map(e => e.getAttribute('data-sectiune'))).toEqual(['noi', 'pontati', 'alti', 'recente', 'fara_recenta', 'fara_alimentare'])
+    expect(u.sectiuneaLui('o:106')).toBe('noi'); expect(u.card('o:106').querySelector('[data-marcaj="nou"]').textContent).toBe('nou')
+    expect(u.sectiuneaLui('o:104')).toBe('pontati'); expect(nea.querySelector('[data-test="sectiune-pontati"]').textContent).toMatch(/Pontați 23\.03/)
+    expect(u.coloanaLui('o:101')).toBe('p:A'); expect(u.card('o:101').querySelector('[data-marcaj="absent"]').textContent).toBe('absent')
+    expect(u.card('o:103').querySelector('[data-marcaj="nepontat"]').textContent).toBe('nepontat 24.03')
+    expect(u.card('o:107')).toBeNull(); expect(u.q('sectiune-alti').getAttribute('aria-expanded')).toBe('false')   // pliat
+    await u.apasa(u.q('sectiune-alti')); expect(u.sectiuneaLui('o:107')).toBe('alti')
+    // marți (trecut): referința = luni, nimeni „nou”
+    await u.apasa(u.q('zi-1'))
+    expect(u.sectiuneaLui('o:106')).toBe('alti'); expect(u.card('o:106').querySelector('[data-marcaj="nou"]') === null).toBe(true)
+    expect(u.q('zi-blocata').textContent).toMatch(/marți 23\.03\.2027 a trecut/)
+    expect(c.scrieri).toEqual([])
+  })
+  it('utilajele: „Alimentate recent” deschisă (după ultima alimentare), celelalte pliate; remorca separat; vândutul lipsește; alt șantier = avertisment', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    const rec = u.d.querySelector('[data-sectiune="recente"]')
+    expect([...rec.querySelectorAll('[data-cartonas]')].map(e => e.getAttribute('data-cartonas'))).toEqual(['u:201', 'm:203', 'u:204'])
+    expect(u.card('u:201').querySelector('[data-marcaj="alimentare"]').textContent).toBe('alimentat ieri')
+    expect(u.card('m:203').querySelector('[data-marcaj="alt_santier"]').textContent).toBe('ultima alimentare pe alt șantier')
+    expect(u.card('m:203').textContent).not.toMatch(/șantierul 5|P-ALT/)
+    expect(u.card('u:202')).toBeNull(); expect(u.q('sectiune-fara_recenta').textContent).toMatch(/Fără alimentare recentă \(1\)/)
+    expect(u.q('sectiune-fara_alimentare').textContent).toMatch(/Fără alimentare \(remorci etc\.\) \(1\)/)
+    await u.apasa(u.q('sectiune-fara_alimentare')); expect(u.sectiuneaLui('u:205')).toBe('fara_alimentare')
+    expect(u.card('u:206')).toBeNull(); expect(u.text()).not.toMatch(/U6/)   // vândut înaintea săptămânii
+    // căutarea caută în toate secțiunile, inclusiv cele pliate
+    await u.scrieText(u.q('cautare'), 'u2')
+    expect(u.sectiuneaLui('u:202')).toBe('fara_recenta')
+    await u.scrieText(u.q('cautare'), 'om 107'); expect(u.sectiuneaLui('o:107')).toBe('alti')
+    expect(c.scrieri).toEqual([])
+  })
+  it('avertismentele: pe cartonaș și în rezumat; fără alocare oficială = doar notă (nu avertisment); date necitite = „neverificat”', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    expect(u.card('o:102').textContent).toMatch(/concediu aprobat/); expect(u.card('o:105').textContent).toMatch(/fără autorizație/)
+    expect(u.card('o:103').textContent).toMatch(/P-ALT/)
+    expect(u.q('rezumat-grav').textContent).toBe('⛔ 3 grave')   // doar cei din echipe: 102, 103, 105
+    expect(u.card('o:101').querySelector('[data-avertismente]')).toBeNull()
+    // 106 nu are alocare oficială: nota stă doar în detalii (title), nu pe cartonaș
+    expect(u.card('o:106').querySelector('[data-avertismente]')).toBeNull(); expect(u.card('o:106').getAttribute('title')).toMatch(/Fără alocare oficială pe proiect/)
+    expect(u.q('rezumat').textContent).toMatch(/✓ concedii/); expect(u.q('rezumat').textContent).toMatch(/✓ pontajul/); expect(u.q('rezumat').textContent).toMatch(/✓ alimentările/)
+    const c2 = clientFals({ erori: { hr_cereri_concediu: 'permission denied', v_declaratie_tehnica_status: 'timeout' } }); const v = await monteaza(c2)
+    expect(v.q('rezumat').textContent).toMatch(/\? concedii: neverificat \(permission denied\)/)
+    expect(v.q('rezumat').textContent).toMatch(/\? stare \/ ITP utilaje: neverificat \(timeout\)/)
+    expect(v.card('o:102').textContent).toMatch(/Concediile nu s-au putut verifica/)
+    expect(v.card('m:203').textContent).toMatch(/ITP \/ revizia nu s-au putut verifica/)
+    const c3 = clientFals({ erori: { employees: 'conexiune căzută' } }); const w = await monteaza(c3)
+    expect(w.q('echipe-eroare').textContent).toMatch(/conexiune căzută/); expect(w.d.querySelector('[data-coloana]')).toBeNull()
+  })
+  it('dublurile pe alte proiecte / șantiere se văd și în zilele FĂRĂ alocare oficială aici; citirea lor eșuată = „neverificat” pe cartonașe', async () => {
+    const T = tabeleDeBaza()
+    T.executie_alocari_personal.push({ id: 7, employee_id: 106, proiect_id: 8, data_start: '2027-03-24', data_end: '2027-03-24' })   // 106: fără alocare aici, miercuri pe alt proiect
+    T.logistica_alocari.push({ id: 53, active_id: 204, site_id: 5, status: 'aprobata', data_start: '2027-03-24', data_end: '2027-03-24', data_finalizare: null })   // 204: nealocat aici, miercuri pe alt șantier
+    const u = await monteaza(clientFals({ T }))
+    expect(u.card('o:106').querySelector('[data-avertismente]').textContent).toMatch(/P-ALT/)
+    expect(u.card('u:204').querySelector('[data-avertismente]').textContent).toMatch(/alt șantier/)
+    await trageMouse(u, 'o:106', u.coloana('p:A')); expect(u.q('confirmare').textContent).toMatch(/P-ALT/)   // gravul se confirmă
+    await u.apasa(u.q('confirmare-nu')); expect(u.coloanaLui('o:106')).toBe('nealocati')
+    await u.apasa(u.q('zi-3')); expect(u.card('o:106').querySelector('[data-avertismente]')).toBeNull()   // joi: nimic
+    // citirea alocărilor utilajelor pe alte șantiere eșuează: cartonașele utilajelor = „neverificat”, oamenii nu
+    const v = await monteaza(clientFals({ T: tabeleDeBaza(), erori: { 'logistica_alocari#active_id': 'timeout' } }))
+    expect(v.q('echipe-eroare')).toBeNull()
+    expect(v.q('rezumat').textContent).toMatch(/\? dubluri pe alte proiecte: neverificat \(timeout\)/)
+    expect(v.card('u:201').textContent).toMatch(/Dublurile pe alte proiecte nu s-au putut verifica/)
+    expect(v.card('o:104').textContent).not.toMatch(/Dublurile pe alte proiecte/)
+  })
+  it('vederea ITP răspunde fără eroare dar OMITE o mașină: rezumatul spune „neverificat” (nu „✓ toate verificările”), și pe telefon', async () => {
+    const T = tabeleDeBaza(); T.v_declaratie_tehnica_status = T.v_declaratie_tehnica_status.filter(s => s.activ_id !== 203)
+    const u = await monteaza(clientFals({ T }))
+    expect(u.q('rezumat').textContent).toMatch(/\? stare \/ ITP utilaje: neverificat \(1 utilaj \/ mașină lipsește din verificare\)/)
+    expect(u.card('m:203').textContent).toMatch(/ITP \/ revizia nu s-au putut verifica/)
+    const v = await monteaza(clientFals({ T: tabeleDeBaza() }))
+    expect(v.q('rezumat').textContent).toMatch(/✓ stare \/ ITP utilaje/)
+  })
+  it('citire eșuată a pontajului / alimentărilor: „nu am putut citi …”, ecranul rămâne folosibil (nu listă goală)', async () => {
+    const c = clientFals({ erori: { pontaj_records: 'timeout', logistica_alimentari: 'rețea' } }); const u = await monteaza(c)
+    expect(u.q('echipe-eroare')).toBeNull()
+    expect(u.q('rezumat').textContent).toMatch(/nu am putut citi pontajul \(timeout\)/); expect(u.q('rezumat').textContent).toMatch(/nu am putut citi alimentările \(rețea\)/)
+    expect(u.q('banda-preluare').textContent).toMatch(/echipele pornesc goale/)
+    expect(u.q('sectiune-alti').textContent).toMatch(/Angajați \(pontajul nu s-a putut citi\) \(7\)/)
+    expect(u.q('sectiune-alte_active').textContent).toMatch(/alimentările nu s-au putut citi/)
+    await u.scrieText(u.q('cautare'), 'om 104'); expect(u.card('o:104')).not.toBeNull()
+    expect(c.scrieri).toEqual([])
+    // instruirile ziua de referință: citire eșuată / fără echipe = banda o spune (nu „echipele din instruiri”); oamenii pontați rămân vizibili
+    const v = await monteaza(clientFals({ erori: { instruiri_prezenta: 'timeout' } }))
+    expect(v.q('banda-preluare').textContent).toMatch(/vineri 19\.03\.2027 \(ultima zi cu oameni pontați; echipele din instruiri nu s-au putut citi\)/)
+    expect(v.q('rezumat').textContent).toMatch(/nu am putut citi echipele din instruiri \(timeout\)/); expect(v.sectiuneaLui('o:101')).toBe('pontati')
+    const T = tabeleDeBaza(); T.instruiri_prezenta = T.instruiri_prezenta.map(r => ({ ...r, echipa: null }))
+    const w = await monteaza(clientFals({ T }))
+    expect(w.q('banda-preluare').textContent).toMatch(/în instruiri nu sunt echipe pentru ziua aceea/); expect(w.coloaneIds()).toEqual(['nealocati'])
+  })
+  it('tras cu MOUSE-ul (de azi încolo; luni și marți neschimbate); Escape / eliberare în afara țintei / pointercancel / ieșire = nimic mutat', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    await trageMouse(u, 'o:104', u.coloana('p:A'))
+    expect(u.coloanaLui('o:104')).toBe('p:A'); expect(u.q('echipe-mesaj').textContent).toMatch(/Om 104 → Echipa A \(de la ziua asta încolo, 24\.03\)/)
     expect(u.d.querySelector('[data-fantoma]')).toBeNull()
+    await u.apasa(u.q('zi-1')); expect(u.coloanaLui('o:104')).toBe('nealocati')   // marți: trecutul nu se schimbă
+    await u.apasa(u.q('zi-6')); expect(u.coloanaLui('o:104')).toBe('p:A')
+    await u.apasa(u.q('zi-2'))
     // Escape în timpul trasului
-    await u.pointer('pointerdown', u.card('o:104'), { x: 100, y: 300 }); u.subDeget(u.coloana('d:Echipa 2'))
+    await u.pointer('pointerdown', u.card('o:104'), { x: 100, y: 300 }); u.subDeget(u.coloana('p:B'))
     await u.pointer('pointermove', u.d.body, { x: 140, y: 300 })
-    expect(u.d.querySelector('[data-fantoma]')).not.toBeNull(); expect(u.coloana('d:Echipa 2').getAttribute('data-peste')).toBe('1')
+    expect(u.d.querySelector('[data-fantoma]')).not.toBeNull(); expect(u.coloana('p:B').getAttribute('data-peste')).toBe('1')
     await u.tasta('Escape'); await u.pointer('pointerup', u.d.body, { x: 140, y: 300 })
-    expect(u.coloanaLui('o:104')).toBe('d:Echipa 1'); expect(u.d.querySelector('[data-fantoma]')).toBeNull(); expect(u.coloana('d:Echipa 2').hasAttribute('data-peste')).toBe(false)
-    // eliberat în afara oricărei ținte
+    expect(u.coloanaLui('o:104')).toBe('p:A'); expect(u.d.querySelector('[data-fantoma]')).toBeNull(); expect(u.coloana('p:B').hasAttribute('data-peste')).toBe(false)
     await trageMouse(u, 'o:104', null)
-    expect(u.coloanaLui('o:104')).toBe('d:Echipa 1')
-    // pointercancel (ex. sistemul preia gestul) și ieșirea din fereastră
+    expect(u.coloanaLui('o:104')).toBe('p:A')
     await u.pointer('pointerdown', u.card('o:104'), { x: 100, y: 300 }); u.subDeget(u.coloana('nealocati'))
     await u.pointer('pointermove', u.d.body, { x: 140, y: 300 }); await u.pointer('pointercancel', u.d.body); await u.pointer('pointerup', u.d.body)
-    expect(u.coloanaLui('o:104')).toBe('d:Echipa 1')
+    expect(u.coloanaLui('o:104')).toBe('p:A')
     await u.pointer('pointerdown', u.card('o:104'), { x: 100, y: 300 }); await u.pointer('pointermove', u.d.body, { x: 140, y: 300 })
     await u.fereastra('blur'); await u.pointer('pointerup', u.d.body)
-    expect(u.coloanaLui('o:104')).toBe('d:Echipa 1')
-    // clic simplu (fără mișcare) nu mută nimic
+    expect(u.coloanaLui('o:104')).toBe('p:A')
     await u.pointer('pointerdown', u.card('o:104')); await u.pointer('pointerup', u.d.body)
-    expect(u.coloanaLui('o:104')).toBe('d:Echipa 1')
+    expect(u.coloanaLui('o:104')).toBe('p:A')
     expect(c.scrieri).toEqual([])
   })
   it('tras cu DEGETUL: pornește doar la apăsare lungă; mișcarea înainte de ea = derulare (nimic mutat)', async () => {
     const c = clientFals(); const u = await monteaza(c)
-    // degetul se mișcă imediat: e derulare, nu tragere
-    await u.pointer('pointerdown', u.card('o:104'), { pointerType: 'touch', x: 100, y: 300 }); u.subDeget(u.coloana('d:Echipa 2'))
+    await u.pointer('pointerdown', u.card('o:104'), { pointerType: 'touch', x: 100, y: 300 }); u.subDeget(u.coloana('p:B'))
     await u.pointer('pointermove', u.d.body, { pointerType: 'touch', x: 100, y: 340 }); await u.doarma(70)
     await u.pointer('pointerup', u.d.body, { pointerType: 'touch', x: 100, y: 340 })
     expect(u.coloanaLui('o:104')).toBe('nealocati'); expect(u.d.querySelector('[data-fantoma]')).toBeNull()
-    // apăsare lungă, apoi tras pe bara de echipe (ținta de pe telefon)
     await u.pointer('pointerdown', u.card('o:104'), { pointerType: 'touch', x: 100, y: 300 }); await u.doarma(70)
     expect(u.d.querySelector('[data-fantoma]')).not.toBeNull()
-    u.subDeget(u.d.querySelector('[data-bara="d:Echipa 2"]'))
+    u.subDeget(u.d.querySelector('[data-bara="p:B"]'))
     await u.pointer('pointermove', u.d.body, { pointerType: 'touch', x: 160, y: 200 }); await u.pointer('pointerup', u.d.body, { pointerType: 'touch', x: 160, y: 200 })
-    expect(u.coloanaLui('o:104')).toBe('d:Echipa 2')
+    expect(u.coloanaLui('o:104')).toBe('p:B')
     expect(c.scrieri).toEqual([])
   })
-  it('selecție multiplă: bifele + tras = tot grupul; „Mută în…” fără tras; modul „doar ziua”; anulare / refacere', async () => {
+  it('al doilea deget: anulează gestul în curs și NU pornește altul (nici după apăsare lungă), până se ridică toate degetele', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    const t1 = { pointerType: 'touch', id: 1, x: 100, y: 300 }, t2 = { pointerType: 'touch', id: 2, primar: false, x: 120, y: 320 }
+    // primul deget a pornit tragerea; al doilea apasă lung pe alt cartonaș și se ridică peste o echipă
+    await u.pointer('pointerdown', u.card('o:104'), t1); await u.doarma(70)
+    expect(u.d.querySelector('[data-fantoma]')).not.toBeNull()
+    await u.pointer('pointerdown', u.card('o:106'), t2); expect(u.d.querySelector('[data-fantoma]')).toBeNull()
+    await u.doarma(70); expect(u.d.querySelector('[data-fantoma]')).toBeNull()
+    u.subDeget(u.coloana('p:B'))
+    await u.pointer('pointermove', u.d.body, { ...t2, x: 200 }); await u.pointer('pointerup', u.d.body, { ...t2, x: 200 })
+    await u.pointer('pointermove', u.d.body, { ...t1, x: 200 }); await u.pointer('pointerup', u.d.body, { ...t1, x: 200 })
+    expect(u.coloanaLui('o:104')).toBe('nealocati'); expect(u.coloanaLui('o:106')).toBe('nealocati')
+    // primul deget încă în așteptarea apăsării lungi + al doilea: nimic nu pornește
+    await u.pointer('pointerdown', u.card('o:104'), t1); await u.pointer('pointerdown', u.card('o:106'), t2); await u.doarma(70)
+    expect(u.d.querySelector('[data-fantoma]')).toBeNull()
+    await u.pointer('pointerup', u.d.body, t2); await u.pointer('pointerup', u.d.body, t1)
+    // primul deget derulează (gestul lui se oprește), al doilea apasă lung pe un cartonaș: nu pornește nimic
+    await u.pointer('pointerdown', u.card('o:104'), t1); await u.pointer('pointermove', u.d.body, { ...t1, y: 360 })
+    await u.pointer('pointerdown', u.card('o:106'), t2); await u.doarma(70)
+    expect(u.d.querySelector('[data-fantoma]')).toBeNull()
+    await u.pointer('pointerup', u.d.body, t2); await u.pointer('pointerup', u.d.body, t1)
+    // alt pointer PRIMAR (ex. creion + mouse) cât un gest e activ: anulează, nu pornește
+    await trageMouse(u, 'o:104', u.coloana('p:A')); expect(u.coloanaLui('o:104')).toBe('p:A')
+    await u.pointer('pointerdown', u.card('o:104'), { x: 100, y: 300 }); await u.pointer('pointermove', u.d.body, { x: 140, y: 300 })
+    await u.pointer('pointerdown', u.card('o:106'), { pointerType: 'pen', id: 5, x: 150, y: 300 }); await u.doarma(70)
+    expect(u.d.querySelector('[data-fantoma]')).toBeNull()
+    await u.pointer('pointerup', u.d.body, { pointerType: 'pen', id: 5 }); await u.pointer('pointerup', u.d.body)
+    expect(u.coloanaLui('o:104')).toBe('p:A'); expect(u.coloanaLui('o:106')).toBe('nealocati')
+    // după ridicarea tuturor, un deget nou (primar) trage normal
+    await u.pointer('pointerdown', u.card('o:106'), t1); await u.doarma(70); u.subDeget(u.coloana('p:B'))
+    await u.pointer('pointermove', u.d.body, { ...t1, x: 200 }); await u.pointer('pointerup', u.d.body, { ...t1, x: 200 })
+    expect(u.coloanaLui('o:106')).toBe('p:B')
+    expect(c.scrieri).toEqual([])
+  })
+  it('tragerea NU trece dintr-o săptămână / zi în alta: schimbarea în timpul gestului îl anulează, nimic mutat', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    // săptămâna: gest pornit, săptămâna următoare activată din tastatură, eliberare peste o echipă din săptămâna nouă
+    await u.pointer('pointerdown', u.card('o:104'), { x: 100, y: 300 }); await u.pointer('pointermove', u.d.body, { x: 140, y: 300 })
+    expect(u.d.querySelector('[data-fantoma]')).not.toBeNull()
+    await u.apasa(u.q('sapt-inainte')); expect(u.q('saptamana').textContent).toBe('29.03 – 04.04.2027')
+    expect(u.d.querySelector('[data-fantoma]')).toBeNull()
+    const inainte = u.coloanaLui('o:104')
+    u.subDeget(u.coloana('nealocati')); await u.pointer('pointermove', u.d.body, { x: 200, y: 300 }); await u.pointer('pointerup', u.d.body, { x: 200, y: 300 })
+    expect(u.coloanaLui('o:104')).toBe(inainte); expect(u.q('modificat')).toBeNull()
+    await u.apasa(u.q('sapt-inapoi'))
+    // ziua: gest pornit miercuri, ziua schimbată pe joi, eliberare peste Echipa A
+    await u.pointer('pointerdown', u.card('o:104'), { x: 100, y: 300 }); await u.pointer('pointermove', u.d.body, { x: 140, y: 300 })
+    await u.apasa(u.q('zi-3')); u.subDeget(u.coloana('p:A'))
+    await u.pointer('pointermove', u.d.body, { x: 200, y: 300 }); await u.pointer('pointerup', u.d.body, { x: 200, y: 300 })
+    expect(u.coloanaLui('o:104')).toBe('nealocati'); await u.apasa(u.q('zi-2')); expect(u.coloanaLui('o:104')).toBe('nealocati')
+    expect(c.scrieri).toEqual([])
+  })
+  it('selecție multiplă + tras grupul; „Mută în…” fără tras; „doar ziua” (excepție marcată „1 zi”, ziua următoare neschimbată); zi trecută = refuz; anulare / refacere', async () => {
     const c = clientFals(); const u = await monteaza(c)
     await u.apasa(u.d.querySelector('[data-bifa="o:104"]')); await u.apasa(u.d.querySelector('[data-bifa="u:201"]'))
     expect(u.q('bara-selectie').textContent).toMatch(/2 selectate/)
-    await trageMouse(u, 'u:201', u.coloana('d:Echipa 2'))
-    expect(u.coloanaLui('o:104')).toBe('d:Echipa 2'); expect(u.coloanaLui('u:201')).toBe('d:Echipa 2'); expect(u.q('bara-selectie')).toBeNull()
-    // fără tras: bifă → „Mută în…” → Mută, doar ziua de miercuri
+    await trageMouse(u, 'u:201', u.coloana('p:B'))
+    expect(u.coloanaLui('o:104')).toBe('p:B'); expect(u.coloanaLui('u:201')).toBe('p:B'); expect(u.q('bara-selectie')).toBeNull()
     await u.apasa(u.q('mod-zi'))
-    await u.apasa(u.d.querySelector('[data-bifa="o:101"]'))
+    await u.apasa(u.d.querySelector('[data-bifa="o:105"]'))
+    await u.alege(u.q('muta-in'), 'p:A'); await u.apasa(u.q('muta-in-ok'))
+    expect(u.q('confirmare')).not.toBeNull(); await u.apasa(u.q('confirmare-da'))   // sudor fără autorizație = grav, confirmat
+    expect(u.coloanaLui('o:105')).toBe('p:A'); expect(u.card('o:105').querySelector('[data-exceptie]').textContent).toBe('1 zi')
+    await u.apasa(u.q('zi-3')); expect(u.coloanaLui('o:105')).toBe('p:B')   // joi: neschimbat
+    // „doar ziua” pe o zi trecută (luni) = refuz, nimic schimbat
+    await u.apasa(u.q('zi-0')); await u.apasa(u.d.querySelector('[data-bifa="o:101"]'))
     await u.alege(u.q('muta-in'), 'nealocati'); await u.apasa(u.q('muta-in-ok'))
-    expect(u.coloanaLui('o:101')).toBe('nealocati')
-    await u.apasa(u.q('zi-3')); expect(u.coloanaLui('o:101')).toBe('d:Echipa 1')   // joi: neschimbat
-    await u.apasa(u.q('zi-2'))
-    await u.apasa(u.q('anuleaza')); expect(u.coloanaLui('o:101')).toBe('d:Echipa 1')
-    await u.apasa(u.q('anuleaza')); expect(u.coloanaLui('o:104')).toBe('nealocati'); expect(u.coloanaLui('u:201')).toBe('nealocati')
+    expect(u.q('echipe-mesaj').textContent).toMatch(/zilele trecute nu se mai schimbă/); expect(u.coloanaLui('o:101')).toBe('p:A')
+    await u.apasa(u.q('deselecteaza')); await u.apasa(u.q('zi-2'))
+    await u.apasa(u.q('anuleaza')); expect(u.coloanaLui('o:105')).toBe('p:B')
+    await u.apasa(u.q('anuleaza')); expect(u.coloanaLui('o:104')).toBe('nealocati'); expect(u.sectiuneaLui('u:201')).toBe('recente')
     expect(u.q('nesalvat')).toBeNull()                                              // înapoi exact la planul citit
-    await u.apasa(u.q('reface')); expect(u.coloanaLui('u:201')).toBe('d:Echipa 2')
+    await u.apasa(u.q('reface')); expect(u.coloanaLui('u:201')).toBe('p:B')
     expect(c.scrieri).toEqual([])
   })
-  it('avertismentele GRAVE se confirmă: „Renunță” = nimic schimbat, „Mută oricum” = mutat', async () => {
+  it('avertismentele GRAVE se confirmă: „Renunță” = nimic schimbat, „Mută oricum” = mutat; în Nealocați nu se confirmă', async () => {
     const c = clientFals(); const u = await monteaza(c)
-    await trageMouse(u, 'o:102', u.coloana('d:Echipa 2'))
-    expect(u.q('confirmare').textContent).toMatch(/concediu aprobat/); expect(u.coloanaLui('o:102')).toBe('d:Echipa 1')
-    await u.apasa(u.q('confirmare-nu')); expect(u.q('confirmare')).toBeNull(); expect(u.coloanaLui('o:102')).toBe('d:Echipa 1')
-    await trageMouse(u, 'o:102', u.coloana('d:Echipa 2')); await u.apasa(u.q('confirmare-da'))
-    expect(u.coloanaLui('o:102')).toBe('d:Echipa 2')
-    // în Nealocați nu se confirmă nimic
-    await trageMouse(u, 'u:202', u.coloana('nealocati')); expect(u.q('confirmare')).toBeNull()
+    await trageMouse(u, 'o:102', u.coloana('p:B'))
+    expect(u.q('confirmare').textContent).toMatch(/concediu aprobat/); expect(u.coloanaLui('o:102')).toBe('p:A')
+    await u.apasa(u.q('confirmare-nu')); expect(u.q('confirmare')).toBeNull(); expect(u.coloanaLui('o:102')).toBe('p:A')
+    await trageMouse(u, 'o:102', u.coloana('p:B')); await u.apasa(u.q('confirmare-da'))
+    expect(u.coloanaLui('o:102')).toBe('p:B')
+    await trageMouse(u, 'o:103', u.coloana('nealocati')); expect(u.q('confirmare')).toBeNull(); expect(u.coloanaLui('o:103')).toBe('nealocati')
     expect(c.scrieri).toEqual([])
   })
-  it('echipă nouă, redenumire + sarcină, dizolvare (membrii la Nealocați), copierea săptămânii trecute', async () => {
+  it('echipă nouă, redenumire + sarcină; dizolvarea de azi încolo păstrează zilele trecute', async () => {
     const c = clientFals(); const u = await monteaza(c)
     await u.apasa(u.q('echipa-noua')); await u.scrieText(u.q('echipa-noua-nume'), 'Echipa Lansare'); await u.apasa(u.q('echipa-noua-ok'))
-    const nou = [...u.d.querySelectorAll('[data-coloana]')].map(e => e.getAttribute('data-coloana')).find(x => /^n\d+$/.test(x))
+    const nou = u.coloaneIds().find(x => /^n\d+$/.test(x))
     expect(u.coloana(nou).textContent).toMatch(/Echipa Lansare/)
-    await u.apasa(u.q('echipa-noua')); await u.scrieText(u.q('echipa-noua-nume'), 'echipa 1'); await u.apasa(u.q('echipa-noua-ok'))
+    await u.apasa(u.q('echipa-noua')); await u.scrieText(u.q('echipa-noua-nume'), 'echipa a'); await u.apasa(u.q('echipa-noua-ok'))
     expect(u.q('echipe-mesaj').textContent).toMatch(/există deja/)
-    await u.apasa(u.q('edit-d:Echipa 1')); await u.scrieText(u.q('antet-nume'), 'Echipa Sudură'); await u.scrieText(u.q('antet-sarcina'), 'T3'); await u.apasa(u.q('antet-salveaza'))
-    expect(u.coloana('d:Echipa 1').textContent).toMatch(/Echipa Sudură/); expect(u.coloana('d:Echipa 1').textContent).toMatch(/Tronson: T3/)
-    await u.apasa(u.q('dizolva-d:Echipa 2'))
-    expect(u.coloana('d:Echipa 2')).toBeNull(); expect(u.coloanaLui('o:103')).toBe('nealocati'); expect(u.coloanaLui('o:105')).toBe('nealocati')
-    await u.apasa(u.q('copiaza'))
-    expect(u.q('echipe-mesaj').textContent).toMatch(/copiat/)
-    const e2 = [...u.d.querySelectorAll('[data-coloana]')].find(e => /Echipa 2/.test(e.textContent)).getAttribute('data-coloana')
-    expect(u.coloanaLui('o:104')).toBe(e2)   // săptămâna trecută: 104 era în Echipa 2
+    await u.apasa(u.q('edit-p:A')); await u.scrieText(u.q('antet-nume'), 'Echipa Sudură'); await u.scrieText(u.q('antet-sarcina'), 'T3'); await u.apasa(u.q('antet-salveaza'))
+    expect(u.coloana('p:A').textContent).toMatch(/Echipa Sudură/); expect(u.coloana('p:A').textContent).toMatch(/Tronson: T3/)
+    await u.apasa(u.q('dizolva-p:B'))
+    expect(u.q('echipe-mesaj').textContent).toMatch(/goală de azi încolo/)
+    expect(u.coloanaLui('o:103')).toBe('nealocati'); expect(u.coloanaLui('o:105')).toBe('nealocati')
+    await u.apasa(u.q('zi-0')); expect(u.coloanaLui('o:103')).toBe('p:B')   // luni (trecut): neschimbat
     expect(c.scrieri).toEqual([])
   })
-  it('modificări nesalvate: întrebare la schimbarea săptămânii și la plecare (garda din Execuție); „nu” = rămâi', async () => {
+  it('modificări nesalvate: întrebare la schimbarea săptămânii, la plecare (garda din Execuție) și la butonul „Înapoi” al browserului', async () => {
     const c = clientFals(); const u = await monteaza(c)
-    expect(poatePleca()).toBe(true); expect(u.confirmari).toEqual([])
-    await trageMouse(u, 'o:104', u.coloana('d:Echipa 1'))
-    expect(u.q('nesalvat').textContent).toMatch(/7 modificări nesalvate/)
+    expect(poatePleca()).toBe(true); expect(u.confirmari).toEqual([]); expect(u.j.window.history.state?.__echipeSantinela).toBeFalsy()
+    await trageMouse(u, 'o:104', u.coloana('p:A'))
+    expect(u.q('nesalvat').textContent).toMatch(/5 modificări nesalvate/)   // miercuri–duminică
+    expect(u.j.window.history.state.__echipeSantinela).toBe(true)
+    // „Înapoi” în browser: se întreabă; „nu” = rămâi (santinela se pune la loc)
     u.j.window.__raspuns = false
+    u.j.window.history.back(); await u.doarma(30)
+    expect(u.confirmari.length).toBe(1); expect(u.j.window.history.state.__echipeSantinela).toBe(true); expect(u.q('echipe-tab')).not.toBeNull()
     await u.apasa(u.q('sapt-inainte'))
-    expect(u.q('saptamana').textContent).toBe('22.03 – 28.03.2027'); expect(u.confirmari.length).toBe(1)
-    expect(poatePleca()).toBe(false); expect(u.confirmari.length).toBe(2)
-    u.j.window.__raspuns = true
+    expect(u.q('saptamana').textContent).toBe('22.03 – 28.03.2027'); expect(u.confirmari.length).toBe(2)
+    expect(poatePleca()).toBe(false); expect(u.confirmari.length).toBe(3)
+    // anularea până la început scoate santinela (nimic de pierdut)
+    await u.apasa(u.q('anuleaza')); await u.doarma(30)
+    expect(u.q('nesalvat')).toBeNull(); expect(u.j.window.history.state?.__echipeSantinela).toBeFalsy()
+    await u.apasa(u.q('reface')); u.j.window.__raspuns = true
     expect(poatePleca()).toBe(true)
     await u.apasa(u.q('sapt-inainte'))
     expect(u.q('saptamana').textContent).toBe('29.03 – 04.04.2027')
@@ -248,37 +419,108 @@ dom('EchipeTab — fila „👥 Echipe” (PR 1: doar citiri + simulare)', () =>
   it('schimbarea săptămânii în timpul citirii: răspunsul întârziat al săptămânii vechi NU se aplică', async () => {
     let elibereaza
     const blocata = new Promise(r => { elibereaza = r })
-    const T = tabeleDeBaza()
-    T.executie_alocari_personal.push(per({ id: 20, employee_id: 106, echipa: 'Echipa Viitor', data_start: '2027-03-29', data_end: '2027-04-04' }))
-    T.employees.push({ id: 106, name: 'Om 106', functie: 'Muncitor' })
     let prima = true
-    const c = clientFals({ T, poarta: t => (t === 'executie_alocari_personal' && prima ? (prima = false, blocata) : null) })
+    const c = clientFals({ poarta: t => (t === 'executie_proiecte' && prima ? (prima = false, blocata) : null) })
     const u = await monteaza(c)
     expect(u.q('echipe-incarcare')).not.toBeNull()
     await u.apasa(u.q('sapt-inainte'))
-    expect(u.coloanaLui('o:106')).toBe('d:Echipa Viitor')
+    expect(u.coloaneIds()).toEqual(['nealocati', 'p:C']); expect(u.coloanaLui('o:104')).toBe('p:C')   // săptămâna 29.03 pornește din vineri 26 (doar 104, echipa C)
     elibereaza(); await u.asteapta(); await u.asteapta()
-    expect(u.q('saptamana').textContent).toBe('29.03 – 04.04.2027'); expect(u.coloanaLui('o:106')).toBe('d:Echipa Viitor')   // o:106 există doar în săptămâna nouă
+    expect(u.q('saptamana').textContent).toBe('29.03 – 04.04.2027'); expect(u.coloaneIds()).toEqual(['nealocati', 'p:C'])
+    expect(u.q('banda-preluare').textContent).toMatch(/vineri 26\.03\.2027/)
     expect(c.scrieri).toEqual([])
   })
-  it('MOD SIMULARE: banda vizibilă; date sintetice 250 de resurse / 12 echipe; generatorul raportează 0 pierduți, 0 dublați; ZERO scrieri', async () => {
+  it('peste 1000 de rânduri (pontaj + alimentări) cu plafonul serverului la 1000: citire completă, fiecare om / utilaj o singură dată', async () => {
+    const T = tabeleDeBaza()
+    for (let e = 300; e < 700; e++) T.employees.push({ id: e, name: 'Om ' + e, functie: 'Muncitor', active: true })
+    // rândurile mari au id-uri MICI (vin primele): o citire trunchiată la 1000 ar pierde exact vinerea de referință și alimentările recente
+    const mari = []
+    for (const z of ['2027-03-15', '2027-03-16', '2027-03-17', '2027-03-18']) for (let e = 300; e < 700; e++) mari.push(pon(e, z, null, '07:' + String(e % 60).padStart(2, '0')))
+    T.pontaj_records = [...mari, ...T.pontaj_records].map((r, k) => ({ ...r, id: k + 1 }))
+    const alimMari = Array.from({ length: 2500 }, (_, k) => ({ id: 0, active_id: 202, site_id: 4, data_alimentare: '2027-02-' + String(1 + (k % 28)).padStart(2, '0') }))
+    T.logistica_alimentari = [...alimMari, ...T.logistica_alimentari].map((r, k) => ({ ...r, id: k + 1 }))
+    const c = clientFals({ T, limita: 1000 }); const u = await monteaza(c)
+    expect(u.q('echipe-eroare')).toBeNull()
+    expect(u.q('banda-preluare').textContent).toMatch(/vineri 19\.03\.2027/); expect(u.coloaneIds()).toEqual(['nealocati', 'p:A', 'p:B'])
+    expect(u.sectiuneaLui('u:201')).toBe('recente')
+    await u.apasa(u.q('sectiune-alti'))
+    const toate = [...u.d.querySelectorAll('[data-cartonas]')].map(e => e.getAttribute('data-cartonas'))
+    expect(toate.filter(x => x.startsWith('o:')).length).toBe(407); expect(new Set(toate).size).toBe(toate.length)
+    expect(c.scrieri).toEqual([])
+  })
+  it('MOD SIMULARE: preluarea zi la zi peste săptămâni (din BAZA duminicii; excepția „doar ziua” nu trece); trecutul neschimbat; ZERO scrieri', async () => {
     const c = clientFals(); const u = await monteaza(c)
     await u.apasa(u.q('buton-simulare'))
     expect(u.q('banda-simulare').textContent).toBe('🧪 Simulare — nu se salvează nimic')
-    expect(u.card('o:101')).not.toBeNull()   // pornește din datele citite ale proiectului
-    await trageMouse(u, 'o:104', u.coloana('d:Echipa 2'))
-    expect(u.coloanaLui('o:104')).toBe('d:Echipa 2')
-    await u.apasa(u.q('sursa-sintetic'))
-    expect(u.confirmari.length).toBe(1)        // modificări în simulare: se întreabă înainte de a le pierde
-    expect(u.d.querySelectorAll('[data-cartonas]').length).toBe(250)
-    expect(u.d.querySelectorAll('[data-coloana]').length).toBe(13)
+    await u.apasa(u.q('sectiune-alti'))                                     // „Alți angajați” deschisă (rămâne deschisă între zile și săptămâni)
+    await trageMouse(u, 'o:104', u.coloana('p:A'))                          // de miercuri încolo
+    await u.apasa(u.q('zi-6')); await u.apasa(u.q('mod-zi'))
+    await trageMouse(u, 'o:101', u.coloana('nealocati'))                     // doar duminică
+    expect(u.coloanaLui('o:101')).toBe('nealocati')
+    await u.apasa(u.q('sapt-inainte'))
+    expect(u.confirmari).toEqual([])                                         // în simulare săptămâna rămâne în memoria simulării
+    expect(u.q('saptamana').textContent).toBe('29.03 – 04.04.2027')
+    expect(u.q('banda-preluare').textContent).toMatch(/Preluat din duminică 28\.03\.2027 \(ultima zi planificată\)/)
+    expect(u.coloaneIds()).toEqual(['nealocati', 'p:A', 'p:B'])
+    for (const i of [0, 3, 6]) {
+      await u.apasa(u.q('zi-' + i))
+      expect(u.coloanaLui('o:104')).toBe('p:A'); expect(u.coloanaLui('o:101')).toBe('p:A'); expect(u.coloanaLui('o:103')).toBe('p:B')
+    }
+    await u.apasa(u.q('mod-saptamana')); await trageMouse(u, 'o:103', u.coloana('nealocati'))
+    expect(u.coloanaLui('o:103')).toBe('nealocati')
+    // înapoi la săptămâna dinainte: modificările ei sunt acolo, iar schimbarea din săptămâna nouă nu a atins-o
+    await u.apasa(u.q('sapt-inapoi'))
+    expect(u.q('banda-preluare').textContent).toMatch(/planificată în simularea curentă/)
+    await u.apasa(u.q('zi-2')); expect(u.coloanaLui('o:104')).toBe('p:A'); expect(u.coloanaLui('o:103')).toBe('p:B')
+    await u.apasa(u.q('zi-6')); expect(u.coloanaLui('o:101')).toBe('nealocati')
+    await u.apasa(u.q('zi-0')); expect(u.coloanaLui('o:104')).toBe('nealocati')   // luni (trecut) neschimbat
+    // peste o săptămână fără plan: pornește tot din ultima zi planificată (duminica 04.04, cu schimbarea lui o:103)
+    await u.apasa(u.q('sapt-inainte')); await u.apasa(u.q('sapt-inainte'))
+    expect(u.q('saptamana').textContent).toBe('05.04 – 11.04.2027')
+    expect(u.q('banda-preluare').textContent).toMatch(/duminică 04\.04\.2027/); expect(u.coloanaLui('o:103')).toBe('nealocati'); expect(u.coloanaLui('o:104')).toBe('p:A')
+    // ieșirea din simulare cu săptămâni în memorie: se întreabă
+    u.j.window.__raspuns = true
+    await u.apasa(u.q('buton-simulare')); expect(u.confirmari.length).toBe(1); expect(u.q('banda-simulare')).toBeNull()
+    expect(c.scrieri).toEqual([])
+  })
+  it('MOD SIMULARE, date sintetice: 12 echipe; generatorul raportează 0 pierduți, 0 dublați, 0 zile trecute schimbate, preluare corectă; filtre și căutare', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    await u.apasa(u.q('buton-simulare')); await u.apasa(u.q('sursa-sintetic'))
+    expect(u.coloaneIds().length).toBe(13)
+    expect(u.q('banda-preluare').textContent).toMatch(/date sintetice/)
     await u.scrieText(u.q('gen-n'), '800'); await u.apasa(u.q('gen-ruleaza'))
     const r = u.q('raport-generator').textContent
-    expect(r).toMatch(/800 încercări/); expect(r).toMatch(/pierduți 0 · dublați 0/); expect(r).toMatch(/anulare până la început: da/)
-    // filtre și căutare
+    expect(r).toMatch(/800 încercări/); expect(r).toMatch(/pierduți 0 · dublați 0/); expect(r).toMatch(/zile trecute schimbate 0/)
+    expect(r).toMatch(/anulare până la început: da/); expect(r).toMatch(/preluarea în săptămâna următoare: corectă/)
     await u.apasa(u.q('filtru-om')); expect(u.d.querySelectorAll('[data-cartonas^="o:"]').length).toBe(0)
     await u.scrieText(u.q('cautare'), 'utilaj 007'); expect([...u.d.querySelectorAll('[data-cartonas]')].map(e => e.getAttribute('data-cartonas'))).toEqual(['u:7'])
     await u.apasa(u.q('buton-simulare')); expect(u.q('banda-simulare')).toBeNull()
     expect(c.scrieri).toEqual([])
+  })
+})
+
+dom('gardaParasire — butonul „Înapoi” al browserului', () => {
+  it('santinela prinde primul „Înapoi”: „rămân” o pune la loc, „plec” merge efectiv înapoi; dezarmarea cu scoatere o elimină', async () => {
+    const j = new JSDOM('<!doctype html>', { url: 'https://erp.test/executie?proiect=7&tab=santiere' })
+    const w = j.window, h = w.history, pauza = () => new Promise(r => setTimeout(r, 25))
+    h.pushState({ idx: 1, key: 'k1' }, '', '/executie?proiect=7&tab=echipe')
+    const raspunsuri = [false, true]; let intrebari = 0
+    const g = armeazaInapoi(w, () => { intrebari++; return raspunsuri.shift() })
+    expect(h.length).toBe(3); expect(h.state).toEqual({ idx: 1, key: 'k1', __echipeSantinela: true }); expect(w.location.search).toBe('?proiect=7&tab=echipe')
+    h.back(); await pauza()
+    expect(intrebari).toBe(1); expect(h.state.__echipeSantinela).toBe(true); expect(w.location.search).toBe('?proiect=7&tab=echipe')
+    h.back(); await pauza(); await pauza()
+    expect(intrebari).toBe(2); expect(w.location.search).toBe('?proiect=7&tab=santiere')   // a plecat efectiv
+    g.dezarmeaza(true)
+    // a doua armare + dezarmare cu scoatere (modificările au dispărut): santinela iese din istoric, fără întrebare
+    h.pushState({ idx: 1 }, '', '/executie?proiect=7&tab=echipe')
+    let q2 = 0
+    const g2 = armeazaInapoi(w, () => { q2++; return false })
+    expect(h.state.__echipeSantinela).toBe(true)
+    g2.dezarmeaza(true); await pauza()
+    expect(h.state.__echipeSantinela).toBeUndefined(); expect(q2).toBe(0); expect(w.location.search).toBe('?proiect=7&tab=echipe')
+    // fără history (mediu ciudat) = nimic, fără eroare
+    expect(() => armeazaInapoi({}, () => true).dezarmeaza(true)).not.toThrow()
+    w.close()
   })
 })

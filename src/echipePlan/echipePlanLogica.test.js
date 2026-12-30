@@ -2,9 +2,10 @@
 // Așteptările vin dintr-un MODEL independent scris aici (o hartă mutabilă cheie → [7 echipe]), nu din funcțiile testate (L25).
 import { describe, it, expect } from 'vitest'
 import {
-  ziRoAzi, adaugaZile, luniaSaptamanii, zileSaptamana, creeazaPlan, muta, echipaNoua, redenumeste, seteazaSarcina, dizolva, copiazaSaptamana,
+  ziRoAzi, adaugaZile, luniaSaptamanii, zileSaptamana, creeazaPlan, muta, echipaNoua, redenumeste, seteazaSarcina, dizolva,
   coloaneZi, verificaInvariante, istoricNou, aplica, anuleaza, reface, diferente, avertismenteResursa, calculeazaAvertismente,
   rezumatAvertismente, graveDeConfirmat, numaratori, potrivesteFiltru, prng, genereazaSintetic, ruleazaMutariAleatoare, eSudor, indiciZile,
+  MODURI, MOD_IMPLICIT, preiaPlan, ziPlanificata, ultimaZiPlanificata, eExceptie, ziTrecuta,
 } from './echipePlanLogica.js'
 
 const LUNI = '2027-03-22'   // săptămâna cu trecerea la ora de vară (duminică 28.03.2027)
@@ -50,12 +51,17 @@ describe('planul: creare, mutări, echipe', () => {
     expect(() => creeazaPlan({ saptamana: LUNI, echipe: [{ id: 'a', nume: 'X' }, { id: 'b', nume: ' x ' }] })).toThrow()
     expect(plan.resurse['u:2'].tip).toBe('utilaj')
   })
-  it('mutare: toată săptămâna / doar ziua / de la ziua asta încolo', () => {
+  it('mutare: toată săptămâna / doar ziua / de la ziua asta încolo; implicit = „de la ziua asta încolo”', () => {
+    expect(MOD_IMPLICIT).toBe('de_la'); expect(Object.keys(MODURI)[0]).toBe('de_la')
     const p = planMic()
-    const s = muta(p, ['o:2'], 'a')
-    expect(s.ok).toBe(true); expect(s.plan.alocare['o:2']).toEqual(Array(7).fill('a'))
+    const s = muta(p, ['o:2'], 'a', { mod: 'saptamana' })
+    expect(s.ok).toBe(true); expect(s.plan.alocare['o:2']).toEqual(Array(7).fill('a')); expect(s.plan.baza['o:2']).toEqual(Array(7).fill('a'))
+    const impl = muta(p, ['o:2'], 'a', { zi: '2027-03-25' })   // fără mod = de la joi încolo
+    expect(impl.plan.alocare['o:2']).toEqual(['b', 'b', 'b', 'a', 'a', 'a', 'a'])
     const z = muta(p, ['o:2'], null, { mod: 'zi', zi: '2027-03-24' })
     expect(z.plan.alocare['o:2']).toEqual(['b', 'b', null, 'b', 'b', 'b', 'b'])
+    expect(z.plan.baza['o:2']).toEqual(Array(7).fill('b'))   // excepția de o zi nu atinge baza
+    expect(eExceptie(z.plan, 'o:2', 2)).toBe(true); expect(eExceptie(z.plan, 'o:2', 3)).toBe(false)
     const d = muta(p, ['o:1', 'u:10'], 'b', { mod: 'de_la', zi: '2027-03-26' })
     expect(d.plan.alocare['o:1']).toEqual(['a', 'a', 'a', 'a', 'b', 'b', 'b'])
     expect(d.plan.alocare['u:10']).toEqual([null, null, null, null, 'b', 'b', 'b'])
@@ -89,21 +95,25 @@ describe('planul: creare, mutări, echipe', () => {
     expect(verificaInvariante(d.plan)).toEqual({ pierduti: 0, dublati: 0 })
     expect(dizolva(p, 'zz').plan).toBe(p)
   })
-  it('copierea săptămânii trecute: echipele după nume, ziua după poziție; echipele lipsă se creează', () => {
-    const p = planMic()
-    const { plan: ant } = creeazaPlan({ saptamana: adaugaZile(LUNI, -7), resurse: [{ cheie: 'o:1' }, { cheie: 'o:2' }, { cheie: 'o:99' }],
-      echipe: [{ id: 'x', nume: 'echipa b' }, { id: 'y', nume: 'Echipa Nouă', sarcina: { tip: 'tronson', valoare: 'T9' } }],
-      alocare: { 'o:1': ['x', 'x', 'y', 'y', null, null, null], 'o:2': Array(7).fill('y') } })
-    const r = copiazaSaptamana(p, ant)
-    expect(r.ok).toBe(true)
-    const nou = r.plan.echipe.find(e => e.nume === 'Echipa Nouă')
-    expect(nou.sarcina).toEqual({ tip: 'tronson', valoare: 'T9' })
-    expect(r.plan.alocare['o:1']).toEqual(['b', 'b', nou.id, nou.id, null, null, null])
-    expect(r.plan.alocare['o:2']).toEqual(Array(7).fill(nou.id))
-    expect(r.plan.alocare['u:10']).toBe(p.alocare['u:10'])   // absent săptămâna trecută = neatins
-    expect(r.plan.resurse['o:99']).toBeUndefined()
-    expect(copiazaSaptamana(p, p).plan).toBe(p)              // nu e săptămâna trecută = refuz
-    expect(verificaInvariante(r.plan)).toEqual({ pierduti: 0, dublati: 0 })
+  it('zilele trecute nu se schimbă: „de la” / „săptămâna” se aplică de azi; „doar ziua” pe o zi trecută = refuz; dizolvarea păstrează trecutul', () => {
+    const p = planMic(), AZI = '2027-03-24'   // miercuri
+    const d = muta(p, ['o:2'], 'a', { mod: 'de_la', zi: LUNI, azi: AZI })
+    expect(d.plan.alocare['o:2']).toEqual(['b', 'b', 'a', 'a', 'a', 'a', 'a']); expect(d.plan.baza['o:2']).toEqual(['b', 'b', 'a', 'a', 'a', 'a', 'a'])
+    expect(muta(p, ['o:2'], 'a', { mod: 'saptamana', azi: AZI }).plan.alocare['o:2']).toEqual(['b', 'b', 'a', 'a', 'a', 'a', 'a'])
+    const z = muta(p, ['o:2'], 'a', { mod: 'zi', zi: '2027-03-23', azi: AZI })
+    expect(z.ok).toBe(false); expect(z.plan).toBe(p); expect(z.motiv).toMatch(/trecute/)
+    expect(ziTrecuta(p, 1, AZI)).toBe(true); expect(ziTrecuta(p, 2, AZI)).toBe(false); expect(ziTrecuta(p, 1, null)).toBe(false)
+    // săptămână trecută în întregime: nicio mutare, nicio dizolvare
+    expect(muta(p, ['o:2'], 'a', { mod: 'saptamana', azi: '2027-04-01' }).ok).toBe(false)
+    expect(dizolva(p, 'b', { azi: '2027-04-01' }).ok).toBe(false)
+    // dizolvarea cu membri în zilele trecute: echipa rămâne (goală de azi), trecutul neschimbat
+    const x = dizolva(p, 'b', { azi: AZI })
+    expect(x.ok).toBe(true); expect(x.ramane).toBe(true); expect(x.plan.echipe.map(e => e.id)).toEqual(['a', 'b'])
+    expect(x.plan.alocare['o:2']).toEqual(['b', 'b', null, null, null, null, null]); expect(verificaInvariante(x.plan)).toEqual({ pierduti: 0, dublati: 0 })
+    expect(dizolva(x.plan, 'b', { azi: AZI }).ok).toBe(false)   // nimic de schimbat de azi încolo
+    // fără membri în trecut: echipa dispare
+    const y = dizolva(muta(p, ['o:2'], null, { mod: 'saptamana' }).plan, 'b', { azi: AZI })
+    expect(y.ramane).toBe(false); expect(y.plan.echipe.map(e => e.id)).toEqual(['a'])
   })
   it('coloanele zilei și numărătorile', () => {
     const p = planMic()
@@ -126,19 +136,20 @@ describe('planul: creare, mutări, echipe', () => {
 describe('anulare / refacere și diferența față de planul inițial', () => {
   it('anularea readuce exact starea; refacerea reaplică; o operație nouă șterge viitorul; refuzul nu intră în istoric', () => {
     const p0 = planMic()
+    const S = { mod: 'saptamana' }
     let ist = istoricNou(p0)
-    ist = aplica(ist, muta(p0, ['o:1'], 'b'))
+    ist = aplica(ist, muta(p0, ['o:1'], 'b', S))
     const p1 = ist.prezent
     ist = aplica(ist, muta(p1, ['u:10'], 'a', { mod: 'zi', zi: LUNI }))
     const p2 = ist.prezent
-    expect(aplica(ist, muta(p2, ['o:9'], 'a'))).toBe(ist)
+    expect(aplica(ist, muta(p2, ['o:9'], 'a', S))).toBe(ist)
     ist = anuleaza(ist); expect(ist.prezent).toBe(p1)
     ist = anuleaza(ist); expect(ist.prezent).toBe(p0)
     expect(anuleaza(ist)).toBe(ist)
     ist = reface(ist); expect(ist.prezent).toBe(p1)
     ist = aplica(ist, dizolva(p1, 'a'))
     expect(ist.viitor).toEqual([]); expect(reface(ist)).toBe(ist)
-    const lim = aplica(aplica(aplica(istoricNou(p0), muta(p0, ['o:1'], 'b')), muta(p1, ['o:2'], 'a'), { limita: 1 }), muta(p0, ['u:10'], 'a'), { limita: 1 })
+    const lim = aplica(aplica(aplica(istoricNou(p0), muta(p0, ['o:1'], 'b', S)), muta(p1, ['o:2'], 'a', S), { limita: 1 }), muta(p0, ['u:10'], 'a', S), { limita: 1 })
     expect(lim.trecut.length).toBe(1)
   })
   it('diferența: echipe noi / dizolvate / redenumite / sarcini / mutări pe zi', () => {
@@ -154,12 +165,92 @@ describe('anulare / refacere și diferența față de planul inițial', () => {
     expect(d.redenumite).toEqual([{ id: 'a', de: 'Echipa A', la: 'Echipa Sudură' }])
     expect(d.sarcini).toEqual([{ id: 'b', de: { tip: 'tronson', valoare: 'T1' }, la: { tip: 'text', valoare: 'Probe' } }])
     expect(d.mutari).toEqual([
-      { cheie: 'o:2', zi: '2027-03-23', de: 'b', la: 'a' },
-      { cheie: 'u:10', zi: '2027-03-27', de: null, la: n.id }, { cheie: 'u:10', zi: '2027-03-28', de: null, la: n.id },
+      { cheie: 'o:2', zi: '2027-03-23', de: 'b', la: 'a', exceptie: true },
+      { cheie: 'u:10', zi: '2027-03-27', de: null, la: n.id, exceptie: false }, { cheie: 'u:10', zi: '2027-03-28', de: null, la: n.id, exceptie: false },
     ])
     const dz = diferente(p0, dizolva(p0, 'a').plan)
     expect(dz.echipeDizolvate).toEqual([{ id: 'a', nume: 'Echipa A' }]); expect(dz.mutari.length).toBe(5)
     expect(diferente(p0, p0).gol).toBe(true)
+    // schimbare doar a bazei (excepția de miercuri devine regula de marți încolo): ce se vede miercuri e același, dar baza s-a schimbat
+    const e1 = muta(p0, ['o:2'], 'a', { mod: 'zi', zi: '2027-03-24' }).plan
+    const e2 = muta(e1, ['o:2'], 'a', { mod: 'de_la', zi: '2027-03-23' }).plan
+    expect(diferente(e1, e2).mutari.map(m => m.zi)).toEqual(['2027-03-23', '2027-03-24', '2027-03-25', '2027-03-26', '2027-03-27', '2027-03-28'])
+    expect(diferente(e1, e2).mutari[1]).toEqual({ cheie: 'o:2', zi: '2027-03-24', de: 'a', la: 'a', exceptie: false })
+  })
+})
+
+// ── Preluarea de pe o zi pe alta (decizia owner-ului 30.12.2026) ───────────────────────────────────────────────────────────────
+describe('preluarea: echipele rămân de pe o zi pe alta', () => {
+  const resurse = p => p.ordine.map(c => p.resurse[c])
+  it('săptămâna următoare pornește din BAZA duminicii: echipe, membri, sarcini, ordine; excepția „doar ziua” nu trece', () => {
+    let p = planMic()
+    p = muta(p, ['u:10'], 'a', { mod: 'de_la', zi: '2027-03-26' }).plan          // de vineri încolo: se preia
+    p = muta(p, ['o:2'], 'a', { mod: 'zi', zi: '2027-03-28' }).plan              // doar duminică: NU se preia
+    p = seteazaSarcina(p, 'a', { tip: 'activitate', valoare: 'Probe' }).plan
+    const zi = ziPlanificata(p, 6)
+    expect(zi).toEqual({ zi: '2027-03-28', echipe: [{ id: 'a', nume: 'Echipa A', sarcina: { tip: 'activitate', valoare: 'Probe' } }, { id: 'b', nume: 'Echipa B', sarcina: { tip: 'tronson', valoare: 'T1' } }],
+      baza: { 'o:2': 'b', 'u:10': 'a' }, exceptii: { 'o:2': 'a' }, ordine: ['o:2', 'u:10'] })
+    const { plan: u, corectii } = preiaPlan({ sursa: zi, saptamana: '2027-03-29', resurse: resurse(p) })
+    expect(corectii).toEqual([])
+    expect(u.preluatDin).toBe('2027-03-28'); expect(u.sursaPreluare).toBe('plan')
+    expect(u.echipe).toEqual(p.echipe)
+    expect(u.alocare['o:2']).toEqual(Array(7).fill('b'))   // baza, nu excepția de duminică
+    expect(u.alocare['u:10']).toEqual(Array(7).fill('a')); expect(u.alocare['o:1']).toEqual(Array(7).fill(null))   // o:1 era în Nealocați duminică
+    expect(u.ordine).toEqual(p.ordine); expect(verificaInvariante(u)).toEqual({ pierduti: 0, dublati: 0 })
+    // în aceeași săptămână, excepția de miercuri nu se întinde în joi
+    const w = muta(planMic(), ['o:2'], null, { mod: 'zi', zi: '2027-03-24' }).plan
+    expect(w.alocare['o:2'][3]).toBe('b')
+  })
+  it('ordinea membrilor în echipe se preia din ziua sursă, chiar dacă lista nouă de resurse vine în altă ordine (ex. alt pontaj)', () => {
+    // 8 resurse, 2 echipe a câte 3 (în ordini care NU urmează lista), 2 nealocați
+    const rs = Array.from({ length: 8 }, (_, k) => ({ cheie: 'o:' + (k + 1), eticheta: 'Om ' + (k + 1), functie: 'muncitor' }))
+    const p = creeazaPlan({ saptamana: LUNI, resurse: [rs[5], rs[1], rs[7], rs[0], rs[3], rs[6], rs[2], rs[4]], echipe: [{ id: 'a', nume: 'A' }, { id: 'b', nume: 'B' }],
+      alocare: Object.fromEntries([['o:6', 'a'], ['o:2', 'b'], ['o:8', 'a'], ['o:1', 'b'], ['o:7', 'a'], ['o:3', 'b']].map(([c, e]) => [c, Array(7).fill(e)])) }).plan
+    const membriSursa = Object.fromEntries(p.echipe.map(e => [e.id, coloaneZi(p, 6)[e.id]]))
+    expect(membriSursa).toEqual({ a: ['o:6', 'o:8', 'o:7'], b: ['o:2', 'o:1', 'o:3'] })
+    const invers = [...resurse(p)].reverse()
+    const { plan: u } = preiaPlan({ sursa: ziPlanificata(p, 6), saptamana: '2027-03-29', resurse: invers })
+    for (const e of p.echipe) for (let i = 0; i < 7; i++) expect(coloaneZi(u, i)[e.id]).toEqual(membriSursa[e.id])
+    // nealocații își păstrează ordinea din lista nouă
+    const nea = invers.map(r => r.cheie).filter(c => !(c in ziPlanificata(p, 6).baza))
+    expect(coloaneZi(u, 0).null).toEqual(nea)
+    // forma salvată fără `ordine` (doar baza) → ordinea cheilor din baza
+    const { ordine, ...faraOrdine } = ziPlanificata(p, 6)
+    expect(ordine.length).toBeGreaterThan(1)
+    const { plan: v } = preiaPlan({ sursa: faraOrdine, saptamana: '2027-03-29', resurse: invers })
+    for (const e of p.echipe) expect(coloaneZi(v, 0)[e.id]).toEqual(membriSursa[e.id])
+  })
+  it('peste weekend, sărbători și săptămâni fără plan: se ia ULTIMA zi planificată dinaintea săptămânii; săptămânile de după nu contează', () => {
+    const p = planMic()
+    const q = muta(p, ['o:1'], 'b', { mod: 'saptamana' }).plan
+    const viitor = { ...p, saptamana: '2027-04-12', zile: zileSaptamana('2027-04-12') }
+    const anterior = { ...p, saptamana: '2027-03-15', zile: zileSaptamana('2027-03-15') }
+    const planificate = { '2027-03-22': q, '2027-03-15': anterior, '2027-04-12': viitor, '2027-03-29': p }   // ultima: cheie ≠ săptămâna planului = ignorată
+    expect(ultimaZiPlanificata(planificate, '2027-04-05').zi).toBe('2027-03-28')      // o săptămână fără plan între ele (ex. Paște)
+    expect(ultimaZiPlanificata(planificate, '2027-04-05').baza['o:1']).toBe('b')
+    expect(ultimaZiPlanificata(planificate, '2027-03-22').zi).toBe('2027-03-21')      // săptămâna însăși nu se preia din ea
+    expect(ultimaZiPlanificata(planificate, '2027-03-08')).toBe(null)
+    expect(ultimaZiPlanificata({}, '2027-03-08')).toBe(null)
+    // trecerea anului
+    const { plan: an } = creeazaPlan({ saptamana: '2026-12-28', resurse: resurse(p), echipe: p.echipe, alocare: { 'o:1': Array(7).fill('a') } })
+    const r = preiaPlan({ sursa: ultimaZiPlanificata({ '2026-12-28': an }, '2027-01-11'), saptamana: '2027-01-11', resurse: resurse(p) })
+    expect(r.plan.preluatDin).toBe('2027-01-03'); expect(r.plan.alocare['o:1']).toEqual(Array(7).fill('a'))
+  })
+  it('bifa „echipă completă” și alte câmpuri ale echipei NU se preiau; resursele dispărute se raportează, cele noi pornesc din Nealocați', () => {
+    const sursa = { zi: '2027-03-21', echipe: [{ id: 'n3', nume: 'Echipa X', sarcina: null, completa: true, completaDe: 'cineva' }], baza: { 'o:1': 'n3', 'o:77': 'n3', 'u:10': 'zz' } }
+    const { plan, corectii } = preiaPlan({ sursa, saptamana: LUNI, resurse: resurse(planMic()) })
+    expect(plan.echipe).toEqual([{ id: 'n3', nume: 'Echipa X', sarcina: null }]); expect('completa' in plan.echipe[0]).toBe(false)
+    expect(plan.alocare['o:1']).toEqual(Array(7).fill('n3')); expect(plan.alocare['o:2']).toEqual(Array(7).fill(null))
+    expect(corectii.map(c => c.cheie + ':' + (c.tip || ''))).toEqual(['o:77:resursa_lipsa', 'u:10:', 'u:10:', 'u:10:', 'u:10:', 'u:10:', 'u:10:', 'u:10:'])
+    expect(echipaNoua(plan, 'Echipa Y').id).toBe('n4')   // id-urile echipelor noi nu se ciocnesc cu cele preluate
+    expect(() => preiaPlan({ sursa: { ...sursa, zi: LUNI }, saptamana: LUNI, resurse: [] })).toThrow(/anterioară/)
+    expect(() => preiaPlan({ sursa: null, saptamana: LUNI, resurse: [] })).toThrow()
+  })
+  it('modificarea săptămânii noi nu schimbă săptămâna din care s-a preluat (planurile sunt imuabile)', () => {
+    const p = planMic(), copie = JSON.stringify(p)
+    const { plan: u } = preiaPlan({ sursa: ziPlanificata(p, 6), saptamana: '2027-03-29', resurse: resurse(p) })
+    muta(u, ['o:2'], 'a', { mod: 'saptamana' }); dizolva(u, 'b')
+    expect(JSON.stringify(p)).toBe(copie)
   })
 })
 
@@ -168,18 +259,27 @@ describe('avertismente (nu blochează; „neverificat” nu e niciodată „în 
   const om = { cheie: 'o:1', tip: 'om', eticheta: 'Om A', functie: 'sudor', meserie: 'sudor' }
   const ut = { cheie: 'u:10', tip: 'utilaj', eticheta: 'U' }
   const ms = { cheie: 'm:11', tip: 'masina', eticheta: 'M' }
-  const ctxOk = { concedii: { stare: 'ok', perOm: {} }, autorizatii: { stare: 'ok', perOm: { 'o:1': [{ data_expirare: '2028-01-01' }] } },
+  const ctxOk = { concedii: { stare: 'ok', perOm: {} }, autorizatii: { stare: 'ok', perOm: { 'o:1': [{ data_expirare: '2028-01-01' }] } }, externeStare: { stare: 'ok' },
     utilaje: { stare: 'ok', per: { 'u:10': { stare: 'Functional', vazutInStare: true, clasa: 'utilaj', service_ok: true }, 'm:11': { stare: 'Functional', vazutInStare: true, clasa: 'auto', itp_ok: true, itp_exp: '2027-03-25', service_ok: true } } } }
   const coduri = (r, i, z, c) => avertismenteResursa(r, i, z, c).map(a => a.cod + ':' + a.nivel)
   it('totul în regulă = nimic', () => {
     expect(coduri(om, 2, Z, ctxOk)).toEqual([]); expect(coduri(ut, 2, Z, ctxOk)).toEqual([]); expect(coduri(ms, 2, Z, ctxOk)).toEqual([])
   })
   it('date lipsă / necitite = „neverificat” pe fiecare categorie', () => {
-    expect(coduri(om, 2, Z, {})).toEqual(['concediu_neverificat:neverificat', 'autorizatie_neverificata:neverificat'])
+    expect(coduri(om, 2, Z, {})).toEqual(['extern_neverificat:neverificat', 'concediu_neverificat:neverificat', 'autorizatie_neverificata:neverificat'])
     expect(coduri(om, 2, Z, { ...ctxOk, concedii: { stare: 'eroare', motiv: 'x' } })).toEqual(['concediu_neverificat:neverificat'])
-    expect(coduri(ut, 2, Z, {})).toEqual(['utilaj_neverificat:neverificat'])
-    expect(coduri(ut, 2, Z, { utilaje: { stare: 'ok', per: { 'u:10': { stare: 'Functional', vazutInStare: false } } } })).toEqual(['itp_neverificat:neverificat'])
-    expect(coduri(ut, 2, Z, { utilaje: { stare: 'ok', per: { 'u:10': { stare: null, vazutInStare: true, clasa: 'utilaj' } } } })).toEqual(['utilaj_stare:neverificat'])
+    expect(coduri(ut, 2, Z, {})).toEqual(['extern_neverificat:neverificat', 'utilaj_neverificat:neverificat'])
+    expect(coduri(ut, 2, Z, { ...ctxOk, utilaje: { stare: 'ok', per: { 'u:10': { stare: 'Functional', vazutInStare: false } } } })).toEqual(['itp_neverificat:neverificat'])
+    expect(coduri(ut, 2, Z, { ...ctxOk, utilaje: { stare: 'ok', per: { 'u:10': { stare: null, vazutInStare: true, clasa: 'utilaj' } } } })).toEqual(['utilaj_stare:neverificat'])
+  })
+  it('citirea dublurilor eșuată = „neverificat” pe cartonașele tipului afectat (oameni / utilaje+mașini), nu doar în rezumat', () => {
+    const doarUtilaje = { ...ctxOk, externeStare: { stare: 'eroare', motiv: 't', peTip: { om: { stare: 'ok' }, utilaj: { stare: 'eroare', motiv: 't' } } } }
+    expect(coduri(om, 2, Z, doarUtilaje)).toEqual([])
+    expect(coduri(ut, 2, Z, doarUtilaje)).toEqual(['extern_neverificat:neverificat']); expect(coduri(ms, 2, Z, doarUtilaje)).toEqual(['extern_neverificat:neverificat'])
+    const doarOameni = { ...ctxOk, externeStare: { stare: 'eroare', motiv: 't', peTip: { om: { stare: 'eroare', motiv: 't' }, utilaj: { stare: 'ok' } } } }
+    expect(coduri(om, 2, Z, doarOameni)).toEqual(['extern_neverificat:neverificat']); expect(coduri(ut, 2, Z, doarOameni)).toEqual([])
+    const p = planMic(), h = calculeazaAvertismente(p, doarOameni)
+    expect(rezumatAvertismente(p, h, 0).total.neverificat).toBeGreaterThan(0)
   })
   it('concediu aprobat = grav (doar în zilele lui); cerere în curs = atenție; stare necunoscută = neverificat; respinsă = nimic', () => {
     const c = s => ({ ...ctxOk, concedii: { stare: 'ok', perOm: { 'o:1': [{ de: '2027-03-23', pana: '2027-03-24', status: s }] } } })
@@ -212,7 +312,11 @@ describe('avertismente (nu blochează; „neverificat” nu e niciodată „în 
     const c = { ...ctxOk, externe: { 'o:1': [[], [], ['proiectul P2'], [], [], [], []] }, dubluriImport: { 'o:1': [[], [], ['E1', 'E2'], [], [], [], []] }, prezenta: { 'u:10': [true, true, false, true, true, true, true] } }
     expect(coduri(om, 2, Z, c)).toEqual(['dublura_extern:grav', 'dublura_import:grav'])
     expect(coduri(om, 1, '2027-03-23', c)).toEqual([])
-    expect(coduri(ut, 2, Z, c)).toEqual(['in_afara_alocarii:atentie'])
+    expect(coduri(ut, 2, Z, c)).toEqual(['in_afara_alocarii:nota'])   // fără alocare oficială = doar notă discretă
+    const p = planMic(), h = calculeazaAvertismente(p, { ...ctxOk, prezenta: { 'o:1': Array(7).fill(false) } })
+    expect(h['o:1'][0].map(a => a.nivel)).toEqual(['nota'])
+    expect(rezumatAvertismente(p, h, 0).total).toEqual({ grav: 0, atentie: 0, neverificat: 0 })   // nota nu se numără
+    expect(graveDeConfirmat(p, h, ['o:1'], 'b', { mod: 'saptamana' })).toEqual([])
   })
   it('rezumatul numără doar resursele din echipe; confirmarea cere doar gravele, doar pentru echipe', () => {
     const p = planMic()
@@ -221,38 +325,43 @@ describe('avertismente (nu blochează; „neverificat” nu e niciodată „în 
     expect(rezumatAvertismente(p, h, 0)).toEqual({ total: { grav: 1, atentie: 0, neverificat: 0 }, peEchipa: { b: { grav: 1, atentie: 0, neverificat: 0 } } })
     expect(graveDeConfirmat(p, h, ['u:10'], 'a', { mod: 'zi', zi: LUNI }).map(x => x.text)).toEqual(['Nefuncțional'])
     expect(graveDeConfirmat(p, h, ['u:10'], null)).toEqual([])
-    expect(graveDeConfirmat(p, h, ['u:10'], 'a').length).toBe(7)
+    expect(graveDeConfirmat(p, h, ['u:10'], 'a', { mod: 'saptamana' }).length).toBe(7)
+    expect(graveDeConfirmat(p, h, ['u:10'], 'a', { mod: 'saptamana', azi: '2027-03-26' }).length).toBe(3)   // zilele trecute nu se mută
   })
 })
 
 // ── Model independent + 5.000 de mutări aleatoare ───────────────────────────────────────────────────────────────────────────────
 describe('5.000 de mutări aleatoare pe 150 de oameni / 80 de utilaje / 12 echipe (sămânță fixă)', () => {
-  it('după FIECARE mutare: planul = modelul independent, fiecare resursă exact o dată pe zi; apoi anulare până la starea inițială', () => {
+  it('după FIECARE mutare: planul = modelul independent (vizibil + bază), fiecare resursă exact o dată pe zi, trecutul neatins; apoi anulare până la starea inițială', () => {
     const { plan: p0 } = genereazaSintetic({ oameni: 150, utilaje: 80, masini: 0, echipe: 12, samanta: 42, saptamana: LUNI })
     expect(p0.ordine.length).toBe(230); expect(p0.echipe.length).toBe(12)
+    const AZI = '2027-03-24', TRECUT = [0, 1]   // miercuri: luni și marți nu se mai schimbă
     const snapshot = JSON.stringify(p0)
-    const model = new Map(p0.ordine.map(c => [c, [...p0.alocare[c]]]))
+    const model = new Map(p0.ordine.map(c => [c, [...p0.alocare[c]]])), modelB = new Map(p0.ordine.map(c => [c, [...p0.baza[c]]]))
     const echipe = new Set(p0.echipe.map(e => e.id))
     const rnd = prng(2027)
     const pick = a => a[Math.floor(rnd() * a.length)]
-    let ist = istoricNou(p0), aplicate = 0, refuzate = 0
+    let ist = istoricNou(p0), aplicate = 0, refuzate = 0, exceptii = 0, refuzTrecut = 0
     for (let k = 0; k < 5000; k++) {
       const p = ist.prezent
       const sel = [...new Set(Array.from({ length: 1 + Math.floor(rnd() * 6) }, () => pick(p0.ordine)))]
       const x = rnd()
       const tinta = x < 0.15 ? null : x < 0.2 ? 'nu-exista' : pick([...echipe])
-      const mod = pick(['saptamana', 'zi', 'de_la', 'gresit']); const ziIdx = Math.floor(rnd() * 8)   // indicele 7 = zi din afara săptămânii
+      const mod = pick(['saptamana', 'zi', 'de_la', 'de_la', 'gresit']); const ziIdx = Math.floor(rnd() * 8)   // indicele 7 = zi din afara săptămânii
       const zi = ziIdx < 7 ? p.zile[ziIdx] : '2030-01-01'
-      // modelul: ce ar trebui să se întâmple
+      // modelul: ce ar trebui să se întâmple (zilele trecute scoase din mutare)
       const valid = (tinta === null || echipe.has(tinta)) && mod !== 'gresit' && (mod === 'saptamana' || ziIdx < 7)
-      const idx = mod === 'saptamana' ? [0, 1, 2, 3, 4, 5, 6] : mod === 'zi' ? [ziIdx] : [0, 1, 2, 3, 4, 5, 6].filter(i => i >= ziIdx)
-      const schimba = valid && sel.some(c => idx.some(i => model.get(c)[i] !== tinta))
-      const r = muta(p, sel, tinta, { mod, zi })
+      const idx = (mod === 'saptamana' ? [0, 1, 2, 3, 4, 5, 6] : mod === 'zi' ? [ziIdx] : [0, 1, 2, 3, 4, 5, 6].filter(i => i >= ziIdx)).filter(i => !TRECUT.includes(i))
+      const schimba = valid && idx.length > 0 && sel.some(c => idx.some(i => model.get(c)[i] !== tinta || (mod !== 'zi' && modelB.get(c)[i] !== tinta)))
+      const r = muta(p, sel, tinta, { mod, zi, azi: AZI })
       expect(r.ok).toBe(schimba)
-      if (!r.ok) { expect(r.plan).toBe(p); refuzate++ } else { aplicate++; for (const c of sel) for (const i of idx) model.get(c)[i] = tinta }
+      if (!r.ok) { expect(r.plan).toBe(p); refuzate++; if (valid && !idx.length) refuzTrecut++ } else {
+        aplicate++
+        for (const c of sel) for (const i of idx) { model.get(c)[i] = tinta; if (mod !== 'zi') modelB.get(c)[i] = tinta }
+      }
       ist = aplica(ist, r)
-      // invariantele, numărate independent pe ce ARATĂ ecranul (coloaneZi) + egalitatea cu modelul
-      let abateri = 0, lipsa = 0, dubluri = 0
+      // invariantele, numărate independent pe ce ARATĂ ecranul (coloaneZi) + egalitatea cu modelul (vizibil și bază) + trecutul neatins
+      let abateri = 0, lipsa = 0, dubluri = 0, trecut = 0
       for (let i = 0; i < 7; i++) {
         const col = coloaneZi(ist.prezent, i)
         const vazut = new Map()
@@ -260,9 +369,18 @@ describe('5.000 de mutări aleatoare pe 150 de oameni / 80 de utilaje / 12 echip
         lipsa += 230 - vazut.size
         for (const n of vazut.values()) if (n !== 1) dubluri++
       }
-      if (abateri || lipsa || dubluri) expect({ mutarea: k, abateri, lipsa, dubluri }).toEqual({ mutarea: k, abateri: 0, lipsa: 0, dubluri: 0 })
+      for (const c of sel) {
+        for (let i = 0; i < 7; i++) if (ist.prezent.baza[c][i] !== modelB.get(c)[i]) abateri++
+        for (const i of TRECUT) if (ist.prezent.alocare[c][i] !== p0.alocare[c][i] || ist.prezent.baza[c][i] !== p0.baza[c][i]) trecut++
+      }
+      if (abateri || lipsa || dubluri || trecut) expect({ mutarea: k, abateri, lipsa, dubluri, trecut }).toEqual({ mutarea: k, abateri: 0, lipsa: 0, dubluri: 0, trecut: 0 })
     }
-    expect(aplicate).toBeGreaterThan(3000); expect(refuzate).toBeGreaterThan(300)
+    for (const c of p0.ordine) for (let i = 0; i < 7; i++) if (model.get(c)[i] !== modelB.get(c)[i]) exceptii++
+    expect(aplicate).toBeGreaterThan(2500); expect(refuzate).toBeGreaterThan(300); expect(refuzTrecut).toBeGreaterThan(50); expect(exceptii).toBeGreaterThan(50)
+    // preluarea în săptămâna următoare, din starea finală: exact baza duminicii din model
+    const fin = ist.prezent
+    const urm = preiaPlan({ sursa: ziPlanificata(fin, 6), saptamana: '2027-03-29', resurse: fin.ordine.map(c => fin.resurse[c]) }).plan
+    for (const c of p0.ordine) expect(urm.alocare[c]).toEqual(Array(7).fill(modelB.get(c)[6]))
     expect(ist.trecut.length).toBe(aplicate)
     let pasi = 0
     while (ist.trecut.length) { ist = anuleaza(ist); pasi++ }
@@ -273,12 +391,15 @@ describe('5.000 de mutări aleatoare pe 150 de oameni / 80 de utilaje / 12 echip
   it('generatorul e determinist și raportul simulării: 0 pierduți, 0 dublați, anulare completă', () => {
     const a = genereazaSintetic({ samanta: 5, saptamana: LUNI }), b = genereazaSintetic({ samanta: 5, saptamana: LUNI })
     expect(JSON.stringify(a)).toBe(JSON.stringify(b))
-    expect(a.plan.ordine.length).toBe(250); expect(a.planAnterior.saptamana).toBe('2027-03-15')
+    expect(a.plan.ordine.length).toBe(250); expect(a.plan.preluatDin).toBe('2027-03-19'); expect(a.plan.sursaPreluare).toBe('sintetic')
+    expect(a.pontaj.length).toBeGreaterThan(1000); expect(a.alimentari.length).toBeGreaterThan(100)
+    expect(a.alimentari.some(x => x.site_id === null)).toBe(true); expect(a.active.filter(x => x.faraAlimentare).length).toBe(10)
+    expect(a.pontaj.filter(r => new Date(r.date + 'T12:00:00Z').getUTCDay() === 0)).toEqual([])   // duminicile fără pontaj
     expect(JSON.stringify(genereazaSintetic({ samanta: 6, saptamana: LUNI }).plan)).not.toBe(JSON.stringify(a.plan))
     const h = calculeazaAvertismente(a.plan, a.ctx)
     let t = 100
-    const rap = ruleazaMutariAleatoare(a.plan, h, { n: 2000, samanta: 9, ceas: () => (t += 5) })
-    expect(rap).toMatchObject({ pierduti: 0, dublati: 0, refuzuriCuSchimbare: 0, anulareCompleta: true })
+    const rap = ruleazaMutariAleatoare(a.plan, h, { n: 2000, samanta: 9, ceas: () => (t += 5), azi: '2027-03-24' })
+    expect(rap).toMatchObject({ pierduti: 0, dublati: 0, refuzuriCuSchimbare: 0, trecutSchimbat: 0, preluareCorecta: true, anulareCompleta: true })
     expect(rap.mutari + rap.refuzate).toBe(2000); expect(rap.mutari).toBeGreaterThan(1500); expect(rap.avertismenteGrave).toBeGreaterThan(0)
     expect(rap.timpMs).toBe(5)
     expect(ruleazaMutariAleatoare(a.plan, h, { n: 300, samanta: 9 }).mutari).toBe(ruleazaMutariAleatoare(a.plan, h, { n: 300, samanta: 9 }).mutari)

@@ -4,7 +4,8 @@
 //   • ecran tactil / creion: pornește la APĂSARE LUNGĂ (implicit 400 ms) fără mișcare; dacă degetul se mișcă înainte, e derulare normală;
 //   • ținta = cel mai apropiat element cu [data-tinta] de sub deget (TINTA_NEALOCATI = Nealocați, altfel id-ul echipei);
 //   • derulare automată când degetul / mouse-ul e lângă marginea containerelor derulabile ([data-derulare]) sau a ferestrei;
-//   • Escape, pointercancel, ieșirea din fereastră, pierderea focusului ferestrei, eliberarea în afara unei ținte = NIMIC mutat.
+//   • Escape, pointercancel, ieșirea din fereastră, pierderea focusului ferestrei, eliberarea în afara unei ținte = NIMIC mutat;
+//   • al doilea deget pe ecran = gestul se anulează, fără să pornească altul (doar un contact primar pornește un gest).
 const PRAG_MOUSE = 5, PRAG_TACTIL = 8, MARGINE = 48, VITEZA = 14
 // identificatorul țintei „Nealocați” în DOM (nu șirul „null”: unele motoare de selectori îl confundă cu atributul lipsă)
 export const TINTA_NEALOCATI = 'nealocati'
@@ -106,7 +107,10 @@ export function creeazaTragere({ onLasa, onPornit = () => {}, onOprit = () => {}
   return {
     // pe pointerdown-ul unui cartonaș: chei = ce se trage (cartonașul sau toată selecția), eticheta = textul fantomei
     apasa(e, chei, eticheta) {
-      if (s) opreste(false)
+      // al doilea deget (sau alt pointer) cât un gest e în curs = gestul se ANULEAZĂ și nu pornește altul; un contact nou pornește
+      // gestul doar dacă e primar (primul deget pe ecran, după ce s-au ridicat toate). Același pointer (mouse cu un gest rămas) = reluare.
+      if (s) { const altPointer = s.pointerId !== e.pointerId; opreste(false); if (altPointer) return }
+      if (e.isPrimary === false) return
       const tactil = e.pointerType === 'touch' || e.pointerType === 'pen'
       if (!tactil && e.button !== 0) return
       // pe ecranele tactile browserul „prinde” implicit degetul pe cartonaș: îl eliberăm, ca ținta de sub deget să se calculeze corect
