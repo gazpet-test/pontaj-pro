@@ -36,6 +36,7 @@ import { useDreptRestDecontat, filaVizibila, dreptEroare } from './restDecontat/
 // „👥 Echipe” (PR 1, doar citiri + simulare): codul filei se încarcă doar când e deschisă; „modificări nesalvate” = întrebare înainte de plecare
 const EchipeTab = lazy(() => import('./echipePlan/EchipeTab.jsx'))
 import { poatePleca } from './echipePlan/gardaParasire.js'
+import { vedeFilaEchipe } from './echipePlan/echipeVizibilitate.js'
 import { MeteoToggle, MeteoSantier } from './Meteo.jsx'
 import TabSituatiiPlata from './TabSituatiiPlata.jsx'
 import TabDocumenteNAS from './TabDocumenteNAS.jsx'
@@ -118,7 +119,8 @@ const CONTEXT_TABS = [
 // „💰 Rest de decontat” (20270105a): fila apare DOAR când BD-ul răspunde că contul poate citi restul proiectului (fn_rest_decontat_drept, prin RPC;
 // accesul general la Execuție nu ajunge), imediat după „Situații plată”
 const TAB_REST_DECONTAT = { key: 'rest_decontat', label: 'Rest de decontat', icon: '💰', color: G.green, desc: 'Ofertă + acte − situații confirmate · pe articol, obiect, proiect · Excel (owner, MP, acces „Rest de decontat”)' }
-// „👥 Echipe”: până la pasul 2 (salvarea prin RPC cu dreptul pe proiect) fila o vede DOAR owner-ul (is_owner, regula existentă), imediat după „Șantiere”
+// „👥 Echipe”: fila o vede DOAR owner-ul (is_owner) până la decizia owner-ului; regula stă într-un singur loc (echipePlan/echipeVizibilitate.js),
+// imediat după „Șantiere”. Citirea / salvarea planului le decide serverul (dreptul pe proiect).
 const TAB_ECHIPE = { key: 'echipe', label: 'Echipe', icon: '👥', color: G.purple, desc: 'Planificare pe echipe: oameni · utilaje · mașini, pe săptămână (în pregătire, doar owner)' }
 const fileContext = (arataRest, arataEchipe = false) => CONTEXT_TABS.flatMap(t => [t,
   ...(arataRest && t.key === 'situatii_plata' ? [TAB_REST_DECONTAT] : []),
@@ -218,7 +220,7 @@ export default function ExecutiePage() {
           {proiectIdStr && <>
             <span style={{ color: G.border, fontSize: 20, marginInline: 2, flexShrink: 0 }}>›</span>
 
-            {fileContext(filaVizibila(dreptRest), profile?.is_owner === true).map(t => {
+            {fileContext(filaVizibila(dreptRest), vedeFilaEchipe({ isOwner: profile?.is_owner === true, areAccesProiect: true })).map(t => {
               const isActive = tabStr === t.key || (t.key === 'izometrie' && SUB_FILE_IZOMETRIE.includes(tabStr))
               return (
                 <button
@@ -424,7 +426,7 @@ function ProiectContextView({ proiectId, tab, onBack, onSubTab, canEdit, acces, 
       {tab === 'deviz'          && <DevizVsExecutatTab proiectId={Number(proiectId)} codProiect={proiect?.cod_intern} client={supabase} />}
       {tab === 'santiere'       && <TabSantiere      proiectId={proiectId} />}
       {/* non-owner cu link direct: fila arată doar mesajul „în pregătire”, fără nicio citire */}
-      {tab === 'echipe'         && <Suspense fallback={<div style={{ padding: '24px 28px', fontSize: 13, color: G.muted }}>Se încarcă…</div>}><EchipeTab proiect={proiect} client={supabase} isOwner={isOwner} /></Suspense>}
+      {tab === 'echipe'         && <Suspense fallback={<div style={{ padding: '24px 28px', fontSize: 13, color: G.muted }}>Se încarcă…</div>}><EchipeTab proiect={proiect} client={supabase} isOwner={isOwner} vede={vedeFilaEchipe({ isOwner, areAccesProiect: true })} /></Suspense>}
       {tab === 'situatii_plata' && <TabSituatiiPlata proiectId={proiectId} />}
       {/* fără drept de citire tab-ul arată doar mesajul (un link vechi cu tab=rest_decontat nu deschide nimic); datele le filtrează oricum BD-ul */}
       {tab === 'rest_decontat'  && <RestDecontatTab proiectId={Number(proiectId)} codProiect={proiect?.cod_intern} proiect={proiect} client={supabase} drept={dreptRest} />}

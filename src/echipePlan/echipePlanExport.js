@@ -8,6 +8,7 @@
 // Echipele nebifate poartă „CIORNA - echipa incompleta”; în modul simulare, „SIMULARE” e pe fiecare pagină / foaie.
 // Textul din bază rămâne TEXT în Excel (celule de tip șir, format „@”): „=…”, „+…”, „-…”, „@…” nu devin formule.
 import { esc, randeazaPagini } from '../ctc/ctcGenerareIzolatiePdf.js'
+import { sarcinaZi } from './echipePlanLogica.js'
 
 const text = v => (v == null ? '' : String(v))
 // caracterele de control (în afară de tab / rând nou) nu au ce căuta în fișier (XML-ul Excel le refuză)
@@ -34,6 +35,8 @@ export const fmtGenerat = (acum = new Date()) => FMT_GEN.format(acum)
 
 // ── Din planul filei (echipePlanLogica) în intrarea neutră a exportului ─────────────────────────────────────────────────────────
 // Doar câmpurile din lista albă. zile[i] = true (în echipă) | numele altei echipe | null (Nealocați) — „diferențele pe zile”.
+// sarcinaZile[i] = sarcina EFECTIVĂ a echipei în ziua i (sarcinaZi: cea fixată pe o zi trecută sau a săptămânii); `sarcina` = a săptămânii.
+const textSarcina = s => (s ? (SARCINI[s.tip] ? `${SARCINI[s.tip]}: ${s.valoare}` : s.valoare) : '')
 export function intrareDinPlan(plan, { proiect = '', generatLa = '', simulare = false } = {}) {
   const numeE = new Map(plan.echipe.map(e => [e.id, e.nume]))
   return {
@@ -43,7 +46,7 @@ export function intrareDinPlan(plan, { proiect = '', generatLa = '', simulare = 
       const zile = r => plan.alocare[r.cheie].map(x => (x === e.id ? true : x === null ? null : numeE.get(x) || null))
       return {
         nume: e.nume, completa: e.completa === true,
-        sarcina: e.sarcina ? (SARCINI[e.sarcina.tip] ? `${SARCINI[e.sarcina.tip]}: ${e.sarcina.valoare}` : e.sarcina.valoare) : '',
+        sarcina: textSarcina(e.sarcina), sarcinaZile: plan.zile.map((_, i) => textSarcina(sarcinaZi(plan, e.id, i))),
         oameni: membri.filter(r => r.tip === 'om').map(r => ({ nume: r.eticheta, meserie: etichetaMeserie(r), zile: zile(r) })),
         utilaje: membri.filter(r => r.tip === 'utilaj').map(r => ({ nume: r.eticheta, cod: r.detaliu, zile: zile(r) })),
         masini: membri.filter(r => r.tip === 'masina').map(r => ({ nume: r.eticheta, cod: r.detaliu, zile: zile(r) })),
@@ -85,9 +88,25 @@ export function pregatesteExport(intrare, { echipeAlese = null, zi = null } = {}
           randuri.push({ categorie, nume: curat(item.nume), detaliu: curat(item[detaliu]), zile: zi == null ? indici.map(i => celula(z[i])) : [] })
         }
       }
-      return [{ nume: curat(e.nume), sarcina: curat(e.sarcina), completa: e.completa === true, randuri, nr }]
+      return [{ nume: curat(e.nume), sarcina: sarcinaExport(e, zi), completa: e.completa === true, randuri, nr }]
     }),
   }
+}
+// Sarcina din fișier: pe o zi = sarcina efectivă a zilei; pe săptămână = una singură dacă e aceeași în toate zilele, altfel pe intervale de zile
+// („Lu–Ma: Tronson: T3 · Mi–Du: Tronson: T4”; „—” = fără sarcină). Fără `sarcinaZile` (intrare veche) = sarcina săptămânii.
+function sarcinaExport(e, zi) {
+  const sz = Array.isArray(e.sarcinaZile) && e.sarcinaZile.length === 7 ? e.sarcinaZile.map(curat) : null
+  if (!sz) return curat(e.sarcina)
+  if (zi != null) return sz[zi]
+  if (sz.every(s => s === sz[0])) return sz[0]
+  const parti = []
+  for (let a = 0; a < 7;) {
+    let b = a
+    while (b + 1 < 7 && sz[b + 1] === sz[a]) b++
+    parti.push(`${ZILE_SCURT[a]}${b > a ? '–' + ZILE_SCURT[b] : ''}: ${sz[a] || '—'}`)
+    a = b + 1
+  }
+  return parti.join(' · ')
 }
 export const componenta = nr => `${nr.oameni} ${nr.oameni === 1 ? 'om' : 'oameni'} · ${nr.utilaje} ${nr.utilaje === 1 ? 'utilaj' : 'utilaje'} · ${nr.masini} ${nr.masini === 1 ? 'mașină' : 'mașini'}`
 
@@ -181,7 +200,10 @@ export const INALTIME_UTILA = PAGINA.inaltime - PAGINA.margine - PAGINA.subsol  
 const FONT = "Arial,'Segoe UI',Roboto,'Helvetica Neue',sans-serif"
 const latimiColoane = date => (date.zile.length ? [9, 24, 17, ...date.zile.map(() => 50 / date.zile.length)] : [14, 48, 38])
 const colgroup = date => `<colgroup>${latimiColoane(date).map(w => `<col style="width:${w}%">`).join('')}</colgroup>`
-const CEL = 'border:1px solid #888;padding:3px 4px;vertical-align:top;overflow-wrap:anywhere;word-break:break-word'
+// Paginile se randează în documentul ERP, deci le atinge stilul GLOBAL din App.jsx (th: gri, MAJUSCULE, spațiere, 11px; td: 13px, padding):
+// fiecare celulă își fixează inline fiecare proprietate pusă de regula globală (ca în CTC #1558 / uscareRaport.js).
+const NEUTRU = 'color:#000;text-transform:none;letter-spacing:normal'
+const CEL = `border:1px solid #888;padding:3px 4px;vertical-align:top;overflow-wrap:anywhere;word-break:break-word;font-size:11px;${NEUTRU}`
 const TABEL = `width:100%;border-collapse:collapse;table-layout:fixed;font-size:11px;line-height:14px`
 const bandaHtml = (t, fond, cul) => `<div style="background:${fond};color:${cul};font-weight:700;font-size:13px;padding:5px 8px;margin-bottom:6px;border-radius:3px">${esc(t)}</div>`
 // antetul unei echipe: complet pe prima ei pagină, scurt pe paginile de continuare; SIMULARE și CIORNA pe FIECARE pagină a echipei
@@ -191,7 +213,8 @@ export function antetHtml(date, e, continuare) {
     return `<div data-antet="cont" style="padding-bottom:8px">${benzi}<div style="font-size:12px;font-weight:700">${esc(e.nume)} (continuare)</div>`
       + `<div style="font-size:10.5px;color:#333">${esc(date.proiect)} · ${esc(date.perioadaText)}</div></div>`
   }
-  const linie = (et, v) => `<tr><td style="width:22%;font-weight:700;padding:1px 6px 1px 0;vertical-align:top">${esc(et)}</td><td style="padding:1px 0;vertical-align:top;overflow-wrap:anywhere">${esc(v)}</td></tr>`
+  const linie = (et, v) => `<tr><td style="width:22%;font-weight:700;padding:1px 6px 1px 0;vertical-align:top;font-size:12px;border:none;${NEUTRU}">${esc(et)}</td>`
+    + `<td style="padding:1px 0;vertical-align:top;overflow-wrap:anywhere;font-size:12px;border:none;${NEUTRU}">${esc(v)}</td></tr>`
   return `<div data-antet="prima" style="padding-bottom:8px">${benzi}`
     + `<div style="font-size:16px;font-weight:700;margin-bottom:4px">Planul echipelor</div>`
     + `<table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;line-height:16px">`
@@ -199,7 +222,7 @@ export function antetHtml(date, e, continuare) {
     + (date.zile.length ? linie('Pe zile', LEGENDA) : '')
     + `</table></div>`
 }
-export const capHtml = date => `<thead><tr>${['Categorie', 'Nume', 'Meserie / tip', ...date.zile].map(t => `<th style="${CEL};background:#DDE6F0;text-align:left;font-weight:700">${esc(t)}</th>`).join('')}</tr></thead>`
+export const capHtml = date => `<thead><tr>${['Categorie', 'Nume', 'Meserie / tip', ...date.zile].map(t => `<th style="${CEL};background:#DDE6F0;text-align:left;font-weight:700;line-height:14px">${esc(t)}</th>`).join('')}</tr></thead>`
 export const randHtml = (date, r) => r
   ? `<tr data-rand="1">${[r.categorie, r.nume, r.detaliu].map(v => `<td style="${CEL}">${esc(v)}</td>`).join('')}${r.zile.map(v => `<td style="${CEL};text-align:center">${esc(v)}</td>`).join('')}</tr>`
   : `<tr data-rand="gol"><td colspan="${3 + date.zile.length}" style="${CEL};color:#555">Nimeni în echipă în perioada aleasă</td></tr>`

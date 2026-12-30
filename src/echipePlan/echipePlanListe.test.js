@@ -202,3 +202,22 @@ describe('instruirile: echipa pe om și ultima zi cu echipe (runda 2, varianta B
     expect(ultimaZiCuEchipe([])).toBeNull(); expect(ultimaZiCuEchipe(null)).toBeNull()
   })
 })
+
+// n oameni prezenți în ziua dată
+const zi = (d, n) => Array.from({ length: n }, (_, k) => p(k + 1, d))
+describe('ziua de referință = ultima zi NORMALĂ de lucru (decizia owner-ului 30.12.2026, A)', () => {
+  it('sărbătorile cu foarte puțini oameni se sar; o zi la jumătate din prezența obișnuită e normală, una sub jumătate nu', () => {
+    const sarb = [...zi('2026-12-15', 60), ...zi('2026-12-16', 60), ...zi('2026-12-17', 60), ...zi('2026-12-18', 58), ...zi('2026-12-21', 29), ...zi('2026-12-22', 20), ...zi('2026-12-29', 4)]
+    // mediana (4, 20, 29, 58, 60, 60, 60) = 58: pragul 29
+    expect(ziReferinta(pontajPeZile(sarb, 1), '2026-12-30')).toBe('2026-12-21')
+    const sub = sarb.filter(r => !(r.date === '2026-12-21' && r.employee_id === 29))   // 28 de oameni: sub jumătate
+    expect(ziReferinta(pontajPeZile(sub, 1), '2026-12-30')).toBe('2026-12-18')
+    // când lucrul reîncepe, ziua nouă e referința
+    expect(ziReferinta(pontajPeZile([...sub, ...zi('2027-01-08', 45)], 1), '2027-01-11')).toBe('2027-01-08')
+  })
+  it('doar zilele dinaintea celei planificate contează (și la mediană); șantier mic: 2–4 oameni = zile normale; o singură zi = ea', () => {
+    const pz = pontajPeZile([...zi('2026-12-21', 3), ...zi('2026-12-22', 4), ...zi('2026-12-23', 2), ...zi('2026-12-28', 50), ...zi('2026-12-29', 50)], 1)
+    expect(ziReferinta(pz, '2026-12-28')).toBe('2026-12-23')
+    expect(ziReferinta(pontajPeZile(zi('2026-12-22', 1), 1), '2026-12-28')).toBe('2026-12-22')
+  })
+})

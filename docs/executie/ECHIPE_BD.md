@@ -1,6 +1,6 @@
 # Execuție → proiect → fila „Echipe”: baza de date (PR 2)
 
-Stare: **migrarea `20270328a_executie_plan_echipe` e NEAPLICATĂ.** Se aplică doar prin runner-ul oficial (`scripts/livrare_migrare.sh`), după proba pe clonă, review și „da”-ul owner-ului. Ecranul (PR #1559 + #1561, deja în `main`) lucrează azi în mod simulare. Când migrarea e aplicată, ecranul trimite exact `diferente()` din `src/echipePlan/echipePlanLogica.js`, iar serverul o aplică după aceleași reguli ca `aplicaDiferente()`.
+Stare: **migrarea `20270328a_executie_plan_echipe` e NEAPLICATĂ.** Se aplică doar prin runner-ul oficial (`scripts/livrare_migrare.sh`), după proba pe clonă, review și „da”-ul owner-ului. Ecranul (PR #1559 + #1561, deja în `main`) lucrează azi în mod simulare. Când migrarea e aplicată, ecranul trimite exact `diferente()` din `src/echipePlan/echipePlanLogica.js`, iar serverul o aplică după aceleași reguli ca `aplicaDiferente()`. Legarea ecranului de aceste funcții (PR 3): `src/echipePlan/echipePlanServer.js`, descrisă în `ECHIPE_PLANIFICARE_SPEC.md`, secțiunea „Salvarea (PR 3)”.
 
 Fișiere:
 
@@ -232,7 +232,7 @@ Versiunea crește doar la materializare sau când s-a schimbat ceva. O cerere f�
 | `PLAN_NUME_DUBLU` | PT422 (422) | două echipe ar avea același nume; `details.nume` | mesaj |
 | `PLAN_DIZOLVARE_INCOMPLETA` | PT422 (422) | o echipă dizolvată mai are oameni / utilaje (și în zilele trecute) | mesaj |
 | `PLAN_RESURSA_NECUNOSCUTA` | PT422 (422) | om / utilaj inexistent; `details.employee_ids` / `active_ids` | recitește listele |
-| `PLAN_ZI_TRECUTA` | PT422 (422) | o mutare pe o zi < azi; `details.azi` | recitește |
+| `PLAN_ZI_TRECUTA` | PT422 (422) | o mutare pe o zi < azi; `details.azi` | ia ziua din `details.azi`, arată schimbările rămase pe zilele trecute (omul renunță la ele și salvează restul) sau recitește |
 | `PLAN_SAPTAMANA_TRECUTA` | PT422 (422) | săptămâna s-a încheiat; `details.azi` | doar citire |
 | `PLAN_PREA_DEPARTE` | PT422 (422) | peste un an înainte | mesaj |
 | `PLAN_VERSIUNE` | PT409 (409) | altcineva a salvat între timp sau sursa preluării s-a schimbat; `details` = versiunea / sursa curentă și trimisă | recitește, arată diferența, nimic scris |
