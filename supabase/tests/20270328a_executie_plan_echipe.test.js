@@ -117,7 +117,9 @@ describe('20270328a: amprentele', () => {
                      'JOIN pg_rewrite rw ON rw.ev_class = t.oid', 'FROM pg_inherits i', "' persist='", "' replident='", "' optiuni='",
                      // jak r5: argumentele cu valorile implicite, costul / suportul functiilor; colatia si coloanele generate
                      "' args=' || pg_get_function_arguments(fn.oid)", "' implicite=' || fn.pronargdefaults::text", "' suport=' || fn.prosupport::regproc::text",
-                     "' gen=' || a.attgenerated::text", "' colatie='"]) {
+                     "' gen=' || a.attgenerated::text", "' colatie='",
+                     // jak r6: parametrii secventelor (pg_sequence), legaturile secventa -> coloana din orice schema, colatia calificata
+                     'FROM pg_sequence s WHERE s.seqrelid = sq.oid', "'dep '", 'dp.refobjid IN (SELECT t.oid FROM t)', "format('%I.%I', cn.nspname, co.collname)"]) {
       expect(b, x).toContain(x)
     }
     // verificarile explicite de drepturi compara si grant option

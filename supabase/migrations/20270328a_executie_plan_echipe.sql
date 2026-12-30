@@ -108,14 +108,20 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp SET quote_all_identifiers 
               WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
                 AND c.relname IN ('executie_plan_saptamani', 'executie_plan_echipe', 'executie_plan_echipe_zile', 'executie_plan_alocari',
                                   'executie_plan_operatii', 'executie_plan_jurnal')),
-  sq AS (SELECT c.oid, c.relname, c.relowner, c.relacl FROM pg_class c
-          WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'S' AND c.relname LIKE 'executie\_plan\_%'),
+  -- secventele: cele cu prefixul planului SI orice secventa (din orice schema) legata prin pg_depend de o coloana a planului
+  -- (OWNED BY / identity: DROP TABLE ar sterge-o si pe ea, chiar fara CASCADE)
+  sq AS (SELECT c.oid, c.oid::regclass::text AS nume, c.relowner, c.relacl, c.relpersistence FROM pg_class c
+          WHERE c.relkind = 'S'
+            AND ((c.relnamespace = 'public'::regnamespace AND c.relname LIKE 'executie\_plan\_%')
+                 OR c.oid IN (SELECT dp.objid FROM pg_depend dp
+                               WHERE dp.classid = 'pg_class'::regclass AND dp.refclassid = 'pg_class'::regclass AND dp.refobjid IN (SELECT t.oid FROM t)))),
   fn AS (SELECT p.* FROM pg_proc p
           WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn\_executie\_plan\_%' OR p.proname LIKE 'trg\_executie\_plan\_%'))
   SELECT string_agg(q.x, chr(10) ORDER BY q.x COLLATE "C") FROM (
     SELECT 'col ' || t.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod) || ' nn=' || a.attnotnull::text
            || ' id=' || a.attidentity::text || ' gen=' || a.attgenerated::text || ' def=' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-')
-           || ' colatie=' || coalesce((SELECT co.collname::text FROM pg_collation co WHERE co.oid = a.attcollation), '-')
+           || ' colatie=' || coalesce((SELECT format('%I.%I', cn.nspname, co.collname) FROM pg_collation co JOIN pg_namespace cn ON cn.oid = co.collnamespace
+                                        WHERE co.oid = a.attcollation), '-')
            || ' acl=' || coalesce((SELECT string_agg(g.x, ',' ORDER BY g.x COLLATE "C") FROM (
                 SELECT (CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee)::text END) || '|' || e.privilege_type || '|' || e.is_grantable::text AS x
                   FROM aclexplode(a.attacl) e) g), '-') AS x
@@ -135,14 +141,24 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp SET quote_all_identifiers 
                   FROM aclexplode(coalesce(t.relacl, acldefault('r', t.relowner))) e) g), '-')
       FROM t
     UNION ALL
-    SELECT 'seq ' || sq.relname || ' owner=' || pg_get_userbyid(sq.relowner)::text
+    SELECT 'seq ' || sq.nume || ' owner=' || pg_get_userbyid(sq.relowner)::text || ' persist=' || sq.relpersistence::text
+           || ' param=' || coalesce((SELECT format_type(s.seqtypid, NULL) || '/' || s.seqstart::text || '/' || s.seqincrement::text || '/' || s.seqmin::text
+                                            || '/' || s.seqmax::text || '/' || s.seqcache::text || '/' || s.seqcycle::text
+                                       FROM pg_sequence s WHERE s.seqrelid = sq.oid), '-')
            || ' acl=' || coalesce((SELECT string_agg(g.x, ',' ORDER BY g.x COLLATE "C") FROM (
                 SELECT (CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee)::text END) || '|' || e.privilege_type || '|' || e.is_grantable::text AS x
                   FROM aclexplode(coalesce(sq.relacl, acldefault('s', sq.relowner))) e) g), '-')
       FROM sq
     UNION ALL
+    -- legaturile secventa -> coloana (tipul dependentei: i = identity, a = OWNED BY), pentru orice secventa a planului
+    SELECT 'dep ' || dp.objid::regclass::text || ' > ' || dp.refobjid::regclass::text || '.'
+           || coalesce((SELECT a.attname::text FROM pg_attribute a WHERE a.attrelid = dp.refobjid AND a.attnum = dp.refobjsubid), '-') || ' tip=' || dp.deptype::text
+      FROM pg_depend dp
+     WHERE dp.classid = 'pg_class'::regclass AND dp.refclassid = 'pg_class'::regclass AND dp.objid IN (SELECT sq.oid FROM sq)
+    UNION ALL
     SELECT 'pol ' || t.relname || '.' || po.polname || ' cmd=' || po.polcmd::text || ' perm=' || po.polpermissive::text
-           || ' roluri=' || array_to_string(ARRAY(SELECT CASE WHEN x = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(x)::text END FROM unnest(po.polroles) x ORDER BY 1), '+')
+           || ' roluri=' || array_to_string(ARRAY(SELECT z.r FROM (SELECT CASE WHEN x = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(x)::text END AS r
+                                                                     FROM unnest(po.polroles) x) z ORDER BY z.r COLLATE "C"), '+')
            || ' using=' || coalesce(pg_get_expr(po.polqual, po.polrelid), '-') || ' check=' || coalesce(pg_get_expr(po.polwithcheck, po.polrelid), '-')
       FROM t JOIN pg_policy po ON po.polrelid = t.oid
     UNION ALL
@@ -1035,7 +1051,7 @@ BEGIN
   END IF;
   -- structura tabelelor: exact cea revizuita (aceeasi amprenta o cere revenirea)
   s := pg_temp.structura_20270328a();
-  IF md5(s) IS DISTINCT FROM '8b1b42a33eda3fef77c3b6bd27d6f55f' THEN
+  IF md5(s) IS DISTINCT FROM 'e0d56d0713b27e35132d682c72f2879b' THEN
     RAISE EXCEPTION '20270328a post: structura tabelelor planului difera de cea revizuita (md5 %): %', md5(s), s;
   END IF;
   -- tabelele: proprietar postgres, RLS activ (fara FORCE), drepturile exacte (SELECT doar authenticated, pe 5 tabele; operatii: nimic)

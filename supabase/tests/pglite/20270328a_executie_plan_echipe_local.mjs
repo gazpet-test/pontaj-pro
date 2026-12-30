@@ -531,6 +531,15 @@ if (ruleaza('t0')) {
     ['valoarea implicită a argumentului din refuz',
       `DO $m$ BEGIN EXECUTE replace(pg_get_functiondef('public.fn_executie_plan_refuz(text, text, text, jsonb)'::regprocedure), 'DEFAULT NULL::jsonb', 'DEFAULT ''{"x": 1}''::jsonb'); END $m$`,
       `DO $m$ BEGIN EXECUTE replace(pg_get_functiondef('public.fn_executie_plan_refuz(text, text, text, jsonb)'::regprocedure), 'DEFAULT ''{"x": 1}''::jsonb', 'DEFAULT NULL::jsonb'); END $m$`],
+    // jak r6 P2-1..3: parametrii secvențelor, o secvență străină legată de o coloană a planului, colația cu același nume din altă schemă
+    ['secvența echipelor cu MAXVALUE 2 CYCLE', 'ALTER SEQUENCE public.executie_plan_echipe_id_seq MAXVALUE 2 CYCLE', 'ALTER SEQUENCE public.executie_plan_echipe_id_seq NO MAXVALUE NO CYCLE'],
+    ['secvența alocărilor cu INCREMENT 2', 'ALTER SEQUENCE public.executie_plan_alocari_id_seq INCREMENT BY 2', 'ALTER SEQUENCE public.executie_plan_alocari_id_seq INCREMENT BY 1'],
+    ['o secvență străină OWNED BY o coloană a planului',
+      'CREATE SEQUENCE public.contor_extern; ALTER SEQUENCE public.contor_extern OWNER TO postgres; ALTER SEQUENCE public.contor_extern OWNED BY public.executie_plan_echipe.ordine',
+      'DROP SEQUENCE public.contor_extern'],
+    ['colația „default” dintr-o altă schemă',
+      'CREATE SCHEMA proba_audit; CREATE COLLATION proba_audit."default" FROM "C"; ALTER TABLE public.executie_plan_echipe ALTER COLUMN denumire TYPE text COLLATE proba_audit."default"',
+      'ALTER TABLE public.executie_plan_echipe ALTER COLUMN denumire TYPE text COLLATE pg_catalog."default"; DROP COLLATION proba_audit."default"; DROP SCHEMA proba_audit'],
   ]) {
     await caSuper(db, strica)
     const cs = await CATALOG(db)
