@@ -517,7 +517,9 @@ COD_INAINTE = ("ABORT_CONT_LIPSA", "ABORT_CONT_NECUNOSCUT", "ABORT_EMPTY_MESSAGE
                "ABORT_CONVERSATIA_S_A_SCHIMBAT", "ABORT_TERMEN_INTERN", "ABORT_LACAT_CONFIGURARE", "ABORT_LACAT_DOSAR",
                # lansatorul wa_coada_trimite.py (toate inainte de Enter)
                "ABORT_TERMEN_ABSOLUT", "ABORT_TRIMITE_ARGUMENTE", "ABORT_TRIMITE_FARA_LACAT", "ABORT_TRIMITE_FARA_CREARE",
-               "ABORT_POARTA_BROWSER_NEINSTALATA", "ABORT_POARTA_BROWSER_NESIGURA", "ABORT_POARTA_BROWSER")
+               "ABORT_POARTA_BROWSER_NEINSTALATA", "ABORT_POARTA_BROWSER_NESIGURA")
+# ABORT_POARTA_BROWSER (Enter-ul cozii blocat de poarta dupa termen) NU e in lista: un ascultator pe care Chromium nu-l raporteaza poate rula inaintea
+# portii (Jakarinos r1 P1-1 pe #1482), deci blocarea nu dovedeste netrimiterea -> incert (verificare in conversatie, fara retrimitere oarba).
 COD_INAINTE_OPRESTE = ("ABORT_CONT_LIPSA", "ABORT_CONT_NECUNOSCUT", "ABORT_BROWSER_NOT_RUNNING", "ABORT_MAI_MULTE_TABURI_WHATSAPP",
                        "ABORT_LACAT_CONFIGURARE", "ABORT_LACAT_DOSAR", "ABORT_TRIMITE_ARGUMENTE", "ABORT_TRIMITE_FARA_LACAT", "ABORT_TRIMITE_FARA_CREARE",
                        "ABORT_POARTA_BROWSER_NESIGURA")
