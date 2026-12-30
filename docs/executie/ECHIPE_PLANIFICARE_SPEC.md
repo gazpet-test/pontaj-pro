@@ -26,6 +26,33 @@ Stare: **PR 1 = ecran + logică + mod simulare, FĂRĂ scrieri.** Pasul 2 (salva
 - „Copiază săptămâna trecută” a fost **scos** (îl înlocuiește preluarea automată). Bifa „echipă completă” **nu** se preia.
 - Resursele care nu mai există (om plecat, utilaj vândut) se raportează la preluare; cele noi pornesc din „Nealocați”.
 
+## „Echipă completă”, export și trimitere (doar ecran + logică, fără scrieri)
+
+**Bifa „Echipă completă”** (pe fiecare echipă, pe săptămână; `echipe[].completa` în plan, `echipePlanLogica.js`):
+
+- La bifare se arată avertismentele echipei pe zilele care se mai pot schimba (`avertismenteEchipa`): cele **grave** se confirmă într-o fereastră („Renunță” = nebifat; „Marchează completă oricum”); dacă planul s-a schimbat cât fereastra era deschisă, bifa nu se pune. Fără grave: bifa se pune direct, iar mesajul spune câte avertismente de atenție / neverificate rămân. Debifarea e directă. În săptămânile trecute bifa e doar de citit.
+- **Orice schimbare a echipei îi scoate bifa**: o resursă care intră sau iese din ea într-o zi în care alocarea chiar se schimbă (orice mod de mutare), redenumirea, sarcina, dizolvarea. Mesajul e **galben**, cu numele echipelor: „„X” nu mai e marcată completă: echipa s-a schimbat (bifează din nou când e gata)”. Echipele neatinse își păstrează bifa.
+- Bifa face parte din plan: anularea / refacerea o includ, intră în „modificări nesalvate” (`diferente().complete`) și trece dus-întors prin `aplicaDiferente`, iar săptămâna preluată (zi la zi sau în simulare) pornește **nebifată**.
+- Editorul echipei (nume + sarcină împreună, `editeazaEchipa`) scoate bifa o singură dată: un singur pas de anulare readuce și numele, și sarcina, și bifa. Sarcina prea lungă se refuză înaintea comparației cu cea veche (nimic aplicat, editorul rămâne deschis).
+- Numărătorul: „N din M echipe complete (pe săptămâna aceasta)”; în bara de echipe, echipele complete au „✓”.
+
+**„📤 Exportă”** (`EchipeExport.jsx` + `echipePlanExport.js`):
+
+- Ce: echipele complete / tot planul / o echipă. Perioada: săptămâna sau ziua aleasă. Formatul: PDF (A4) sau Excel. Fișierul arată planul de pe ecran.
+- Conținut: proiectul, perioada, data generării; pe fiecare echipă numele, sarcina, oamenii cu meseria, utilajele, mașinile; pe săptămână, „Pe zile”: ✓ = în echipă, numele altei echipe = mutat acolo în ziua aceea, – = nealocat. În modul zi intră doar cine e în echipă în ziua aceea.
+- **Nu intră** (listă albă, nu filtru): concedii sau orice motiv de absență, date medicale, CNP, telefon, salariu, avertismente, marcajele „absent / nepontat”.
+- Echipele nebifate poartă „CIORNA - echipa incompleta” (pe fiecare pagină / foaie a lor); în simulare, „SIMULARE - nu este un plan aprobat” pe fiecare pagină / foaie, iar numele fișierului începe cu `SIMULARE_`.
+- Excel: o foaie pe echipă (nume unice, ≤ 31 de caractere), toate celulele text (`t:'s'`, format `@`): un text din bază care începe cu `= + - @` **nu** devine formulă; capul de tabel se repetă la tipărire (`Print_Titles`).
+- PDF: pagini HTML A4 randate în imagine (aceeași cale ca în CTC: `randeazaPagini`, fontul browserului, deci diacriticele corecte), paginare pe înălțimile măsurate: echipă nouă = pagină nouă, **rândurile nu se rup**, capul de tabel se repetă, subsol „Generat la … · Pagina i / N”.
+- Numele fișierului: `[SIMULARE_]Echipe_<proiect>_<de>[_<până>][_CIORNA].pdf|xlsx` (fără diacritice și semne).
+
+**„Trimite”** — omul alege canalul și apasă; nimic nu pleacă singur (`echipeTrimitere.js`):
+
+- **Telefon**: meniul de partajare al sistemului cu fișierul (`navigator.canShare` / `share`, ca în `ttsFlux.js`), pornit direct din apăsare, cu fișierul pregătit dinainte. Anularea omului = „nu s-a trimis nimic”, nu eroare. Fără partajare de fișiere, butonul nu apare.
+- **Chat-ul ERP**: lista conversațiilor în care ești membru (motorul existent din `src/chat`, pornit doar când deschizi secțiunea), cele fără drept de scriere sunt doar de citit; vezi fișierul și textul (editabil, opțional), confirmi. Trimiterea folosește **exact** încărcarea de documente a chat-ului (`trimiteDocument`: verificarea fișierului, încărcarea, reluarea) și coada de texte; cheile sunt stabile (SHA-256 al fișierului + conversația → `clientIdPartajare`), deci dublu-clicul, „Reîncearcă” și retrimiterea aceluiași fișier nu dublează mesajul. Stările: se trimite (procent) / trimis ✓ / nu s-a trimis (motivul + „Reîncearcă” cu aceeași cheie) / „nu se știe încă” (rezultat necunoscut: motorul reia singur, cu aceeași cheie). Fișierul refuzat = nici textul nu pleacă. Închiderea ferestrei cât trimiterea e nelămurită cere confirmare. **În simulare chat-ul e oprit** (butonul dezactivat, motorul nu se creează).
+- **Calculator**: „Descarcă” + „Deschide mailul” (mailto cu subiect și text, fără destinatar) + „Deschide WhatsApp Web” (doar textul). Ecranul spune clar că fișierul **nu se atașează singur**.
+- Textele mesajelor nu conțin termeni tehnici; menționează ciornele, dacă există.
+
 ## Listele din „Nealocați”
 
 **Oamenii** pornesc din **ultima zi ANTERIOARĂ cu oameni prezenți** pontați pe șantierul proiectului (ziua de referință; zilele cu doar absențe se sar):
@@ -50,7 +77,7 @@ Căutarea caută în toate secțiunile. Ce e deja în echipe rămâne în echipe
 |---|---|---|
 | Oamenii | `employees` (activi) + `executie_alocari_personal` (alocările oficiale, pentru notă) | — |
 | Pontajul (oameni, ordinea, ziua de referință) | `pontaj_records` pe șantierul proiectului, ultimele 45 de zile până duminică | prezent / absent ca în `instruiriApi.js` |
-| Echipele zilei de referință | `instruiri_prezenta.echipa` | — |
+| Echipele zilei de referință | `instruiri_prezenta.echipa` (ziua de referință; fără echipe acolo: ultima zi anterioară cu echipe, în ultimele 45 de zile) | — |
 | Utilaje / mașini | toate `logistica_active` nevândute (inclusiv `non_motor`) + `logistica_categorii`; `logistica_alocari` aprobate pe șantier (ordinea secundară) | `activa()` / `detalii()` din `instruiriZilnice/utilajeMpApi.js`; mașini = `lib/tipuriMasini.js` |
 | Alimentările | `logistica_alimentari`: tot istoricul pe șantier până duminică + celelalte șantiere / fără șantier din ultimele 60 de zile | — |
 | Stare utilaj | `logistica_active.stare` | Functional / Nefunctional / In service (ca în Logistică) |
@@ -66,7 +93,7 @@ Mutarea unui utilaj între echipe **nu** schimbă `logistica_alocari` și nu mut
 Tabele **separate** de `executie_alocari_personal` și de `logistica_alocari` (planul nu e alocare formală și nu atinge pontajul):
 
 - `executie_echipe_plan` — un rând pe (proiect, săptămână): `proiect_id`, `saptamana` (lunea), `preluat_din` (ziua din care a pornit, NULL = pornit din pontaj / gol), `versiune` (incrementată de trigger la ORICE scriere), `actualizat_la`, `actualizat_de` (setat de server). `UNIQUE (proiect_id, saptamana)`.
-- `executie_echipe_plan_echipe` — echipele planului: `id`, `plan_id`, `nume`, `sarcina_tip` (`tronson` / `activitate` / `text`, CHECK), `sarcina_valoare`, `ordine`, `dizolvata` (boolean). Unicitate pe numele canonic (fără diacritice, litere mici) între echipele nedizolvate ale planului. **Fără** bifa „completă” în ce se preia.
+- `executie_echipe_plan_echipe` — echipele planului: `id`, `plan_id`, `nume`, `sarcina_tip` (`tronson` / `activitate` / `text`, CHECK), `sarcina_valoare`, `ordine`, `dizolvata` (boolean), `completa` (boolean, implicit `false`; cine / când o setează: serverul). Unicitate pe numele canonic (fără diacritice, litere mici) între echipele nedizolvate ale planului. Bifa „completă” **nu** se preia în săptămâna următoare.
 - `executie_echipe_plan_membri` — cine e în ce echipă, pe zi: `plan_id`, `zi`, `resursa_tip` (`om` / `utilaj` / `masina`), `resursa_id`, `echipa_id` (ce se vede), `echipa_baza_id` (ce se duce mai departe; diferit = excepție „doar ziua”), `ordine` (locul în echipă; se preia). **Cheie primară `(plan_id, zi, resursa_tip, resursa_id)`** = un om / utilaj are cel mult o echipă pe zi în planul proiectului (garantat de BD, nu doar de ecran). Lipsa rândului = „Nealocați”. CHECK: `zi` în săptămâna planului.
 
 Forma unei zile pentru preluare (aceeași în ecran și în BD): `ziPlanificata(plan, i)` = `{ zi, echipe, baza, exceptii, ordine }` (`ordine` = ordinea membrilor, explicită); ultima zi planificată = duminica ultimei săptămâni salvate dinaintea celei cerute.
@@ -79,8 +106,15 @@ Scriere **doar prin RPC** (fără drepturi de INSERT / UPDATE / DELETE pe tabele
   - versiune (CAS): `p_versiune_vazuta` ≠ versiunea curentă = conflict (cod dedicat), nimic scris; ecranul reîncarcă și arată ce s-a schimbat;
   - idempotență: cheie UUID per intenție + hash pe diferențe (aceeași cheie + alt conținut = eroare); rețea / timeout = rezultat necunoscut → se recitește starea, nu se retrimite orb;
   - zilele trecute (față de data serverului, ora României) se refuză și pe server, nu doar în ecran;
-  - `p_diferente` = exact ce produce `diferente()` din `echipePlanLogica.js` (echipe noi / dizolvate / redenumite / sarcini / mutări pe zi); toate aplicate într-o singură tranzacție + jurnal. Fiecare mutare pe zi poartă **ambele** componente, explicit: `{ cheie, zi, de, la, deBaza, laBaza, exceptie }` — `de` / `la` = ce se vede în ziua aceea (`echipa_id`), `deBaza` / `laBaza` = ce se preia mai departe (`echipa_baza_id`); `null` = Nealocați. Doar ce se vede NU ajunge: „doar ziua → C” și „de la ziua asta → B, apoi doar ziua → C” arată la fel în ziua aceea, dar săptămâna următoare preia A, respectiv B. `exceptie` = `la ≠ laBaza` (redundant, ca verificare).
-  - Pe server, fiecare mutare se verifică înainte de scriere: `de` / `deBaza` = starea curentă a rândului (altfel conflict, nimic scris), `exceptie` = `la ≠ laBaza` (altfel refuz), `la` / `laBaza` = echipe ale planului sau `null`. Rândul scris: `echipa_id = la`, `echipa_baza_id = laBaza`; ambele `null` = rândul se șterge. Referința de comportament (aceleași reguli, aceleași refuzuri): `aplicaDiferente(initial, dif)` din `echipePlanLogica.js`, verificată în teste pe secvențe aleatoare (mutări, echipe noi, dizolvări, redenumiri, sarcini) și în raportul generatorului din modul simulare.
+  - `p_diferente` = exact ce produce `diferente()` din `echipePlanLogica.js` (echipe noi / dizolvate / redenumite / sarcini / bife „completă” / mutări pe zi); toate aplicate într-o singură tranzacție + jurnal. Fiecare mutare pe zi poartă **ambele** componente, explicit: `{ cheie, zi, de, la, deBaza, laBaza, exceptie }` — `de` / `la` = ce se vede în ziua aceea (`echipa_id`), `deBaza` / `laBaza` = ce se preia mai departe (`echipa_baza_id`); `null` = Nealocați. Doar ce se vede NU ajunge: „doar ziua → C” și „de la ziua asta → B, apoi doar ziua → C” arată la fel în ziua aceea, dar săptămâna următoare preia A, respectiv B. `exceptie` = `la ≠ laBaza` (redundant, ca verificare).
+  - Bifa „completă” în diferență (**contract, decizia owner-ului 30.12.2026**; referința: `echipeSchimbate` / `diferente` / `aplicaDiferente` din `echipePlanLogica.js`):
+    - **echipă schimbată** în aceeași diferență = redenumită, cu sarcina schimbată sau cu un membru care intră / iese într-o zi (mutare cu `de ≠ la`: echipa `de` și echipa `la`). O mutare doar pe componenta de bază (`de = la`, se schimbă doar `deBaza` / `laBaza`) **nu** schimbă echipa.
+    - echipă schimbată **fără** intrare în `complete` = serverul îi **scoate** bifa, orice ar fi avut (regula serverului, nu a clientului).
+    - omul a **rebifat** echipa după schimbare = diferența trimite **explicit** `{ id, de: true, la: true }` (sau `{ id, de: false, la: true }` dacă nu era bifată la pornire); serverul aplică întâi regula, apoi intrarea.
+    - echipă neschimbată: intrare doar dacă bifa s-a schimbat (`de ≠ la`); echipa nouă pornește de la `false`.
+    - `de` = bifa echipei din planul de pornire (pe server: starea curentă, altfel conflict, nimic scris). Refuz (nimic scris): valori ne-booleene, intrare dublată, echipă inexistentă după diferență, `de = la` în afara cazului `{ true, true }` pe o echipă schimbată. `{ true, false }` pe o echipă schimbată e redundant și acceptat.
+    - săptămâna trecută în întregime nu se bifează / debifează.
+  - Pe server, fiecare mutare se verifică înainte de scriere: `de` / `deBaza` = starea curentă a rândului (altfel conflict, nimic scris), `exceptie` = `la ≠ laBaza` (altfel refuz), `la` / `laBaza` = echipe ale planului sau `null`. Rândul scris: `echipa_id = la`, `echipa_baza_id = laBaza`; ambele `null` = rândul se șterge. Referința de comportament (aceleași reguli, aceleași refuzuri): `aplicaDiferente(initial, dif)` din `echipePlanLogica.js`, verificată în teste pe secvențe aleatoare (mutări, echipe noi, dizolvări, redenumiri, sarcini, bife „completă”) și în raportul generatorului din modul simulare.
 - `fn_echipe_plan_verificari(p_proiect, p_saptamana)` (DEFINER, același drept): pe om și zi doar indicatorii necesari avertismentelor (concediu aprobat / în curs; autorizație de sudor valabilă / expirată / lipsă / fără dată), **fără** detaliile HR; plus, pentru liste, verdictul de pontaj (prezent / absent / nepontat) și informația de alimentare (ultima locală, „alt șantier” fără nume). Fără ea, managerii de proiect văd concediile și autorizațiile „neverificat” (azi le vede doar owner-ul / HR).
 - Citire: politici `SELECT` după accesul pe proiect (aceeași funcție ca restul Execuției); vederi `security_invoker`.
 - Revenire: `LOCK … NOWAIT`, refuz dacă există planuri salvate, `DROP` la tot ce s-a creat; probă apply → rollback → re-apply pe clonă.
@@ -88,20 +122,33 @@ Scriere **doar prin RPC** (fără drepturi de INSERT / UPDATE / DELETE pe tabele
 ## Ce NU face
 
 - Nu pontează, nu schimbă salarii, diurne, alocări formale de personal sau de utilaje, nu mută utilaje între șantiere.
-- Nu trimite nimic nimănui (fără notificări, mailuri, mesaje).
+- Nu trimite nimic singur (fără notificări, mailuri, mesaje automate): fișierul exportat pleacă doar când omul alege canalul și apasă; în simulare, nici în chat.
 - Nu rezolvă singur dublurile între proiecte: le arată ca avertisment.
 - În PR 1 nu salvează nimic; planul se pierde la reîncărcare (în simulare: la ieșirea din simulare).
 
 ## Limite cunoscute (PR 1)
 
+- Cât o trimitere în chat e în curs, orice apăsare pe un buton din afara filei (bara modulelor, ajunsă din tastatură) întreabă înainte; „nu” = apăsarea nu se execută.
 - Butonul „Înapoi” al browserului: cât există modificări nesalvate, fila pune o intrare-santinelă în istoric (aceeași adresă), deci primul „Înapoi” întreabă („rămân” o pune la loc, „plec” merge efectiv înapoi). Dacă pleci prin butoanele aplicației după ce ai confirmat, santinela rămâne în istoric ca o intrare dublă a aceleiași pagini (un „Înapoi” în plus, fără pierderi). Meniul altor module nu e oprit (aplicația folosește `BrowserRouter`, fără blocarea navigării).
 - „Alimentat pe alt șantier” se vede doar pentru alimentările din ultimele 60 de zile; pontajul se citește pe ultimele 45 de zile.
 - Starea ITP / revizia vine din vederea de azi (`CURRENT_DATE` pe server); data de expirare a ITP-ului se compară cu fiecare zi a planului.
 - Fila lăsată deschisă peste miezul nopții: ziua de azi (ora României) se recitește din ceas la fiecare aplicare (mutare, confirmare, anulare, refacere, dizolvare, redenumire, sarcină, echipă nouă) și o dată pe minut. Dacă s-a schimbat, operația nu se aplică, ecranul arată ziua nouă (zilele de dinainte cu 🔒) și omul o reia; un gest de tragere în curs se anulează. Un pas de anulare / refacere care ar schimba o zi devenită trecută nu se face. În pasul 2 serverul verifică oricum zilele trecute după data lui.
 - Rezumatul zilei numără doar resursele **din echipe** (cine stă la „Nealocați” nu lucrează); lipsurile de citire apar oricum în rândul verificărilor.
+- PDF-ul exportat e format din imagini de pagină (ca în CTC): textul nu se poate selecta sau căuta; ~0,3 MB pe pagină (12 echipe sintetice / 150 de oameni = 14 pagini, ~3,8 MB). Excelul are textul.
+- Cheile de trimitere în chat țin de **conținutul** fișierului: același fișier = același mesaj. Un fișier pregătit din nou într-un alt minut are altă „Generat la”, deci e alt fișier și ar pleca ca mesaj nou; de aceea închiderea ferestrei cu o trimitere nelămurită cere confirmare („verifică în conversație înainte să-l trimiți din nou”).
 
 ## Întrebări deschise
 
-- Pornirea din pontaj se face o dată pe săptămână (din ziua de referință a lunii) sau pe fiecare zi fără plan? Acum: pe săptămână; zilele din interior păstrează echipele (marcajele „nou / absent / nepontat” folosesc însă ziua anterioară fiecărei zile).
 - `executie_alocari_personal.echipa` să fie a treia sursă de echipe (după plan și instruiri)?
-- Ziua de referință are oameni pontați, dar nicio echipă în instruiri: acum toți pornesc din „Nealocați” (banda o spune). Să se caute echipele în ultima zi care **are** echipe în instruiri?
+
+## Decise (răspunsurile owner-ului, runda 2)
+
+- Fără plan salvat, echipele pornesc **o dată pe săptămână** (din ziua de referință a lunii); zilele din interior păstrează echipele (marcajele „nou / absent / nepontat” folosesc ziua anterioară fiecărei zile).
+- Ziua de referință are oameni pontați, dar **nicio echipă** în instruiri: se caută **ultima zi anterioară care are echipe** în `instruiri_prezenta`, în aceeași fereastră de 45 de zile. Oamenii rămân cei pontați în ziua de referință; doar echipa fiecăruia vine din ziua mai veche (cine nu apare acolo stă la „Nealocați”, cine era în echipă atunci dar nu e pontat acum nu intră). Banda e galbenă și numește ambele zile. Nicio zi cu echipe în fereastră = toți la „Nealocați”, cu banda care o spune; citirea eșuată = „echipele din instruiri nu s-au putut citi” (nu „fără echipe”).
+- Fereastra de 60 de zile pentru „alimentat pe alt șantier” rămâne.
+
+## Decise (răspunsurile owner-ului, export)
+
+- PDF-ul rămâne format din **imagini de pagină** (varianta A): diacriticele corecte, textul nu se poate selecta; Excelul are textul.
+- „Exportă / Trimite” îl vede **oricine vede fila** (varianta A); fără drept separat.
+- Bifa „completă” ține de săptămână: în săptămâna trecută în întregime nu se pune și nu se scoate (refuz și în logică, nu doar în ecran); o zi trecută dintr-o săptămână în curs nu o blochează. Anularea / refacerea unui pas cu bifa, după ce săptămâna a trecut între timp, nu se face.
