@@ -10,7 +10,9 @@ import {
   ziRoAzi, luniaSaptamanii, adaugaZile, ZILE_SCURT, fmtZi, fmtZiAn, MODURI, MOD_IMPLICIT, TIPURI_SARCINA, muta, echipaNoua, redenumeste, seteazaSarcina, dizolva,
   coloaneZi, istoricNou, aplica, anuleaza, reface, diferente, calculeazaAvertismente, rezumatAvertismente, graveDeConfirmat, NIVELURI,
   numaratori, potrivesteFiltru, numeEchipa, eSudor, genereazaSintetic, ruleazaMutariAleatoare, preiaPlan, ultimaZiPlanificata, ziTrecuta, eExceptie,
+  marcheazaCompleta, echipeComplete, bifePierdute, avertismenteEchipa,
 } from './echipePlanLogica.js'
+import EchipeExport from './EchipeExport.jsx'
 import { incarcaPlanProiect, FEREASTRA_PONTAJ_ZILE } from './echipePlanDate.js'
 import { pontajPeZile, ordineUtilaje, sectiuniNealocati, marcajeZi } from './echipePlanListe.js'
 import { activa, ultimulCastiga } from '../instruiriZilnice/utilajeMpApi.js'
@@ -81,8 +83,8 @@ const Cartonas = memo(function Cartonas({ r, av, marc, exceptie, selectat, onCom
   )
 })
 
-// ── Antetul unei echipe: nume, sarcină, numărători, redenumire / sarcină / dizolvare ──
-function AntetEchipa({ echipa, nr, rez, onRedenumeste, onSarcina, onDizolva, blocat }) {
+// ── Antetul unei echipe: nume, sarcină, numărători, bifa „Echipă completă”, redenumire / sarcină / dizolvare ──
+function AntetEchipa({ echipa, nr, rez, onRedenumeste, onSarcina, onDizolva, onCompleta, blocat }) {
   const [edit, setEdit] = useState(null)   // null | { nume, tip, valoare }
   const nrTxt = `👷 ${nr.oameni} · 🔥 ${nr.sudori} · 🚜 ${nr.utilaje}` + (nr.masini ? ` · 🚗 ${nr.masini}` : '')
   if (!echipa) {
@@ -133,19 +135,25 @@ function AntetEchipa({ echipa, nr, rez, onRedenumeste, onSarcina, onDizolva, blo
         {rez && rez.grav > 0 && <span style={{ color: G.red, marginLeft: 6 }}>⛔ {rez.grav}</span>}
         {rez && rez.atentie > 0 && <span style={{ color: G.yellow, marginLeft: 6 }}>⚠ {rez.atentie}</span>}
       </div>
+      <label data-test={'completa-' + echipa.id} style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 5, fontSize: 12, fontWeight: 700, cursor: blocat ? 'default' : 'pointer',
+        color: echipa.completa ? G.green : G.muted }} title={blocat ? 'Săptămână trecută: doar citire' : 'Bifează când echipa e gata pe săptămâna aceasta; orice schimbare a echipei scoate bifa'}>
+        <input type="checkbox" checked={echipa.completa === true} disabled={blocat} onChange={e => onCompleta(echipa.id, e.target.checked)}
+          aria-label={'Echipă completă: ' + echipa.nume} style={{ width: 17, height: 17, margin: 0 }} />
+        {echipa.completa ? '✓ Echipă completă' : 'Echipă completă'}
+      </label>
     </div>
   )
 }
 
 // ── O coloană (Nealocați sau o echipă) = țintă de tras. Nealocați are secțiuni (deschise / pliate); căutarea le deschide pe toate. ──
-const Coloana = memo(function Coloana({ idTinta, echipa, chei, sectiuni, deschise, onPliaza, cautareActiva, totalChei, resurse, harta, marcaje, plan, ziIdx, selectie, onComuta, onApasa, nr, rez, ingust, onRedenumeste, onSarcina, onDizolva, blocat }) {
+const Coloana = memo(function Coloana({ idTinta, echipa, chei, sectiuni, deschise, onPliaza, cautareActiva, totalChei, resurse, harta, marcaje, plan, ziIdx, selectie, onComuta, onApasa, nr, rez, ingust, onRedenumeste, onSarcina, onDizolva, onCompleta, blocat }) {
   const card = c => <Cartonas key={c} r={resurse[c]} av={harta[c]?.[ziIdx] || []} marc={marcaje[c]} exceptie={eExceptie(plan, c, ziIdx)} selectat={selectie.has(c)} onComuta={onComuta} onApasa={onApasa} />
   const nimic = <div style={{ fontSize: 12, color: G.dim, textAlign: 'center', padding: '14px 4px' }}>{totalChei ? 'Nimic pe filtrul ales' : 'Trage aici'}</div>
   return (
     <div data-tinta={idTinta} data-coloana={idTinta}
       style={{ flex: ingust ? '0 0 100%' : '0 0 260px', width: ingust ? '100%' : 260, scrollSnapAlign: 'start', background: G.surface,
         border: `1px solid ${G.border}`, borderRadius: 10, display: 'flex', flexDirection: 'column', boxSizing: 'border-box' }}>
-      <AntetEchipa echipa={echipa} nr={nr} rez={rez} onRedenumeste={onRedenumeste} onSarcina={onSarcina} onDizolva={onDizolva} blocat={blocat} />
+      <AntetEchipa echipa={echipa} nr={nr} rez={rez} onRedenumeste={onRedenumeste} onSarcina={onSarcina} onDizolva={onDizolva} onCompleta={onCompleta} blocat={blocat} />
       <div data-derulare="1" style={{ padding: 8, overflowY: 'auto', maxHeight: ingust ? '62vh' : '64vh', minHeight: 80 }}>
         {sectiuni ? (<>
           {sectiuni.map(s => {
@@ -170,7 +178,8 @@ const Coloana = memo(function Coloana({ idTinta, echipa, chei, sectiuni, deschis
   )
 })
 
-export default function EchipeTab({ proiect, client, isOwner = false, acum = () => new Date(), intarziereTactil = 400 }) {
+// optiuniPdf / nav / creeazaMotor: doar pentru teste (măsurarea PDF-ului, navigator.share, motorul chat-ului)
+export default function EchipeTab({ proiect, client, isOwner = false, acum = () => new Date(), intarziereTactil = 400, optiuniPdf, nav, creeazaMotor }) {
   const proiectId = proiect?.id ?? null
   const [luni, setLuni] = useState(() => luniaSaptamanii(ziRoAzi(acum())))
   const [simulare, setSimulare] = useState(false)
@@ -185,6 +194,8 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   const [cautare, setCautare] = useState('')
   const [selectie, setSelectie] = useState(() => new Set())
   const [confirmare, setConfirmare] = useState(null)
+  const [confirmaCompleta, setConfirmaCompleta] = useState(null)   // { id, nume, av, plan }: bifa unei echipe cu avertismente GRAVE
+  const [exportDeschis, setExportDeschis] = useState(false)
   const [mesaj, setMesaj] = useState(null)
   const [raport, setRaport] = useState(null)
   const [gen, setGen] = useState({ n: '1000', samanta: '7' })
@@ -221,7 +232,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   useEffect(() => {
     if (!isOwner || proiectId == null) return undefined
     const g = cititor.current.nou()
-    setDate(null); setIst(null); setEroare(null); setSelectie(new Set()); setRaport(null); setConfirmare(null); setMesaj(null)
+    setDate(null); setIst(null); setEroare(null); setSelectie(new Set()); setRaport(null); setConfirmare(null); setConfirmaCompleta(null); setExportDeschis(false); setMesaj(null)
     const mem = simulare ? (memorie.current[cheieMem] ||= {}) : {}
     const ziPreluare = ultimaZiPlanificata(mem, luni)   // în pasul 2: ultima zi planificată din BD; acum doar memoria simulării
     ;(async () => {
@@ -269,14 +280,18 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   const hartaRef = useRef(null); hartaRef.current = harta
 
   // ── operațiile pe plan (refuz = mesaj, planul neschimbat) ──
-  const ruleaza = useCallback((fn, textOk) => {
+  // Orice operație care schimbă o echipă bifată „completă” îi scoate bifa (logica): mesajul o spune VIZIBIL (galben), cu numele echipelor.
+  const ruleaza = useCallback((fn, textOk, { bifaExplicita = false } = {}) => {
     const cur = istRef.current
     if (!cur) return null
     const r = fn(cur.prezent)
     if (!r.ok) { arata('Nu s-a schimbat nimic: ' + r.motiv, r.motiv === 'deja acolo' ? 'info' : 'err'); return r }
     const nou = aplica(cur, r, { limita: LIMITA_ISTORIC })
     istRef.current = nou; setIst(nou)
-    if (textOk) arata(typeof textOk === 'function' ? textOk(r) : textOk)
+    const pierdute = bifaExplicita ? [] : bifePierdute(cur.prezent, r.plan)
+    const txtP = pierdute.length ? `${pierdute.map(e => `„${e.nume}”`).join(', ')} nu mai ${pierdute.length === 1 ? 'e marcată completă' : 'sunt marcate complete'}: echipa s-a schimbat (bifează din nou când e gata)` : ''
+    const txt = textOk ? (typeof textOk === 'function' ? textOk(r) : textOk) : ''
+    if (txt || txtP) arata([txt, txtP].filter(Boolean).join(' · '), txtP ? 'warn' : 'ok')
     return r
   }, [arata])
   const aplicaMutarea = useCallback((chei, tinta, optiuni) => {
@@ -326,6 +341,17 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
     const e = p?.echipe.find(x => x.id === id)
     if (!e || !window.confirm(`Dizolvi „${e.nume}” de azi încolo? Membrii ei merg la Nealocați; zilele trecute rămân cum au fost. Se poate anula.`)) return
     ruleaza(x => dizolva(x, id, { azi: aziRef.current }), r => (r.ramane ? `„${e.nume}” e goală de azi încolo (rămâne în zilele trecute)` : `„${e.nume}” dizolvată; membrii sunt la Nealocați`))
+  }, [ruleaza])
+  // bifa „Echipă completă”: la bifare se arată avertismentele echipei (zilele în care se mai poate schimba); cele GRAVE se confirmă într-o fereastră
+  const laCompleta = useCallback((id, val) => {
+    const p = istRef.current?.prezent
+    const e = p?.echipe.find(x => x.id === id)
+    if (!e) return
+    if (!val) { ruleaza(x => marcheazaCompleta(x, id, false), `„${e.nume}” nu mai e marcată completă`, { bifaExplicita: true }); return }
+    const av = avertismenteEchipa(p, hartaRef.current, id, { azi: aziRef.current })
+    if (av.grav.length) { setConfirmaCompleta({ id, nume: e.nume, av, plan: p }); return }
+    const rest = [av.atentie.length && `⚠ ${av.atentie.length} de atenție`, av.neverificat.length && `? ${av.neverificat.length} neverificate`].filter(Boolean)
+    ruleaza(x => marcheazaCompleta(x, id, true), `„${e.nume}” e marcată completă` + (rest.length ? ` (avertismente: ${rest.join(', ')} — vezi cartonașele)` : ' (fără avertismente)'), { bifaExplicita: true })
   }, [ruleaza])
   const laPliere = useCallback((s, deschisa) => setDeschise(prev => ({ ...prev, [s.id]: !deschisa })), [])
   // căutarea nouă: secțiunile revin la implicit (toate deschise cât se caută), ca rezultatul să nu stea ascuns într-o secțiune pliată
@@ -406,6 +432,8 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
         <button style={{ ...S.btn, background: simulare ? G.orange : G.card2, color: simulare ? G.bg : G.orange, borderColor: G.orange }} onClick={comutaSimulare} data-test="buton-simulare">
           🧪 {simulare ? 'Ieși din simulare' : 'Simulare'}
         </button>
+        <button disabled={!plan} onClick={() => setExportDeschis(true)} data-test="buton-export" title="Excel sau PDF; apoi îl trimiți tu: telefon, chat-ul ERP, mail, WhatsApp"
+          style={{ ...S.btn, color: G.teal, borderColor: G.teal + '88' }}>📤 Exportă / Trimite</button>
         <button disabled title="Salvarea vine în pasul următor" data-test="buton-salveaza" style={{ ...S.btn, opacity: 0.55, cursor: 'not-allowed' }}>💾 Salvează</button>
         <span style={{ fontSize: 11, color: G.muted }}>Salvarea vine în pasul următor</span>
       </div>
@@ -443,6 +471,13 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
 
       {plan && (<>
         <BandaPreluare plan={plan} date={date} saptTrecuta={saptTrecuta} modificat={modificat} />
+        {plan.echipe.length > 0 && (() => {
+          const n = echipeComplete(plan)
+          return <div data-test="numarator-complete" style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8, color: n.complete === n.total ? G.green : G.text }}>
+            {n.complete === n.total ? '✅' : '☐'} {n.complete} din {n.total} {n.total === 1 ? 'echipă completă' : 'echipe complete'}
+            <span style={{ fontWeight: 500, color: G.muted }}> (pe săptămâna aceasta)</span>
+          </div>
+        })()}
         {/* ── ziua + modul mutării ── */}
         <div style={{ display: 'flex', gap: 6, flexWrap: ingust ? 'nowrap' : 'wrap', overflowX: 'auto', marginBottom: 8, paddingBottom: 2 }}>
           {zile.map((z, i) => (
@@ -492,7 +527,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
               </span>
             ))}
         </div>}
-        {modificat && <div data-test="nesalvat" style={{ fontSize: 11.5, color: G.yellow, marginBottom: 6 }}>● {dif ? dif.mutari.length + dif.echipeNoi.length + dif.echipeDizolvate.length + dif.redenumite.length + dif.sarcini.length : 0} modificări nesalvate</div>}
+        {modificat && <div data-test="nesalvat" style={{ fontSize: 11.5, color: G.yellow, marginBottom: 6 }}>● {dif ? dif.mutari.length + dif.echipeNoi.length + dif.echipeDizolvate.length + dif.redenumite.length + dif.sarcini.length + (dif.complete?.length || 0) : 0} modificări nesalvate</div>}
 
         {/* ── rezumatul verificărilor și al avertismentelor zilei ── */}
         <RezumatVerificari ctx={date.ctx} liste={liste} rezumat={rezumat} corectii={date.corectii} zi={zile[ziIdx]} resurseNeverificate={resurseNeverificate} compact={ingust} />
@@ -510,7 +545,8 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
             <button style={S.btn} onClick={() => setSelectie(new Set())} data-test="deselecteaza">Deselectează</button>
           </div>
         )}
-        {mesaj && <div data-test="echipe-mesaj" style={{ fontSize: 12.5, marginBottom: 8, color: mesaj.tip === 'err' ? G.red : mesaj.tip === 'info' ? G.muted : G.green }}>{mesaj.text}</div>}
+        {mesaj && <div data-test="echipe-mesaj" data-tip={mesaj.tip} style={{ fontSize: 12.5, marginBottom: 8, color: mesaj.tip === 'err' ? G.red : mesaj.tip === 'info' ? G.muted : mesaj.tip === 'warn' ? G.yellow : G.green,
+          ...(mesaj.tip === 'warn' ? { background: G.yellow + '18', border: `1px solid ${G.yellow}88`, borderRadius: 8, padding: '6px 10px' } : {}) }}>{mesaj.text}</div>}
 
         {/* ── bara de echipe: ținte de tras + navigare (pe telefon: o echipă pe ecran) ── */}
         <BaraEchipe plan={plan} coloane={coloane} ingust={ingust} />
@@ -522,7 +558,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
               <Coloana key={id} idTinta={e ? e.id : TINTA_NEALOCATI} echipa={e} chei={filtrate[id]} sectiuni={e ? null : sectiuni} deschise={deschise} onPliaza={laPliere}
                 cautareActiva={!!cautare.trim()} totalChei={coloane[id].length} resurse={plan.resurse} harta={harta} marcaje={marcaje} plan={plan} ziIdx={ziIdx}
                 selectie={selectie} onComuta={comuta} onApasa={laApasare} nr={numaratori(plan, coloane[id])} rez={e ? rezumat?.peEchipa[e.id] : null} ingust={ingust}
-                onRedenumeste={laRedenumire} onSarcina={laSarcina} onDizolva={laDizolvare} blocat={saptTrecuta} />
+                onRedenumeste={laRedenumire} onSarcina={laSarcina} onDizolva={laDizolvare} onCompleta={laCompleta} blocat={saptTrecuta} />
             )
           })}
         </div>
@@ -542,6 +578,33 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
             </div>
           </div>
         </div>
+      )}
+      {confirmaCompleta && plan && (
+        <div data-test="confirmare-completa" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.7)', zIndex: 2000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+          <div style={{ background: G.surface, border: `1px solid ${G.red}`, borderRadius: 12, padding: 16, maxWidth: 540, width: '100%', maxHeight: '80vh', overflowY: 'auto' }}>
+            <div style={{ fontWeight: 800, color: G.red, marginBottom: 8 }}>⛔ „{confirmaCompleta.nume}” are avertismente grave — o marchezi completă?</div>
+            {[['grav', '⛔', G.red], ['atentie', '⚠', G.yellow], ['neverificat', '?', G.muted]].map(([k, semn, cul]) => confirmaCompleta.av[k].length > 0 && (
+              <ul key={k} data-test={'completa-av-' + k} style={{ margin: '0 0 10px 18px', padding: 0, fontSize: 12.5, color: cul }}>
+                {confirmaCompleta.av[k].slice(0, 12).map((g, i) => <li key={i}>{semn} {plan.resurse[g.cheie]?.eticheta} · {fmtZi(g.zi)}: {g.text}</li>)}
+                {confirmaCompleta.av[k].length > 12 && <li>… și încă {confirmaCompleta.av[k].length - 12}</li>}
+              </ul>
+            ))}
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button style={S.btn} data-test="completa-nu" onClick={() => { setConfirmaCompleta(null); arata('Bifa nu s-a pus; nimic schimbat', 'info') }}>Renunță</button>
+              <button style={{ ...S.btn, background: G.red, color: '#fff' }} data-test="completa-da" onClick={() => {
+                const c = confirmaCompleta; setConfirmaCompleta(null)
+                // planul s-a schimbat între timp (alt gest, anulare): avertismentele confirmate nu mai sunt cele de acum → nimic, se bifează din nou
+                if (istRef.current?.prezent !== c.plan) { arata('Planul s-a schimbat între timp: bifa nu s-a pus; bifează din nou', 'err'); return }
+                ruleaza(x => marcheazaCompleta(x, c.id, true), `„${c.nume}” e marcată completă (avertismentele grave confirmate)`, { bifaExplicita: true })
+              }}>Marchează completă oricum</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {exportDeschis && plan && (
+        <EchipeExport plan={plan} ziIdx={ziIdx} simulare={simulare} client={client} acum={acum} onInchide={() => setExportDeschis(false)}
+          proiect={simulare && sursa === 'sintetic' ? { cod_intern: 'SINTETIC', nume: 'Date sintetice' } : proiect}
+          optiuniPdf={optiuniPdf} {...(nav ? { nav } : {})} {...(creeazaMotor ? { creeazaMotor } : {})} />
       )}
     </div>
   )
@@ -578,7 +641,7 @@ function BaraEchipe({ plan, coloane, ingust }) {
   const duLa = id => globalThis.document?.querySelector(`[data-coloana="${id}"]`)?.scrollIntoView?.({ behavior: 'smooth', inline: 'start', block: 'nearest' })
   return (
     <div data-derulare="1" data-test="bara-echipe" style={{ display: 'flex', gap: 6, overflowX: 'auto', marginBottom: 8, paddingBottom: 2, position: ingust ? 'sticky' : 'static', top: ingust ? 60 : undefined, zIndex: 15, background: G.bg }}>
-      {[{ id: TINTA_NEALOCATI, col: 'null', nume: 'Nealocați' }, ...plan.echipe.map(e => ({ id: e.id, col: e.id, nume: e.nume }))].map(e => (
+      {[{ id: TINTA_NEALOCATI, col: 'null', nume: 'Nealocați' }, ...plan.echipe.map(e => ({ id: e.id, col: e.id, nume: (e.completa ? '✓ ' : '') + e.nume }))].map(e => (
         <button key={e.id} data-tinta={e.id} data-bara={e.id} onClick={() => duLa(e.id)} style={{ ...S.chip, flexShrink: 0, padding: ingust ? '9px 12px' : '5px 10px' }}
           title={ingust ? 'Apasă ca să mergi la echipă; trage aici ca să muți în ea' : 'Trage aici ca să muți în echipă'}>
           {e.nume} <span style={{ color: G.muted }}>({coloane[e.col]?.length ?? 0})</span>

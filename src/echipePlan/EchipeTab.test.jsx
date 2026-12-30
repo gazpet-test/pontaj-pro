@@ -6,6 +6,9 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import EchipeTab from './EchipeTab.jsx'
 import { poatePleca, armeazaInapoi } from './gardaParasire.js'
+import * as XLSXmod from 'xlsx-js-style'
+
+const XLSX = XLSXmod.default || XLSXmod
 
 let JSDOM = null
 for (const s of [import.meta.url, process.env.REDARI_JSDOM_DIR && path.join(process.env.REDARI_JSDOM_DIR, 'package.json')].filter(Boolean)) { try { JSDOM = createRequire(s)('jsdom').JSDOM; break } catch { /* următoarea sursă */ } }
@@ -60,7 +63,7 @@ function tabeleDeBaza() {
 }
 // client fals: citiri cu filtrele folosite de echipePlanDate.js (inclusiv `or(...)` pe șantier / dată de final); ORICE scriere = excepție + înregistrată.
 // `erori` se poate schimba în timpul testului (citire eșuată la încărcarea următoare); `limita` = plafonul serverului (ca max-rows).
-function clientFals({ T = tabeleDeBaza(), erori = {}, poarta = null, limita = 1000 } = {}) {
+function clientFals({ T = tabeleDeBaza(), erori = {}, poarta = null, limita = 1000, sesiune = { user: { id: 'uid-sintetic' } } } = {}) {
   const scrieri = [], citiri = []
   const scrie = nume => (...a) => { scrieri.push([nume, ...a]); throw new Error('SCRIERE INTERZISĂ: ' + nume) }
   const conditie = s => {
@@ -99,7 +102,7 @@ function clientFals({ T = tabeleDeBaza(), erori = {}, poarta = null, limita = 10
     }
     return q
   }
-  return { scrieri, citiri, erori, from, rpc: scrie('rpc'), storage: { from: () => ({ upload: scrie('storage.upload'), remove: scrie('storage.remove') }) }, functions: { invoke: scrie('functions.invoke') } }
+  return { scrieri, citiri, erori, from, auth: { getSession: async () => ({ data: { session: sesiune }, error: null }) }, rpc: scrie('rpc'), storage: { from: () => ({ upload: scrie('storage.upload'), remove: scrie('storage.remove') }) }, functions: { invoke: scrie('functions.invoke') } }
 }
 
 let curata = []
@@ -136,7 +139,7 @@ async function monteaza(client, props = {}) {
   const doarma = ms => act(async () => { await new Promise(r => setTimeout(r, ms)) })
   const fereastra = async tip => { await act(async () => { j.window.dispatchEvent(new j.window.Event(tip)) }); await asteapta() }
   const telefon = async () => { Object.defineProperty(j.window, 'innerWidth', { value: 390, configurable: true }); await fereastra('resize') }
-  return { j, d, q, apasa, alege, scrieText, card, coloanaLui, sectiuneaLui, coloana, coloaneIds, pointer, subDeget, tasta, doarma, fereastra, telefon, asteapta, confirmari, text: () => d.body.textContent }
+  return { j, d, q, act, apasa, alege, scrieText, card, coloanaLui, sectiuneaLui, coloana, coloaneIds, pointer, subDeget, tasta, doarma, fereastra, telefon, asteapta, confirmari, text: () => d.body.textContent }
 }
 // tras cu mouse-ul: apăsare pe cartonaș, mișcare peste 5 px, eliberare peste țintă
 async function trageMouse(u, cheie, tinta) {
@@ -549,6 +552,262 @@ dom('EchipeTab — fila „👥 Echipe” (doar citiri + simulare; echipele răm
     await u.scrieText(u.q('cautare'), 'utilaj 007'); expect([...u.d.querySelectorAll('[data-cartonas]')].map(e => e.getAttribute('data-cartonas'))).toEqual(['u:7'])
     await u.apasa(u.q('buton-simulare')); expect(u.q('banda-simulare')).toBeNull()
     expect(c.scrieri).toEqual([])
+  })
+})
+
+// ── „Echipă completă”, exportul și trimiterea ──
+// motorul de chat FALS (aceeași formă ca src/chat/chatMotor.js: stare / aboneaza / trimiteDocument / trimiteText / reincearca): nu atinge rețeaua,
+// jurnalizează fiecare cerere; testul decide rezultatul serverului (confirmat / refuzat / necunoscut)
+const CONV = [{ id: 11, name: 'Șantier test', last_message_at: '2027-03-20T08:00:00Z' }, { id: 12, name: 'Direct fără drept', direct: true, poate_scrie: false, last_message_at: '2027-03-24T08:00:00Z' },
+  { id: 13, name: 'Birou', last_message_at: '2027-03-23T08:00:00Z' }]
+function motorFals({ chats = CONV, refuzDoc = null } = {}) {
+  const j = { creari: [], porniri: 0, opriri: 0, doc: [], text: [], reia: [] }
+  let st = { chats, chatsIncarcat: true, chatsEroare: null, documente: [], coada: [] }
+  const asc = new Set()
+  const set = p => { st = { ...st, ...p }; asc.forEach(f => f()) }
+  const schimba = (cid, f) => set({ documente: st.documente.map(x => (x.client_id === cid ? f(x) : x)).filter(Boolean), coada: st.coada.map(x => (x.client_id === cid ? f(x) : x)).filter(Boolean) })
+  const m = {
+    porneste: () => { j.porniri++ }, opreste: () => { j.opriri++ },
+    aboneaza: f => { asc.add(f); return () => asc.delete(f) }, stare: () => st,
+    trimiteDocument: async (chatId, fisier, { clientId }) => {
+      j.doc.push({ chatId, nume: fisier.name, marime: fisier.size, clientId })
+      if (refuzDoc) return { ok: false, motiv: refuzDoc }
+      set({ documente: [...st.documente, { client_id: clientId, stare: 'asteptare', progres: 0.4, incercari: 1 }] }); return { ok: true, client_id: clientId }
+    },
+    trimiteText: (chatId, text, { clientId }) => { j.text.push({ chatId, text, clientId }); set({ coada: [...st.coada, { client_id: clientId, stare: 'asteptare', incercari: 0 }] }); return { ok: true } },
+    reincearca: cid => { j.reia.push(cid); schimba(cid, x => ({ ...x, stare: 'asteptare', motiv: null, incercari: 0, rpcNecunoscut: false })) },
+  }
+  return {
+    fabrica: arg => { j.creari.push(arg.userId); return m }, j,
+    confirma: cid => schimba(cid, () => null), esueaza: (cid, motiv) => schimba(cid, x => ({ ...x, stare: 'esuat', motiv })), nesigur: cid => schimba(cid, x => ({ ...x, rpcNecunoscut: true })),
+  }
+}
+// meniul de partajare FALS: `window.event` = evenimentul în curs → dovada că share() e chemat DIRECT din apăsare (fără așteptare între ele)
+function navFals() {
+  const apeluri = []; let w = null
+  return { apeluri, fereastra: x => { w = x }, nav: { canShare: d => Array.isArray(d?.files) && d.files.length === 1, share: d => { apeluri.push({ ...d, din: w?.event?.type || null }); return Promise.resolve() } } }
+}
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const estimeazaPdf = date => date.echipe.map(e => ({ hAntet: 150, hAntetCont: 54, hCap: 22, randuri: (e.randuri.length ? e.randuri : [null]).map(() => 18) }))
+async function pana(u, cond, pasi = 200) { for (let i = 0; i < pasi && !cond(); i++) await u.doarma(5); expect(cond()).toBe(true) }
+async function pregatesteExportul(u, { format = 'xlsx', ce = null, perioada = null } = {}) {
+  if (!u.q('export')) await u.apasa(u.q('buton-export'))
+  await u.apasa(u.q(format === 'xlsx' ? 'export-xlsx' : 'export-pdf'))
+  if (ce) await u.apasa(u.q('export-ce-' + ce))
+  if (perioada) await u.apasa(u.q(perioada === 'zi' ? 'export-zi' : 'export-sapt'))
+  await u.apasa(u.q('export-pregateste'))
+  await pana(u, () => !!u.q('export-fisier') || !!u.q('export-eroare'))
+  expect(u.q('export-eroare')).toBeNull()
+}
+const textExcel = async f => {
+  const wb = XLSX.read(new Uint8Array(await f.arrayBuffer()), { type: 'array' })
+  return { wb, celule: wb.SheetNames.flatMap(n => Object.entries(wb.Sheets[n]).filter(([k]) => !k.startsWith('!')).map(([, v]) => v)) }
+}
+const bifa = (u, id) => u.q('completa-' + id).querySelector('input')
+
+dom('EchipeTab — „Echipă completă”, export, trimitere (omul alege canalul; nimic automat)', () => {
+  it('bifa: avertismentele GRAVE se confirmă („Renunță” = nebifat), numărătorul „N din M”; echipa fără avertismente se bifează direct; debifarea e directă', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    expect(u.q('numarator-complete').textContent).toMatch(/☐ 0 din 2 echipe complete/)
+    await u.apasa(bifa(u, 'p:A'))
+    expect(u.q('confirmare-completa').textContent).toMatch(/„Echipa A” are avertismente grave/)
+    expect(u.q('completa-av-grav').textContent).toMatch(/concediu aprobat/)
+    await u.apasa(u.q('completa-nu'))
+    expect(u.q('confirmare-completa')).toBeNull(); expect(bifa(u, 'p:A').checked).toBe(false); expect(u.q('numarator-complete').textContent).toMatch(/0 din 2/); expect(u.q('nesalvat')).toBeNull()
+    await u.apasa(bifa(u, 'p:A')); await u.apasa(u.q('completa-da'))
+    expect(bifa(u, 'p:A').checked).toBe(true); expect(u.q('completa-p:A').textContent).toMatch(/✓ Echipă completă/)
+    expect(u.q('echipe-mesaj').textContent).toMatch(/„Echipa A” e marcată completă \(avertismentele grave confirmate\)/)
+    expect(u.q('numarator-complete').textContent).toMatch(/☐ 1 din 2/); expect(u.q('nesalvat').textContent).toMatch(/1 modificări nesalvate/)
+    // echipă nouă, goală: nimic de avertizat → bifată direct
+    await u.apasa(u.q('echipa-noua')); await u.scrieText(u.q('echipa-noua-nume'), 'Echipa Noua'); await u.apasa(u.q('echipa-noua-ok'))
+    const nou = u.coloaneIds().find(x => /^n\d+$/.test(x))
+    await u.apasa(bifa(u, nou)); expect(u.q('confirmare-completa')).toBeNull()
+    expect(u.q('echipe-mesaj').textContent).toMatch(/„Echipa Noua” e marcată completă \(fără avertismente\)/); expect(u.q('numarator-complete').textContent).toMatch(/2 din 3/)
+    await u.apasa(bifa(u, nou)); expect(bifa(u, nou).checked).toBe(false); expect(u.q('echipe-mesaj').getAttribute('data-tip')).toBe('ok')
+    // bifa pe p:B confirmată pe un plan schimbat între timp (anulare în spatele ferestrei) = refuz: avertismentele confirmate nu mai sunt cele de acum
+    await u.apasa(bifa(u, 'p:B')); expect(u.q('confirmare-completa')).not.toBeNull()
+    await u.apasa(u.q('anuleaza')); await u.apasa(u.q('completa-da'))
+    expect(u.q('echipe-mesaj').textContent).toMatch(/Planul s-a schimbat între timp: bifa nu s-a pus/); expect(bifa(u, 'p:B').checked).toBe(false)
+    expect(u.q('numarator-complete').textContent).toMatch(/2 din 3/)   // anularea a readus bifa echipei noi
+    expect(c.scrieri).toEqual([])
+  })
+  it('orice schimbare a echipei bifate îi scoate bifa, cu mesaj VIZIBIL (galben); echipa neatinsă o păstrează; anularea o readuce; săptămâna următoare pornește nebifată', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    await u.apasa(u.q('buton-simulare'))
+    for (const id of ['p:A', 'p:B']) { await u.apasa(bifa(u, id)); await u.apasa(u.q('completa-da')) }
+    expect(u.q('numarator-complete').textContent).toMatch(/✅ 2 din 2/)
+    await u.apasa(u.d.querySelector('[data-bifa="o:104"]')); await u.alege(u.q('muta-in'), 'p:B'); await u.apasa(u.q('muta-in-ok'))
+    if (u.q('confirmare')) await u.apasa(u.q('confirmare-da'))
+    expect(u.coloanaLui('o:104')).toBe('p:B'); expect(bifa(u, 'p:B').checked).toBe(false); expect(bifa(u, 'p:A').checked).toBe(true)
+    const m = u.q('echipe-mesaj'); expect(m.getAttribute('data-tip')).toBe('warn')
+    expect(m.textContent).toMatch(/„Echipa B” nu mai e marcată completă: echipa s-a schimbat \(bifează din nou când e gata\)/)
+    expect(u.q('numarator-complete').textContent).toMatch(/☐ 1 din 2/)
+    await u.apasa(u.q('anuleaza')); expect(bifa(u, 'p:B').checked).toBe(true); expect(u.coloanaLui('o:104')).toBe('nealocati')
+    await u.apasa(u.q('reface')); expect(bifa(u, 'p:B').checked).toBe(false)
+    // redenumirea echipei bifate scoate și ea bifa
+    await u.apasa(u.q('edit-p:A')); await u.scrieText(u.q('antet-nume'), 'Echipa Sudură'); await u.apasa(u.q('antet-salveaza'))
+    expect(bifa(u, 'p:A').checked).toBe(false); expect(u.q('echipe-mesaj').textContent).toMatch(/„Echipa Sudură” nu mai e marcată completă/)
+    await u.apasa(u.q('anuleaza')); expect(bifa(u, 'p:A').checked).toBe(true)
+    // săptămâna următoare (simulare): echipele trec, bifa NU
+    await u.apasa(u.q('sapt-inainte')); expect(u.q('saptamana').textContent).toBe('29.03 – 04.04.2027')
+    expect(u.coloaneIds()).toEqual(['nealocati', 'p:A', 'p:B']); expect(bifa(u, 'p:A').checked).toBe(false); expect(u.q('numarator-complete').textContent).toMatch(/0 din 2/)
+    await u.apasa(u.q('sapt-inapoi')); expect(bifa(u, 'p:A').checked).toBe(true)
+    u.j.window.__raspuns = true; await u.apasa(u.q('buton-simulare'))
+    expect(c.scrieri).toEqual([])
+  })
+  it('export Excel: echipele nebifate = CIORNA; fiecare om o singură dată; fără concedii, absențe, avertismente; mail = doar textul, cu mesajul că fișierul se atașează de mână', async () => {
+    const c = clientFals(); const mf = motorFals(); const t2 = navFals()
+    const u2 = await monteaza(c, { nav: t2.nav, creeazaMotor: mf.fabrica }); t2.fereastra(u2.j.window)
+    await u2.apasa(bifa(u2, 'p:A')); await u2.apasa(u2.q('completa-da'))
+    await pregatesteExportul(u2, { format: 'xlsx', ce: 'toate' })
+    expect(u2.q('export-fisier').textContent).toMatch(/Echipe_P-TEST-Proiect-sintetic_2027-03-22_2027-03-28_CIORNA\.xlsx/)
+    expect(u2.q('export-ciorne').textContent).toMatch(/O echipă nu e marcată completă/)
+    await u2.apasa(u2.q('trimite-telefon'))
+    expect(t2.apeluri.length).toBe(1); expect(t2.apeluri[0].din).toBe('click')
+    const f = t2.apeluri[0].files[0]
+    const { wb, celule } = await textExcel(f)
+    expect(wb.SheetNames.length).toBe(2)
+    const tot = celule.map(x => String(x.v)).join('\n')
+    for (const om of ['Om 101', 'Om 102', 'Om 103', 'Om 105']) expect(celule.filter(x => x.v === om).length).toBe(1)
+    expect(tot).not.toMatch(/Om 104|Om 106|Om 107/)                                          // nealocații nu intră
+    expect(tot).not.toMatch(/concediu|absent|nepontat|autoriza|avertisment|CO\b|SIMULARE/i)
+    expect(celule.filter(x => x.v === 'CIORNA - echipa incompleta').length).toBe(1)          // doar pe foaia echipei B (nebifată)
+    expect(celule.every(x => x.t === 's')).toBe(true)
+    // mail: subiect + text, fișierul NU se atașează singur (scris pe ecran și în mail)
+    const href = decodeURIComponent(u2.q('trimite-mail').getAttribute('href'))
+    expect(href.startsWith('mailto:?subject=Planul echipelor - P-TEST — Proiect sintetic - 22.03.2027 – 28.03.2027&body=')).toBe(true)
+    expect(href).toMatch(/atașează fișierul descărcat/); expect(u2.q('atasare-manuala').textContent).toMatch(/fișierul nu se atașează singur/)
+    expect(decodeURIComponent(u2.q('trimite-whatsapp').getAttribute('href'))).toMatch(/^https:\/\/web\.whatsapp\.com\/send\?text=Planul echipelor/)
+    expect(u2.text()).not.toMatch(/\bAI\b|Claude/)
+    expect(mf.j.creari).toEqual([]); expect(c.scrieri).toEqual([])
+  })
+  it('export PDF (măsurare + randare false): paginile poartă SIMULARE în simulare; o zi = doar echipa din ziua aceea; numele fișierului curat', async () => {
+    const c = clientFals(); const pagini = []
+    const optiuniPdf = { masoara: estimeazaPdf, randeaza: async p => { pagini.push(p); return { blob: new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55]) } } }
+    const u = await monteaza(c, { optiuniPdf })
+    await u.apasa(u.q('buton-simulare'))
+    await pregatesteExportul(u, { format: 'pdf', ce: 'toate' })
+    expect(u.q('export-simulare')).not.toBeNull()
+    expect(u.q('export-fisier').textContent).toMatch(/SIMULARE_Echipe_P-TEST-Proiect-sintetic_2027-03-22_2027-03-28_CIORNA\.pdf/)
+    expect(u.q('export-fisier').textContent).toMatch(/2 pagini · 2 echipe/)
+    const p = pagini.at(-1); expect(p.length).toBe(2)
+    p.forEach(h => { expect(h).toContain('SIMULARE'); expect(h).toContain('CIORNA - echipa incompleta') })
+    expect(p.join('')).not.toMatch(/concediu|absent|nepontat|avertisment/i)
+    // ziua aleasă (miercuri), doar echipa B: o:103 e nepontat azi, dar rămâne în echipă pe plan → în fișier apare fără marcaj
+    await u.apasa(u.q('export-zi')); expect(u.q('export-fisier')).toBeNull()   // alegere nouă = fișier nou
+    await pregatesteExportul(u, { format: 'pdf', ce: 'echipa' })
+    await u.alege(u.q('export-echipa'), 'p:B'); await u.apasa(u.q('export-pregateste')); await pana(u, () => !!u.q('export-fisier'))
+    expect(u.q('export-fisier').textContent).toMatch(/SIMULARE_Echipe_P-TEST-Proiect-sintetic_2027-03-24_CIORNA\.pdf/)
+    const z = pagini.at(-1).join(''); expect(z).toContain('Om 103'); expect(z).toContain('Om 105'); expect(z).not.toContain('Om 101')
+    // „Exportă” fără echipe bifate: „Echipele complete” e dezactivat
+    expect(u.q('export-ce-complete').disabled).toBe(true)
+    u.j.window.__raspuns = true; await u.apasa(u.q('export-inchide')); expect(u.q('export')).toBeNull()
+    expect(c.scrieri).toEqual([])
+  })
+  it('telefon: partajarea disponibilă = buton, apelată din apăsare; anulată = informare, nu eroare; altă eroare = mesaj; absentă = fără buton', async () => {
+    const c = clientFals()
+    let rezultat = () => Promise.resolve()
+    const apeluri = []
+    const nav = { canShare: d => d.files?.length === 1, share: d => { apeluri.push(d); return rezultat() } }
+    const u = await monteaza(c, { nav })
+    await pregatesteExportul(u, { format: 'xlsx' })
+    await u.apasa(u.q('trimite-telefon')); expect(apeluri.length).toBe(1)
+    expect(u.q('export-info').textContent).toMatch(/dat aplicației alese/); expect(u.q('export-eroare')).toBeNull()
+    expect(apeluri[0].title).toMatch(/^Planul echipelor - P-TEST/); expect(apeluri[0].text).toMatch(/2 echipe nu sunt încă complete \(marcate CIORNA\)/)
+    rezultat = () => Promise.reject(Object.assign(new Error('închis'), { name: 'AbortError' }))
+    await u.apasa(u.q('trimite-telefon'))
+    expect(u.q('export-info').textContent).toMatch(/Partajarea a fost anulată; nu s-a trimis nimic/); expect(u.q('export-eroare')).toBeNull()
+    rezultat = () => Promise.reject(Object.assign(new Error('blocat de browser'), { name: 'NotAllowedError' }))
+    await u.apasa(u.q('trimite-telefon'))
+    expect(u.q('export-eroare').textContent).toMatch(/Partajarea nu a mers: blocat de browser\. Descarcă fișierul/)
+    expect(apeluri.length).toBe(3)
+    // fără partajare de fișiere (calculator): butonul lipsește, rămân descărcarea, mailul și WhatsApp Web
+    curata.pop()()
+    const u2 = await monteaza(c, { nav: { share: () => { throw new Error('nu trebuia') } } })
+    await pregatesteExportul(u2, { format: 'xlsx' })
+    expect(u2.q('trimite-telefon')).toBeNull(); expect(u2.q('trimite-descarca')).not.toBeNull()
+    expect(u2.q('atasare-manuala').textContent).not.toMatch(/Trimite din telefon/)
+    expect(c.scrieri).toEqual([])
+  })
+  it('chat ERP în SIMULARE: butonul e oprit, motorul chat-ului nu se creează deloc', async () => {
+    const c = clientFals(); const mf = motorFals()
+    const u = await monteaza(c, { creeazaMotor: mf.fabrica })
+    await u.apasa(u.q('buton-simulare'))
+    await pregatesteExportul(u, { format: 'xlsx' })
+    expect(u.q('trimite-chat').disabled).toBe(true); expect(u.q('chat-oprit').textContent).toMatch(/În simulare nu se trimite nimic/)
+    await u.apasa(u.q('trimite-chat')); expect(u.q('chat-trimitere')).toBeNull()
+    expect(mf.j.creari).toEqual([]); expect(mf.j.doc).toEqual([]); expect(c.scrieri).toEqual([])
+  })
+  it('chat ERP: alegi conversația (cele cu drept de scriere), vezi fișierul + textul, confirmi; dublu-clic = o singură trimitere, cu chei stabile; eșec = motiv + „Reîncearcă” cu aceeași cheie; necunoscut = „nu se știe încă”', async () => {
+    const c = clientFals(); const mf = motorFals()
+    const u = await monteaza(c, { creeazaMotor: mf.fabrica })
+    await pregatesteExportul(u, { format: 'xlsx' })
+    expect(mf.j.creari).toEqual([])                                               // motorul pornește DOAR la cererea omului
+    await u.apasa(u.q('trimite-chat')); await pana(u, () => !!u.q('chat-trimitere'))
+    expect(mf.j.creari).toEqual(['uid-sintetic']); expect(mf.j.porniri).toBe(1)
+    const lista = () => [...u.d.querySelectorAll('[data-test^="chat-conv-"]')].map(e => e.getAttribute('data-test'))
+    expect(lista()).toEqual(['chat-conv-12', 'chat-conv-13', 'chat-conv-11'])   // cele mai recente sus
+    expect(u.q('chat-conv-12').disabled).toBe(true); expect(u.q('chat-conv-12').textContent).toMatch(/doar citire/)
+    await u.scrieText(u.q('chat-cauta'), 'santier'); expect(lista()).toEqual(['chat-conv-11'])
+    expect(u.q('chat-previzualizare')).toBeNull()
+    await u.apasa(u.q('chat-conv-11'))
+    const pv = u.q('chat-previzualizare').textContent
+    expect(pv).toMatch(/Se trimite în „Șantier test”/); expect(pv).toMatch(/Echipe_P-TEST-Proiect-sintetic_2027-03-22_2027-03-28_CIORNA\.xlsx/)
+    expect(u.q('chat-text').value).toMatch(/^Planul echipelor pentru P-TEST — Proiect sintetic, 22\.03\.2027 – 28\.03\.2027\./)
+    expect(mf.j.doc).toEqual([]); expect(mf.j.text).toEqual([])                   // alegerea nu trimite nimic
+    // dublu-clic pe „Trimite”: o singură trimitere
+    const b = u.q('chat-confirma')
+    await u.act(async () => { b.dispatchEvent(new u.j.window.MouseEvent('click', { bubbles: true })); b.dispatchEvent(new u.j.window.MouseEvent('click', { bubbles: true })) })
+    await pana(u, () => !!u.q('chat-stare-doc'))
+    expect(mf.j.doc.length).toBe(1); expect(mf.j.text.length).toBe(1)
+    const [d0] = mf.j.doc, [t0] = mf.j.text
+    expect(d0.chatId).toBe(11); expect(d0.nume).toMatch(/\.xlsx$/); expect(d0.clientId).toMatch(UUID); expect(t0.clientId).toMatch(UUID); expect(t0.clientId).not.toBe(d0.clientId)
+    expect(u.q('chat-stare-doc').getAttribute('data-stare')).toBe('in_curs'); expect(u.q('chat-stare-doc').textContent).toMatch(/se trimite… 40%/)
+    // închiderea cât trimiterea e în curs: se întreabă („nu” = rămâne deschis)
+    u.j.window.__raspuns = false; const n0 = u.confirmari.length
+    await u.apasa(u.q('export-inchide')); expect(u.confirmari.length).toBe(n0 + 1); expect(u.q('export')).not.toBeNull()
+    // textul refuzat de server: motivul + „Reîncearcă” cu ACEEAȘI cheie (nu un mesaj nou)
+    await u.act(async () => { mf.esueaza(t0.clientId, 'Conversația e închisă.') })
+    expect(u.q('chat-stare-text').getAttribute('data-stare')).toBe('esuat'); expect(u.q('chat-stare-text').textContent).toMatch(/nu s-a trimis \(Conversația e închisă\.\)/)
+    await u.apasa(u.q('chat-reia-text')); expect(mf.j.reia).toEqual([t0.clientId]); expect(mf.j.text.length).toBe(1)
+    expect(u.q('chat-stare-text').getAttribute('data-stare')).toBe('in_curs')
+    // rezultat necunoscut (rețea): „nu se știe încă”, fără buton de retrimitere
+    await u.act(async () => { mf.nesigur(d0.clientId) })
+    expect(u.q('chat-stare-doc').getAttribute('data-stare')).toBe('nesigur'); expect(u.q('chat-stare-doc').textContent).toMatch(/nu se știe încă dacă a ajuns/); expect(u.q('chat-reia-doc')).toBeNull()
+    // închis cu trimiterea încă nelămurită („da”), redeschis, același fișier, aceeași conversație: elementele din coadă se REIAU, nu se pun a doua oară
+    await u.act(async () => { mf.esueaza(t0.clientId, 'Conversația e închisă.') })
+    u.j.window.__raspuns = true; await u.apasa(u.q('export-inchide')); expect(u.q('export')).toBeNull(); expect(mf.j.opriri).toBe(1)
+    await pregatesteExportul(u, { format: 'xlsx' })
+    await u.apasa(u.q('trimite-chat')); await pana(u, () => !!u.q('chat-conv-11')); await u.apasa(u.q('chat-conv-11')); await u.apasa(u.q('chat-confirma'))
+    await pana(u, () => !!u.q('chat-stare-doc'))
+    expect(mf.j.doc.length).toBe(1); expect(mf.j.text.length).toBe(1); expect(mf.j.reia).toEqual([t0.clientId, d0.clientId, t0.clientId])
+    // confirmate de server: „trimis ✓”; închiderea nu mai întreabă
+    await u.act(async () => { mf.confirma(d0.clientId); mf.confirma(t0.clientId) })
+    expect(u.q('chat-stare-doc').getAttribute('data-stare')).toBe('trimis'); expect(u.q('chat-stare-text').getAttribute('data-stare')).toBe('trimis')
+    expect(mf.j.doc.length).toBe(1); expect(mf.j.text.length).toBe(1)
+    const n1 = u.confirmari.length
+    await u.apasa(u.q('export-inchide')); expect(u.confirmari.length).toBe(n1); expect(u.q('export')).toBeNull(); expect(mf.j.opriri).toBe(2)
+    // a doua trimitere a ACELUIAȘI fișier în aceeași conversație = aceleași chei (serverul o recunoaște, nu dublează)
+    await pregatesteExportul(u, { format: 'xlsx' })
+    await u.apasa(u.q('trimite-chat')); await pana(u, () => !!u.q('chat-conv-11')); await u.apasa(u.q('chat-conv-11')); await u.apasa(u.q('chat-confirma'))
+    await pana(u, () => mf.j.doc.length === 2)
+    expect(mf.j.doc[1].clientId).toBe(d0.clientId); expect(mf.j.text[1].clientId).toBe(t0.clientId)
+    expect(c.scrieri).toEqual([])
+  })
+  it('chat ERP: fișierul refuzat la verificare = nimic trimis (nici textul); fără sesiune = mesaj, motorul nu pornește', async () => {
+    const c = clientFals(); const mf = motorFals({ refuzDoc: 'Fișierul e prea mare.' })
+    const u = await monteaza(c, { creeazaMotor: mf.fabrica })
+    await pregatesteExportul(u, { format: 'xlsx' })
+    await u.apasa(u.q('trimite-chat')); await pana(u, () => !!u.q('chat-conv-13')); await u.apasa(u.q('chat-conv-13')); await u.apasa(u.q('chat-confirma'))
+    await pana(u, () => !!u.q('chat-eroare'))
+    expect(u.q('chat-eroare').textContent).toMatch(/Fișierul nu s-a putut trimite: Fișierul e prea mare\. Nu s-a trimis nimic\./)
+    expect(mf.j.doc.length).toBe(1); expect(mf.j.text).toEqual([]); expect(u.q('chat-stare-doc')).toBeNull()
+    curata.pop()()
+    const c2 = clientFals({ sesiune: null }); const mf2 = motorFals()
+    const u2 = await monteaza(c2, { creeazaMotor: mf2.fabrica })
+    await pregatesteExportul(u2, { format: 'xlsx' })
+    await u2.apasa(u2.q('trimite-chat')); await pana(u2, () => !!u2.q('chat-fara-sesiune'))
+    expect(mf2.j.creari).toEqual([]); expect(c.scrieri).toEqual([]); expect(c2.scrieri).toEqual([])
   })
 })
 

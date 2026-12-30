@@ -4,7 +4,9 @@
 //
 // Starea planului (imuabilă: fiecare operație întoarce un plan NOU; o operație refuzată întoarce EXACT obiectul primit):
 //   { saptamana: 'AAAA-LL-ZZ' (lunea), zile: [7 zile], resurse: { cheie: resursa }, ordine: [chei],
-//     echipe: [{ id, nume, sarcina: { tip, valoare } | null }], alocare: { cheie: [echipaId | null × 7] }, baza: { cheie: [echipaId | null × 7] },
+//     echipe: [{ id, nume, sarcina: { tip, valoare } | null, completa: bool }], alocare: { cheie: [echipaId | null × 7] }, baza: { cheie: [echipaId | null × 7] },
+//   completa = bifa „Echipă completă” pe săptămâna planului: orice schimbare a echipei (membri în orice zi, nume, sarcină, dizolvare) o scoate;
+//   preluarea în săptămâna următoare pornește NEBIFAT.
 //     urmator: n, preluatDin: 'AAAA-LL-ZZ' | null, sursaPreluare: 'plan' | 'pontaj' | 'sintetic' | null }
 //   cheie = 'o:<employee_id>' (om) | 'u:<active_id>' (utilaj) | 'm:<active_id>' (mașină); null = „Nealocați”.
 //   alocare = ce se vede în ziua respectivă; baza = componenta care SE PREIA în zilele următoare. Ele diferă doar într-o excepție „doar ziua”
@@ -57,7 +59,7 @@ const cheieNume = n => norm(numeCurat(n))
 
 // Construiește planul din date: resurse (cu `cheie`), echipe ({ id, nume, sarcina }), alocare parțială { cheie: [7] }, opțional baza { cheie: [7] }
 // (lipsă = aceeași cu alocarea). Ce lipsește sau trimite spre o echipă necunoscută ajunge în Nealocați (și se raportează în `corectii`, nu dispare tăcut, L12).
-// Câmpurile echipei în afara { id, nume, sarcina } (ex. bifa „echipă completă” din pasul următor) NU intră în plan.
+// Câmpurile echipei în afara { id, nume, sarcina, completa } NU intră în plan; `completa` doar dacă e exact `true`.
 export function creeazaPlan({ saptamana, resurse = [], echipe = [], alocare = {}, baza = null, preluatDin = null, sursaPreluare = null }) {
   if (!eZi(saptamana) || luniaSaptamanii(saptamana) !== saptamana) throw new Error('saptamana trebuie să fie o zi de luni (AAAA-LL-ZZ)')
   const zile = zileSaptamana(saptamana)
@@ -70,7 +72,7 @@ export function creeazaPlan({ saptamana, resurse = [], echipe = [], alocare = {}
   for (const e of echipe) {
     const nume = numeCurat(e.nume)
     if (!e.id || ['null', 'nealocati'].includes(String(e.id)) || !nume || vazute.has(cheieNume(nume)) || ech.some(x => x.id === String(e.id))) throw new Error('echipă invalidă sau dublată: ' + e.id)
-    vazute.add(cheieNume(nume)); ech.push(Object.freeze({ id: String(e.id), nume, sarcina: sarcinaCurata(e.sarcina) }))
+    vazute.add(cheieNume(nume)); ech.push(Object.freeze({ id: String(e.id), nume, sarcina: sarcinaCurata(e.sarcina), completa: e.completa === true }))
   }
   const ids = new Set(ech.map(e => e.id))
   const curata = (sursa, c, tip) => {
@@ -103,6 +105,8 @@ function sarcinaCurata(s) {
 const refuz = (plan, motiv) => ({ plan, ok: false, motiv })
 const reusit = plan => ({ plan, ok: true, motiv: null })
 const cuPlan = (plan, ce) => Object.freeze({ ...plan, ...ce })
+// echipele cu id-urile date pierd bifa „completă” (celelalte rămân EXACT aceleași obiecte)
+const faraBifa = (echipe, ids) => (echipe.some(e => e.completa && ids.has(e.id)) ? Object.freeze(echipe.map(e => (e.completa && ids.has(e.id) ? Object.freeze({ ...e, completa: false }) : e))) : echipe)
 export const echipaDupaId = (plan, id) => plan.echipe.find(e => e.id === id) || null
 export const numeEchipa = (plan, id) => (id === null ? 'Nealocați' : echipaDupaId(plan, id)?.nume || '?')
 
@@ -140,8 +144,10 @@ export function muta(plan, chei, tinta, { mod = MOD_IMPLICIT, zi = null, azi = n
   if (!idx.length) return refuz(plan, 'zilele trecute nu se mai schimbă')
   const nouA = { ...plan.alocare }, nouB = { ...plan.baza }
   let schimbari = 0
+  const atinse = new Set()   // echipele din care pleacă / în care intră cineva într-o zi (pierd bifa „completă”)
   for (const c of chei) {
     const v = plan.alocare[c], b = plan.baza[c]
+    for (const i of idx) if (v[i] !== tinta) { if (v[i] !== null) atinse.add(v[i]); if (tinta !== null) atinse.add(tinta) }
     if (mod === 'zi') {
       if (idx.every(i => v[i] === tinta)) continue
       const w = [...v]; for (const i of idx) w[i] = tinta
@@ -155,7 +161,7 @@ export function muta(plan, chei, tinta, { mod = MOD_IMPLICIT, zi = null, azi = n
     schimbari++
   }
   if (!schimbari) return refuz(plan, 'deja acolo')
-  return reusit(cuPlan(plan, { alocare: Object.freeze(nouA), baza: Object.freeze(nouB) }))
+  return reusit(cuPlan(plan, { alocare: Object.freeze(nouA), baza: Object.freeze(nouB), echipe: faraBifa(plan.echipe, atinse) }))
 }
 // excepție „doar ziua” = ce se vede diferă de baza care se preia
 export const eExceptie = (plan, c, i) => plan.alocare[c][i] !== plan.baza[c][i]
@@ -173,7 +179,7 @@ export function echipaNoua(plan, nume, sarcina = null) {
   if (err) return refuz(plan, err)
   let k = plan.urmator, id = 'n' + k
   while (echipaDupaId(plan, id)) id = 'n' + (++k)
-  const e = Object.freeze({ id, nume: n, sarcina: sarcinaCurata(sarcina) })
+  const e = Object.freeze({ id, nume: n, sarcina: sarcinaCurata(sarcina), completa: false })
   return { ...reusit(cuPlan(plan, { echipe: Object.freeze([...plan.echipe, e]), urmator: k + 1 })), id }
 }
 export function redenumeste(plan, id, nume) {
@@ -182,7 +188,7 @@ export function redenumeste(plan, id, nume) {
   const [n, err] = valideazaNume(plan, nume, id)
   if (err) return refuz(plan, err)
   if (n === e.nume) return refuz(plan, 'același nume')
-  return reusit(cuPlan(plan, { echipe: Object.freeze(plan.echipe.map(x => (x.id === id ? Object.freeze({ ...x, nume: n }) : x))) }))
+  return reusit(cuPlan(plan, { echipe: Object.freeze(plan.echipe.map(x => (x.id === id ? Object.freeze({ ...x, nume: n, completa: false }) : x))) }))
 }
 export function seteazaSarcina(plan, id, sarcina) {
   const e = echipaDupaId(plan, id)
@@ -191,7 +197,22 @@ export function seteazaSarcina(plan, id, sarcina) {
   if (sarcina && numeCurat(sarcina.valoare).length > SARCINA_MAX) return refuz(plan, `sarcina are peste ${SARCINA_MAX} de caractere`)
   const s = sarcinaCurata(sarcina)
   if (JSON.stringify(s) === JSON.stringify(e.sarcina)) return refuz(plan, 'aceeași sarcină')
-  return reusit(cuPlan(plan, { echipe: Object.freeze(plan.echipe.map(x => (x.id === id ? Object.freeze({ ...x, sarcina: s }) : x))) }))
+  return reusit(cuPlan(plan, { echipe: Object.freeze(plan.echipe.map(x => (x.id === id ? Object.freeze({ ...x, sarcina: s, completa: false }) : x))) }))
+}
+// Bifa „Echipă completă” (pe săptămâna planului). Se pune / se scoate explicit; refuz dacă echipa nu există sau are deja valoarea.
+// Confirmarea avertismentelor grave o cere ecranul (avertismenteEchipa), înainte de apel.
+export function marcheazaCompleta(plan, id, completa = true) {
+  const e = echipaDupaId(plan, id)
+  if (!e) return refuz(plan, 'echipa nu există')
+  if (e.completa === (completa === true)) return refuz(plan, completa ? 'echipa e deja marcată completă' : 'echipa nu e marcată completă')
+  return reusit(cuPlan(plan, { echipe: Object.freeze(plan.echipe.map(x => (x.id === id ? Object.freeze({ ...x, completa: completa === true }) : x))) }))
+}
+// numărătorul „7 din 12 echipe complete”
+export const echipeComplete = plan => ({ complete: plan.echipe.filter(e => e.completa).length, total: plan.echipe.length })
+// echipele care aveau bifa în `inainte` și n-o mai au în `dupa` (dar există încă): pentru mesajul „nu mai e marcată completă”
+export const bifePierdute = (inainte, dupa) => {
+  const d = new Map(dupa.echipe.map(e => [e.id, e]))
+  return inainte.echipe.filter(e => e.completa && d.has(e.id) && !d.get(e.id).completa).map(e => d.get(e.id))
 }
 // Dizolvare: membrii echipei merg în Nealocați în zilele care se mai pot schimba (azi și după). Echipa dispare din plan doar dacă nu mai are pe nimeni
 // în nicio zi; dacă are oameni în zilele trecute, rămâne (goală de azi încolo), ca trecutul să nu se schimbe.
@@ -208,7 +229,7 @@ export function dizolva(plan, id, { azi = null } = {}) {
     nouB[c] = y.every((x, i) => x === b[i]) ? b : y.every((x, i) => x === nouA[c][i]) ? nouA[c] : Object.freeze(y)
     if (nouA[c].includes(id) || nouB[c].includes(id)) ramane = true
   }
-  const echipe = ramane ? plan.echipe : Object.freeze(plan.echipe.filter(e => e.id !== id))
+  const echipe = ramane ? faraBifa(plan.echipe, new Set([id])) : Object.freeze(plan.echipe.filter(e => e.id !== id))
   if (ramane && plan.ordine.every(c => nouA[c] === plan.alocare[c] && nouB[c] === plan.baza[c])) return refuz(plan, 'echipa nu are pe nimeni de azi încolo')
   return { ...reusit(cuPlan(plan, { echipe, alocare: Object.freeze(nouA), baza: Object.freeze(nouB) })), ramane }
 }
@@ -313,12 +334,13 @@ export function diferente(initial, curent) {
   const ini = new Map(initial.echipe.map(e => [e.id, e])), cur = new Map(curent.echipe.map(e => [e.id, e]))
   const echipeNoi = curent.echipe.filter(e => !ini.has(e.id)).map(e => ({ id: e.id, nume: e.nume, sarcina: e.sarcina }))
   const echipeDizolvate = initial.echipe.filter(e => !cur.has(e.id)).map(e => ({ id: e.id, nume: e.nume }))
-  const redenumite = [], sarcini = []
+  const redenumite = [], sarcini = [], complete = []
   for (const e of curent.echipe) {
     const a = ini.get(e.id)
-    if (!a) continue
-    if (a.nume !== e.nume) redenumite.push({ id: e.id, de: a.nume, la: e.nume })
-    if (JSON.stringify(a.sarcina) !== JSON.stringify(e.sarcina)) sarcini.push({ id: e.id, de: a.sarcina, la: e.sarcina })
+    if (a && a.nume !== e.nume) redenumite.push({ id: e.id, de: a.nume, la: e.nume })
+    if (a && JSON.stringify(a.sarcina) !== JSON.stringify(e.sarcina)) sarcini.push({ id: e.id, de: a.sarcina, la: e.sarcina })
+    // bifa „completă”: și pe echipele noi (se salvează cu ele)
+    if (!!a?.completa !== !!e.completa) complete.push({ id: e.id, de: !!a?.completa, la: !!e.completa })
   }
   // mutările pe zi: se schimbă ce se vede SAU componenta de bază; `exceptie` = noua valoare e o excepție „doar ziua” (nu se preia)
   const mutari = []
@@ -329,7 +351,8 @@ export function diferente(initial, curent) {
       for (let i = 0; i < 7; i++) if (a[i] !== b[i] || ab[i] !== bb[i]) mutari.push({ cheie: c, zi: curent.zile[i], de: a[i], la: b[i], exceptie: b[i] !== bb[i] })
     }
   }
-  return { echipeNoi, echipeDizolvate, redenumite, sarcini, mutari, gol: !echipeNoi.length && !echipeDizolvate.length && !redenumite.length && !sarcini.length && !mutari.length }
+  return { echipeNoi, echipeDizolvate, redenumite, sarcini, complete, mutari,
+    gol: !echipeNoi.length && !echipeDizolvate.length && !redenumite.length && !sarcini.length && !complete.length && !mutari.length }
 }
 
 // ── Avertismente ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -431,6 +454,17 @@ export function graveDeConfirmat(plan, harta, chei, tinta, { mod = MOD_IMPLICIT,
   const idx = indiciZile(plan, mod, zi, azi) || []
   const out = []
   for (const c of chei) for (const i of idx) for (const a of harta[c]?.[i] || []) if (a.nivel === 'grav') out.push({ cheie: c, zi: plan.zile[i], text: a.text })
+  return out
+}
+// Avertismentele unei echipe pentru bifa „Echipă completă”: ale membrilor ei, în zilele în care sunt în echipă și care se mai pot schimba
+// (azi și după; `azi` null = toate). { grav, atentie, neverificat }: [{ cheie, zi, text }] — notele discrete nu intră.
+export function avertismenteEchipa(plan, harta, id, { azi = null } = {}) {
+  const out = { grav: [], atentie: [], neverificat: [] }
+  const idx = zileEditabile(plan, azi)
+  for (const c of plan.ordine) for (const i of idx) {
+    if (plan.alocare[c][i] !== id) continue
+    for (const a of harta?.[c]?.[i] || []) if (out[a.nivel]) out[a.nivel].push({ cheie: c, zi: plan.zile[i], text: a.text })
+  }
   return out
 }
 // numărătorile unei coloane: oameni, sudori, utilaje, mașini

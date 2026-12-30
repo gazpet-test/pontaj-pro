@@ -79,7 +79,7 @@ describe('planul: creare, mutări, echipe', () => {
   it('echipă nouă / redenumire / sarcină / dizolvare (membrii merg în Nealocați)', () => {
     const p = planMic()
     const n = echipaNoua(p, '  Echipa   C ', { tip: 'activitate', valoare: 'Lansare' })
-    expect(n.ok).toBe(true); expect(n.plan.echipe.at(-1)).toEqual({ id: n.id, nume: 'Echipa C', sarcina: { tip: 'activitate', valoare: 'Lansare' } })
+    expect(n.ok).toBe(true); expect(n.plan.echipe.at(-1)).toEqual({ id: n.id, nume: 'Echipa C', sarcina: { tip: 'activitate', valoare: 'Lansare' }, completa: false })
     for (const nume of ['', '   ', 'echipa a', 'ECHIPA Ă', 'Nealocati', 'x'.repeat(61)]) expect(echipaNoua(p, nume).plan).toBe(p)
     expect(redenumeste(p, 'a', 'Echipa B').ok).toBe(false)
     expect(redenumeste(p, 'a', 'Echipa A').ok).toBe(false)
@@ -239,7 +239,7 @@ describe('preluarea: echipele rămân de pe o zi pe alta', () => {
   it('bifa „echipă completă” și alte câmpuri ale echipei NU se preiau; resursele dispărute se raportează, cele noi pornesc din Nealocați', () => {
     const sursa = { zi: '2027-03-21', echipe: [{ id: 'n3', nume: 'Echipa X', sarcina: null, completa: true, completaDe: 'cineva' }], baza: { 'o:1': 'n3', 'o:77': 'n3', 'u:10': 'zz' } }
     const { plan, corectii } = preiaPlan({ sursa, saptamana: LUNI, resurse: resurse(planMic()) })
-    expect(plan.echipe).toEqual([{ id: 'n3', nume: 'Echipa X', sarcina: null }]); expect('completa' in plan.echipe[0]).toBe(false)
+    expect(plan.echipe).toEqual([{ id: 'n3', nume: 'Echipa X', sarcina: null, completa: false }]); expect('completaDe' in plan.echipe[0]).toBe(false)   // săptămâna preluată pornește NEBIFAT
     expect(plan.alocare['o:1']).toEqual(Array(7).fill('n3')); expect(plan.alocare['o:2']).toEqual(Array(7).fill(null))
     expect(corectii.map(c => c.cheie + ':' + (c.tip || ''))).toEqual(['o:77:resursa_lipsa', 'u:10:', 'u:10:', 'u:10:', 'u:10:', 'u:10:', 'u:10:', 'u:10:'])
     expect(echipaNoua(plan, 'Echipa Y').id).toBe('n4')   // id-urile echipelor noi nu se ciocnesc cu cele preluate
