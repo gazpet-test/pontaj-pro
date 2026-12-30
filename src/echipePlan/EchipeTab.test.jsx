@@ -379,6 +379,122 @@ dom('EchipeTab — fila „👥 Echipe” (doar citiri + simulare; echipele răm
     expect(u.coloanaLui('o:106')).toBe('p:B')
     expect(c.scrieri).toEqual([])
   })
+  it('al doilea deget ORIUNDE în fereastră (fundalul coloanei, bifa, un element care oprește propagarea) anulează gestul, și în așteptarea apăsării lungi', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    const t1 = { pointerType: 'touch', id: 1, x: 100, y: 300 }, t2 = { pointerType: 'touch', id: 2, primar: false, x: 400, y: 320 }
+    // element străin care oprește propagarea (ca unele controale din pagină)
+    const opritor = u.d.createElement('div'); opritor.addEventListener('pointerdown', e => e.stopPropagation()); u.d.body.appendChild(opritor)
+    const locuri = [() => u.coloana('p:A'), () => u.d.querySelector('[data-bifa="o:106"]'), () => opritor, () => u.q('rezumat')]
+    const fantoma = () => !!u.d.querySelector('[data-fantoma]')   // boolean: un element jsdom din altă fereastră nu se poate afișa în mesajul de eroare
+    for (const [k, loc] of locuri.entries()) {
+      expect([k, !!loc()]).toEqual([k, true])
+      // gest pornit (apăsare lungă), al doilea deget pe alt element, primul se ridică peste o echipă: nimic mutat
+      await u.pointer('pointerdown', u.card('o:104'), t1); await u.doarma(70)
+      expect([k, fantoma()]).toEqual([k, true])
+      await u.pointer('pointerdown', loc(), t2)
+      expect([k, fantoma()]).toEqual([k, false])
+      u.subDeget(u.coloana('p:B'))
+      await u.pointer('pointermove', u.d.body, { ...t1, x: 200 }); await u.pointer('pointerup', u.d.body, { ...t1, x: 200 })
+      await u.pointer('pointerup', u.d.body, t2)
+      expect([k, u.coloanaLui('o:104'), !!u.q('confirmare')]).toEqual([k, 'nealocati', false])
+      // în AȘTEPTAREA apăsării lungi: al doilea deget pe alt element = nu mai pornește nimic
+      await u.pointer('pointerdown', u.card('o:104'), t1); await u.pointer('pointerdown', loc(), t2); await u.doarma(70)
+      expect([k, fantoma()]).toEqual([k, false])
+      await u.pointer('pointermove', u.d.body, { ...t1, x: 200 }); await u.pointer('pointerup', u.d.body, { ...t1, x: 200 }); await u.pointer('pointerup', u.d.body, t2)
+      expect([k, u.coloanaLui('o:104')]).toEqual([k, 'nealocati'])
+    }
+    expect(u.q('nesalvat')).toBeNull()
+    // același pointer (mouse) nu se anulează singur: tragerea normală merge în continuare
+    await trageMouse(u, 'o:104', u.coloana('p:A')); expect(u.coloanaLui('o:104')).toBe('p:A')
+    expect(c.scrieri).toEqual([])
+  })
+  it('miezul nopții cu fila deschisă: ziua devenită trecută NU se schimbă (tras, confirmare, anulare, refacere, dizolvare, redenumire, sarcină, echipă nouă); mesaj + ecran actualizat', async () => {
+    // marți 23.03.2027, 23:50 ora României (UTC+2); după miezul nopții = miercuri
+    const ceas = { t: new Date('2027-03-23T21:50:00Z') }
+    const MIEZ = () => { ceas.t = new Date('2027-03-23T22:05:00Z') }
+    const c = clientFals()
+    let u = await monteaza(c, { acum: () => ceas.t })
+    expect(u.q('zi-1').getAttribute('aria-pressed')).toBe('true'); expect(u.q('zi-1').textContent).not.toMatch(/🔒/)
+    await u.apasa(u.q('mod-zi'))
+    // (1) tras „doar ziua” marți, eliberat după miezul nopții (fără nicio re-randare între timp)
+    MIEZ(); await trageMouse(u, 'o:104', u.coloana('p:A'))
+    expect(u.coloanaLui('o:104')).toBe('nealocati'); expect(u.q('echipe-mesaj').textContent).toMatch(/miezul nopții/)
+    expect(u.q('zi-1').textContent).toMatch(/🔒/); expect(u.q('nesalvat')).toBeNull()
+    // a doua încercare (ecranul arată acum marțea blocată) = refuzul obișnuit al zilelor trecute
+    await trageMouse(u, 'o:104', u.coloana('p:A')); expect(u.coloanaLui('o:104')).toBe('nealocati'); expect(u.q('echipe-mesaj').textContent).toMatch(/zilele trecute nu se mai schimbă/)
+
+    // (2) confirmarea unei mutări cu avertismente grave, apăsată după miezul nopții: nimic mutat
+    ceas.t = new Date('2027-03-23T21:50:00Z'); u = await monteaza(c, { acum: () => ceas.t })
+    await trageMouse(u, 'o:102', u.coloana('p:B'))   // de la marți încolo; concediu aprobat 24–26 = grav
+    expect(u.q('confirmare')).not.toBeNull()
+    MIEZ(); await u.apasa(u.q('confirmare-da'))
+    expect(u.q('confirmare')).toBeNull(); expect(u.coloanaLui('o:102')).toBe('p:A'); expect(u.q('echipe-mesaj').textContent).toMatch(/miezul nopții/)
+    await u.apasa(u.q('zi-3')); expect(u.coloanaLui('o:102')).toBe('p:A'); expect(u.q('nesalvat')).toBeNull()
+
+    // (3) anulare și refacere care ar schimba marțea devenită trecută
+    ceas.t = new Date('2027-03-23T21:50:00Z'); u = await monteaza(c, { acum: () => ceas.t })
+    await trageMouse(u, 'o:104', u.coloana('p:A')); expect(u.coloanaLui('o:104')).toBe('p:A')   // de la marți încolo
+    MIEZ()
+    await u.apasa(u.q('anuleaza')); expect(u.coloanaLui('o:104')).toBe('p:A'); expect(u.q('echipe-mesaj').textContent).toMatch(/miezul nopții/)
+    await u.apasa(u.q('anuleaza')); expect(u.coloanaLui('o:104')).toBe('p:A'); expect(u.q('echipe-mesaj').textContent).toMatch(/zi care a trecut/)
+    ceas.t = new Date('2027-03-23T21:50:00Z'); u = await monteaza(c, { acum: () => ceas.t })
+    await trageMouse(u, 'o:104', u.coloana('p:A')); await u.apasa(u.q('anuleaza')); expect(u.coloanaLui('o:104')).toBe('nealocati')
+    MIEZ()
+    await u.apasa(u.q('reface')); expect(u.coloanaLui('o:104')).toBe('nealocati'); expect(u.q('echipe-mesaj').textContent).toMatch(/miezul nopții/)
+    await u.apasa(u.q('reface')); expect(u.coloanaLui('o:104')).toBe('nealocati'); expect(u.q('echipe-mesaj').textContent).toMatch(/zi care a trecut/)
+
+    // (4) dizolvarea: miezul nopții trece cât întrebarea de confirmare e deschisă
+    ceas.t = new Date('2027-03-23T21:50:00Z'); u = await monteaza(c, { acum: () => ceas.t })
+    u.j.window.confirm = () => { MIEZ(); return true }
+    await u.apasa(u.q('dizolva-p:B'))
+    expect(u.coloanaLui('o:103')).toBe('p:B'); expect(u.q('echipe-mesaj').textContent).toMatch(/miezul nopții/); expect(u.q('nesalvat')).toBeNull()
+
+    // (5) duminică → luni: săptămâna întreagă devine trecută; redenumirea, sarcina și echipa nouă nu se mai aplică
+    ceas.t = new Date('2027-03-28T20:50:00Z')   // duminică 23:50 (ora de vară, UTC+3)
+    u = await monteaza(c, { acum: () => ceas.t })
+    await u.apasa(u.q('edit-p:A')); await u.scrieText(u.q('antet-nume'), 'Echipa Nouă'); await u.scrieText(u.q('antet-sarcina'), 'T9')
+    ceas.t = new Date('2027-03-28T21:05:00Z'); await u.apasa(u.q('antet-salveaza'))
+    expect(u.coloana('p:A').textContent).not.toMatch(/Echipa Nouă|T9/); expect(u.q('echipe-mesaj').textContent).toMatch(/miezul nopții/)
+    expect(u.q('zi-6').textContent).toMatch(/🔒/); expect(u.q('edit-p:A')).toBeNull(); expect(u.q('nesalvat')).toBeNull()
+    ceas.t = new Date('2027-03-28T20:50:00Z'); u = await monteaza(c, { acum: () => ceas.t })
+    await u.apasa(u.q('echipa-noua')); await u.scrieText(u.q('echipa-noua-nume'), 'Echipa Noapte')
+    ceas.t = new Date('2027-03-28T21:05:00Z'); await u.apasa(u.q('echipa-noua-ok'))
+    expect(u.coloaneIds().some(x => /^n\d+$/.test(x))).toBe(false); expect(u.q('nesalvat')).toBeNull()
+    expect(c.scrieri).toEqual([])
+  })
+  it('editorul echipei: nume deja folosit + sarcină nouă = nimic aplicat, eroarea se vede, editorul rămâne deschis; apoi un singur pas de anulat', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    const numeB = u.coloana('p:B').textContent.match(/Echipa B|B/)[0]
+    await u.apasa(u.q('edit-p:A')); await u.scrieText(u.q('antet-nume'), numeB); await u.scrieText(u.q('antet-sarcina'), 'T3'); await u.apasa(u.q('antet-salveaza'))
+    expect(u.q('echipe-mesaj').textContent).toMatch(/există deja/); expect(u.q('antet-nume').value).toBe(numeB); expect(u.q('antet-sarcina').value).toBe('T3'); expect(u.q('nesalvat')).toBeNull()
+    await u.scrieText(u.q('antet-nume'), 'Echipa Sudură'); await u.apasa(u.q('antet-salveaza'))
+    expect(u.q('antet-nume')).toBeNull(); expect(u.coloana('p:A').textContent).toMatch(/Echipa Sudură.*T3/)
+    await u.apasa(u.q('anuleaza')); expect(u.coloana('p:A').textContent).not.toMatch(/Echipa Sudură|T3/); expect(u.q('nesalvat')).toBeNull()
+    expect(c.scrieri).toEqual([])
+  })
+  it('miezul nopții fără nicio acțiune: ecranul se actualizează singur (ziua trecută primește 🔒), iar un gest început înainte nu se mai aplică', async () => {
+    const ceas = { t: new Date('2027-03-23T21:50:00Z') }
+    const c = clientFals(); const u = await monteaza(c, { acum: () => ceas.t, verificaZiMs: 20 })
+    // „de la ziua asta încolo” (marți): un gest care ar trece de miezul nopții s-ar aplica de miercuri încolo — nu trebuie
+    await u.pointer('pointerdown', u.card('o:104'), { x: 100, y: 300 }); await u.pointer('pointermove', u.d.body, { x: 140, y: 300 })
+    expect(!!u.d.querySelector('[data-fantoma]')).toBe(true)
+    ceas.t = new Date('2027-03-23T22:05:00Z'); await u.doarma(60); await u.asteapta()
+    expect(u.q('zi-1').textContent).toMatch(/🔒/); expect(u.q('echipe-mesaj').textContent).toMatch(/miezul nopții/)
+    expect(!!u.d.querySelector('[data-fantoma]')).toBe(false)
+    u.subDeget(u.coloana('p:A')); await u.pointer('pointermove', u.d.body, { x: 200, y: 300 }); await u.pointer('pointerup', u.d.body, { x: 200, y: 300 })
+    expect(u.coloanaLui('o:104')).toBe('nealocati'); expect(u.q('nesalvat')).toBeNull()
+    await u.apasa(u.q('zi-2')); expect(u.coloanaLui('o:104')).toBe('nealocati')
+    // confirmarea deschisă marți seara; ecranul trece singur pe miercuri; „Mută oricum” NU aplică mutarea cerută pe ziua de ieri (nici de azi încolo)
+    ceas.t = new Date('2027-03-23T21:50:00Z')
+    const v = await monteaza(c, { acum: () => ceas.t, verificaZiMs: 20 })
+    await trageMouse(v, 'o:102', v.coloana('p:B')); expect(!!v.q('confirmare')).toBe(true)
+    ceas.t = new Date('2027-03-23T22:05:00Z'); await v.doarma(60); await v.asteapta()
+    expect(v.q('zi-1').textContent).toMatch(/🔒/)
+    await v.apasa(v.q('confirmare-da'))
+    expect(v.coloanaLui('o:102')).toBe('p:A'); expect(v.q('echipe-mesaj').textContent).toMatch(/miezul nopții/)
+    await v.apasa(v.q('zi-2')); expect(v.coloanaLui('o:102')).toBe('p:A'); expect(v.q('nesalvat')).toBeNull()
+    expect(c.scrieri).toEqual([])
+  })
   it('tragerea NU trece dintr-o săptămână / zi în alta: schimbarea în timpul gestului îl anulează, nimic mutat', async () => {
     const c = clientFals(); const u = await monteaza(c)
     // săptămâna: gest pornit, săptămâna următoare activată din tastatură, eliberare peste o echipă din săptămâna nouă
@@ -547,7 +663,7 @@ dom('EchipeTab — fila „👥 Echipe” (doar citiri + simulare; echipele răm
     await u.scrieText(u.q('gen-n'), '800'); await u.apasa(u.q('gen-ruleaza'))
     const r = u.q('raport-generator').textContent
     expect(r).toMatch(/800 încercări/); expect(r).toMatch(/pierduți 0 · dublați 0/); expect(r).toMatch(/zile trecute schimbate 0/)
-    expect(r).toMatch(/anulare până la început: da/); expect(r).toMatch(/preluarea în săptămâna următoare: corectă/)
+    expect(r).toMatch(/anulare până la început: da/); expect(r).toMatch(/preluarea în săptămâna următoare: corectă/); expect(r).toMatch(/diferența de salvat reface planul: da/)
     await u.apasa(u.q('filtru-om')); expect(u.d.querySelectorAll('[data-cartonas^="o:"]').length).toBe(0)
     await u.scrieText(u.q('cautare'), 'utilaj 007'); expect([...u.d.querySelectorAll('[data-cartonas]')].map(e => e.getAttribute('data-cartonas'))).toEqual(['u:7'])
     await u.apasa(u.q('buton-simulare')); expect(u.q('banda-simulare')).toBeNull()

@@ -5,13 +5,15 @@
 //   • ținta = cel mai apropiat element cu [data-tinta] de sub deget (TINTA_NEALOCATI = Nealocați, altfel id-ul echipei);
 //   • derulare automată când degetul / mouse-ul e lângă marginea containerelor derulabile ([data-derulare]) sau a ferestrei;
 //   • Escape, pointercancel, ieșirea din fereastră, pierderea focusului ferestrei, eliberarea în afara unei ținte = NIMIC mutat;
-//   • al doilea deget pe ecran = gestul se anulează, fără să pornească altul (doar un contact primar pornește un gest).
+//   • al doilea deget pe ecran = gestul se anulează, fără să pornească altul (doar un contact primar pornește un gest). Se ascultă pe FEREASTRĂ, în faza
+//     de captură, cât gestul există (și în așteptarea apăsării lungi): orice alt pointer apăsat oriunde (fundal, bifă, un element care oprește propagarea).
 const PRAG_MOUSE = 5, PRAG_TACTIL = 8, MARGINE = 48, VITEZA = 14
 // identificatorul țintei „Nealocați” în DOM (nu șirul „null”: unele motoare de selectori îl confundă cu atributul lipsă)
 export const TINTA_NEALOCATI = 'nealocati'
 
 export function creeazaTragere({ onLasa, onPornit = () => {}, onOprit = () => {}, intarziereTactil = 400 } = {}) {
   let s = null   // starea gestului curent (sau null)
+  let anulator = null   // evenimentul (alt pointer) care a anulat ultimul gest: același eveniment ajuns apoi la un cartonaș NU pornește un gest nou
 
   const win = () => globalThis.window
   const doc = () => globalThis.document
@@ -70,6 +72,7 @@ export function creeazaTragere({ onLasa, onPornit = () => {}, onOprit = () => {}
     clearTimeout(g.timer)
     if (g.raf != null) win().cancelAnimationFrame?.(g.raf)
     const w = win()
+    w.removeEventListener('pointerdown', laAltPointer, true)
     w.removeEventListener('pointermove', laMiscare, true)
     w.removeEventListener('pointerup', laEliberare, true)
     w.removeEventListener('pointercancel', laAnulare, true)
@@ -100,6 +103,9 @@ export function creeazaTragere({ onLasa, onPornit = () => {}, onOprit = () => {}
   }
   const laEliberare = e => { if (s && e.pointerId === s.pointerId) { if (s.activ) { s.x = e.clientX; s.y = e.clientY; evidentiaza(sub(s.x, s.y)) } opreste(true) } }
   const laAnulare = () => opreste(false)
+  // alt pointer apăsat ORIUNDE cât gestul există (pornit sau în așteptarea apăsării lungi) = anulare; captura pe fereastră vine înaintea oricărui
+  // element din pagină, deci un element care oprește propagarea nu-l poate ascunde
+  const laAltPointer = e => { if (s && e.pointerId !== s.pointerId) { anulator = e; opreste(false) } }
   const laTasta = e => { if (e.key === 'Escape' && s) { e.preventDefault?.(); opreste(false) } }
   // cât tragerea e activă, degetul nu mai derulează pagina (altfel browserul preia gestul și trimite pointercancel)
   const blocheazaDerulare = e => { if (s?.activ && e.cancelable) e.preventDefault() }
@@ -109,6 +115,8 @@ export function creeazaTragere({ onLasa, onPornit = () => {}, onOprit = () => {}
     apasa(e, chei, eticheta) {
       // al doilea deget (sau alt pointer) cât un gest e în curs = gestul se ANULEAZĂ și nu pornește altul; un contact nou pornește
       // gestul doar dacă e primar (primul deget pe ecran, după ce s-au ridicat toate). Același pointer (mouse cu un gest rămas) = reluare.
+      // evenimentul care tocmai a anulat gestul (prins pe fereastră) nu pornește altul, chiar dacă e un pointer primar de alt tip (creion + mouse)
+      if ((e.nativeEvent || e) === anulator) return
       if (s) { const altPointer = s.pointerId !== e.pointerId; opreste(false); if (altPointer) return }
       if (e.isPrimary === false) return
       const tactil = e.pointerType === 'touch' || e.pointerType === 'pen'
@@ -117,6 +125,7 @@ export function creeazaTragere({ onLasa, onPornit = () => {}, onOprit = () => {}
       try { if (e.target?.hasPointerCapture?.(e.pointerId)) e.target.releasePointerCapture(e.pointerId) } catch { /* fără captură */ }
       s = { pointerId: e.pointerId, tactil, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, chei, eticheta, activ: false, tinta: null, fantoma: null, raf: null, timer: null }
       const w = win()
+      w.addEventListener('pointerdown', laAltPointer, true)
       w.addEventListener('pointermove', laMiscare, true)
       w.addEventListener('pointerup', laEliberare, true)
       w.addEventListener('pointercancel', laAnulare, true)
