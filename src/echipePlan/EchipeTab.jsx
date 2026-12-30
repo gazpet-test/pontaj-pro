@@ -7,7 +7,7 @@
 // ca preluarea în săptămâna următoare să se poată încerca; generatorul cu sămânță fixă rulează N mutări și raportează.
 import { useState, useEffect, useMemo, useRef, useCallback, memo } from 'react'
 import {
-  ziRoAzi, luniaSaptamanii, adaugaZile, ZILE_SCURT, fmtZi, fmtZiAn, MODURI, MOD_IMPLICIT, TIPURI_SARCINA, muta, echipaNoua, redenumeste, seteazaSarcina, dizolva,
+  ziRoAzi, luniaSaptamanii, adaugaZile, ZILE_SCURT, fmtZi, fmtZiAn, MODURI, MOD_IMPLICIT, TIPURI_SARCINA, muta, echipaNoua, editeazaEchipa, dizolva,
   coloaneZi, istoricNou, aplica, anuleaza, reface, diferente, calculeazaAvertismente, rezumatAvertismente, graveDeConfirmat, NIVELURI,
   numaratori, potrivesteFiltru, numeEchipa, eSudor, genereazaSintetic, ruleazaMutariAleatoare, preiaPlan, ultimaZiPlanificata, ziTrecuta, eExceptie, schimbaTrecutul,
 } from './echipePlanLogica.js'
@@ -82,7 +82,7 @@ const Cartonas = memo(function Cartonas({ r, av, marc, exceptie, selectat, onCom
 })
 
 // ── Antetul unei echipe: nume, sarcină, numărători, redenumire / sarcină / dizolvare ──
-function AntetEchipa({ echipa, nr, rez, onRedenumeste, onSarcina, onDizolva, blocat }) {
+function AntetEchipa({ echipa, nr, rez, onEditeaza, onDizolva, blocat }) {
   const [edit, setEdit] = useState(null)   // null | { nume, tip, valoare }
   const nrTxt = `👷 ${nr.oameni} · 🔥 ${nr.sudori} · 🚜 ${nr.utilaje}` + (nr.masini ? ` · 🚗 ${nr.masini}` : '')
   if (!echipa) {
@@ -93,7 +93,7 @@ function AntetEchipa({ echipa, nr, rez, onRedenumeste, onSarcina, onDizolva, blo
       </div>
     )
   }
-  if (edit) {
+  if (edit && !blocat) {
     return (
       <div style={{ padding: 8, borderBottom: `1px solid ${G.border}`, display: 'grid', gap: 6 }}>
         <input value={edit.nume} onChange={e => setEdit({ ...edit, nume: e.target.value })} aria-label="Numele echipei" data-test="antet-nume" style={S.input} maxLength={60} />
@@ -105,10 +105,8 @@ function AntetEchipa({ echipa, nr, rez, onRedenumeste, onSarcina, onDizolva, blo
         </div>
         <div style={{ display: 'flex', gap: 6 }}>
           <button data-test="antet-salveaza" style={{ ...S.btn, background: G.blue, color: G.bg }} onClick={() => {
-            if (edit.nume.trim() !== echipa.nume) onRedenumeste(echipa.id, edit.nume)
-            const s = edit.valoare.trim() ? { tip: edit.tip, valoare: edit.valoare } : null
-            if (JSON.stringify(s && { tip: s.tip, valoare: s.valoare.trim() }) !== JSON.stringify(echipa.sarcina)) onSarcina(echipa.id, s)
-            setEdit(null)
+            // refuz (nume luat, sarcină prea lungă, miezul nopții) = nimic aplicat, mesajul rămâne, editorul rămâne deschis cu ce s-a scris
+            if (onEditeaza(echipa, { nume: edit.nume, sarcina: edit.valoare.trim() ? { tip: edit.tip, valoare: edit.valoare } : null })) setEdit(null)
           }}>Gata</button>
           <button style={S.btn} onClick={() => setEdit(null)}>Renunță</button>
         </div>
@@ -138,14 +136,14 @@ function AntetEchipa({ echipa, nr, rez, onRedenumeste, onSarcina, onDizolva, blo
 }
 
 // ── O coloană (Nealocați sau o echipă) = țintă de tras. Nealocați are secțiuni (deschise / pliate); căutarea le deschide pe toate. ──
-const Coloana = memo(function Coloana({ idTinta, echipa, chei, sectiuni, deschise, onPliaza, cautareActiva, totalChei, resurse, harta, marcaje, plan, ziIdx, selectie, onComuta, onApasa, nr, rez, ingust, onRedenumeste, onSarcina, onDizolva, blocat }) {
+const Coloana = memo(function Coloana({ idTinta, echipa, chei, sectiuni, deschise, onPliaza, cautareActiva, totalChei, resurse, harta, marcaje, plan, ziIdx, selectie, onComuta, onApasa, nr, rez, ingust, onEditeaza, onDizolva, blocat }) {
   const card = c => <Cartonas key={c} r={resurse[c]} av={harta[c]?.[ziIdx] || []} marc={marcaje[c]} exceptie={eExceptie(plan, c, ziIdx)} selectat={selectie.has(c)} onComuta={onComuta} onApasa={onApasa} />
   const nimic = <div style={{ fontSize: 12, color: G.dim, textAlign: 'center', padding: '14px 4px' }}>{totalChei ? 'Nimic pe filtrul ales' : 'Trage aici'}</div>
   return (
     <div data-tinta={idTinta} data-coloana={idTinta}
       style={{ flex: ingust ? '0 0 100%' : '0 0 260px', width: ingust ? '100%' : 260, scrollSnapAlign: 'start', background: G.surface,
         border: `1px solid ${G.border}`, borderRadius: 10, display: 'flex', flexDirection: 'column', boxSizing: 'border-box' }}>
-      <AntetEchipa echipa={echipa} nr={nr} rez={rez} onRedenumeste={onRedenumeste} onSarcina={onSarcina} onDizolva={onDizolva} blocat={blocat} />
+      <AntetEchipa echipa={echipa} nr={nr} rez={rez} onEditeaza={onEditeaza} onDizolva={onDizolva} blocat={blocat} />
       <div data-derulare="1" style={{ padding: 8, overflowY: 'auto', maxHeight: ingust ? '62vh' : '64vh', minHeight: 80 }}>
         {sectiuni ? (<>
           {sectiuni.map(s => {
@@ -347,8 +345,12 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
   }, [])
   const comuta = useCallback(cheie => setSelectie(prev => { const n = new Set(prev); if (n.has(cheie)) n.delete(cheie); else n.add(cheie); return n }), [])
 
-  const laRedenumire = useCallback((id, nume) => ruleaza((p, z) => redenumeste(p, id, nume, { azi: z }), 'Echipa a fost redenumită'), [ruleaza])
-  const laSarcina = useCallback((id, s) => ruleaza((p, z) => seteazaSarcina(p, id, s, { azi: z }), 'Sarcina a fost schimbată'), [ruleaza])
+  // întoarce true = editorul se poate închide (aplicat sau nimic de schimbat); false = refuz, editorul rămâne deschis
+  const laEditare = useCallback((echipa, v) => {
+    const p = istRef.current?.prezent
+    if (p && editeazaEchipa(p, echipa.id, v).motiv === 'nimic de schimbat') return true
+    return !!ruleaza((q, z) => editeazaEchipa(q, echipa.id, v, { azi: z }), 'Echipa a fost actualizată')?.ok
+  }, [ruleaza])
   const laDizolvare = useCallback(id => {
     const p = istRef.current?.prezent
     const e = p?.echipe.find(x => x.id === id)
@@ -562,7 +564,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, acum = () 
               <Coloana key={id} idTinta={e ? e.id : TINTA_NEALOCATI} echipa={e} chei={filtrate[id]} sectiuni={e ? null : sectiuni} deschise={deschise} onPliaza={laPliere}
                 cautareActiva={!!cautare.trim()} totalChei={coloane[id].length} resurse={plan.resurse} harta={harta} marcaje={marcaje} plan={plan} ziIdx={ziIdx}
                 selectie={selectie} onComuta={comuta} onApasa={laApasare} nr={numaratori(plan, coloane[id])} rez={e ? rezumat?.peEchipa[e.id] : null} ingust={ingust}
-                onRedenumeste={laRedenumire} onSarcina={laSarcina} onDizolva={laDizolvare} blocat={saptTrecuta} />
+                onEditeaza={laEditare} onDizolva={laDizolvare} blocat={saptTrecuta} />
             )
           })}
         </div>

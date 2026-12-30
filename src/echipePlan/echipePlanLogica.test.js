@@ -2,7 +2,7 @@
 // Așteptările vin dintr-un MODEL independent scris aici (o hartă mutabilă cheie → [7 echipe]), nu din funcțiile testate (L25).
 import { describe, it, expect } from 'vitest'
 import {
-  ziRoAzi, adaugaZile, luniaSaptamanii, zileSaptamana, creeazaPlan, muta, echipaNoua, redenumeste, seteazaSarcina, dizolva,
+  ziRoAzi, adaugaZile, luniaSaptamanii, zileSaptamana, creeazaPlan, muta, echipaNoua, redenumeste, seteazaSarcina, editeazaEchipa, dizolva,
   coloaneZi, verificaInvariante, istoricNou, aplica, anuleaza, reface, diferente, avertismenteResursa, calculeazaAvertismente,
   rezumatAvertismente, graveDeConfirmat, numaratori, potrivesteFiltru, prng, genereazaSintetic, ruleazaMutariAleatoare, eSudor, indiciZile,
   MODURI, MOD_IMPLICIT, preiaPlan, ziPlanificata, ultimaZiPlanificata, eExceptie, ziTrecuta, aplicaDiferente, schimbaTrecutul,
@@ -200,6 +200,25 @@ describe('anulare / refacere și diferența față de planul inițial', () => {
     expect(() => aplicaDiferente(p0, { ...d2, mutari: [{ ...d2.mutari[0], exceptie: false }] })).toThrow(/exceptie/)
     expect(() => aplicaDiferente(s1, d2)).toThrow(/nu pornește/)
     expect(() => aplicaDiferente(p0, { ...d2, mutari: [{ ...d2.mutari[0], laBaza: 'Z' }] })).toThrow(/echipă/)
+  })
+  it('dizolvare cu mutări lipsă (total sau parțial) = refuz, nu golire pe tăcute; payload-ul complet se aplică', () => {
+    const p0 = creeazaPlan({ saptamana: LUNI, resurse: [{ cheie: 'o:1' }], echipe: [{ id: 'a', nume: 'A' }], alocare: { 'o:1': Array(7).fill('a') } }).plan
+    const d = diferente(p0, dizolva(p0, 'a').plan)
+    expect(d.mutari).toHaveLength(7)
+    expect(() => aplicaDiferente(p0, { ...d, mutari: [] })).toThrow(/mutări lipsă/)
+    expect(() => aplicaDiferente(p0, { ...d, mutari: d.mutari.slice(1) })).toThrow(/mutări lipsă/)
+    expect(aplicaDiferente(p0, d).alocare['o:1']).toEqual(Array(7).fill(null))
+  })
+  it('editorul echipei: nume + sarcină = o singură operație; un câmp refuzat = nimic aplicat', () => {
+    const p0 = planMic(), T3 = { tip: 'tronson', valoare: 'T3' }
+    for (const v of [{ nume: 'Echipa B', sarcina: T3 }, { nume: ' ', sarcina: T3 }, { nume: 'Alt nume', sarcina: { tip: 'tronson', valoare: 'x'.repeat(201) } }]) {
+      const r = editeazaEchipa(p0, 'a', v)
+      expect(r.ok).toBe(false); expect(r.plan).toBe(p0)
+    }
+    const r = editeazaEchipa(p0, 'a', { nume: 'Alt nume', sarcina: T3 })
+    expect(r.ok).toBe(true); expect(r.plan.echipe.find(e => e.id === 'a')).toEqual({ id: 'a', nume: 'Alt nume', sarcina: T3 })
+    expect(editeazaEchipa(p0, 'a', { nume: ' Echipa A ' }).motiv).toBe('nimic de schimbat')
+    expect(editeazaEchipa(p0, 'a', { nume: 'Alt nume' }, { azi: '2027-03-29' }).ok).toBe(false)
   })
   it('aplicarea diferenței reface planul după operații ALEATOARE (mutări, echipe noi, dizolvări, redenumiri, sarcini)', () => {
     const { plan: p0 } = genereazaSintetic({ oameni: 40, utilaje: 15, masini: 5, echipe: 5, samanta: 11, saptamana: LUNI })

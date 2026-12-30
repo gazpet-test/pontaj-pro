@@ -199,6 +199,15 @@ export function seteazaSarcina(plan, id, sarcina, { azi = null } = {}) {
   if (JSON.stringify(s) === JSON.stringify(e.sarcina)) return refuz(plan, 'aceeași sarcină')
   return reusit(cuPlan(plan, { echipe: Object.freeze(plan.echipe.map(x => (x.id === id ? Object.freeze({ ...x, sarcina: s }) : x))) }))
 }
+// Editorul echipei (nume + sarcină împreună): ambele câmpuri se validează ÎNAINTE; o singură operație (un pas în istoric) sau niciuna
+export function editeazaEchipa(plan, id, { nume, sarcina = null }, { azi = null } = {}) {
+  const e = echipaDupaId(plan, id)
+  if (!e) return refuz(plan, 'echipa nu există')
+  let p = plan
+  if (numeCurat(nume) !== e.nume) { const r = redenumeste(p, id, nume, { azi }); if (!r.ok) return refuz(plan, r.motiv); p = r.plan }
+  if (JSON.stringify(sarcinaCurata(sarcina)) !== JSON.stringify(e.sarcina)) { const r = seteazaSarcina(p, id, sarcina, { azi }); if (!r.ok) return refuz(plan, r.motiv); p = r.plan }
+  return p === plan ? refuz(plan, 'nimic de schimbat') : reusit(p)
+}
 // Dizolvare: membrii echipei merg în Nealocați în zilele care se mai pot schimba (azi și după). Echipa dispare din plan doar dacă nu mai are pe nimeni
 // în nicio zi; dacă are oameni în zilele trecute, rămâne (goală de azi încolo), ca trecutul să nu se schimbe.
 export function dizolva(plan, id, { azi = null } = {}) {
@@ -358,7 +367,8 @@ export function diferente(initial, curent) {
 }
 // Aplică o diferență peste planul inițial = ce va face RPC-ul din pasul 2 (aici: dovada că payload-ul ajunge ca să refacă EXACT ce se vede și baza).
 // Refuz (excepție, nimic aplicat pe jumătate): mutare care nu pornește din planul inițial (de / deBaza), `exceptie` contradictoriu, echipă necunoscută,
-// zi / resursă necunoscută, echipă dizolvată / redenumită care nu există, echipă nouă cu id deja folosit.
+// zi / resursă necunoscută, echipă dizolvată / redenumită care nu există, echipă nouă cu id deja folosit, echipă dizolvată care mai are pe cineva
+// după mutările din payload (mutări lipsă: nu se golește nimic pe tăcute).
 export function aplicaDiferente(initial, dif) {
   const dizolvate = new Set()
   for (const e of dif.echipeDizolvate || []) { if (!echipaDupaId(initial, e.id)) throw new Error('echipă dizolvată necunoscută: ' + e.id); dizolvate.add(e.id) }
@@ -378,6 +388,7 @@ export function aplicaDiferente(initial, dif) {
     if (m.exceptie !== (m.la !== m.laBaza)) throw new Error('exceptie contradictorie: ' + m.cheie + ' ' + m.zi)
     al[m.cheie][i] = m.la; bz[m.cheie][i] = m.laBaza
   }
+  for (const c of initial.ordine) for (const v of [al[c], bz[c]]) for (const x of v) if (x !== null && !ids.has(x)) throw new Error('echipă dizolvată care mai are resurse (mutări lipsă): ' + x + ' ' + c)
   return creeazaPlan({ saptamana: initial.saptamana, resurse: initial.ordine.map(c => initial.resurse[c]), echipe, alocare: al, baza: bz,
     preluatDin: initial.preluatDin, sursaPreluare: initial.sursaPreluare }).plan
 }

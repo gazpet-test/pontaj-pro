@@ -425,6 +425,16 @@ dom('EchipeTab — fila „👥 Echipe” (doar citiri + simulare; echipele răm
     expect(u.coloaneIds().some(x => /^n\d+$/.test(x))).toBe(false); expect(u.q('nesalvat')).toBeNull()
     expect(c.scrieri).toEqual([])
   })
+  it('editorul echipei: nume deja folosit + sarcină nouă = nimic aplicat, eroarea se vede, editorul rămâne deschis; apoi un singur pas de anulat', async () => {
+    const c = clientFals(); const u = await monteaza(c)
+    const numeB = u.coloana('p:B').textContent.match(/Echipa B|B/)[0]
+    await u.apasa(u.q('edit-p:A')); await u.scrieText(u.q('antet-nume'), numeB); await u.scrieText(u.q('antet-sarcina'), 'T3'); await u.apasa(u.q('antet-salveaza'))
+    expect(u.q('echipe-mesaj').textContent).toMatch(/există deja/); expect(u.q('antet-nume').value).toBe(numeB); expect(u.q('antet-sarcina').value).toBe('T3'); expect(u.q('nesalvat')).toBeNull()
+    await u.scrieText(u.q('antet-nume'), 'Echipa Sudură'); await u.apasa(u.q('antet-salveaza'))
+    expect(u.q('antet-nume')).toBeNull(); expect(u.coloana('p:A').textContent).toMatch(/Echipa Sudură.*T3/)
+    await u.apasa(u.q('anuleaza')); expect(u.coloana('p:A').textContent).not.toMatch(/Echipa Sudură|T3/); expect(u.q('nesalvat')).toBeNull()
+    expect(c.scrieri).toEqual([])
+  })
   it('miezul nopții fără nicio acțiune: ecranul se actualizează singur (ziua trecută primește 🔒), iar un gest început înainte nu se mai aplică', async () => {
     const ceas = { t: new Date('2027-03-23T21:50:00Z') }
     const c = clientFals(); const u = await monteaza(c, { acum: () => ceas.t, verificaZiMs: 20 })
