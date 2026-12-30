@@ -514,6 +514,18 @@ async function verificaPasi(db, ab, { echivalenta = 4 } = {}) {
   cere((await salveaza(db, U.editor, cerereDin((await st(U.editor, 1, WP)).stare, planWP, planWP))).hint === 'PLAN_SAPTAMANA_TRECUTA', 'săptămână încheiată: PLAN_SAPTAMANA_TRECUTA')
   const sDep = (await st(U.editor, 1, '2028-02-07')).stare
   cere((await salveaza(db, U.editor, cerereDin(sDep, planDin(sDep), planDin(sDep)))).hint === 'PLAN_PREA_DEPARTE', 'peste un an: PLAN_PREA_DEPARTE')
+  // jak r9: doar READ COMMITTED (alegerea sursei cere un snapshot nou după lacătul pe proiect); o cerere validă altfel = refuz, nimic scris
+  for (const iz of ['REPEATABLE READ', 'SERIALIZABLE']) {
+    await db.exec(`RESET ROLE; BEGIN ISOLATION LEVEL ${iz}; SET LOCAL ROLE authenticated;`)
+    let xi
+    try {
+      await db.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [U.editor])
+      await db.query('SELECT public.fn_executie_plan_salveaza_lot($1::jsonb) AS r', [JSON.stringify(cerereDin(sB, pB, pas(L.muta(pB, ['o:30'], hA, { mod: 'de_la', zi: AZI, azi: AZI }), 'o:30')))])
+      xi = { ok: true }
+    } catch (e) { xi = { err: e.code, hint: e.hint } }
+    await db.exec('ROLLBACK')
+    cere(xi.err === 'PT400' && xi.hint === 'PLAN_IZOLARE', `salvare sub ${iz}: refuz PLAN_IZOLARE (${JSON.stringify(xi)})`)
+  }
   cere(await FOTO(db) === fR, 'toate refuzurile: nimic scris')
   // redenumirea în cruce (A ↔ Beta) într-un lot: trece (unicitatea verificată la final); înapoi la fel
   const nA0 = pB.echipe.find(e => e.id === hA).nume, nB0 = pB.echipe.find(e => e.id === hB).nume
@@ -890,6 +902,9 @@ if (ruleaza('t5')) {
     ['ITP lipsă = valabil', "CASE WHEN i.exp IS NULL THEN 'necunoscut' ELSE 'avertisment' END", "'avertisment'"],
     ['unicitatea pe zi scoasă', 'CREATE UNIQUE INDEX executie_plan_alocari_om_zi_uq', 'CREATE INDEX executie_plan_alocari_om_zi_uq'],
     ['unicitatea numelui neamânabilă (redenumirea în cruce pică)', 'UNIQUE (saptamana_id, denumire_canonica) DEFERRABLE INITIALLY IMMEDIATE', 'UNIQUE (saptamana_id, denumire_canonica)'],
+    // (textul apare și în preflight-ul migrării: ținta = verificarea din salvare, cu refuzul ei)
+    ['salvare sub REPEATABLE READ acceptată', "IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' THEN\n    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_IZOLARE',",
+      "IF false THEN\n    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_IZOLARE',"],
     // forma de dinainte de jak r8: amânarea abia după inserarea echipelor noi (redenumirea în cruce trece, numele eliberat nu)
     ['unicitatea amânată după echipele noi', '    SET CONSTRAINTS public.executie_plan_echipe_nume_uq DEFERRED;\n    -- 7a.', '    -- 7a.',
       '    -- 7b. redenumirile\n', '    -- 7b. redenumirile\n    SET CONSTRAINTS public.executie_plan_echipe_nume_uq DEFERRED;\n'],

@@ -32,16 +32,19 @@
 --   hr_cereri_concediu, hr_autorizatii, executie_proiecte, profiles (numele celui care a bifat), pontaj_records, logistica_alimentari - fara
 --   sa le schimbe.
 -- Identitate (L08): auth.uid() in fiecare RPC public; NULL = refuz. Functiile interne citesc si ele auth.uid() (fara parametru de utilizator).
--- Ordinea lock-urilor (L06), o singura cale de scriere: lacatul consultativ pe cheia cererii (autor + cheie) -> randul saptamanii-tinta
---   (INSERT ... ON CONFLICT DO NOTHING, apoi FOR UPDATE; CAS pe versiune) -> la materializare: lacatul consultativ pe PROIECT (primele
---   salvari ale proiectului, singurele care adauga o saptamana salvata, se serializeaza; alegerea sursei vine dupa el) -> randul
---   saptamanii-sursa FOR SHARE (o saptamana ANTERIOARA tintei, deja comisa) -> executie_plan_echipe (INSERT / UPDATE) -> executie_plan_echipe_zile (INSERT) -> executie_plan_alocari (DELETE / INSERT)
---   -> executie_plan_echipe_zile (DELETE, echipele dizolvate) -> executie_plan_echipe (DELETE / UPDATE bifa) -> UPDATE pe randul saptamanii
---   (deja blocat) -> executie_plan_operatii (INSERT) -> executie_plan_jurnal (INSERT).
---   O tranzactie tine cel mult un FOR UPDATE de saptamana (tinta) si cel mult un FOR SHARE pe o saptamana mai veche: asteptarile merg doar
---   spre saptamani mai vechi, deci nu se pot inchide in ciclu. Lacatul pe proiect: cine il tine asteapta doar randul unei saptamani deja
---   comise (sursa), iar cine il asteapta tine doar antetul necomis al propriei tinte (pe care nimeni altcineva nu-l poate lua ca sursa)
---   si nu-l cer salvarile saptamanilor deja salvate: nici aici nu exista ciclu. Lock-urile implicite: FK = FOR KEY SHARE pe executie_proiecte / employees /
+-- Ordinea lock-urilor (L06), o singura cale de scriere: lacatul consultativ pe cheia cererii (autor + cheie) -> la prima salvare (antetul
+--   nu exista inca, comis): lacatul consultativ pe PROIECT (primele salvari ale proiectului, singurele care adauga o saptamana salvata, se
+--   serializeaza) -> randul saptamanii-tinta (INSERT ... ON CONFLICT DO NOTHING, apoi FOR UPDATE; CAS pe versiune) -> la materializare:
+--   alegerea sursei, apoi randul saptamanii-sursa FOR SHARE (o saptamana ANTERIOARA tintei, deja comisa) -> executie_plan_echipe (INSERT /
+--   UPDATE) -> executie_plan_echipe_zile (INSERT) -> executie_plan_alocari (DELETE / INSERT) -> executie_plan_echipe_zile (DELETE, echipele
+--   dizolvate) -> executie_plan_echipe (DELETE / UPDATE bifa) -> UPDATE pe randul saptamanii (deja blocat) -> executie_plan_operatii (INSERT)
+--   -> executie_plan_jurnal (INSERT). Nivelul de izolare: doar READ COMMITTED (altfel refuz PLAN_IZOLARE, inaintea oricarui lock).
+--   Contractul: O SALVARE PE TRANZACTIE (PostgREST: o cerere = o tranzactie). Atunci o tranzactie tine cel mult lacatul pe proiect, un FOR
+--   UPDATE de saptamana (tinta) si un FOR SHARE pe o saptamana mai veche, deja comisa. Cine asteapta lacatul pe proiect nu tine niciun antet;
+--   cine il tine asteapta doar antetul propriei tinte (pe care il poate tine doar o salvare a unei saptamani deja comise, care nu cere
+--   lacatul) sau sursa (comisa; o tine doar o astfel de salvare): niciun ciclu. Mai multe salvari in aceeasi tranzactie ies din contract:
+--   se pot astepta reciproc pe antete; detectia de deadlock / lock_timeout le incheie cu PT409 ocupat, nimic scris de apelul refuzat.
+--   Lock-urile implicite: FK = FOR KEY SHARE pe executie_proiecte / employees /
 --   logistica_active si pe randurile parinte proprii (deja tinute). Asteptarile sunt plafonate: lock_timeout = 1 s in configuratia RPC-ului
 --   de scriere; ocupat / deadlock = PT409 „ocupat”, nimic scris.
 -- Lock-uri la aplicare: executie_proiecte -> employees -> logistica_active (SHARE ROW EXCLUSIVE, cheile straine), inaintea verificarilor,
@@ -924,6 +927,13 @@ BEGIN
   IF v_uid IS NULL THEN
     PERFORM public.fn_executie_plan_refuz('42501', 'PLAN_FARA_CONT', 'Nu ești autentificat.');
   END IF;
+  -- 0. nivelul de izolare: alegerea sursei preluarii (pasul 4) trebuie sa vada ce s-a comis pana la obtinerea lacatului pe proiect, deci un
+  --    snapshot nou pe instructiune = READ COMMITTED (implicitul Supabase / PostgREST). Sub REPEATABLE READ / SERIALIZABLE snapshot-ul e
+  --    al primei instructiuni a tranzactiei: refuz inaintea oricarui lock sau scrieri.
+  IF current_setting('transaction_isolation') IS DISTINCT FROM 'read committed' THEN
+    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_IZOLARE',
+      'Salvarea planului de echipe se face doar într-o tranzacție READ COMMITTED (implicitul aplicației); nimic nu s-a salvat.');
+  END IF;
   BEGIN
     -- 1. L04 / L01: cheia cererii INTAI (doua apeluri cu aceeasi cheie se serializeaza; al doilea vede operatia primului)
     PERFORM pg_advisory_xact_lock(hashtextextended('executie_plan.cheie:' || v_uid::text || ':' || v_cheie::text, 0));
@@ -944,7 +954,14 @@ BEGIN
     IF v_luni > v_azi + 371 THEN
       PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_PREA_DEPARTE', 'Planul se poate face cel mult cu un an înainte.');
     END IF;
-    -- 3. antetul saptamanii: creat la prima salvare (versiunea 0 pana la sfarsitul acestei tranzactii), blocat; CAS pe versiune (L01)
+    -- 3. antetul saptamanii: creat la prima salvare (versiunea 0 pana la sfarsitul acestei tranzactii), blocat; CAS pe versiune (L01).
+    --    Prima salvare (antetul nu exista inca, comis) ia INTAI lacatul consultativ pe PROIECT, apoi antetul: primele salvari ale proiectului
+    --    (singurele care adauga o saptamana salvata, deci singurele care schimba de unde se preia) se serializeaza, iar cine asteapta lacatul
+    --    nu tine niciun antet. Un antet comis intre verificare si INSERT are versiunea >= 1 (nu e materializare): lacatul luat in plus nu
+    --    strica ordinea (proiect -> antet). Salvarile saptamanilor deja salvate nu il iau (raman in paralel).
+    IF NOT EXISTS (SELECT 1 FROM public.executie_plan_saptamani s WHERE s.proiect_id = v_proiect AND s.luni = v_luni) THEN
+      PERFORM pg_advisory_xact_lock(hashtextextended('executie_plan.proiect:' || v_proiect::text, 0));
+    END IF;
     INSERT INTO public.executie_plan_saptamani (proiect_id, luni, creat_de, modificat_de) VALUES (v_proiect, v_luni, v_uid, v_uid)
       ON CONFLICT (proiect_id, luni) DO NOTHING;
     SELECT * INTO r_s FROM public.executie_plan_saptamani s WHERE s.proiect_id = v_proiect AND s.luni = v_luni FOR UPDATE;
@@ -955,11 +972,9 @@ BEGIN
     END IF;
     v_mat := r_s.versiune = 0;
     -- 4. prima salvare = materializarea preluarii, din sursa VAZUTA de ecran (zi + versiune), blocata FOR SHARE (o saptamana anterioara).
-    --    Lacatul consultativ pe PROIECT serializeaza primele salvari ale proiectului (singurele care adauga o saptamana salvata): alegerea
-    --    sursei (instructiunea urmatoare, cu un snapshot nou) vede orice saptamana salvata inainte, iar una noua nu se poate comite pana la
-    --    COMMIT-ul acestei tranzactii. Salvarile saptamanilor deja salvate nu il iau (raman in paralel).
+    --    Lacatul pe proiect e deja tinut (pasul 3): alegerea sursei (instructiune noua, snapshot nou: READ COMMITTED, impus mai sus) vede
+    --    orice saptamana comisa inainte, iar una noua nu se poate comite pana la COMMIT-ul acestei tranzactii.
     IF v_mat THEN
-      PERFORM pg_advisory_xact_lock(hashtextextended('executie_plan.proiect:' || v_proiect::text, 0));
       SELECT s.id, s.luni, s.versiune INTO v_src_id, v_src_luni, v_src_ver
         FROM public.executie_plan_saptamani s WHERE s.id = public.fn_executie_plan_sursa(v_proiect, v_luni) FOR SHARE;
       v_sursa := CASE WHEN v_src_id IS NULL THEN 'null'::jsonb ELSE jsonb_build_object('zi', v_src_luni + 6, 'versiune', v_src_ver) END;

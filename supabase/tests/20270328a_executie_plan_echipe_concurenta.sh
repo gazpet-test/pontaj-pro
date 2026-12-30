@@ -22,9 +22,13 @@
 #       intre proiecte e doar avertisment, fara asteptare.
 #   C5: H tine salvarea; S salveaza aceeasi saptamana in FUNDAL -> asteapta (confirmat in pg_locks: blocata de pid-ul lui H); H anuleaza ->
 #       S trece (00000, versiunea 1): asteptarea scurta se termina cu salvarea, fara deadlock si fara refuz.
-#   C1 si C2 ruleaza S in fundal si citesc din pg_locks TIPUL lock-ului pe care asteapta: C1 = transactionid (inserarea antetului necomis al
-#   lui H), C2 = advisory (cheia cererii) - deci cele doua refuzuri vin din mecanisme diferite; durata lui S (cap-coada, cu pornirea psql)
-#   trebuie sa fie >= 0,9 s (a asteptat lock_timeout-ul de 1 s) si < 5 s.
+#   C11: (jak r9) mai multe salvari in aceeasi tranzactie: H a facut prima salvare a lui W2 (tine lacatul pe proiect); S incepe prima
+#       salvare a lui W si asteapta lacatul pe proiect FARA sa tina antetul lui W; H face apoi, in aceeasi tranzactie, prima salvare a lui W
+#       -> trece imediat (00000), nu un ciclu H <-> S; S iese PT409 ocupat dupa ~1 s.
+#   C12: (jak r9) S salveaza intr-o tranzactie REPEATABLE READ (si SERIALIZABLE) -> refuz imediat PLAN_IZOLARE, fara asteptare, nimic scris.
+#   C1, C2, C3, C10, C11 ruleaza S in fundal si citesc din pg_locks TIPUL lock-ului pe care asteapta: C1 / C3 / C11 = advisory pe proiect (o a
+#   doua prima salvare in acelasi proiect, chiar a aceleiasi saptamani: lacatul pe proiect vine inaintea antetului), C2 = advisory (cheia
+#   cererii); durata lui S (cap-coada, cu pornirea psql) trebuie sa fie >= 0,9 s (a asteptat lock_timeout-ul de 1 s) si < 5 s.
 # MODUL COMIS (optional, DOAR pe o clona de unica folosinta: PROBA_328_COMITE=da). Lasa planuri comise in tabelele doar-adaugare, deci
 # revenirea 20270328a va refuza pe acea clona dupa proba. Acopera antetul DEJA comis si PRELUAREA (o saptamana sursa comisa):
 #   C6: saptamana W3 comisa (versiunea 1, omul E luni si duminica); H scoate omul E de luni (versiunea 1 -> 2, necomis); S salveaza W3 cu
@@ -34,7 +38,7 @@
 #   C7: S salveaza din nou W3 cu versiunea 1, in fundal, blocata de H; H face COMMIT -> S citeste versiunea 2 si iese PLAN_VERSIUNE
 #       (CAS dupa COMMIT: nicio scriere peste salvarea comisa a celuilalt).
 #   C9: DOUA SESIUNI CARE MATERIALIZEAZA SIMULTAN saptamana W4 (preluata din duminica W3, versiunea 2): H materializeaza (necomis); S, cu
-#       aceeasi citire (sursa {W3 duminica, 2}) si alta cheie -> asteapta antetul (transactionid) si iese PT409 ocupat; a doua incercare a lui
+#       aceeasi citire (sursa {W3 duminica, 2}) si alta cheie -> asteapta lacatul pe proiect (advisory) si iese PT409 ocupat; a doua incercare a lui
 #       S, in fundal, asteapta, H face COMMIT -> S citeste versiunea 1 si iese PLAN_VERSIUNE. Rezultatul comis: O singura materializare
 #       (antetul cu preluat_din = duminica W3, 7 zile ale omului E, o operatie, un rand de jurnal).
 #   C10: SAPTAMANA INTERMEDIARA (jak r8): H materializeaza W5 = W4 + 7 (necomis, tine lacatul pe proiect). S salveaza W3 (deja salvata)
@@ -150,11 +154,11 @@ pas_h 2 "$CA_OM"; [ "$REZ" = 00000 ] || esec "rolul in H: $REZ"
 pid_h 3
 pas_h 4 "$(cerere "$P1" "$W" "$K1")"; [ "$REZ" = 00000 ] || esec "salvarea in H (necomisa): $REZ"
 sesiune_s_fundal "$(cerere "$P1" "$W" "$(cheie)")"
-asteapta_s_blocata C1 "$HPG" '^transactionid$'
+asteapta_s_blocata C1 "$HPG" '^advisory$'
 termina_s
 ocupat "$REZ_S" || esec "C1: a doua prima salvare a aceleiasi saptamani trebuia refuzata curat (PT409, ocupat), a dat $REZ_S"
 durata_ok C1 "$MS_S"
-echo "OK C1 aceeasi saptamana, in timpul altei prime salvari -> asteapta antetul (transactionid), apoi PT409 dupa $MS_S ms, nimic scris"
+echo "OK C1 aceeasi saptamana, in timpul altei prime salvari -> asteapta lacatul pe proiect (advisory), apoi PT409 dupa $MS_S ms, nimic scris"
 sesiune_s_fundal "$(cerere "$P1" "$W" "$K1")"
 asteapta_s_blocata C2 "$HPG" '^advisory$'
 termina_s
@@ -183,6 +187,32 @@ termina_s; S=$REZ_S
 [ "$(cod "$S")" = 00000 ] || esec "C5: dupa anularea lui H, salvarea care astepta trebuia sa treaca, a dat $S"
 case "$(rand "$S")" in *'"versiune": 1'*) ;; *) esec "C5: salvarea care a asteptat trebuia sa dea versiunea 1: $(rand "$S")" ;; esac
 echo "OK C5 salvarea care asteapta trece dupa anularea celeilalte (versiunea 1, $MS_S ms cap-coada), fara deadlock"
+
+# C11: doua salvari in aceeasi tranzactie (in afara contractului): H tine prima salvare a lui W2 (lacatul pe proiect); S asteapta lacatul
+#      fara antet; H face si prima salvare a lui W -> trece imediat (nu asteapta nimic tinut de S); S iese PT409 ocupat. Totul anulat.
+porneste_h
+pas_h 41 'BEGIN;'; [ "$REZ" = 00000 ] || esec "C11: BEGIN in H: $REZ"
+pas_h 42 "$CA_OM"; [ "$REZ" = 00000 ] || esec "C11: rolul in H: $REZ"
+pid_h 43
+pas_h 44 "$(cerere "$P1" "$W2" "$(cheie)")"; [ "$REZ" = 00000 ] || esec "C11: prima salvare a lui W2 in H (necomisa): $REZ"
+sesiune_s_fundal "$(cerere "$P1" "$W" "$(cheie)")"
+asteapta_s_blocata C11 "$HPG" '^advisory$'
+T0=$(acum_ms)
+pas_h 45 "$(cerere "$P1" "$W" "$(cheie)")"; [ "$REZ" = 00000 ] || esec "C11: a doua salvare din tranzactia lui H trebuia sa treaca fara ciclu, a dat $REZ"
+T1=$(( $(acum_ms) - T0 ))
+[ "$T1" -lt 900 ] || esec "C11: a doua salvare din H a asteptat $T1 ms (ar fi trebuit sa nu astepte nimic tinut de S)"
+termina_s
+ocupat "$REZ_S" || esec "C11: S trebuia sa iasa PT409 ocupat (a asteptat lacatul pe proiect), a dat $REZ_S"
+opreste_h 46 'ROLLBACK;'
+echo "OK C11 doua salvari in aceeasi tranzactie: a doua trece in $T1 ms (S asteapta lacatul pe proiect fara antet: niciun ciclu), S iese PT409"
+
+# C12: tranzactie REPEATABLE READ / SERIALIZABLE -> refuz imediat PLAN_IZOLARE (alegerea sursei cere snapshot nou dupa lacat)
+for IZ in 'REPEATABLE READ' 'SERIALIZABLE'; do
+  S=$(printf 'BEGIN ISOLATION LEVEL %s;\n%s\n\\set REZ_R -\n%s \\gset\n\\echo REZ :SQLSTATE|:LAST_ERROR_MESSAGE|:REZ_R\nROLLBACK;\n' "$IZ" "$CA_OM" "$(stmt_s "$(cerere "$P1" "$W" "$(cheie)")")" \
+    | "${PSQL[@]}" -v ON_ERROR_STOP=0 -At -f - 2>/dev/null | sed -n 's/^REZ //p' | tail -n 1)
+  { [ "$(cod "$S")" = PT400 ] && case "$(msg "$S")" in *"READ COMMITTED"*) true ;; *) false ;; esac; } || esec "C12: salvarea sub $IZ trebuia refuzata (PLAN_IZOLARE), a dat $S"
+done
+echo "OK C12 salvarea sub REPEATABLE READ / SERIALIZABLE -> refuz PLAN_IZOLARE, nimic scris"
 
 # C6-C9: antetul deja comis si preluarea (doar in modul comis, pe o clona de unica folosinta)
 ASTEPTAT=0
@@ -230,12 +260,12 @@ if [ "${PROBA_328_COMITE:-}" = da ]; then
   pid_h 23
   pas_h 24 "$(materializeaza "$(cheie)")"; [ "$REZ" = 00000 ] || esec "C9: materializarea in H (necomisa): $REZ"
   sesiune_s_fundal "$(materializeaza "$(cheie)")"
-  asteapta_s_blocata C9 "$HPG" '^transactionid$'
+  asteapta_s_blocata C9 "$HPG" '^advisory$'
   termina_s
   ocupat "$REZ_S" || esec "C9: a doua materializare simultana trebuia sa iasa PT409 ocupat, a dat $REZ_S"
   durata_ok C9 "$MS_S"
   sesiune_s_fundal "$(materializeaza "$(cheie)")"
-  asteapta_s_blocata C9b "$HPG" '^transactionid$'
+  asteapta_s_blocata C9b "$HPG" '^advisory$'
   opreste_h 25 'COMMIT;'; [ "$REZ" = 00000 ] || esec "C9: COMMIT in H: $REZ"
   termina_s
   versiune_refuz "$REZ_S" || esec "C9: dupa COMMIT-ul materializarii lui H, a doua materializare trebuia refuzata cu PLAN_VERSIUNE, a dat $REZ_S"

@@ -12,7 +12,7 @@ Fișiere:
 | Proba locală | `supabase/tests/pglite/20270328a_executie_plan_echipe_local.mjs` (PGlite, secțiunile t0, t1, t2, t4, t5, t6; logica ecranului din `src/echipePlan`) |
 | Schema sintetică | `supabase/tests/20270328a_executie_plan_echipe_schelet.sql` (doar pentru PGlite) |
 | Proba pe clonă | `supabase/tests/20270328a_executie_plan_echipe_clona.sql` (o tranzacție anulată, scenariile S0–S9) |
-| Concurența pe clonă | `supabase/tests/20270328a_executie_plan_echipe_concurenta.sh` (două sesiuni; C1–C5 nimic comis, C6–C10 doar cu `PROBA_328_COMITE=da`) |
+| Concurența pe clonă | `supabase/tests/20270328a_executie_plan_echipe_concurenta.sh` (două sesiuni; C1–C5, C11, C12 nimic comis, C6–C10 doar cu `PROBA_328_COMITE=da`) |
 
 ## 1. Decizii
 
@@ -219,6 +219,7 @@ Versiunea crește doar la materializare sau când s-a schimbat ceva. O cerere f�
 | `PLAN_FARA_DREPT` | 42501 (403) | fără drept pe proiect (citire / scriere); proiect inexistent = același refuz | mesaj, fără reîncercare |
 | `PLAN_CERERE_INVALIDA` | PT400 (400) | forma cererii (chei, proiect, versiune, cheie, sursa, diferente, `gol`) | eroare de program, nimic scris |
 | `PLAN_LUNI_INVALIDA` | PT400 (400) | `luni` lipsă sau nu e zi de luni | idem |
+| `PLAN_IZOLARE` | PT400 (400) | salvare într-o tranzacție REPEATABLE READ / SERIALIZABLE (doar READ COMMITTED, implicitul aplicației) | eroare de program, nimic scris |
 | `PLAN_RESURSE_INVALIDE` | PT400 (400) | `p_resurse` greșit la citire | idem |
 | `PLAN_PREA_MULTE_ECHIPE` | PT400 / PT422 | peste 40 de echipe (în cerere / după salvare) | mesaj |
 | `PLAN_ECHIPA_INVALIDA` | PT400 (400) | forma unei echipe sau a unei schimbări de echipă; bifa `de = la` în afara rebifării | eroare de program |
@@ -245,23 +246,30 @@ Toate refuzurile au loc ÎNAINTE de orice scriere sau anulează tot apelul: un r
 
 Ordinea pe care o urmează orice salvare:
 
+0. nivelul de izolare: doar READ COMMITTED (implicitul aplicației). Altfel apare refuzul `PLAN_IZOLARE`, înaintea oricărui lacăt;
 1. lacătul consultativ pe (autor, cheie);
-2. rândul săptămânii-țintă (INSERT … ON CONFLICT DO NOTHING, apoi FOR UPDATE; CAS pe versiune);
-3. doar la materializare (prima salvare): lacătul consultativ pe PROIECT, apoi alegerea sursei;
-4. doar la materializare: rândul săptămânii-sursă, FOR SHARE (o săptămână ANTERIOARĂ, deja comisă);
+2. doar la prima salvare (antetul săptămânii nu există încă, comis): lacătul consultativ pe PROIECT;
+3. rândul săptămânii-țintă (INSERT … ON CONFLICT DO NOTHING, apoi FOR UPDATE; CAS pe versiune);
+4. doar la materializare: alegerea sursei, apoi rândul săptămânii-sursă, FOR SHARE (o săptămână ANTERIOARĂ, deja comisă);
 5. echipe, sarcini pe zi, alocări, echipe dizolvate, bifa;
 6. versiunea, operația, jurnalul.
 
-Primele salvări ale unui proiect se fac pe rând. Sunt singurele care adaugă o săptămână salvată, deci singurele care pot schimba de unde se preia. Alegerea sursei vine după lacăt, așa că o săptămână intermediară nu se poate comite între alegere și COMMIT. Dacă una s-a comis înainte, materializarea o vede și refuză cu `PLAN_VERSIUNE` (sursa s-a schimbat). Salvările săptămânilor deja salvate nu iau lacătul pe proiect, deci merg în paralel.
+Primele salvări ale unui proiect se fac pe rând. Sunt singurele care adaugă o săptămână salvată, deci singurele care pot schimba de unde se preia.
+- Alegerea sursei vine după lacăt, într-o instrucțiune nouă. La READ COMMITTED, asta înseamnă o fotografie nouă a datelor: vede orice săptămână comisă înainte (refuz `PLAN_VERSIUNE` dacă sursa s-a schimbat), iar una nouă nu se poate comite până la COMMIT.
+- Salvările săptămânilor deja salvate nu iau lacătul pe proiect, deci merg în paralel.
 
-O tranzacție ține cel mult un FOR UPDATE pe o săptămână (ținta) și cel mult un FOR SHARE pe o săptămână mai veche. Așteptările merg doar spre săptămâni mai vechi. Cine ține lacătul pe proiect așteaptă doar rândul unei săptămâni deja comise, iar cine îl așteaptă ține doar antetul necomis al propriei ținte. Deci nu se pot închide în ciclu.
+**Contractul: o salvare pe tranzacție** (prin PostgREST, o cerere = o tranzacție). Atunci nu se poate închide niciun ciclu:
+- o tranzacție ține cel mult lacătul pe proiect, un FOR UPDATE pe o săptămână (ținta) și un FOR SHARE pe o săptămână mai veche, deja comisă;
+- cine așteaptă lacătul pe proiect nu ține niciun antet;
+- cine îl ține așteaptă doar antetul propriei ținte sau sursa, pe care le poate ține doar o salvare a unei săptămâni deja comise, care nu cere lacătul.
 
-Ce așteaptă a doua salvare a aceleiași săptămâni:
+Mai multe salvări în aceeași tranzacție ies din contract: se pot aștepta reciproc pe antete. Detecția de blocaj sau limita de 1 s le încheie cu `PLAN_OCUPAT`, iar apelul refuzat nu scrie nimic.
 
-- antetul creat chiar de prima salvare (încă necomis): inserarea antetului (`transactionid`);
-- antetul existent deja: rândul lui (`transactionid` / `tuple`);
+Ce așteaptă o a doua salvare:
+
+- a doua primă salvare din același proiect (aceeași săptămână sau alta): lacătul pe proiect (`advisory`);
+- antetul existent deja (o săptămână salvată): rândul lui (`transactionid` / `tuple`);
 - aceeași cheie: lacătul consultativ (`advisory`);
-- a doua primă salvare din același proiect (altă săptămână): lacătul pe proiect (`advisory`);
 - o materializare cât sursa e blocată de o salvare a ei: FOR SHARE.
 
 În toate cazurile, după 1 s primești `PLAN_OCUPAT`. După COMMIT-ul primei salvări, CAS-ul dă `PLAN_VERSIUNE`.
@@ -284,7 +292,7 @@ De făcut pe clonă (coordonatoarea), în ordine:
 
 1. aplicare;
 2. proba pe clonă;
-3. concurența (C1–C5);
+3. concurența (C1–C5, C11, C12);
 4. revenire;
 5. re-aplicare;
 6. proba pe clonă din nou.
