@@ -33,12 +33,15 @@
 --   sa le schimbe.
 -- Identitate (L08): auth.uid() in fiecare RPC public; NULL = refuz. Functiile interne citesc si ele auth.uid() (fara parametru de utilizator).
 -- Ordinea lock-urilor (L06), o singura cale de scriere: lacatul consultativ pe cheia cererii (autor + cheie) -> randul saptamanii-tinta
---   (INSERT ... ON CONFLICT DO NOTHING, apoi FOR UPDATE; CAS pe versiune) -> la materializare: randul saptamanii-sursa FOR SHARE (o saptamana
---   ANTERIOARA tintei) -> executie_plan_echipe (INSERT / UPDATE) -> executie_plan_echipe_zile (INSERT) -> executie_plan_alocari (DELETE / INSERT)
+--   (INSERT ... ON CONFLICT DO NOTHING, apoi FOR UPDATE; CAS pe versiune) -> la materializare: lacatul consultativ pe PROIECT (primele
+--   salvari ale proiectului, singurele care adauga o saptamana salvata, se serializeaza; alegerea sursei vine dupa el) -> randul
+--   saptamanii-sursa FOR SHARE (o saptamana ANTERIOARA tintei, deja comisa) -> executie_plan_echipe (INSERT / UPDATE) -> executie_plan_echipe_zile (INSERT) -> executie_plan_alocari (DELETE / INSERT)
 --   -> executie_plan_echipe_zile (DELETE, echipele dizolvate) -> executie_plan_echipe (DELETE / UPDATE bifa) -> UPDATE pe randul saptamanii
 --   (deja blocat) -> executie_plan_operatii (INSERT) -> executie_plan_jurnal (INSERT).
 --   O tranzactie tine cel mult un FOR UPDATE de saptamana (tinta) si cel mult un FOR SHARE pe o saptamana mai veche: asteptarile merg doar
---   spre saptamani mai vechi, deci nu se pot inchide in ciclu. Lock-urile implicite: FK = FOR KEY SHARE pe executie_proiecte / employees /
+--   spre saptamani mai vechi, deci nu se pot inchide in ciclu. Lacatul pe proiect: cine il tine asteapta doar randul unei saptamani deja
+--   comise (sursa), iar cine il asteapta tine doar antetul necomis al propriei tinte (pe care nimeni altcineva nu-l poate lua ca sursa)
+--   si nu-l cer salvarile saptamanilor deja salvate: nici aici nu exista ciclu. Lock-urile implicite: FK = FOR KEY SHARE pe executie_proiecte / employees /
 --   logistica_active si pe randurile parinte proprii (deja tinute). Asteptarile sunt plafonate: lock_timeout = 1 s in configuratia RPC-ului
 --   de scriere; ocupat / deadlock = PT409 „ocupat”, nimic scris.
 -- Lock-uri la aplicare: executie_proiecte -> employees -> logistica_active (SHARE ROW EXCLUSIVE, cheile straine), inaintea verificarilor,
@@ -951,8 +954,12 @@ BEGIN
         jsonb_build_object('versiune_curenta', r_s.versiune, 'versiune_trimisa', v_versiune));
     END IF;
     v_mat := r_s.versiune = 0;
-    -- 4. prima salvare = materializarea preluarii, din sursa VAZUTA de ecran (zi + versiune), blocata FOR SHARE (o saptamana anterioara)
+    -- 4. prima salvare = materializarea preluarii, din sursa VAZUTA de ecran (zi + versiune), blocata FOR SHARE (o saptamana anterioara).
+    --    Lacatul consultativ pe PROIECT serializeaza primele salvari ale proiectului (singurele care adauga o saptamana salvata): alegerea
+    --    sursei (instructiunea urmatoare, cu un snapshot nou) vede orice saptamana salvata inainte, iar una noua nu se poate comite pana la
+    --    COMMIT-ul acestei tranzactii. Salvarile saptamanilor deja salvate nu il iau (raman in paralel).
     IF v_mat THEN
+      PERFORM pg_advisory_xact_lock(hashtextextended('executie_plan.proiect:' || v_proiect::text, 0));
       SELECT s.id, s.luni, s.versiune INTO v_src_id, v_src_luni, v_src_ver
         FROM public.executie_plan_saptamani s WHERE s.id = public.fn_executie_plan_sursa(v_proiect, v_luni) FOR SHARE;
       v_sursa := CASE WHEN v_src_id IS NULL THEN 'null'::jsonb ELSE jsonb_build_object('zi', v_src_luni + 6, 'versiune', v_src_ver) END;
@@ -1067,7 +1074,10 @@ BEGIN
         'O mutare nu pornește din planul salvat. Reîncarcă planul și refă modificările (nimic nu s-a salvat).', jsonb_build_object('mutari', v_rau));
     END IF;
 
-    -- 7. SCRIERILE (operatii pe seturi). 7a. echipele noi, in ordinea din diferente, dupa cele existente; prima zi = luni sau azi
+    -- 7. SCRIERILE (operatii pe seturi). Unicitatea numelui se verifica la sfarsitul scrierilor (numele finale verificate mai sus): o echipa
+    --    noua poate lua numele unei echipe redenumite / dizolvate in aceeasi salvare, iar o redenumire in cruce trece.
+    SET CONSTRAINTS public.executie_plan_echipe_nume_uq DEFERRED;
+    -- 7a. echipele noi, in ordinea din diferente, dupa cele existente; prima zi = luni sau azi
     SELECT coalesce(max(e.ordine), -1) INTO v_max FROM public.executie_plan_echipe e WHERE e.saptamana_id = r_s.id;
     FOR r IN SELECT q.n, q.x FROM jsonb_array_elements(v_dif -> 'echipeNoi') WITH ORDINALITY q(x, n) ORDER BY q.n LOOP
       INSERT INTO public.executie_plan_echipe (saptamana_id, proiect_id, luni, denumire, ordine, sarcina_tip, sarcina_valoare, prima_zi, creat_de, modificat_de)
@@ -1078,8 +1088,7 @@ BEGIN
                                                                  'ordine', v_max + r.n::integer, 'prima_zi', greatest(v_luni, v_azi)));
     END LOOP;
     v_real := v_harta || v_noi;
-    -- 7b. redenumirile (unicitatea amanata pana la sfarsitul scrierilor: o redenumire in cruce trece)
-    SET CONSTRAINTS public.executie_plan_echipe_nume_uq DEFERRED;
+    -- 7b. redenumirile
     WITH q AS (SELECT (v_harta ->> x.id)::bigint AS eid, x.de, x.la FROM jsonb_to_recordset(v_dif -> 'redenumite') x(id text, de text, la text)),
          upd AS (UPDATE public.executie_plan_echipe e SET denumire = q.la, modificat_de = v_uid, modificat_la = now()
                    FROM q WHERE e.id = q.eid AND e.saptamana_id = r_s.id RETURNING e.id, q.de, q.la)

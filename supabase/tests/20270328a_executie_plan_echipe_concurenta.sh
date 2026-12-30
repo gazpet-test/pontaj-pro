@@ -15,7 +15,9 @@
 #       (planul e ocupat), nu o a doua saptamana / o a doua versiune 1. Mutantul "fara rand de antet blocat" ar lasa S sa scrie peste.
 #   C2: H tine aceeasi salvare. S retrimite ACEEASI cheie cu acelasi continut (raspuns pierdut, buton apasat de doua ori) -> PT409 (lock-ul
 #       cheii), nu o a doua operatie.
-#   C3: H tine aceeasi salvare. S salveaza ALTA saptamana a aceluiasi proiect -> trece (00000, ok:true): lock-ul e pe saptamana, nu pe proiect.
+#   C3: H tine aceeasi salvare. S face PRIMA salvare a ALTEI saptamani a aceluiasi proiect -> asteapta lacatul consultativ pe PROIECT
+#       (primele salvari ale unui proiect se serializeaza: ele schimba multimea saptamanilor din care se preia) si iese PT409 ocupat.
+#       Proiectul nu are niciun plan, deci e si cazul "fara sursa initiala" (jak r8). Salvarile saptamanilor DEJA salvate nu asteapta (C10).
 #   C4: (daca clona are al doilea proiect) H tine salvarea cu omul E in ziua W. S pune acelasi om in aceeasi zi pe ALT proiect -> trece:
 #       intre proiecte e doar avertisment, fara asteptare.
 #   C5: H tine salvarea; S salveaza aceeasi saptamana in FUNDAL -> asteapta (confirmat in pg_locks: blocata de pid-ul lui H); H anuleaza ->
@@ -35,7 +37,11 @@
 #       aceeasi citire (sursa {W3 duminica, 2}) si alta cheie -> asteapta antetul (transactionid) si iese PT409 ocupat; a doua incercare a lui
 #       S, in fundal, asteapta, H face COMMIT -> S citeste versiunea 1 si iese PLAN_VERSIUNE. Rezultatul comis: O singura materializare
 #       (antetul cu preluat_din = duminica W3, 7 zile ale omului E, o operatie, un rand de jurnal).
-#   La final: exact +16 randuri numarate (W3: 1 saptamana + 1 alocare + 2 operatii + 2 jurnale; W4: 1 + 7 + 1 + 1).
+#   C10: SAPTAMANA INTERMEDIARA (jak r8): H materializeaza W5 = W4 + 7 (necomis, tine lacatul pe proiect). S salveaza W3 (deja salvata)
+#       -> trece fara asteptare (anulata). S materializeaza W6 = W5 + 7 cu sursa citita inainte ({W4 duminica, 1}), in fundal -> asteapta
+#       lacatul pe proiect (advisory); H face COMMIT -> S alege sursa DUPA lacat, vede W5 si iese PLAN_VERSIUNE (sursa s-a schimbat),
+#       nu o materializare din W4 peste W5.
+#   La final: exact +26 randuri numarate (W3: 1 saptamana + 1 alocare + 2 operatii + 2 jurnale; W4: 1 + 7 + 1 + 1; W5: 1 + 7 + 1 + 1).
 # Fara PROBA_328_COMITE=da, C6-C9 apar ca NEACOPERIT, iar verificarea finala cere zero randuri noi.
 # Toate instructiunile citite cu \gset pleaca FARA ";" (cu ";" inainte, \gset ar retrimite instructiunea: doua apeluri).
 # Iesire: "PROBA_CONCURENTA_GATA" si cod 0; orice abatere = cod 1. ASCII, fara CR.
@@ -155,10 +161,12 @@ termina_s
 ocupat "$REZ_S" || esec "C2: retrimiterea cu aceeasi cheie in timpul primei trebuia sa astepte cheia (PT409), a dat $REZ_S"
 durata_ok C2 "$MS_S"
 echo "OK C2 aceeasi cheie retrimisa in timpul primei -> asteapta cheia (advisory), apoi PT409 dupa $MS_S ms, nu o a doua operatie"
-S=$(sesiune_s "$(cerere "$P1" "$W2" "$(cheie)")")
-[ "$(cod "$S")" = 00000 ] || esec "C3: alta saptamana a aceluiasi proiect trebuia sa treaca, a dat $S"
-case "$(rand "$S")" in *'"ok": true'*) ;; *) esec "C3: raspunsul trebuia ok:true: $(rand "$S")" ;; esac
-echo "OK C3 alta saptamana a aceluiasi proiect -> trece in paralel (lock pe saptamana, nu pe proiect)"
+sesiune_s_fundal "$(cerere "$P1" "$W2" "$(cheie)")"
+asteapta_s_blocata C3 "$HPG" '^advisory$'
+termina_s
+ocupat "$REZ_S" || esec "C3: prima salvare a altei saptamani a aceluiasi proiect trebuia sa astepte proiectul (PT409), a dat $REZ_S"
+durata_ok C3 "$MS_S"
+echo "OK C3 prima salvare a altei saptamani a aceluiasi proiect -> asteapta lacatul pe proiect (advisory), apoi PT409 dupa $MS_S ms"
 if [[ "$P2" =~ ^[0-9]+$ ]]; then
   S=$(sesiune_s "$(cerere "$P2" "$W" "$(cheie)")")
   [ "$(cod "$S")" = 00000 ] || esec "C4: acelasi om, aceeasi zi, alt proiect trebuia sa treaca (doar avertisment), a dat $S"
@@ -234,13 +242,33 @@ if [ "${PROBA_328_COMITE:-}" = da ]; then
   [ "$("${PSQL[@]}" -At -c "SELECT s.versiune || '|' || s.preluat_din || '|' || (SELECT count(*) FROM public.executie_plan_alocari a WHERE a.saptamana_id = s.id AND a.employee_id = $E) || '|' || (SELECT count(*) FROM public.executie_plan_operatii o WHERE o.saptamana_id = s.id) FROM public.executie_plan_saptamani s WHERE s.proiect_id = $P1 AND s.luni = '$W4'")" = "1|$(zi "$W3" 6)|7|1" ] \
     || esec 'C9: saptamana W4 nu e materializata o singura data (versiunea 1, preluata din duminica W3, 7 zile, o operatie)'
   echo "OK C9 doua sesiuni materializeaza simultan -> una asteapta si iese PT409 ocupat, dupa COMMIT iese PLAN_VERSIUNE; o singura materializare comisa"
-  ASTEPTAT=16
+  # C10: saptamana intermediara W5 materializata de H; S materializeaza W6 cu sursa citita inainte (W4 duminica, versiunea 1)
+  W5=$(zi "$W4" 7); W6=$(zi "$W4" 14)
+  SURSA_W4="{\"zi\": \"$(zi "$W4" 6)\", \"versiune\": 1}"
+  porneste_h
+  pas_h 31 'BEGIN;'; [ "$REZ" = 00000 ] || esec "C10: BEGIN in H: $REZ"
+  pas_h 32 "$CA_OM"; [ "$REZ" = 00000 ] || esec "C10: rolul in H: $REZ"
+  pid_h 33
+  pas_h 34 "$(salveaza "$P1" "$W5" "$(cheie)" 0 "$SURSA_W4" '[]' '[]')"; [ "$REZ" = 00000 ] || esec "C10: materializarea W5 in H (necomisa): $REZ"
+  S=$(sesiune_s "$(salveaza "$P1" "$W3" "$(cheie)" 2 null '[]' '[]')")
+  [ "$(cod "$S")" = 00000 ] || esec "C10: salvarea unei saptamani deja salvate trebuia sa treaca fara asteptare, a dat $S"
+  echo "OK C10a salvarea unei saptamani deja salvate trece in paralel cu o prima salvare a proiectului"
+  sesiune_s_fundal "$(salveaza "$P1" "$W6" "$(cheie)" 0 "$SURSA_W4" '[]' '[]')"
+  asteapta_s_blocata C10 "$HPG" '^advisory$'
+  opreste_h 35 'COMMIT;'; [ "$REZ" = 00000 ] || esec "C10: COMMIT in H: $REZ"
+  termina_s
+  { [ "$(cod "$REZ_S")" = PT409 ] && case "$(msg "$REZ_S")" in *"se preia"*) true ;; *) false ;; esac; } \
+    || esec "C10: dupa COMMIT-ul saptamanii intermediare, materializarea din sursa veche trebuia refuzata (PLAN_VERSIUNE, sursa schimbata), a dat $REZ_S"
+  [ "$("${PSQL[@]}" -At -c "SELECT count(*) FROM public.executie_plan_saptamani WHERE proiect_id = $P1 AND luni = '$W6'")" = 0 ] || esec 'C10: W6 nu trebuia salvata'
+  echo "OK C10 saptamana intermediara comisa in timpul unei prime salvari -> aceasta asteapta proiectul si iese PLAN_VERSIUNE (sursa schimbata), nimic scris"
+  ASTEPTAT=26
   echo "ATENTIE: modul comis a lasat planuri pe aceasta clona (saptamanile $W3, $W4); revenirea 20270328a va refuza aici - clona e de unica folosinta"
 else
   echo "NEACOPERIT C6: antet deja comis (PROBA_328_COMITE=da, doar pe o clona de unica folosinta)"
   echo "NEACOPERIT C8: materializare dintr-o sursa salvata chiar acum (PROBA_328_COMITE=da)"
   echo "NEACOPERIT C7: CAS dupa COMMIT (PROBA_328_COMITE=da)"
   echo "NEACOPERIT C9: doua materializari simultane ale unei saptamani preluate (PROBA_328_COMITE=da)"
+  echo "NEACOPERIT C10: saptamana intermediara comisa in timpul unei prime salvari (PROBA_328_COMITE=da)"
 fi
 
 DUPA=$("${PSQL[@]}" -At -c "$NUMARA")

@@ -8,7 +8,7 @@
 //     citita, cheia cererii inaintea versiunii, ordinea lock-urilor (tinta, apoi sursa), refuzurile cu cod stabil (HINT) si SQLSTATE PT4xx;
 // (4) contractul cu ecranul: forma cererii = iesirea lui diferente() din src/echipePlan/echipePlanLogica.js (cheile, citite din logica, nu
 //     copiate), bifa „completa” dupa echipeSchimbate() (decizia owner-ului 30.12.2026), preluarea din componenta de baza;
-// (5) probele: clona (ASCII, ROLLBACK, S0..S9), concurenta (bash strict, nimic comis implicit, C1..C9), PGlite (fara shebang), .gitattributes.
+// (5) probele: clona (ASCII, ROLLBACK, S0..S9), concurenta (bash strict, nimic comis implicit, C1..C10), PGlite (fara shebang), .gitattributes.
 // Comportamentul pe BD: supabase/tests/pglite/20270328a_executie_plan_echipe_local.mjs (PGlite, t0..t6) si probele pe clona (coordonatoarea).
 import { describe, it, expect } from 'vitest'
 import { readFileSync, existsSync } from 'node:fs'
@@ -209,6 +209,17 @@ describe('20270328a: regulile, citite din text', () => {
     expect(i('IF r_s.versiune IS DISTINCT FROM v_versiune THEN')).toBeLessThan(i('FOR SHARE;'))
     expect(i('FOR SHARE;')).toBeLessThan(i("IF (p -> 'sursa') IS DISTINCT FROM v_sursa THEN"))
     expect(CORPURI.fn_executie_plan_sursa).toContain('s.luni < p_luni ORDER BY s.luni DESC LIMIT 1')
+    // jak r8: alegerea sursei sub lacatul pe PROIECT (primele salvari serializate: o saptamana intermediara nu se poate comite intre timp)
+    const lp = "PERFORM pg_advisory_xact_lock(hashtextextended('executie_plan.proiect:' || v_proiect::text, 0));"
+    expect(a.split(lp).length - 1).toBe(1)
+    expect(i('v_mat := r_s.versiune = 0;')).toBeLessThan(i(lp))
+    expect(i(lp)).toBeLessThan(i('WHERE s.id = public.fn_executie_plan_sursa(v_proiect, v_luni) FOR SHARE;'))
+    expect(a.slice(i('IF v_mat THEN'), i(lp))).not.toMatch(/SELECT|fn_executie_plan_sursa/)
+    // jak r8: unicitatea numelui amanata INAINTEA echipelor noi (o echipa noua poate lua numele uneia redenumite / dizolvate), verificata la final
+    const amana = 'SET CONSTRAINTS public.executie_plan_echipe_nume_uq DEFERRED;'
+    expect(a.split(amana).length - 1).toBe(1)
+    expect(i(amana)).toBeLessThan(i("FOR r IN SELECT q.n, q.x FROM jsonb_array_elements(v_dif -> 'echipeNoi')"))
+    expect(i('SET CONSTRAINTS public.executie_plan_echipe_nume_uq IMMEDIATE;')).toBeGreaterThan(i('DELETE FROM public.executie_plan_echipe e WHERE e.saptamana_id = r_s.id AND e.id = ANY (v_diz)'))
     expect(i("'PLAN_ZI_TRECUTA'")).toBeLessThan(i('DELETE FROM public.executie_plan_alocari c'))
     expect(a).toContain('EXCEPTION WHEN lock_not_available OR deadlock_detected THEN')
     expect(a).toMatch(/fn_executie_plan_refuz\('PT409', 'PLAN_OCUPAT'/)
@@ -307,11 +318,15 @@ describe('20270328a: probele, .gitattributes', () => {
     for (const t of ['saptamani', 'echipe', 'echipe_zile', 'alocari', 'operatii', 'jurnal']) expect(CLONA).toMatch(new RegExp(`string_agg\\(to_jsonb\\(\\w\\)::text, ';' ORDER BY [^)]*\\) FROM public\\.executie_plan_${t} \\w\\)`))
     expect(CLONA).toContain("SELECT 'PROBA_20270328a_GATA neacoperite=' || current_setting('proba.neacoperit') AS rezultat;")
   })
-  it('proba de concurenta: bash strict, poarta de mediu, C1..C9, PT409, tipul lock-ului, durata; COMMIT doar in modul comis; ASCII, fara CR', () => {
+  it('proba de concurenta: bash strict, poarta de mediu, C1..C10, PT409, tipul lock-ului, durata; COMMIT doar in modul comis; ASCII, fara CR', () => {
     expect(CONC.startsWith('#!/usr/bin/env bash\n')).toBe(true)
     expect(CONC).toContain('set -euo pipefail')
     expect(CONC).toContain('[ "${PROBA_328_CLONA:-}" = da ] ||')
-    for (const c of ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9']) expect(CONC).toMatch(new RegExp(`^#\\s+${c}:`, 'm'))
+    for (const c of ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9', 'C10']) expect(CONC).toMatch(new RegExp(`^#\\s+${c}:`, 'm'))
+    // jak r8: primele salvari ale aceluiasi proiect se asteapta (lacatul pe proiect), saptamana intermediara -> sursa schimbata
+    expect(CONC).toContain("asteapta_s_blocata C3 \"$HPG\" '^advisory$'")
+    expect(CONC).toContain("asteapta_s_blocata C10 \"$HPG\" '^advisory$'")
+    expect(CONC).toContain('ASTEPTAT=26')
     expect(CONC).toContain('PT409')
     expect(CONC).toContain('[ $(( DUPA - INAINTE )) = "$ASTEPTAT" ]')
     expect(CONC).toContain("asteapta_s_blocata C1 \"$HPG\" '^transactionid$'")

@@ -12,7 +12,7 @@ Fișiere:
 | Proba locală | `supabase/tests/pglite/20270328a_executie_plan_echipe_local.mjs` (PGlite, secțiunile t0, t1, t2, t4, t5, t6; logica ecranului din `src/echipePlan`) |
 | Schema sintetică | `supabase/tests/20270328a_executie_plan_echipe_schelet.sql` (doar pentru PGlite) |
 | Proba pe clonă | `supabase/tests/20270328a_executie_plan_echipe_clona.sql` (o tranzacție anulată, scenariile S0–S9) |
-| Concurența pe clonă | `supabase/tests/20270328a_executie_plan_echipe_concurenta.sh` (două sesiuni; C1–C5 nimic comis, C6–C9 doar cu `PROBA_328_COMITE=da`) |
+| Concurența pe clonă | `supabase/tests/20270328a_executie_plan_echipe_concurenta.sh` (două sesiuni; C1–C5 nimic comis, C6–C10 doar cu `PROBA_328_COMITE=da`) |
 
 ## 1. Decizii
 
@@ -187,7 +187,7 @@ Răspuns:
   - zilele `< azi` nu se mută (`PLAN_ZI_TRECUTA`).
 - **Echipele:**
   - cel mult 40;
-  - numele unic pe forma canonică (fără diacritice, litere mici). O redenumire „în cruce” (A ↔ B) în aceeași salvare trece;
+  - numele unic pe forma canonică (fără diacritice, litere mici), verificat pe numele finale. O redenumire „în cruce” (A ↔ B) trece în aceeași salvare. Tot așa trece o echipă nouă care ia numele unei echipe redenumite sau dizolvate în aceeași salvare;
   - o echipă dizolvată nu mai poate avea pe nimeni, nici în zilele trecute (`PLAN_DIZOLVARE_INCOMPLETA`);
   - o echipă nouă creată în săptămâna curentă începe azi (`prima_zi`).
 - **Sarcina schimbată la mijlocul săptămânii** (decizia 8 = A): serverul fixează singur sarcina veche pe zilele trecute ale echipei (`zile` la citire, `sarcini_zi.fixate` în jurnal). Ecranul trimite doar `sarcini: [{id, de, la}]`.
@@ -247,17 +247,21 @@ Ordinea pe care o urmează orice salvare:
 
 1. lacătul consultativ pe (autor, cheie);
 2. rândul săptămânii-țintă (INSERT … ON CONFLICT DO NOTHING, apoi FOR UPDATE; CAS pe versiune);
-3. doar la materializare: rândul săptămânii-sursă, FOR SHARE (o săptămână ANTERIOARĂ);
-4. echipe, sarcini pe zi, alocări, echipe dizolvate, bifa;
-5. versiunea, operația, jurnalul.
+3. doar la materializare (prima salvare): lacătul consultativ pe PROIECT, apoi alegerea sursei;
+4. doar la materializare: rândul săptămânii-sursă, FOR SHARE (o săptămână ANTERIOARĂ, deja comisă);
+5. echipe, sarcini pe zi, alocări, echipe dizolvate, bifa;
+6. versiunea, operația, jurnalul.
 
-O tranzacție ține cel mult un FOR UPDATE pe o săptămână (ținta) și cel mult un FOR SHARE pe o săptămână mai veche. Așteptările merg doar spre săptămâni mai vechi, deci nu se pot închide în ciclu.
+Primele salvări ale unui proiect se fac pe rând. Sunt singurele care adaugă o săptămână salvată, deci singurele care pot schimba de unde se preia. Alegerea sursei vine după lacăt, așa că o săptămână intermediară nu se poate comite între alegere și COMMIT. Dacă una s-a comis înainte, materializarea o vede și refuză cu `PLAN_VERSIUNE` (sursa s-a schimbat). Salvările săptămânilor deja salvate nu iau lacătul pe proiect, deci merg în paralel.
+
+O tranzacție ține cel mult un FOR UPDATE pe o săptămână (ținta) și cel mult un FOR SHARE pe o săptămână mai veche. Așteptările merg doar spre săptămâni mai vechi. Cine ține lacătul pe proiect așteaptă doar rândul unei săptămâni deja comise, iar cine îl așteaptă ține doar antetul necomis al propriei ținte. Deci nu se pot închide în ciclu.
 
 Ce așteaptă a doua salvare a aceleiași săptămâni:
 
 - antetul creat chiar de prima salvare (încă necomis): inserarea antetului (`transactionid`);
 - antetul existent deja: rândul lui (`transactionid` / `tuple`);
 - aceeași cheie: lacătul consultativ (`advisory`);
+- a doua primă salvare din același proiect (altă săptămână): lacătul pe proiect (`advisory`);
 - o materializare cât sursa e blocată de o salvare a ei: FOR SHARE.
 
 În toate cazurile, după 1 s primești `PLAN_OCUPAT`. După COMMIT-ul primei salvări, CAS-ul dă `PLAN_VERSIUNE`.
@@ -285,7 +289,7 @@ De făcut pe clonă (coordonatoarea), în ordine:
 5. re-aplicare;
 6. proba pe clonă din nou.
 
-Opțional, pe o clonă **de unică folosință**: concurența cu `PROBA_328_COMITE=da` (C6–C9: antet comis, materializare cu sursa blocată, CAS după COMMIT, două materializări simultane). Proba lasă planuri comise, deci după ea revenirea refuză pe acea clonă.
+Opțional, pe o clonă **de unică folosință**: concurența cu `PROBA_328_COMITE=da` (C6–C10: antet comis, materializare cu sursa blocată, CAS după COMMIT, două materializări simultane, săptămână intermediară comisă în timpul unei materializări). Proba lasă planuri comise, deci după ea revenirea refuză pe acea clonă.
 
 Nedovedit până la clonă / producție:
 

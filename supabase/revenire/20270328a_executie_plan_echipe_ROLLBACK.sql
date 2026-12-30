@@ -212,7 +212,7 @@ BEGIN
       ('public.fn_executie_plan_disponibilitate(bigint, date, integer[], integer[])', '7332c87f09fbffda788eb2b4dd336da4', false, false),
       ('public.fn_executie_plan_liste(bigint, date, integer[])', '2e9f6e3cdda6bacff722af337228ae4e', false, false),
       ('public.fn_executie_plan_raspuns(bigint, date, integer[], integer[])', '1e774f0eb1b14f4ea1507ee032506336', false, false),
-      ('public.fn_executie_plan_aplica(jsonb, text)', '9feb69eee1457e25a74215cc05b3bd70', false, false),
+      ('public.fn_executie_plan_aplica(jsonb, text)', 'c543ca3b621c32d87076752d777e6e6c', false, false),
       ('public.fn_executie_plan_citeste(bigint, date, jsonb)', '5fcd5e8b851a1149ee08eaf291bda505', true, true),
       ('public.fn_executie_plan_salveaza_lot(jsonb)', 'f21de22edbf6d36111df98790a6cffb9', true, true)
     ) v(semnatura, amprenta, definer, rpc) LOOP

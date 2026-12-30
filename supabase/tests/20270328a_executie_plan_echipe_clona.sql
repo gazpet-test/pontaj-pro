@@ -203,7 +203,7 @@ BEGIN
       ('public.fn_executie_plan_disponibilitate(bigint, date, integer[], integer[])', '7332c87f09fbffda788eb2b4dd336da4', false),
       ('public.fn_executie_plan_liste(bigint, date, integer[])', '2e9f6e3cdda6bacff722af337228ae4e', false),
       ('public.fn_executie_plan_raspuns(bigint, date, integer[], integer[])', '1e774f0eb1b14f4ea1507ee032506336', false),
-      ('public.fn_executie_plan_aplica(jsonb, text)', '9feb69eee1457e25a74215cc05b3bd70', false),
+      ('public.fn_executie_plan_aplica(jsonb, text)', 'c543ca3b621c32d87076752d777e6e6c', false),
       ('public.fn_executie_plan_citeste(bigint, date, jsonb)', '5fcd5e8b851a1149ee08eaf291bda505', true),
       ('public.fn_executie_plan_salveaza_lot(jsonb)', 'f21de22edbf6d36111df98790a6cffb9', true)) v(s, m, rpc) LOOP
     IF to_regprocedure(r.s) IS NULL
@@ -487,7 +487,20 @@ BEGIN
   IF (SELECT x.e ->> 'prima_zi' FROM jsonb_array_elements(v #> '{r,stare,echipe}') x(e) WHERE x.e ->> 'nume' = 'Echipa de azi') IS DISTINCT FROM azi::text THEN
     RAISE EXCEPTION 'PROBA S3: echipa noua din mijlocul saptamanii nu incepe azi: %', left(v::text, 400);
   END IF;
-  RAISE NOTICE 'OK S3: saptamana incheiata / prea departe = refuz; ziua trecuta nu se muta / nu se dizolva; azi se adauga; sarcina noua fixeaza % zile trecute; bifa scoasa de server la schimbare, rebifarea explicita; echipa noua incepe azi', azi - l0;
+  -- un nume eliberat in aceeasi salvare (jak r8): echipa noua ia numele unei echipe redenumite, apoi al uneia dizolvate
+  v := pg_temp.p_sv(pg_temp.p_cer(v #> '{r,stare}', pg_temp.p_dif(
+         p_noi => jsonb_build_array(pg_temp.p_noua('lib1', 'Echipa de ieri')),
+         p_ren => jsonb_build_array(jsonb_build_object('id', e, 'de', 'Echipa de ieri', 'la', 'Echipa veche')))));
+  IF v ? 'err' OR pg_temp.p_eid(v #> '{r,stare}', 'Echipa veche') IS DISTINCT FROM e OR pg_temp.p_eid(v #> '{r,stare}', 'Echipa de ieri') IS NULL THEN
+    RAISE EXCEPTION 'PROBA S3: echipa noua cu numele unei echipe redenumite in aceeasi salvare: %', left(v::text, 400);
+  END IF;
+  v := pg_temp.p_sv(pg_temp.p_cer(v #> '{r,stare}', pg_temp.p_dif(
+         p_noi => jsonb_build_array(pg_temp.p_noua('lib2', 'Echipa de ieri')),
+         p_diz => jsonb_build_array(jsonb_build_object('id', pg_temp.p_eid(v #> '{r,stare}', 'Echipa de ieri'), 'nume', 'Echipa de ieri')))));
+  IF v ? 'err' OR (v #>> '{r,echipe_noi,lib2}') IS NULL OR pg_temp.p_eid(v #> '{r,stare}', 'Echipa de ieri') IS DISTINCT FROM (v #>> '{r,echipe_noi,lib2}') THEN
+    RAISE EXCEPTION 'PROBA S3: echipa noua cu numele unei echipe dizolvate in aceeasi salvare: %', left(v::text, 400);
+  END IF;
+  RAISE NOTICE 'OK S3: saptamana incheiata / prea departe = refuz; ziua trecuta nu se muta / nu se dizolva; azi se adauga; sarcina noua fixeaza % zile trecute; bifa scoasa de server la schimbare, rebifarea explicita; echipa noua incepe azi; nume eliberat in aceeasi salvare (redenumire / dizolvare) = permis', azi - l0;
 END $s3$;
 
 -- -- S4 preluarea din zi in zi + materializarea ------------------------------------------------------------------------------------------------

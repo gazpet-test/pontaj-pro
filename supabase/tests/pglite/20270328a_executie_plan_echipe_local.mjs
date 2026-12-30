@@ -521,6 +521,17 @@ async function verificaPasi(db, ab, { echivalenta = 4 } = {}) {
   await salvB(pX, 'redenumire în cruce')
   pX = pas(L.redenumeste(pB, hA, 'Temporar', { azi: AZI }), 'tmp'); pX = pas(L.redenumeste(pX, hB, nB0, { azi: AZI }), 'B'); pX = pas(L.redenumeste(pX, hA, nA0, { azi: AZI }), 'A')
   await salvB(pX, 'redenumire în cruce, înapoi')
+  // un nume eliberat în aceeași salvare (jak r8): echipa nouă ia numele unei echipe redenumite; apoi al uneia dizolvate; la final înapoi
+  pX = pas(L.redenumeste(pB, hA, 'Echipa Mutată', { azi: AZI }), 'A→Mutată'); r = L.echipaNoua(pX, nA0, null, { azi: AZI }); pX = pas(r, 'nouă cu numele vechi al lui A')
+  const eLib = await salvB(pX, 'echipă nouă cu numele unei echipe redenumite în aceeași salvare')
+  const idLib = String(eLib.h?.[r.id] ?? '')
+  cere(!!idLib && pB.echipe.some(e => e.id === idLib && e.nume === nA0), 'echipa nouă are numele eliberat: ' + JSON.stringify(pB.echipe.map(e => e.nume)))
+  pX = pas(L.dizolva(pB, idLib, { azi: AZI }), 'dizolvă echipa nouă'); r = L.echipaNoua(pX, nA0, null, { azi: AZI }); pX = pas(r, 'altă nouă cu același nume')
+  const eLib2 = await salvB(pX, 'echipă nouă cu numele unei echipe dizolvate în aceeași salvare')
+  const idLib2 = String(eLib2.h?.[r.id] ?? '')
+  pX = pas(L.dizolva(pB, idLib2, { azi: AZI }), 'dizolvă'); pX = pas(L.redenumeste(pX, hA, nA0, { azi: AZI }), 'A înapoi')
+  await salvB(pX, 'echipă redenumită cu numele unei echipe dizolvate în aceeași salvare (înapoi la planul de dinainte)')
+  cere(pB.echipe.find(e => e.id === hA)?.nume === nA0 && !pB.echipe.some(e => e.id === idLib || e.id === idLib2), 'planul revenit: ' + JSON.stringify(pB.echipe.map(e => e.nume)))
   // salvare fără nicio schimbare: versiunea rămâne, operația se înregistrează
   const vAinte = sB.versiune
   const eG = await salvB(pB, 'salvare goală')
@@ -879,12 +890,15 @@ if (ruleaza('t5')) {
     ['ITP lipsă = valabil', "CASE WHEN i.exp IS NULL THEN 'necunoscut' ELSE 'avertisment' END", "'avertisment'"],
     ['unicitatea pe zi scoasă', 'CREATE UNIQUE INDEX executie_plan_alocari_om_zi_uq', 'CREATE INDEX executie_plan_alocari_om_zi_uq'],
     ['unicitatea numelui neamânabilă (redenumirea în cruce pică)', 'UNIQUE (saptamana_id, denumire_canonica) DEFERRABLE INITIALLY IMMEDIATE', 'UNIQUE (saptamana_id, denumire_canonica)'],
+    // forma de dinainte de jak r8: amânarea abia după inserarea echipelor noi (redenumirea în cruce trece, numele eliberat nu)
+    ['unicitatea amânată după echipele noi', '    SET CONSTRAINTS public.executie_plan_echipe_nume_uq DEFERRED;\n    -- 7a.', '    -- 7a.',
+      '    -- 7b. redenumirile\n', '    -- 7b. redenumirile\n    SET CONSTRAINTS public.executie_plan_echipe_nume_uq DEFERRED;\n'],
   ]
-  for (const [nume, din, in_] of MUT) {
-    if (!MIG.includes(din)) { ok(false, `mutantul „${nume}”: textul de înlocuit lipsește din migrare`); continue }
+  for (const [nume, din, in_, din2, in2] of MUT) {
+    if (!MIG.includes(din) || (din2 && !MIG.includes(din2))) { ok(false, `mutantul „${nume}”: textul de înlocuit lipsește din migrare`); continue }
     const db = await bazaNoua()
     let prins
-    try { await aplicaMig(db, MIG.replace(din, in_)); const ab = await verifica(db, { echivalenta: 1 }); prins = ab.length ? 'comportament: ' + ab[0] : null }
+    try { const mut = MIG.replace(din, in_); await aplicaMig(db, din2 ? mut.replace(din2, in2) : mut); const ab = await verifica(db, { echivalenta: 1 }); prins = ab.length ? 'comportament: ' + ab[0] : null }
     catch (e) { prins = 'aplicare refuzată: ' + e.message.slice(0, 120) }
     ok(!!prins, `mutantul „${nume}” e prins (${(prins || 'NU').slice(0, 200)})`)
     db.close()
