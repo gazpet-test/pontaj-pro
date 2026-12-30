@@ -10,6 +10,7 @@
 //   iar verificaInvariante() dovedește că nu se pierde (nu trimite spre o echipă inexistentă) și că fiecare coloană îl arată o singură dată.
 import { stareAutorizatie } from '../ctc/ctcTabelSudori.js'
 import { norm } from '../lib/diacritice.js'
+import { TIPURI_MASINI } from '../lib/tipuriMasini.js'
 
 // ── Zile (Europe/Bucharest, L17) ────────────────────────────────────────────────────────────────────────────────────────────────
 // Ziua de azi în ora României (nu UTC, nu offsetul calculatorului); aritmetica pe zile se face pe șirul AAAA-LL-ZZ la prânz UTC, deci
@@ -34,8 +35,8 @@ export const fmtZi = z => (eZi(z) ? z.slice(8, 10) + '.' + z.slice(5, 7) : '—'
 export const fmtZiAn = z => (eZi(z) ? z.slice(8, 10) + '.' + z.slice(5, 7) + '.' + z.slice(0, 4) : '—')
 
 // ── Resurse ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-// mașinile = aceleași categorii ca lista de navetă din TabSantiere (O SINGURĂ definiție: TabSantiere o importă de aici, L19)
-export const TIPURI_MASINI = Object.freeze(['Autoturism', 'Autoutilitară', 'Autoutilitara', 'Camion'])
+// mașinile = aceleași categorii ca lista de navetă din TabSantiere (O SINGURĂ definiție, în lib/tipuriMasini.js, L19)
+export { TIPURI_MASINI }
 export const tipResursaDinCategorie = catTip => (TIPURI_MASINI.includes(catTip) ? 'masina' : 'utilaj')
 export const cheieOm = id => 'o:' + Number(id)
 export const cheieActiv = (id, tip) => (tip === 'masina' ? 'm:' : 'u:') + Number(id)
@@ -62,7 +63,7 @@ export function creeazaPlan({ saptamana, resurse = [], echipe = [], alocare = {}
   const ech = [], vazute = new Set()
   for (const e of echipe) {
     const nume = numeCurat(e.nume)
-    if (!e.id || String(e.id) === 'null' || !nume || vazute.has(cheieNume(nume)) || ech.some(x => x.id === String(e.id))) throw new Error('echipă invalidă sau dublată: ' + e.id)
+    if (!e.id || ['null', 'nealocati'].includes(String(e.id)) || !nume || vazute.has(cheieNume(nume)) || ech.some(x => x.id === String(e.id))) throw new Error('echipă invalidă sau dublată: ' + e.id)
     vazute.add(cheieNume(nume)); ech.push(Object.freeze({ id: String(e.id), nume, sarcina: sarcinaCurata(e.sarcina) }))
   }
   const ids = new Set(ech.map(e => e.id))
@@ -400,7 +401,8 @@ export function genereazaSintetic({ oameni = 150, utilaje = 80, masini = 20, ech
   const alocAnt = {}
   for (const r of resurse) { const e = rnd() < 0.8 ? alege(rnd, ech).id : null; alocAnt[r.cheie] = zile.map(() => e) }
   const { plan: planAnterior } = creeazaPlan({ saptamana: adaugaZile(luni, -7), resurse, echipe: ech, alocare: alocAnt })
-  const ctx = { concedii: { stare: 'ok', perOm: {} }, autorizatii: { stare: 'ok', perOm: {} }, utilaje: { stare: 'ok', per: {} }, prezenta: {}, externe: {}, dubluriImport: {} }
+  const ctx = { concedii: { stare: 'ok', perOm: {} }, autorizatii: { stare: 'ok', perOm: {} }, utilaje: { stare: 'ok', per: {}, motivItp: null },
+    prezenta: {}, externe: {}, externeStare: { stare: 'ok' }, dubluriImport: {} }
   for (const r of resurse) {
     if (r.cheie.startsWith('o:')) {
       if (rnd() < 0.05) { const d = Math.floor(rnd() * 5); ctx.concedii.perOm[r.cheie] = [{ de: zile[d], pana: zile[Math.min(6, d + 2)], status: rnd() < 0.7 ? 'aprobata' : 'depusa' }] }
