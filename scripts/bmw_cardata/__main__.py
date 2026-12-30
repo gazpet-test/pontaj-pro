@@ -1,11 +1,12 @@
 """python -B -m bmw_cardata <comanda> (PYTHONPATH=scripts).
-Comenzi: login | refresh | setup | citeste | scrie | stare. Vezi scripts/bmw_cardata/README.md.
+Comenzi: login | refresh | setup | citeste | scrie | stare | tls. Vezi scripts/bmw_cardata/README.md.
 Coduri de iesire: 0 = OK, 1 = eroare, 2 = trebuie login din nou, 3 = limita de cereri atinsa (fara reincercare)."""
 import argparse, os, re, sys
 from datetime import datetime, timezone
 
 from . import bd as B
 from . import client as C
+from . import tls_diag as T
 from . import valideaza as V
 
 
@@ -40,10 +41,13 @@ def main(argv=None):
         x.add_argument('--pg-db', default=B.PG_IMPLICIT['db'])
         x.add_argument('--pg-sslmode', default=B.PG_IMPLICIT['sslmode'])
     sub.add_parser('stare', help='doar citire locala: tokenuri (fara valori), setup, cereri azi, citiri nescrise')
+    sub.add_parser('tls', help='diagnostic TLS spre gazdele BMW: doar handshake, fara cereri HTTP, fara tokenuri, fara jurnal')
     for x in (s, c, sub.choices['stare']):
         x.add_argument('--limita-zi', type=int, default=C.LIMITA_ZI_IMPLICIT,
                        help=f'limita locala de cereri CarData pe zi UTC (implicit {C.LIMITA_ZI_IMPLICIT}, max {C.LIMITA_ZI_MAX})')
     a = p.parse_args(argv)
+    if a.cmd == 'tls':   # nu atinge directorul local (tokenuri / stare / jurnal): doar handshake-ul spre BMW
+        return T.diagnostic()
     try:
         st = C.Stocare(a.dir)   # refuza un director in repo / intr-un arbore git (fara jurnal: nu scriem acolo nimic)
     except C.EroareBMW as e:

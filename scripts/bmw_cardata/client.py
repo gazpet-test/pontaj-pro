@@ -12,7 +12,7 @@ Fapte din ghidul BMW de integrare (v1.5/v1.6) + Swagger-ul public — vezi READM
 SECRETE: tokenurile se scriu DOAR in <dir>/bmw_cardata_tokens.json (scriere atomica) si nu se afiseaza niciodata.
 Mesajele de eroare contin doar campurile error / error_description / exveErrorId / exveErrorMsg, scurtate.
 """
-import base64, hashlib, json, os, re, secrets, tempfile, time, urllib.error, urllib.parse, urllib.request
+import base64, hashlib, json, os, re, secrets, ssl, tempfile, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 
 from . import valideaza as V
@@ -259,7 +259,11 @@ class Http:
         except urllib.error.HTTPError as e:
             status, octeti = e.code, e.read(CORP_MAX + 1)
         except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise EroareBMW(f'retea: {_scurt(getattr(e, "reason", e), 150)}')
+            # gazda in mesaj: jurnalul trebuie sa spuna CARE capat cade (OAuth sau API); la certificat respins, unde e diagnosticul
+            motiv = getattr(e, 'reason', e)
+            sugestie = ('; certificat respins -> diagnostic fara tokenuri: python -B -m bmw_cardata tls'
+                        if isinstance(motiv, ssl.SSLCertVerificationError) or 'CERTIFICATE_VERIFY_FAILED' in str(motiv) else '')
+            raise EroareBMW(f'retea ({u.hostname}): {_scurt(motiv, 150)}{sugestie}')
         if len(octeti) > CORP_MAX:
             raise EroareBMW(f'raspuns prea mare de la {u.hostname}')
         if not octeti:

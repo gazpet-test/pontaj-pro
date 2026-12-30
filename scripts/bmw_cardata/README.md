@@ -64,7 +64,35 @@ python -B -m bmw_cardata login
    se dublează (`id_citire` unic, `ON CONFLICT DO NOTHING`).
 5. `python -B -m bmw_cardata stare` — doar local, fără rețea: tokenuri valabile încă X min / Y zile, setup, cereri azi, citiri nescrise.
 
+6. `python -B -m bmw_cardata tls` — diagnostic de rețea, fără tokenuri: pentru `customer.bmwgroup.com` și
+   `api-cardata.bmwgroup.com` face DOAR handshake-ul TLS, pe conexiune directă (nicio cerere HTTP, nu citește și nu scrie
+   nimic în directorul local, nu scrie în jurnal). Dacă certificatul e respins, arată codul erorii și lanțul TRIMIS de server
+   (subiect / emitent / SHA-256; rădăcina poate lipsi din el). Dacă rularea zilnică ar trece printr-un proxy sau setările de
+   proxy din registru nu pot fi citite, rezultatul e marcat „insuficient” (traseu diferit / necunoscut). Rezultatul e un
+   indiciu, nu dovada cauzei.
+
 Coduri de ieșire: `0` OK · `1` eroare · `2` trebuie `login` din nou · `3` limita de cereri atinsă (nu se reîncearcă).
+
+### Când jurnalul arată „retea (…): certificate verify failed”
+
+Așa a căzut rularea zilnică începând cu 04.12.2026 („self-signed certificate in certificate chain”). Indiciu că reînnoirea
+tokenului la `customer.bmwgroup.com` mergea: și după 14 zile rularea ieșea cu codul 1, nu cu 2 (refresh token expirat), iar
+cererea spre API era deja numărată. Jurnalul spune acum gazda. Pașii:
+1. `python -B -m bmw_cardata tls` pe același calculator, cu același cont Windows ca sarcina.
+2. Ipotezele (de confirmat de om, după codul erorii și emitentul ultimului certificat trimis):
+   A. emitent = un CA public cunoscut, eroare „self-signed … in chain” / „unable to get local issuer” → rădăcina poate lipsi
+      din magazinul Windows (Windows descarcă rădăcinile doar la nevoie, Python nu le poate cere). **Încercare** de remediere,
+      nu confirmare: deschizi o dată `https://api-cardata.bmwgroup.com` în Edge pe acel calculator, cu același cont, apoi
+      rulezi din nou `tls`.
+   B. emitent cu numele unui firewall / antivirus / proxy / al firmei → conexiunea e interceptată în rețea: excepție pentru
+      gazdele BMW la echipamentul respectiv.
+   C. emitent = CA intern BMW sau lanț greșit configurat → problema e la BMW.
+   Altă eroare (ex. „certificate has expired”) nu înseamnă rădăcină lipsă: întâi ceasul calculatorului, apoi BMW.
+3. Verificarea certificatului **nu** se dezactivează în script (tokenurile ar putea pleca spre oricine stă la mijloc).
+4. Cât timp reînnoirea tokenului merge, nu e nevoie de `login`; dacă jurnalul arată codul 2, atunci da (pasul `login` din
+   „Pașii pentru Răzvan”). Refresh token-ul expiră după 14 zile **fără o reînnoire reușită** — rularea zilnică îl reînnoiește
+   doar dacă ajunge la BMW. Sarcina e înregistrată „doar când utilizatorul e logat” (InteractiveToken): fără sesiune Windows
+   deschisă pe cont nu rulează deloc, iar după 14 zile fără rulări trebuie `login`.
 
 ### Programarea zilnică (Task Scheduler, python direct — fără .ps1/.cmd)
 
@@ -156,7 +184,7 @@ Limita locală implicită: 10 cereri/zi UTC (`--limita-zi`, maxim 49).
 ## Teste
 
 ```bash
-PYTHONPATH=scripts python -B -m unittest bmw_cardata.test_bmw_cardata -v      # 64 teste, fără rețea externă, fără BD
+PYTHONPATH=scripts python -B -m unittest bmw_cardata.test_bmw_cardata -v      # fără rețea externă, fără BD (+19 teste TLS)
 PG_BIN=/c/Users/Public/pgsql/bin bash scripts/test_bmw_cardata.sh            # PG17 local: migrare + RLS + capăt-la-capăt + revenire
 ```
 Unittest (HTTP simulat): device flow cu PKCE (verifier ↔ challenge), `authorization_pending` / `slow_down` (+5 s) / `expired_token` /

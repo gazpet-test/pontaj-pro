@@ -1,7 +1,7 @@
 """Teste fara retea si fara BD: python -B -m unittest bmw_cardata.test_bmw_cardata -v (PYTHONPATH=scripts).
 HTTP-ul BMW e simulat (HttpFals: raspunsuri pe rand, cererile inregistrate); psql e simulat in testele de scriere.
 Datele sunt FICTIVE (VIN de test, tokenuri inventate)."""
-import base64, contextlib, hashlib, http.server, io, json, os, re, tempfile, threading, time, unittest, urllib.parse, urllib.request
+import base64, contextlib, hashlib, http.server, io, json, os, re, ssl, tempfile, threading, time, unittest, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 from decimal import Decimal
@@ -876,6 +876,273 @@ class TestDirectorSigur(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn('repo', err.getvalue())
         self.assertEqual(set(os.listdir(tinta)), inainte)
+
+
+# ── Diagnostic TLS (cadere din 04.12.2026: „self-signed certificate in certificate chain”) ───────────
+def _der(tag, continut):
+    n = len(continut)
+    lung = bytes([n]) if n < 0x80 else (lambda b: bytes([0x80 | len(b)]) + b)(n.to_bytes((n.bit_length() + 7) // 8, 'big'))
+    return bytes([tag]) + lung + continut
+
+
+def _nume_der(**atribute):
+    oid = {'CN': b'\x55\x04\x03', 'O': b'\x55\x04\x0a', 'C': b'\x55\x04\x06'}
+    return _der(0x30, b''.join(_der(0x31, _der(0x30, _der(0x06, oid[k]) + _der(0x0C, v.encode('utf-8'))))
+                               for k, v in atribute.items()))
+
+
+def cert_fictiv(subiect, emitent, versiune=True, umplutura=0):
+    """Certificat X.509 DER minimal (doar structura citita de parser), cu nume fictive (dict) sau Name DER brut (bytes)."""
+    def n(x):
+        return x if isinstance(x, bytes) else _nume_der(**x)
+    tbs = ((_der(0xA0, _der(0x02, b'\x02')) if versiune else b'') + _der(0x02, b'\x01\x23') + _der(0x30, _der(0x06, b'\x2a\x86\x48'))
+           + n(emitent) + _der(0x30, _der(0x17, b'261201000000Z') * 2) + n(subiect)
+           + _der(0x30, b'\x00' * umplutura))
+    return _der(0x30, _der(0x30, tbs) + _der(0x30, _der(0x06, b'\x2a\x86\x48')) + _der(0x03, b'\x00\x01'))
+
+
+from . import tls_diag as T   # noqa: E402
+
+
+class TestTls(unittest.TestCase):
+    RADACINA = {'CN': 'Radacina Fictiva CA', 'O': 'Firma Test'}
+    FRUNZA = {'CN': 'api-cardata.bmwgroup.com'}
+
+    def test_parser_nume_subiect_emitent(self):
+        der = cert_fictiv(self.FRUNZA, self.RADACINA, umplutura=300)      # lungime pe 2 octeti
+        self.assertEqual(T.nume_certificat(der), ('CN=api-cardata.bmwgroup.com', 'CN=Radacina Fictiva CA, O=Firma Test'))
+        self.assertEqual(T.nume_certificat(cert_fictiv(self.RADACINA, self.RADACINA, versiune=False))[0],
+                         'CN=Radacina Fictiva CA, O=Firma Test')
+
+    def test_parser_der_stricat_nu_arunca_din_descriere(self):
+        for rau in (b'', b'\x30', b'\x30\x84\xff\xff\xff\xff', b'\x04\x00', cert_fictiv(self.FRUNZA, self.RADACINA)[:20]):
+            with self.subTest(rau=rau):
+                d = T.descrie_lant([rau])
+                self.assertTrue(d[0]['subiect'].startswith('(nedecodabil'))
+                self.assertFalse(d[0]['nume_egale'])
+
+    def test_parser_refuza_structura_gresita(self):
+        """Jakarinos r1 P2: tag schimbat (issuer SEQUENCE -> OCTET STRING), copil peste parinte, SET gol, sir de tip
+        neasteptat, octeti dupa certificat - toate refuzate explicit, nu nume „valide”."""
+        bun = cert_fictiv(self.FRUNZA, self.RADACINA)
+        emitent = _nume_der(**self.RADACINA)
+        pos = bun.index(emitent)
+        # Name cu un singur RDN al carui SET declara 3 octeti in plus: iese din Name, dar ramane inauntrul tbsCertificate
+        rdn = _der(0x30, _der(0x06, b'\x55\x04\x03') + _der(0x0C, b'Radacina'))
+        peste = _der(0x30, bytes([0x31, len(rdn) + 3]) + rdn)
+        cazuri = {   # (DER, motivul asteptat) - motivul dovedeste ca a cazut verificarea vizata, nu alta
+            'issuer OCTET STRING': (bun[:pos] + b'\x04' + bun[pos + 1:], 'tag DER neasteptat 0x04'),
+            'octeti dupa certificat': (bun + b'\x00', 'octeti dupa certificat'),
+            'SET gol': (cert_fictiv(self.FRUNZA, _der(0x30, _der(0x31, b''))), 'RDN gol'),
+            'valoare OCTET STRING': (bun.replace(_der(0x0C, b'Firma Test'), _der(0x04, b'Firma Test')), 'tip de sir neasteptat'),
+            'copil peste parinte': (cert_fictiv(self.FRUNZA, peste), 'peste limita parintelui'),
+        }
+        for nume, (der, motiv) in cazuri.items():
+            with self.subTest(nume):
+                self.assertNotEqual(der, bun)
+                with self.assertRaisesRegex(ValueError, re.escape(motiv)):
+                    T.nume_certificat(der)
+                self.assertTrue(T.descrie_lant([der])[0]['subiect'].startswith('(nedecodabil'))
+        # controlul: aceeasi constructie fara defect trece
+        self.assertEqual(T.nume_certificat(cert_fictiv(self.FRUNZA, _der(0x30, _der(0x31, rdn))))[1], 'CN=Radacina')
+
+    def test_valoare_lunga_marcata_trunchiata(self):
+        subiect = T.nume_certificat(cert_fictiv({'CN': 'x' * 200}, self.RADACINA))[0]
+        self.assertTrue(subiect.endswith('...[trunchiat]'))
+        self.assertIn('x' * T.VALOARE_MAX, subiect)
+
+    def test_caractere_de_control_din_certificat_curatate(self):
+        der = cert_fictiv({'CN': 'rau\x1b[31m\nlinie noua'}, self.RADACINA)
+        subiect = T.descrie_lant([der])[0]['subiect']
+        self.assertNotIn('\x1b', subiect)
+        self.assertNotIn('\n', subiect)
+
+    def test_diagnostic_o_gazda_cade_ipoteze_nu_certitudini(self):
+        lant = [cert_fictiv(self.FRUNZA, self.RADACINA), cert_fictiv(self.RADACINA, self.RADACINA)]
+        apeluri = []
+
+        def conectare(gazda, verifica):
+            apeluri.append((gazda, verifica))
+            if gazda == 'customer.bmwgroup.com':
+                return None, None, []
+            return ('self-signed certificate in certificate chain', 19, []) if verifica else (None, None, lant)
+        iesire = []
+        rc = T.diagnostic(conectare=conectare, proxy=lambda g: None, afis=iesire.append)
+        tot = '\n'.join(iesire)
+        self.assertEqual(rc, 1)
+        self.assertIn('customer.bmwgroup.com: TLS OK', tot)
+        self.assertIn('api-cardata.bmwgroup.com: TLS EROARE: self-signed certificate in certificate chain (cod 19: ', tot)
+        self.assertIn('[1] subiect: CN=Radacina Fictiva CA, O=Firma Test', tot)
+        self.assertIn('probabil autosemnat, nedovedit', tot)
+        self.assertIn('poate lipsi radacina', tot)
+        self.assertIn('Ipoteze de confirmat de un om', tot)
+        self.assertIn('INCERCARE de remediere (nu confirmare)', tot)
+        self.assertIn(hashlib.sha256(lant[1]).hexdigest(), tot)
+        # gazda care trece NU e reconectata fara verificare; doar cele permise sunt contactate
+        self.assertEqual(sorted(apeluri), [('api-cardata.bmwgroup.com', False), ('api-cardata.bmwgroup.com', True),
+                                           ('customer.bmwgroup.com', True)])
+
+    def test_certificat_expirat_fara_ipoteza_radacinii(self):
+        lant = [cert_fictiv(self.FRUNZA, {'CN': 'CA Public Fictiv'})]
+
+        def conectare(gazda, verifica):
+            if verifica:
+                return 'certificate has expired', 10, []
+            return None, None, lant
+        iesire = []
+        self.assertEqual(T.diagnostic(gazde=['api-cardata.bmwgroup.com'], conectare=conectare, proxy=lambda g: None,
+                                      afis=iesire.append), 1)
+        tot = '\n'.join(iesire)
+        self.assertIn('cod 10: certificat expirat', tot)
+        self.assertNotIn('magazinul Windows', tot)
+        self.assertNotIn('Edge', tot)
+
+    def test_diagnostic_totul_ok(self):
+        iesire = []
+        self.assertEqual(T.diagnostic(conectare=lambda g, v: (None, None, []), proxy=lambda g: None, afis=iesire.append), 0)
+        self.assertIn('pe acelasi traseu ca rularea zilnica', iesire[-1])
+
+    def test_proxy_face_rezultatul_insuficient(self):
+        """Jakarinos r1 P2: urllib foloseste proxy-ul, diagnosticul merge direct -> „OK” direct nu e OK pentru aplicatie."""
+        iesire = []
+        rc = T.diagnostic(conectare=lambda g, v: (None, None, []), proxy=lambda g: 'proxy.local:8080', afis=iesire.append)
+        self.assertEqual(rc, 1)
+        tot = '\n'.join(iesire)
+        self.assertIn('proxy pentru rularea zilnica (urllib): proxy.local:8080', tot)
+        self.assertIn('INSUFICIENT', iesire[-1])
+
+    def test_proxy_necunoscut_face_rezultatul_insuficient(self):
+        iesire = []
+        rc = T.diagnostic(conectare=lambda g, v: (None, None, []), proxy=lambda g: '(setari proxy necitibile: registru)',
+                          afis=iesire.append)
+        self.assertEqual(rc, 1)
+        self.assertIn('INSUFICIENT', iesire[-1])
+
+    def test_proxy_pentru_fara_credentiale_si_bypass(self):
+        with mock.patch.object(T, '_registru_proxy_citibil', return_value=True), \
+                mock.patch.object(urllib.request, 'getproxies_environment', return_value={}):
+            with mock.patch.object(urllib.request, 'getproxies', return_value={'https': 'http://user:parola-secreta@proxy.local:8080'}), \
+                    mock.patch.object(urllib.request, 'proxy_bypass', return_value=False):
+                self.assertEqual(T.proxy_pentru('api-cardata.bmwgroup.com'), 'proxy.local:8080')
+            with mock.patch.object(urllib.request, 'getproxies', return_value={'https': 'proxy.local:3128'}), \
+                    mock.patch.object(urllib.request, 'proxy_bypass', return_value=True):
+                self.assertIsNone(T.proxy_pentru('api-cardata.bmwgroup.com'))
+            with mock.patch.object(urllib.request, 'getproxies', return_value={'http': 'proxy.local:3128'}):
+                self.assertIsNone(T.proxy_pentru('api-cardata.bmwgroup.com'))
+            with mock.patch.object(urllib.request, 'getproxies', side_effect=OSError('registru')):
+                self.assertIn('necitibile', T.proxy_pentru('api-cardata.bmwgroup.com'))
+
+    def test_proxy_ca_proxyhandler_majuscule_si_duplicate(self):
+        """Jakarinos r3 P2: registrul da 'HTTPS=proxy.local:8080' -> cheia 'HTTPS'; urllib.ProxyHandler o foloseste.
+        Oracolul independent: proxy-ul pe care ProxyHandler-ul REAL l-a legat pe https_open."""
+        cazuri = [{'HTTPS': 'http://proxy.local:8080'},
+                  {'https': 'http://a.local:1', 'HTTPS': 'http://b.local:2'},
+                  {'HTTPS': 'http://b.local:2', 'https': 'http://a.local:1'},
+                  {'Https': 'proxy.local:3128', 'http': 'http://x.local:9'}]
+        for proxies in cazuri:
+            with self.subTest(proxies=proxies):
+                h = urllib.request.ProxyHandler(proxies)
+                legat = h.https_open.__defaults__[0]
+                u = urllib.parse.urlsplit(legat if '://' in legat else 'http://' + legat)
+                with mock.patch.object(T, '_registru_proxy_citibil', return_value=True), \
+                        mock.patch.object(urllib.request, 'getproxies_environment', return_value={}), \
+                        mock.patch.object(urllib.request, 'getproxies', return_value=proxies), \
+                        mock.patch.object(urllib.request, 'proxy_bypass', return_value=False):
+                    self.assertEqual(T.proxy_pentru('api-cardata.bmwgroup.com'), f'{u.hostname}:{u.port}')
+        # si fara https in nicio forma: ProxyHandler nu are https_open propriu -> direct
+        self.assertFalse(hasattr(urllib.request.ProxyHandler({'http': 'http://x.local:9'}), 'https_open'))
+        with mock.patch.object(T, '_registru_proxy_citibil', return_value=True), \
+                mock.patch.object(urllib.request, 'getproxies_environment', return_value={}), \
+                mock.patch.object(urllib.request, 'getproxies', return_value={'HTTP': 'http://x.local:9'}):
+            self.assertIsNone(T.proxy_pentru('api-cardata.bmwgroup.com'))
+
+    @unittest.skipUnless(os.name == 'nt', 'registrul Windows')
+    def test_registru_proxy_inaccesibil_nu_e_direct(self):
+        """Jakarinos r2 P2: winreg.OpenKey -> PermissionError: urllib.getproxies() da {} (eroare inghitita), dar
+        diagnosticul NU are voie sa spuna „direct” (si nici cod 0)."""
+        import winreg
+        with mock.patch.object(urllib.request, 'getproxies_environment', return_value={}), \
+                mock.patch.object(winreg, 'OpenKey', side_effect=PermissionError(5, 'Access is denied')):
+            self.assertEqual(urllib.request.getproxies(), {})      # controlul: urllib chiar inghite eroarea
+            px = T.proxy_pentru('api-cardata.bmwgroup.com')
+            self.assertEqual(px, '(setari proxy necitibile: registru)')
+            iesire = []
+            self.assertEqual(T.diagnostic(conectare=lambda g, v: (None, None, []), afis=iesire.append), 1)
+            self.assertIn('INSUFICIENT', iesire[-1])
+
+    @unittest.skipUnless(os.name == 'nt', 'registrul Windows')
+    def test_registru_fara_cheie_inseamna_fara_proxy(self):
+        import winreg
+        with mock.patch.object(urllib.request, 'getproxies_environment', return_value={}), \
+                mock.patch.object(winreg, 'OpenKey', side_effect=FileNotFoundError(2, 'lipsa')):
+            self.assertTrue(T._registru_proxy_citibil())
+            self.assertIsNone(T.proxy_pentru('api-cardata.bmwgroup.com'))
+
+    def test_proxy_din_mediu_nu_consulta_registrul(self):
+        with mock.patch.object(urllib.request, 'getproxies_environment', return_value={'https': 'http://p.local:1'}), \
+                mock.patch.object(T, '_registru_proxy_citibil', side_effect=AssertionError('registru consultat')), \
+                mock.patch.object(urllib.request, 'getproxies', return_value={'https': 'http://p.local:1'}), \
+                mock.patch.object(urllib.request, 'proxy_bypass', return_value=False):
+            self.assertEqual(T.proxy_pentru('api-cardata.bmwgroup.com'), 'p.local:1')
+
+    def test_conecteaza_nu_arunca_pe_server_care_nu_vorbeste_tls(self):
+        import socket
+        srv = socket.socket()
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(4)
+        srv.settimeout(10)
+
+        def raspunde():                                         # text simplu in loc de ServerHello, apoi inchide
+            for _ in range(2):
+                try:
+                    c, _ = srv.accept()
+                except OSError:
+                    return
+                with c:
+                    c.sendall(b'nu e TLS\r\n\r\n')
+        fir = threading.Thread(target=raspunde, daemon=True)
+        fir.start()
+        try:
+            for verifica in (True, False):
+                eroare, cod, lant = T.conecteaza('127.0.0.1', verifica, timeout=5, port=srv.getsockname()[1])
+                self.assertIsInstance(eroare, str)
+                self.assertIsNone(cod)
+                self.assertEqual(lant, [])
+        finally:
+            srv.close()
+            fir.join(5)
+
+    def test_cli_tls_nu_atinge_directorul_local(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = io.StringIO()
+            with mock.patch.object(T, 'conecteaza', lambda g, v: (None, None, [])), \
+                    mock.patch.object(T, 'proxy_pentru', lambda g: None), \
+                    mock.patch.object(C.Stocare, '__init__', side_effect=AssertionError('tls nu deschide Stocare')), \
+                    contextlib.redirect_stdout(out):
+                rc = M.main(['--dir', d, 'tls'])
+            self.assertEqual(rc, 0)
+            self.assertEqual(os.listdir(d), [])                 # fara jurnal, fara lock; Stocare (tokenuri) nici deschisa
+
+    def test_eroare_de_certificat_spune_gazda_si_diagnosticul(self):
+        http = C.Http()
+        motiv = ssl.SSLCertVerificationError(1, '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: '
+                                                'self-signed certificate in certificate chain (_ssl.c:1032)')
+        with mock.patch.object(http.opener, 'open', side_effect=urllib.error.URLError(motiv)):
+            with self.assertRaises(C.EroareBMW) as e:
+                http.cerere('GET', C.API_BASE + '/customers/vehicles/mappings', {'Authorization': 'Bearer ' + AT1})
+        mesaj = M._mascheaza(f'EROARE: {e.exception}')        # exact ce ajunge in jurnal
+        self.assertIn('retea (api-cardata.bmwgroup.com): ', mesaj)
+        self.assertIn('self-signed certificate in certificate chain', mesaj)
+        self.assertIn('python -B -m bmw_cardata tls', mesaj)
+        self.assertNotIn(AT1, mesaj)
+
+    def test_alta_eroare_de_retea_fara_sugestie_tls(self):
+        http = C.Http()
+        with mock.patch.object(http.opener, 'open', side_effect=urllib.error.URLError(OSError('getaddrinfo failed'))):
+            with self.assertRaises(C.EroareBMW) as e:
+                http.cerere('POST', C.URL_TOKEN, {}, b'a=1')
+        self.assertIn('retea (customer.bmwgroup.com): getaddrinfo failed', str(e.exception))
+        self.assertNotIn('bmw_cardata tls', str(e.exception))
 
 
 if __name__ == '__main__':
