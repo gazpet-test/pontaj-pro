@@ -7,7 +7,8 @@
 //     echipe: [{ id, nume, sarcina: { tip, valoare } | null, completa: bool }], alocare: { cheie: [echipaId | null × 7] }, baza: { cheie: [echipaId | null × 7] },
 //   completa = bifa „Echipă completă” pe săptămâna planului: orice schimbare a echipei (membri în orice zi, nume, sarcină, dizolvare) o scoate;
 //   preluarea în săptămâna următoare pornește NEBIFAT.
-//     urmator: n, preluatDin: 'AAAA-LL-ZZ' | null, sursaPreluare: 'plan' | 'pontaj' | 'sintetic' | null }
+//     urmator: n, preluatDin: 'AAAA-LL-ZZ' | null, sursaPreluare: 'plan' | 'pontaj' | 'sintetic' | null,
+//     sarciniZi: { idEchipă: { zi: sarcina | null } } (sarcina fixată pe zilele trecute; efectivă = sarcinaZi()), primaZi: { idEchipă: zi } }
 //   cheie = 'o:<employee_id>' (om) | 'u:<active_id>' (utilaj) | 'm:<active_id>' (mașină); null = „Nealocați”.
 //   alocare = ce se vede în ziua respectivă; baza = componenta care SE PREIA în zilele următoare. Ele diferă doar într-o excepție „doar ziua”
 //   (decizia owner-ului 30.12.2026: excepția de o zi nu se preia în ziua următoare; se preia componenta de bază).
@@ -60,7 +61,10 @@ const cheieNume = n => norm(numeCurat(n))
 // Construiește planul din date: resurse (cu `cheie`), echipe ({ id, nume, sarcina }), alocare parțială { cheie: [7] }, opțional baza { cheie: [7] }
 // (lipsă = aceeași cu alocarea). Ce lipsește sau trimite spre o echipă necunoscută ajunge în Nealocați (și se raportează în `corectii`, nu dispare tăcut, L12).
 // Câmpurile echipei în afara { id, nume, sarcina, completa } NU intră în plan; `completa` doar dacă e exact `true`.
-export function creeazaPlan({ saptamana, resurse = [], echipe = [], alocare = {}, baza = null, preluatDin = null, sursaPreluare = null }) {
+// `sarciniZi` = { idEchipă: { 'AAAA-LL-ZZ': sarcina | null } }: sarcina FIXATĂ pe o zi trecută (serverul o fixează când sarcina se schimbă la
+// mijlocul săptămânii, ECHIPE_BD.md §4.1 / §4.3); `primaZi` = { idEchipă: 'AAAA-LL-ZZ' } (înaintea ei echipa nu există). Ambele țin de plan, nu
+// de diferență: diferente() nu le trimite (serverul le scrie singur), dar se păstrează prin toate operațiile (cuPlan).
+export function creeazaPlan({ saptamana, resurse = [], echipe = [], alocare = {}, baza = null, preluatDin = null, sursaPreluare = null, sarciniZi = null, primaZi = null }) {
   if (!eZi(saptamana) || luniaSaptamanii(saptamana) !== saptamana) throw new Error('saptamana trebuie să fie o zi de luni (AAAA-LL-ZZ)')
   const zile = zileSaptamana(saptamana)
   const rs = {}, ordine = [], corectii = []
@@ -93,8 +97,40 @@ export function creeazaPlan({ saptamana, resurse = [], echipe = [], alocare = {}
   if (preluatDin !== null && !eZi(preluatDin)) throw new Error('preluatDin invalid: ' + preluatDin)
   // id-urile echipelor noi („n<k>”) continuă după cele existente (o echipă preluată din altă săptămână își păstrează id-ul)
   const urmator = 1 + Math.max(0, ...ech.map(e => (/^n(\d+)$/.exec(e.id) ? Number(e.id.slice(1)) : 0)))
+  // sarcinile fixate și prima zi: doar pentru echipele planului, doar pe zilele săptămânii (altceva = date greșite: excepție, nu ocolire tăcută)
+  const sz = {}, pz = {}
+  for (const e of ech) {
+    const f = sarciniZi?.[e.id]
+    if (f) {
+      const o = {}
+      for (const [z, s] of Object.entries(f)) { if (!zile.includes(z)) throw new Error('sarcină fixată în afara săptămânii: ' + e.id + ' ' + z); o[z] = sarcinaCurata(s) }
+      if (Object.keys(o).length) sz[e.id] = Object.freeze(o)
+    }
+    const p = primaZi?.[e.id]
+    if (p != null) { if (!zile.includes(p)) throw new Error('prima zi a echipei în afara săptămânii: ' + e.id + ' ' + p); pz[e.id] = p }
+  }
   return { plan: Object.freeze({ saptamana, zile: Object.freeze(zile), resurse: Object.freeze(rs), ordine: Object.freeze(ordine), echipe: Object.freeze(ech),
-    alocare: Object.freeze(al), baza: Object.freeze(bz), urmator, preluatDin, sursaPreluare }), corectii }
+    alocare: Object.freeze(al), baza: Object.freeze(bz), urmator, preluatDin, sursaPreluare, sarciniZi: Object.freeze(sz), primaZi: Object.freeze(pz) }), corectii }
+}
+// Sarcina EFECTIVĂ a echipei în ziua `i` (0–6): cea fixată pe ziua aceea, dacă există, altfel sarcina săptămânii (ECHIPE_BD.md §4.1).
+// O singură definiție (L19): ecranul, exportul și ziua planificată o folosesc pe aceasta.
+const areZi = (f, z) => !!f && Object.prototype.hasOwnProperty.call(f, z)
+export function sarcinaZi(plan, id, i) {
+  const e = echipaDupaId(plan, id)
+  if (!e) return null
+  const f = plan.sarciniZi?.[id]
+  return areZi(f, plan.zile[i]) ? f[plan.zile[i]] : e.sarcina
+}
+// La schimbarea sarcinii săptămânii, zilele TRECUTE ale echipei (de la prima ei zi, fără sarcină fixată deja) păstrează sarcina veche: aceeași
+// regulă ca serverul (ECHIPE_BD.md §4.3, decizia 8 = A), ca ecranul să arate înainte de salvare ce va arăta după. O echipă nouă a ecranului (n1, n2…)
+// începe azi în server: nu are zile trecute de fixat.
+function fixeazaTrecutul(plan, e, azi) {
+  if (!azi || /^n\d+$/.test(e.id)) return plan.sarciniZi
+  const de = plan.primaZi?.[e.id] ?? plan.saptamana
+  const f = { ...(plan.sarciniZi?.[e.id] || {}) }
+  let n = 0
+  for (const z of plan.zile) if (z < azi && z >= de && !areZi(f, z)) { f[z] = e.sarcina; n++ }
+  return n ? Object.freeze({ ...(plan.sarciniZi || {}), [e.id]: Object.freeze(f) }) : plan.sarciniZi
 }
 function sarcinaCurata(s) {
   if (!s) return null
@@ -203,7 +239,9 @@ export function seteazaSarcina(plan, id, sarcina, { azi = null } = {}) {
   if (sarcina && numeCurat(sarcina.valoare).length > SARCINA_MAX) return refuz(plan, `sarcina are peste ${SARCINA_MAX} de caractere`)
   const s = sarcinaCurata(sarcina)
   if (JSON.stringify(s) === JSON.stringify(e.sarcina)) return refuz(plan, 'aceeași sarcină')
-  return reusit(cuPlan(plan, { echipe: Object.freeze(plan.echipe.map(x => (x.id === id ? Object.freeze({ ...x, sarcina: s, completa: false }) : x))) }))
+  // zilele trecute păstrează sarcina veche (ca serverul la salvare); sarcina săptămânii = cea nouă
+  return reusit(cuPlan(plan, { echipe: Object.freeze(plan.echipe.map(x => (x.id === id ? Object.freeze({ ...x, sarcina: s, completa: false }) : x))),
+    sarciniZi: fixeazaTrecutul(plan, e, azi) }))
 }
 // Bifa „Echipă completă” (pe săptămâna planului). Se pune / se scoate explicit; refuz dacă echipa nu există, are deja valoarea
 // sau săptămâna a trecut în întregime față de `azi` (ora României). Zilele trecute dintr-o săptămână în curs nu o blochează: bifa ține de săptămână.
@@ -265,8 +303,10 @@ export function ziPlanificata(plan, i) {
     if (b !== null) baza[c] = b
     if (a !== b) exceptii[c] = a
   }
-  // `ordine` = ordinea membrilor (explicită: în BD rândurile nu au ordine implicită)
-  return Object.freeze({ zi: plan.zile[i], echipe: plan.echipe.map(e => ({ id: e.id, nume: e.nume, sarcina: e.sarcina })), baza, exceptii, ordine: Object.keys(baza) })
+  // `ordine` = ordinea membrilor (explicită: în BD rândurile nu au ordine implicită). Sarcina = cea EFECTIVĂ a zilei (sarcinaZi). Pentru preluarea
+  // în săptămâna următoare (ziua 6, duminica) ea e sarcina săptămânii, ca în contract (§4.2: sarcinile fixate nu se preiau): o zi se fixează doar
+  // când a trecut, iar o săptămână a cărei duminică a trecut nu se mai schimbă.
+  return Object.freeze({ zi: plan.zile[i], echipe: plan.echipe.map(e => ({ id: e.id, nume: e.nume, sarcina: sarcinaZi(plan, e.id, i) })), baza, exceptii, ordine: Object.keys(baza) })
 }
 // Săptămâna fără plan propriu pornește din ULTIMA zi planificată (orice distanță: weekend, sărbători, săptămâni fără plan):
 // aceleași echipe (id, nume, sarcină, ordine) și aceiași membri, în toate cele 7 zile, din componenta de BAZĂ. Excepțiile și bifa „completă” nu se preiau.

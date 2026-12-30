@@ -24,8 +24,10 @@ export function serverFals({ azi = '2027-03-24', proiectId = 7, poateScrie = tru
   const stare = luni => {
     const w = s.saptamani[luni]
     if (w) {
+      // `zile` = sarcinile fixate pe zilele trecute (§4.1), `prima_zi` = prima zi a echipei (echipele create la mijlocul săptămânii încep atunci)
       return { proiect_id: proiectId, luni, saptamana_id: w.saptamana_id, versiune: w.versiune, modificat_la: w.modificat_la, preluat_din: w.preluat_din ?? null, sursa: null,
-        echipe: w.echipe.map((e, i) => ({ id: e.id, nume: e.nume, sarcina: e.sarcina ?? null, ordine: i, prima_zi: luni, completa: !!e.completa, completa_de: null, completa_de_nume: null, completa_la: null, zile: [] })),
+        echipe: w.echipe.map((e, i) => ({ id: e.id, nume: e.nume, sarcina: e.sarcina ?? null, ordine: i, prima_zi: e.prima_zi ?? luni, completa: !!e.completa, completa_de: null, completa_de_nume: null, completa_la: null,
+          zile: clona(e.zile || []).sort((a, b) => (a.data < b.data ? -1 : 1)) })),
         alocari: clona(w.alocari).sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : a.ordine - b.ordine)) }
     }
     const src = sursaPentru(luni)
@@ -64,9 +66,17 @@ export function serverFals({ azi = '2027-03-24', proiectId = 7, poateScrie = tru
     const initialBifa = new Map(w.echipe.map(e => [e.id, !!e.completa]))
     const dizolvate = new Set(d.echipeDizolvate.map(x => echipa(x.id).id))
     for (const r of d.redenumite) { const e = echipa(r.id); if (e.nume !== r.de) throw new Refuz('PLAN_DIFERENTA_INVALIDA'); e.nume = r.la }
-    for (const r of d.sarcini) { const e = echipa(r.id); if (JSON.stringify(e.sarcina ?? null) !== JSON.stringify(r.de)) throw new Refuz('PLAN_DIFERENTA_INVALIDA'); e.sarcina = r.la }
+    for (const r of d.sarcini) {
+      const e = echipa(r.id)
+      if (JSON.stringify(e.sarcina ?? null) !== JSON.stringify(r.de)) throw new Refuz('PLAN_DIFERENTA_INVALIDA')
+      // §4.3: sarcina veche se fixează pe zilele TRECUTE ale echipei (de la prima ei zi, fără sarcină fixată deja), apoi sarcina săptămânii
+      e.zile ||= []
+      for (let k = 0; k < 7; k++) { const z = adauga(luni, k); if (z < s.azi && z >= (e.prima_zi ?? luni) && !e.zile.some(x => x.data === z)) e.zile.push({ data: z, sarcina: e.sarcina ?? null }) }
+      e.sarcina = r.la
+    }
     const noi = {}
-    for (const n of d.echipeNoi) { const id = ++s.idEchipa; harta[n.id] = id; noi[n.id] = id; initialBifa.set(id, false); w.echipe.push({ id, nume: n.nume, sarcina: n.sarcina, completa: false }) }
+    const primaNoua = luni > s.azi ? luni : s.azi   // echipa nouă începe azi (sau luni, într-o săptămână viitoare)
+    for (const n of d.echipeNoi) { const id = ++s.idEchipa; harta[n.id] = id; noi[n.id] = id; initialBifa.set(id, false); w.echipe.push({ id, nume: n.nume, sarcina: n.sarcina, completa: false, prima_zi: primaNoua, zile: [] }) }
     const schimbate = new Set([...d.redenumite.map(r => r.id), ...d.sarcini.map(r => r.id)])
     for (const m of d.mutari) if (m.de !== m.la) { if (m.de !== null) schimbate.add(m.de); if (m.la !== null) schimbate.add(m.la) }
     for (const id of schimbate) { const n = harta[id]; const e = w.echipe.find(x => x.id === n); if (e) e.completa = false }

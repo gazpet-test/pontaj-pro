@@ -8,6 +8,7 @@
 // Echipele nebifate poartă „CIORNA - echipa incompleta”; în modul simulare, „SIMULARE” e pe fiecare pagină / foaie.
 // Textul din bază rămâne TEXT în Excel (celule de tip șir, format „@”): „=…”, „+…”, „-…”, „@…” nu devin formule.
 import { esc, randeazaPagini } from '../ctc/ctcGenerareIzolatiePdf.js'
+import { sarcinaZi } from './echipePlanLogica.js'
 
 const text = v => (v == null ? '' : String(v))
 // caracterele de control (în afară de tab / rând nou) nu au ce căuta în fișier (XML-ul Excel le refuză)
@@ -34,6 +35,8 @@ export const fmtGenerat = (acum = new Date()) => FMT_GEN.format(acum)
 
 // ── Din planul filei (echipePlanLogica) în intrarea neutră a exportului ─────────────────────────────────────────────────────────
 // Doar câmpurile din lista albă. zile[i] = true (în echipă) | numele altei echipe | null (Nealocați) — „diferențele pe zile”.
+// sarcinaZile[i] = sarcina EFECTIVĂ a echipei în ziua i (sarcinaZi: cea fixată pe o zi trecută sau a săptămânii); `sarcina` = a săptămânii.
+const textSarcina = s => (s ? (SARCINI[s.tip] ? `${SARCINI[s.tip]}: ${s.valoare}` : s.valoare) : '')
 export function intrareDinPlan(plan, { proiect = '', generatLa = '', simulare = false } = {}) {
   const numeE = new Map(plan.echipe.map(e => [e.id, e.nume]))
   return {
@@ -43,7 +46,7 @@ export function intrareDinPlan(plan, { proiect = '', generatLa = '', simulare = 
       const zile = r => plan.alocare[r.cheie].map(x => (x === e.id ? true : x === null ? null : numeE.get(x) || null))
       return {
         nume: e.nume, completa: e.completa === true,
-        sarcina: e.sarcina ? (SARCINI[e.sarcina.tip] ? `${SARCINI[e.sarcina.tip]}: ${e.sarcina.valoare}` : e.sarcina.valoare) : '',
+        sarcina: textSarcina(e.sarcina), sarcinaZile: plan.zile.map((_, i) => textSarcina(sarcinaZi(plan, e.id, i))),
         oameni: membri.filter(r => r.tip === 'om').map(r => ({ nume: r.eticheta, meserie: etichetaMeserie(r), zile: zile(r) })),
         utilaje: membri.filter(r => r.tip === 'utilaj').map(r => ({ nume: r.eticheta, cod: r.detaliu, zile: zile(r) })),
         masini: membri.filter(r => r.tip === 'masina').map(r => ({ nume: r.eticheta, cod: r.detaliu, zile: zile(r) })),
@@ -85,9 +88,25 @@ export function pregatesteExport(intrare, { echipeAlese = null, zi = null } = {}
           randuri.push({ categorie, nume: curat(item.nume), detaliu: curat(item[detaliu]), zile: zi == null ? indici.map(i => celula(z[i])) : [] })
         }
       }
-      return [{ nume: curat(e.nume), sarcina: curat(e.sarcina), completa: e.completa === true, randuri, nr }]
+      return [{ nume: curat(e.nume), sarcina: sarcinaExport(e, zi), completa: e.completa === true, randuri, nr }]
     }),
   }
+}
+// Sarcina din fișier: pe o zi = sarcina efectivă a zilei; pe săptămână = una singură dacă e aceeași în toate zilele, altfel pe intervale de zile
+// („Lu–Ma: Tronson: T3 · Mi–Du: Tronson: T4”; „—” = fără sarcină). Fără `sarcinaZile` (intrare veche) = sarcina săptămânii.
+function sarcinaExport(e, zi) {
+  const sz = Array.isArray(e.sarcinaZile) && e.sarcinaZile.length === 7 ? e.sarcinaZile.map(curat) : null
+  if (!sz) return curat(e.sarcina)
+  if (zi != null) return sz[zi]
+  if (sz.every(s => s === sz[0])) return sz[0]
+  const parti = []
+  for (let a = 0; a < 7;) {
+    let b = a
+    while (b + 1 < 7 && sz[b + 1] === sz[a]) b++
+    parti.push(`${ZILE_SCURT[a]}${b > a ? '–' + ZILE_SCURT[b] : ''}: ${sz[a] || '—'}`)
+    a = b + 1
+  }
+  return parti.join(' · ')
 }
 export const componenta = nr => `${nr.oameni} ${nr.oameni === 1 ? 'om' : 'oameni'} · ${nr.utilaje} ${nr.utilaje === 1 ? 'utilaj' : 'utilaje'} · ${nr.masini} ${nr.masini === 1 ? 'mașină' : 'mașini'}`
 

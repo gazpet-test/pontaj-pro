@@ -6,7 +6,7 @@
 //     e una pe intenție și o alege ecranul înainte de primul `await` (L04).
 //   • Rezultatul: `ok` (dovedit de răspunsul serverului) | `refuz` (cod cunoscut sau orice 4xx = nimic scris, contractul §5) |
 //     `necunoscut` (rețea, timp depășit, 5xx, răspuns de neînțeles): se retrimite IDENTIC, cu aceeași cheie, sau se recitește; niciodată orb (L05).
-import { creeazaPlan, zileSaptamana, cheieOm, eZi } from './echipePlanLogica.js'
+import { creeazaPlan, zileSaptamana, cheieOm, eZi, sarcinaZi, ziRoAzi, adaugaZile } from './echipePlanLogica.js'
 
 export const RPC_CITESTE = 'fn_executie_plan_citeste'
 export const RPC_SALVEAZA = 'fn_executie_plan_salveaza_lot'
@@ -88,6 +88,23 @@ export function valideazaRaspuns(r, { proiectId, luni }) {
   return r
 }
 
+// ── Ziua de azi = ziua SERVERULUI (`raspuns.azi`, ora României a serverului), nu ceasul calculatorului (L17) ──────────────────────────
+// Serverul spune doar ziua, nu ora. Ecranul ține un decalaj (ms) față de ceasul local, CEL MAI MIC care face ca ceasul local să cadă în ziua
+// serverului la momentul citirii: aceeași zi = 0 (rămân doar minutele de abatere, corectate la următoarea citire / refuz); calculatorul rămas în
+// urmă = împins la începutul zilei serverului; calculatorul înainte = tras la sfârșitul ei. De acolo ziua curge cu ceasul local (miezul nopții
+// trece singur), iar fiecare răspuns al serverului (citire, salvare, PLAN_ZI_TRECUTA cu `details.azi`) îl reface.
+const inceputZi = z => {   // primul moment (ms) al zilei z în ora României (fusul e +2 sau +3; schimbarea orei nu e la miezul nopții)
+  let t = Date.parse(z + 'T00:00:00Z') - 3 * 3600e3
+  while (ziRoAzi(new Date(t)) !== z) t += 3600e3
+  return t
+}
+export function decalajZiServer(aziServer, acumMs) {
+  if (!eZi(aziServer) || !Number.isFinite(acumMs)) throw new Error('ziua serverului lipsește')
+  const de = inceputZi(aziServer), pana = inceputZi(adaugaZile(aziServer, 1)) - 1
+  return acumMs < de ? de - acumMs : acumMs > pana ? pana - acumMs : 0
+}
+export const ziCuDecalaj = (acum, decalajMs = 0) => ziRoAzi(new Date(acum.getTime() + decalajMs))
+
 // Id-urile resurselor din planul serverului (ca lista ecranului să le cuprindă pe toate, inclusiv inactive / vândute)
 export function resurseDinStare(stare) {
   const emp = new Set(), act = new Set()
@@ -105,10 +122,23 @@ export function planDinServer({ stare, resurse }) {
   const chei = new Set(resurse.map(r => r.cheie))
   const cheiePeActiv = new Map(resurse.filter(r => !r.cheie.startsWith('o:')).map(r => [r.cheie.slice(2), r.cheie]))
   const idsEchipe = new Set()
+  const sarcinaBuna = s => s === null || (!!s && typeof s.tip === 'string' && typeof s.valoare === 'string')
+  // sarcinile fixate pe zile (`zile` = [{ data, sarcina }], §4.1) și prima zi a echipei: păstrate EXACT (sarcina efectivă a unei zile trecute)
+  const sarciniZi = {}, primaZi = {}
   const echipe = stare.echipe.map(e => {
     if (!idBun(e?.id) || idsEchipe.has(String(e.id)) || typeof e.nume !== 'string' || typeof e.completa !== 'boolean') rau('echipă')
-    if (e.sarcina !== null && !(e.sarcina && typeof e.sarcina.tip === 'string' && typeof e.sarcina.valoare === 'string')) rau('sarcină')
+    if (!sarcinaBuna(e.sarcina)) rau('sarcină')
+    if (!zile.includes(e.prima_zi)) rau('prima zi a echipei')
+    if (!Array.isArray(e.zile)) rau('sarcinile zilelor')
+    const f = {}
+    for (const x of e.zile) {
+      if (!x || typeof x !== 'object' || Object.keys(x).sort().join() !== 'data,sarcina' || !zile.includes(x.data) || Object.prototype.hasOwnProperty.call(f, x.data)
+        || x.data < e.prima_zi || !sarcinaBuna(x.sarcina)) rau('sarcina unei zile')
+      f[x.data] = x.sarcina
+    }
     idsEchipe.add(String(e.id))
+    if (e.zile.length) sarciniZi[String(e.id)] = f
+    primaZi[String(e.id)] = e.prima_zi
     return { id: String(e.id), nume: e.nume, sarcina: e.sarcina, completa: e.completa }
   })
   const alocare = {}, baza = {}, ord = new Map(), corectii = [], vazut = new Set()
@@ -131,8 +161,9 @@ export function planDinServer({ stare, resurse }) {
   let k = 0
   const resurseOrd = resurse.map(r => (ord.has(r.cheie) ? membri[k++] : r))
   const r = creeazaPlan({ saptamana, resurse: resurseOrd, echipe, alocare, baza, preluatDin: stare.preluat_din ?? null,
-    sursaPreluare: stare.versiune > 0 ? 'salvat' : stare.sursa ? 'plan' : null })
+    sursaPreluare: stare.versiune > 0 ? 'salvat' : stare.sursa ? 'plan' : null, sarciniZi, primaZi })
   r.plan.echipe.forEach((e, j) => { if (e.nume !== echipe[j].nume || JSON.stringify(e.sarcina) !== JSON.stringify(echipe[j].sarcina)) rau('numele sau sarcina unei echipe') })
+  for (const [id, f] of Object.entries(sarciniZi)) for (const [z, s] of Object.entries(f)) if (JSON.stringify(r.plan.sarciniZi[id]?.[z]) !== JSON.stringify(s)) rau('sarcina unei zile')
   if (r.corectii.length) rau('alocare nevalidă')
   return { plan: r.plan, corectii }
 }
@@ -188,10 +219,22 @@ const detaliiJson = d => { if (d == null || typeof d === 'object') return d ?? n
 
 // Trimite cererea; nu aruncă niciodată: { rez: 'ok' | 'refuz' | 'necunoscut', … }. Timpul depășit = necunoscut (cererea poate ajunge totuși:
 // retrimiterea cu aceeași cheie întoarce atunci rezultatul ei, cu `deja: true`).
-// `dupaNecunoscut` = retrimiterea unei cereri al cărei prim rezultat nu se știe: serverul verifică contul și dreptul ÎNAINTEA cheii, deci un
-// refuz de cont / drept NU dovedește că prima cerere n-a ajuns → rămâne „necunoscut” (omul recitește planul, care arată adevărul).
-const CODURI_INAINTEA_CHEII = new Set(['PLAN_FARA_CONT', 'PLAN_FARA_DREPT'])
-export const NECUNOSCUT_FARA_DREPT = 'Nu se poate afla dacă salvarea de mai devreme a ajuns: contul nu mai are drept sau sesiunea a expirat. Reîncarcă planul ca să vezi ce e salvat.'
+// `dupaNecunoscut` = retrimiterea (aceeași cheie, același conținut) a unei cereri al cărei prim rezultat nu se știe. Prima cerere poate fi încă
+// pe drum sau în lucru pe server și poate comite DUPĂ răspunsul retrimiterii; un refuz al retrimiterii dovedește soarta primei cereri doar dacă
+// și ea, oricând ar ajunge, ar fi refuzată. Clasificarea, cod cu cod (L05, L20):
+//   • `dovedeste`: PLAN_VERSIUNE. Serverul caută cheia ÎNAINTEA versiunii (§6, pasul 1 → 3): o primă cerere comisă ar fi dat `deja: true`;
+//     versiunea a crescut fără cheia noastră, iar prima cerere poartă aceeași versiune veche → refuzată oricând ar ajunge. Ecranul recitește
+//     și arată ce s-a schimbat (fluxul de conflict).
+//   • `nu_dovedeste` (rezultatul rămâne NECUNOSCUT, planul blocat, aceeași cerere și cheie; „Încearcă din nou” + „Reîncarcă planul”):
+//     PLAN_OCUPAT (poate chiar prima cerere ține lacătul), PLAN_FARA_CONT / PLAN_FARA_DREPT / 401 / 403 / 42501 (contul și dreptul se verifică
+//     ÎNAINTEA cheii), PLAN_CHEIE_ALT_CONTINUT (imposibil la o retrimitere identică: ceva nu se potrivește), orice alt refuz al serverului și
+//     orice 4xx fără cod cunoscut (nu ne bazăm pe ordinea internă a verificărilor ca să tragem concluzii despre altă cerere).
+export const DUPA_NECUNOSCUT = Object.freeze(Object.fromEntries(Object.keys(TEXTE_REFUZ).map(c => [c, c === 'PLAN_VERSIUNE' ? 'dovedeste' : 'nu_dovedeste'])))
+export const NECUNOSCUT_FARA_DREPT = 'Nu se poate afla încă dacă salvarea de mai devreme a ajuns: contul nu mai are drept sau sesiunea a expirat. Reîncarcă planul ca să vezi ce e salvat acum.'
+export const NECUNOSCUT_OCUPAT = 'Nu se știe încă dacă salvarea de mai devreme a ajuns: planul e ocupat chiar acum (poate chiar de salvarea ta, care se mai face). Încearcă din nou peste câteva secunde (aceeași salvare nu se face de două ori) sau reîncarcă planul.'
+export const NECUNOSCUT_REFUZ = 'Nu se știe încă dacă salvarea de mai devreme a ajuns: reîncercarea a fost oprită de server. Încearcă din nou (aceeași salvare nu se face de două ori) sau reîncarcă planul ca să vezi ce e salvat acum.'
+const textDupaNecunoscut = (r, raspuns) => (r.cod === 'PLAN_FARA_CONT' || r.cod === 'PLAN_FARA_DREPT' || raspuns?.status === 401 || raspuns?.status === 403 || raspuns?.error?.code === '42501'
+  ? NECUNOSCUT_FARA_DREPT : r.cod === 'PLAN_OCUPAT' ? NECUNOSCUT_OCUPAT : NECUNOSCUT_REFUZ)
 export async function salveazaPlanServer(client, cerere, { timpMs = TIMP_SALVARE_MS, dupaNecunoscut = false } = {}) {
   if (!RE_UUID.test(cerere?.cheie || '')) throw new Error('cheia salvării lipsește')
   let t = null
@@ -202,7 +245,8 @@ export async function salveazaPlanServer(client, cerere, { timpMs = TIMP_SALVARE
     ])
     if (raspuns?.timp) return { rez: 'necunoscut', text: NECUNOSCUT }
     const r = clasificaRaspuns(raspuns, { proiectId: cerere.proiect_id, luni: cerere.luni })
-    if (dupaNecunoscut && r.rez === 'refuz' && (CODURI_INAINTEA_CHEII.has(r.cod) || raspuns?.status === 401 || raspuns?.status === 403 || raspuns?.error?.code === '42501')) return { rez: 'necunoscut', text: NECUNOSCUT_FARA_DREPT, cod: r.cod }
+    // după un rezultat necunoscut, doar un refuz care DOVEDEȘTE soarta primei cereri iese din „necunoscut” (lista albă de mai sus)
+    if (dupaNecunoscut && r.rez === 'refuz' && DUPA_NECUNOSCUT[r.cod] !== 'dovedeste') return { rez: 'necunoscut', text: textDupaNecunoscut(r, raspuns), cod: r.cod }
     return r
   } catch {
     return { rez: 'necunoscut', text: NECUNOSCUT }
@@ -212,7 +256,9 @@ export async function salveazaPlanServer(client, cerere, { timpMs = TIMP_SALVARE
 // Același plan? (după salvare id-urile echipelor noi se schimbă: comparăm după NUMELE echipelor, unice în săptămână)
 export function aceeasiPlanificare(a, b) {
   const nume = (p, id) => (id === null ? null : p.echipe.find(e => e.id === id)?.nume ?? '?')
-  const ech = p => JSON.stringify([...p.echipe].map(e => [e.nume, e.sarcina, e.completa === true]).sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)))
+  // și sarcina EFECTIVĂ a fiecărei zile (cea fixată pe zilele trecute face parte din plan)
+  const ech = p => JSON.stringify([...p.echipe].map(e => [e.nume, e.sarcina, e.completa === true, p.zile.map((z, i) => sarcinaZi(p, e.id, i))])
+    .sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)))
   if (ech(a) !== ech(b)) return false
   const chei = new Set([...a.ordine, ...b.ordine])
   for (const c of chei) for (let i = 0; i < 7; i++) {
