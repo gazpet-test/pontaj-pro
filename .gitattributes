@@ -343,3 +343,7 @@ supabase/revenire/20270326b_achizitii_retur_valoare_lei_ROLLBACK.sql text eol=lf
 supabase/tests/20270326b_* text eol=lf
 src/achizitiiSalvare.js text eol=lf
 src/achizitiiSalvare.test.js text eol=lf
+supabase/migrations/20270328a_executie_plan_echipe.sql text eol=lf
+supabase/revenire/20270328a_executie_plan_echipe_ROLLBACK.sql text eol=lf
+supabase/tests/20270328a_* text eol=lf
+supabase/tests/pglite/20270328a_executie_plan_echipe_local.mjs text eol=lf
