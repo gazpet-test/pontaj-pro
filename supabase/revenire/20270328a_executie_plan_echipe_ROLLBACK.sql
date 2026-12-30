@@ -1,10 +1,10 @@
 -- REVENIRE 20270328a_executie_plan_echipe. Versiunea 20270328100001. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard).
--- Scoate EXACT ce a pus 20270328a: cele 6 tabele ale planului de echipe (cu indecsii, politicile si trigger-ele lor) si cele 14 functii
+-- Scoate EXACT ce a pus 20270328a: cele 6 tabele ale planului de echipe (cu indecsii, politicile si trigger-ele lor) si cele 19 functii
 -- fn_executie_plan_* / trg_executie_plan_*. Nu atinge nimic altceva (fn_executie_nod_drept si lantul ei: verificate neschimbate, inainte si dupa).
 -- REFUZA (nimic schimbat) daca:
 --   * exista ORICE rand in tabelele planului (un plan salvat, o saptamana creata, o operatie sau un rand de jurnal): planurile oamenilor nu se
 --     sterg printr-o revenire tehnica; o golire ar fi o decizie separata a owner-ului, cu export inainte;
---   * vreun obiect nu e cel pus de migrare: corpurile functiilor (md5 fara CR), securitatea (DEFINER doar cele 3 RPC-uri), proprietarul,
+--   * vreun obiect nu e cel pus de migrare: corpurile functiilor (md5 fara CR), securitatea (DEFINER doar cele 2 RPC-uri), proprietarul,
 --     drepturile EXECUTE, numarul de functii, politicile (5, SELECT, pe fn_executie_nod_drept) si trigger-ele (4) - o deriva = analiza intai;
 --   * un obiect strain depinde de tabelele planului (o vedere, o cheie straina): DROP fara CASCADE refuza singur.
 -- Ordinea lock-urilor (L06): executie_proiecte -> employees -> logistica_active (SHARE ROW EXCLUSIVE, ca in migrare) -> tabelele planului
@@ -183,7 +183,7 @@ DECLARE r record; v_acl text[]; s text;
 BEGIN
   -- structura tabelelor: exact cea pusa de migrare (aceeasi amprenta ca postconditia ei); o coloana / constrangere / un index adaugat = analiza intai
   s := pg_temp.structura_20270328a();
-  IF md5(s) IS DISTINCT FROM 'e0d56d0713b27e35132d682c72f2879b' THEN
+  IF md5(s) IS DISTINCT FROM '708747458e805afd6a93a8c57eba8115' THEN
     RAISE EXCEPTION '20270328a revenire: structura tabelelor planului nu e cea pusa de 20270328a (md5 %); nimic schimbat: %', md5(s), s;
   END IF;
   -- planurile salvate nu se sterg printr-o revenire
@@ -194,22 +194,27 @@ BEGIN
       (SELECT count(*) FROM public.executie_plan_saptamani), (SELECT count(*) FROM public.executie_plan_alocari),
       (SELECT count(*) FROM public.executie_plan_operatii);
   END IF;
-  -- functiile: exact cele 14 ale migrarii (corp, securitate, proprietar, drepturi)
+  -- functiile: exact cele 19 ale migrarii (corp, securitate, proprietar, drepturi)
   FOR r IN SELECT * FROM (VALUES
       ('public.trg_executie_plan_doar_adaugare()', '9bbaa7c33ee3a43a3efba44137c47c21', false, false),
       ('public.fn_executie_plan_refuz(text, text, text, jsonb)', '821af67ff6290ae0246bb1b401a9186a', false, false),
       ('public.fn_executie_plan_azi()', 'f452f33a437fa60716da573f3d6014b8', false, false),
       ('public.fn_executie_plan_data(jsonb)', '605a6a5608fd034986c525ca527d1015', false, false),
-      ('public.fn_executie_plan_text_ok(text, integer, boolean)', '1baef7ffd68f99ca37394d4f43dedcb4', false, false),
+      ('public.fn_executie_plan_chei(jsonb)', '80b72dcfa59729d1abcd9982a7ce24dd', false, false),
+      ('public.fn_executie_plan_text_ok(text, integer)', '5d4aaf91c48c547d169e44a27244af7b', false, false),
       ('public.fn_executie_plan_id(jsonb, bigint)', 'b0964fb39e0ca869c0dc60179cd26c40', false, false),
-      ('public.fn_executie_plan_valideaza(jsonb)', '0aaaa93d4e815b6b9be9e59a239dd2a9', false, false),
-      ('public.fn_executie_plan_stare(bigint, date)', 'e4203f2955e540ef8a6cc0515b3bd70e', false, false),
-      ('public.fn_executie_plan_disponibilitate(bigint, date, integer[], integer[])', '095f1eebffbea9a539528a5f0264b269', false, false),
-      ('public.fn_executie_plan_raspuns(bigint, date, integer[], integer[])', 'c0706d6f3260c864f8e2aa55b1c7fa3c', false, false),
-      ('public.fn_executie_plan_aplica(jsonb, text, text, date, jsonb)', '122d6bc721d6c52909f4f0ba44528e0d', false, false),
-      ('public.fn_executie_plan_citeste(bigint, date, jsonb)', '05b5c6376b3e10d1c578182a37434598', true, true),
-      ('public.fn_executie_plan_salveaza_lot(jsonb)', 'b55e9d803018b6fcaac2949d81b8df88', true, true),
-      ('public.fn_executie_plan_copiaza_saptamana(jsonb)', '8c3329dba4f57263cf91a34ddacdc111', true, true)
+      ('public.fn_executie_plan_canonic(text)', 'f2060659a4832c7dbe4722e0625bc03a', false, false),
+      ('public.fn_executie_plan_sarcina_ok(jsonb)', '1ce129fa6d950c1bc6a3bd5ce5d4c47a', false, false),
+      ('public.fn_executie_plan_valideaza(jsonb)', 'd4e051277d667fa2348e9e63e73885c1', false, false),
+      ('public.fn_executie_plan_sursa(bigint, date)', '26c123572f802091fe38303164e18130', false, false),
+      ('public.fn_executie_plan_membri(date, bigint, boolean, integer[], integer[])', '1c3847787cf7a6bb88671366a7064605', false, false),
+      ('public.fn_executie_plan_stare(bigint, date)', 'f275026ce334bb2ab1bdeeef3c2807fb', false, false),
+      ('public.fn_executie_plan_disponibilitate(bigint, date, integer[], integer[])', '7332c87f09fbffda788eb2b4dd336da4', false, false),
+      ('public.fn_executie_plan_liste(bigint, date, integer[])', '2e9f6e3cdda6bacff722af337228ae4e', false, false),
+      ('public.fn_executie_plan_raspuns(bigint, date, integer[], integer[])', '1e774f0eb1b14f4ea1507ee032506336', false, false),
+      ('public.fn_executie_plan_aplica(jsonb, text)', '9feb69eee1457e25a74215cc05b3bd70', false, false),
+      ('public.fn_executie_plan_citeste(bigint, date, jsonb)', '5fcd5e8b851a1149ee08eaf291bda505', true, true),
+      ('public.fn_executie_plan_salveaza_lot(jsonb)', 'f21de22edbf6d36111df98790a6cffb9', true, true)
     ) v(semnatura, amprenta, definer, rpc) LOOP
     SELECT array_agg(q.x ORDER BY q.x COLLATE "C") INTO v_acl FROM (
       SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
@@ -220,7 +225,7 @@ BEGIN
        OR (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = to_regprocedure(r.semnatura)) IS DISTINCT FROM r.definer
        OR (SELECT pg_get_userbyid(p.proowner) FROM pg_proc p WHERE p.oid = to_regprocedure(r.semnatura)) IS DISTINCT FROM 'postgres'
        OR (SELECT p.proconfig FROM pg_proc p WHERE p.oid = to_regprocedure(r.semnatura))
-            IS DISTINCT FROM (CASE WHEN r.semnatura ~ '^public\.fn_executie_plan_(salveaza_lot|copiaza_saptamana)\('
+            IS DISTINCT FROM (CASE WHEN r.semnatura = 'public.fn_executie_plan_salveaza_lot(jsonb)'
                                    THEN ARRAY['search_path=public, pg_temp', 'lock_timeout=1s'] ELSE ARRAY['search_path=public, pg_temp'] END)
        OR v_acl IS DISTINCT FROM (CASE WHEN r.rpc THEN ARRAY['authenticated|EXECUTE|false', 'postgres|EXECUTE|false'] ELSE ARRAY['postgres|EXECUTE|false'] END)::text[] THEN
       RAISE EXCEPTION '20270328a revenire: functia % nu e cea pusa de 20270328a (corp / securitate / proprietar / setari / drepturi: %); nimic schimbat',
@@ -228,8 +233,8 @@ BEGIN
     END IF;
   END LOOP;
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
-        AND (p.proname LIKE 'fn\_executie\_plan\_%' OR p.proname LIKE 'trg\_executie\_plan\_%')) <> 14 THEN
-    RAISE EXCEPTION '20270328a revenire: numarul functiilor planului nu e 14 (o functie straina cu acelasi prefix?); nimic schimbat';
+        AND (p.proname LIKE 'fn\_executie\_plan\_%' OR p.proname LIKE 'trg\_executie\_plan\_%')) <> 19 THEN
+    RAISE EXCEPTION '20270328a revenire: numarul functiilor planului nu e 19 (o functie straina cu acelasi prefix?); nimic schimbat';
   END IF;
   -- politicile (5, pe fiecare tabel: comanda, permisiva, rolurile, USING, WITH CHECK) si trigger-ele (4, active) ale migrarii, exact
   s := (SELECT string_agg(po.polrelid::regclass::text || '.' || po.polname || ':' || po.polcmd::text || ':' || po.polpermissive::text || ':'
@@ -260,9 +265,9 @@ BEGIN
   END IF;
 END $pre$;
 
--- schimbarea inversa: intai RPC-urile (nimeni nu mai poate scrie), apoi tabelele (copii -> parinti), apoi functiile interne
+-- schimbarea inversa: intai RPC-urile (nimeni nu mai poate scrie), apoi tabelele (copii -> parinti), apoi functiile interne (canonic dupa
+-- tabelul echipelor: coloana generata depinde de ea)
 DROP FUNCTION public.fn_executie_plan_salveaza_lot(jsonb);
-DROP FUNCTION public.fn_executie_plan_copiaza_saptamana(jsonb);
 DROP FUNCTION public.fn_executie_plan_citeste(bigint, date, jsonb);
 DROP TABLE public.executie_plan_jurnal;
 DROP TABLE public.executie_plan_operatii;
@@ -270,13 +275,19 @@ DROP TABLE public.executie_plan_alocari;
 DROP TABLE public.executie_plan_echipe_zile;
 DROP TABLE public.executie_plan_echipe;
 DROP TABLE public.executie_plan_saptamani;
-DROP FUNCTION public.fn_executie_plan_aplica(jsonb, text, text, date, jsonb);
+DROP FUNCTION public.fn_executie_plan_aplica(jsonb, text);
 DROP FUNCTION public.fn_executie_plan_raspuns(bigint, date, integer[], integer[]);
+DROP FUNCTION public.fn_executie_plan_liste(bigint, date, integer[]);
 DROP FUNCTION public.fn_executie_plan_disponibilitate(bigint, date, integer[], integer[]);
 DROP FUNCTION public.fn_executie_plan_stare(bigint, date);
+DROP FUNCTION public.fn_executie_plan_membri(date, bigint, boolean, integer[], integer[]);
+DROP FUNCTION public.fn_executie_plan_sursa(bigint, date);
 DROP FUNCTION public.fn_executie_plan_valideaza(jsonb);
+DROP FUNCTION public.fn_executie_plan_sarcina_ok(jsonb);
+DROP FUNCTION public.fn_executie_plan_canonic(text);
 DROP FUNCTION public.fn_executie_plan_id(jsonb, bigint);
-DROP FUNCTION public.fn_executie_plan_text_ok(text, integer, boolean);
+DROP FUNCTION public.fn_executie_plan_text_ok(text, integer);
+DROP FUNCTION public.fn_executie_plan_chei(jsonb);
 DROP FUNCTION public.fn_executie_plan_data(jsonb);
 DROP FUNCTION public.fn_executie_plan_azi();
 DROP FUNCTION public.fn_executie_plan_refuz(text, text, text, jsonb);

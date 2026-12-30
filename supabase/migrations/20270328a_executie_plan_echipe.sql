@@ -1,44 +1,53 @@
 -- Version 20270328100000. NEAPLICAT. Runner: scripts/livrare_migrare.sh (plafonul standard; marcajul gazpet.livrare_migrare legat de txid).
--- 20270328a - Executie -> proiect -> fila „Echipe”: planul saptamanal al echipelor (oameni + utilaje pe zile), PR 2 = baza de date.
---   Specificatia si contractul JSON cu ecranul (PR 1, branch executie/fila-echipe): docs/executie/ECHIPE_BD.md. Modelul: analiza Jakarinos
---   (GO pe model separat), decizii marcate acolo „de confirmat de owner”.
+-- 20270328a - Executie -> proiect -> fila „Echipe”: planul echipelor (oameni + utilaje pe zile), PR 2 = baza de date.
+--   Contractul JSON cu ecranul: docs/executie/ECHIPE_BD.md. Logica de referinta (aceleasi reguli, aceleasi refuzuri): diferente() /
+--   aplicaDiferente() din src/echipePlan/echipePlanLogica.js; bifa „echipa completa” dupa contractul din PR #1561 (echipeSchimbate(),
+--   decizia owner-ului 30.12.2026).
 -- Ce face (DOAR obiecte noi, nicio data, niciun drept pe module, nicio schimbare pe tabele / functii existente):
---   * 6 tabele noi: executie_plan_saptamani (antetul saptamanii: proiect + luni + versiune), executie_plan_echipe (echipele saptamanii),
---     executie_plan_echipe_zile (sarcina pe zi a unei echipe), executie_plan_alocari (un om SAU un utilaj intr-o echipa, intr-o zi),
---     executie_plan_operatii (cheia fiecarei cereri: idempotenta, L04) si executie_plan_jurnal (ce s-a schimbat, doar adaugare).
---   * Integritatea e DECLARATIVA (pe orice cale): cheile straine compuse leaga echipa / ziua / alocarea de ACELASI proiect si ACEEASI
---     saptamana (luni e purtat pe fiecare rand si intra in cheie), CHECK-ul tine data in cele 7 zile ale saptamanii, indecsii unici partiali:
---     un om / un utilaj cel mult o data pe zi IN ACELASI PROIECT. Intre proiecte: doar avertisment (decizie de confirmat de owner).
---   * Scrierea DOAR prin 2 RPC-uri SECURITY DEFINER: fn_executie_plan_salveaza_lot (starea completa a saptamanii, cel mult 2.100 de alocari,
---     o tranzactie, operatii pe seturi, versiune asteptata + cheie de cerere) si fn_executie_plan_copiaza_saptamana (copiaza echipele si
---     alocarile unei saptamani intr-o saptamana GOALA, prin acelasi nucleu). Citirea: fn_executie_plan_citeste (saptamana + disponibilitatea:
---     doar verdict + perioada, fara tipul / motivul concediului, fara date medicale, CNP, salarii, documente).
+--   * 6 tabele noi: executie_plan_saptamani (proiect + luni + versiune + ziua din care s-a preluat), executie_plan_echipe (echipele
+--     saptamanii: nume, sarcina {tip, valoare}, ordine, bifa „completa” cu cine / cand), executie_plan_echipe_zile (sarcina unei zile
+--     TRECUTE, fixata de server cand sarcina saptamanii se schimba la mijlocul saptamanii), executie_plan_alocari (un om SAU un utilaj,
+--     intr-o zi: echipa care SE VEDE + echipa de BAZA care se preia mai departe; diferite = exceptie „doar ziua”), executie_plan_operatii
+--     (cheia fiecarei cereri, L04) si executie_plan_jurnal (ce s-a schimbat, doar adaugare).
+--   * Echipele raman de pe o zi pe alta (decizia owner-ului 30.12.2026): o saptamana fara plan propriu se CITESTE ca preluata din ultima
+--     zi planificata a proiectului (duminica ultimei saptamani salvate dinaintea ei): aceleasi echipe, aceeasi ordine, aceeasi sarcina,
+--     membrii din componenta de BAZA (exceptiile si bifa „completa” nu se preiau), marcata `preluat_din`. Citirea NU scrie nimic; prima
+--     salvare o materializeaza atomic (aceeasi tranzactie cu modificarile), verificand ca sursa e cea vazuta de ecran (zi + versiune).
+--   * Scrierea DOAR prin fn_executie_plan_salveaza_lot (diferenta fata de planul citit, exact forma lui diferente(); versiune asteptata +
+--     cheie de cerere; cel mult 2.100 de mutari pe apel). Citirea: fn_executie_plan_citeste (planul + disponibilitatea + listele:
+--     verdictul de pontaj al santierului si alimentarile utilajelor, fara litri / preturi / carduri / soferi / coduri de absenta).
+--   * Integritatea e DECLARATIVA (pe orice cale): cheile straine compuse leaga echipa / ziua / alocarea de ACEEASI saptamana a ACELUIASI
+--     proiect; un om / un utilaj cel mult o data pe zi IN ACELASI PROIECT (indecsi unici partiali); numele echipei unic pe saptamana pe
+--     forma canonica (fara diacritice, litere mici; L16), „Nealocati” rezervat. Intre proiecte: doar avertisment (decizia 1 = A).
 --   * Dreptul: fn_executie_nod_drept (neschimbata; amprenta lantului verificata inainte si dupa). Citire = nivelul de citire pe proiect,
 --     scriere = nivelul de scriere. Niciun drept nou.
---   * Zilele trecute (ora Romaniei, Europe/Bucharest) nu se modifica: orice diferenta pe o zi < azi = refuz; o saptamana incheiata nu se
---     mai salveaza; saptamanile vechi raman citibile.
+--   * Zilele trecute (ora Romaniei, Europe/Bucharest) nu se modifica: o mutare pe o zi < azi = refuz; o saptamana incheiata nu se mai
+--     salveaza; schimbarea sarcinii in mijlocul saptamanii fixeaza automat sarcina zilelor trecute (decizia 8 = A: numele nou se vede pe
+--     toata saptamana, sarcina zilelor trecute ramane).
 --   * Fara INSERT / UPDATE / DELETE pentru anon / authenticated / service_role pe tabelele noi; SELECT prin RLS pentru authenticated (dreptul
 --     de citire pe proiect) pe 5 tabele; executie_plan_operatii fara niciun drept pentru clienti. Jurnalul si operatiile: doar adaugare
 --     (trigger BEFORE UPDATE / DELETE / TRUNCATE).
--- Ce NU face: nicio scriere si niciun trigger spre executie_alocari_personal, logistica_alocari, pontaj, instruiri, diurne; nicio automatizare,
---   niciun mail. Citeste (doar in RPC) employees, logistica_active, logistica_service_fise, logistica_documente + tipurile, hr_cereri_concediu,
---   hr_autorizatii, executie_proiecte - fara sa le schimbe.
+-- Ce NU face: nicio scriere si niciun trigger spre executie_alocari_personal, logistica_alocari, pontaj, instruiri, diurne, alimentari;
+--   nicio automatizare, niciun mail. Citeste (doar in RPC) employees, logistica_active, logistica_service_fise, logistica_documente + tipurile,
+--   hr_cereri_concediu, hr_autorizatii, executie_proiecte, profiles (numele celui care a bifat), pontaj_records, logistica_alimentari - fara
+--   sa le schimbe.
 -- Identitate (L08): auth.uid() in fiecare RPC public; NULL = refuz. Functiile interne citesc si ele auth.uid() (fara parametru de utilizator).
--- Ordinea lock-urilor (L06), aceeasi pe toate caile de scriere: lacatul consultativ pe cheia cererii (autor + cheie) -> randul saptamanii
---   (INSERT ... ON CONFLICT DO NOTHING, apoi FOR UPDATE) -> executie_plan_alocari (DELETE) -> executie_plan_echipe_zile (DELETE) ->
---   executie_plan_echipe (DELETE / UPDATE / INSERT) -> executie_plan_echipe_zile (INSERT / UPDATE) -> executie_plan_alocari (INSERT) ->
---   UPDATE pe randul saptamanii (deja blocat) -> executie_plan_operatii (INSERT) -> executie_plan_jurnal (INSERT).
---   Lock-urile implicite: FK = FOR KEY SHARE pe executie_proiecte / employees / logistica_active (randurile referite) si pe randurile
---   parinte proprii (deja tinute). Toti scriitorii unei saptamani trec intai prin randul ei, deci copiii nu se pot bloca in ciclu.
---   Asteptarile sunt plafonate: lock_timeout = 1 s in configuratia RPC-urilor; ocupat / deadlock = PT409 „ocupat”, nimic scris.
+-- Ordinea lock-urilor (L06), o singura cale de scriere: lacatul consultativ pe cheia cererii (autor + cheie) -> randul saptamanii-tinta
+--   (INSERT ... ON CONFLICT DO NOTHING, apoi FOR UPDATE; CAS pe versiune) -> la materializare: randul saptamanii-sursa FOR SHARE (o saptamana
+--   ANTERIOARA tintei) -> executie_plan_echipe (INSERT / UPDATE) -> executie_plan_echipe_zile (INSERT) -> executie_plan_alocari (DELETE / INSERT)
+--   -> executie_plan_echipe_zile (DELETE, echipele dizolvate) -> executie_plan_echipe (DELETE / UPDATE bifa) -> UPDATE pe randul saptamanii
+--   (deja blocat) -> executie_plan_operatii (INSERT) -> executie_plan_jurnal (INSERT).
+--   O tranzactie tine cel mult un FOR UPDATE de saptamana (tinta) si cel mult un FOR SHARE pe o saptamana mai veche: asteptarile merg doar
+--   spre saptamani mai vechi, deci nu se pot inchide in ciclu. Lock-urile implicite: FK = FOR KEY SHARE pe executie_proiecte / employees /
+--   logistica_active si pe randurile parinte proprii (deja tinute). Asteptarile sunt plafonate: lock_timeout = 1 s in configuratia RPC-ului
+--   de scriere; ocupat / deadlock = PT409 „ocupat”, nimic scris.
 -- Lock-uri la aplicare: executie_proiecte -> employees -> logistica_active (SHARE ROW EXCLUSIVE, cheile straine), inaintea verificarilor,
 --   tinute pana la COMMIT (opresc doar scrierile pe ele cat dureaza migrarea).
 -- IZO_PORTI: neatins — doar tabele / functii noi executie_plan_*, FK spre executie_proiecte fara ACL / coloane / politici schimbate, fara SQL dinamic.
 -- Revenire: supabase/revenire/20270328a_executie_plan_echipe_ROLLBACK.sql (refuza daca exista orice rand in tabelele planului).
 -- Probe: supabase/tests/20270328a_executie_plan_echipe.test.js (static), supabase/tests/pglite/20270328a_executie_plan_echipe_local.mjs
---   (PGlite, comportament + mutanti), supabase/tests/20270328a_executie_plan_echipe_clona.sql (clona: matricea de drepturi, retry, atomicitate,
---   300 de mutari cronometrate, date sensibile absente, apply -> revenire -> re-apply) si supabase/tests/20270328a_executie_plan_echipe_concurenta.sh
---   (doua sesiuni reale pe clona).
+--   (PGlite: comportament, paritatea cu echipePlanLogica.js, volume, mutanti), supabase/tests/20270328a_executie_plan_echipe_clona.sql (clona)
+--   si supabase/tests/20270328a_executie_plan_echipe_concurenta.sh (doua sesiuni reale pe clona).
 DO $garda$ BEGIN
   IF current_user IS DISTINCT FROM 'postgres'
      OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270328a_executie_plan_echipe:' || txid_current() THEN
@@ -215,9 +224,14 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
     RAISE EXCEPTION '20270328a: lipsesc auth.uid() / rolurile aplicatiei; nimic schimbat';
   END IF;
+  -- numele echipelor se compara pe forma canonica (Unicode NFD fara semnele diacritice): baza trebuie sa fie UTF8
+  IF current_setting('server_encoding') IS DISTINCT FROM 'UTF8' THEN
+    RAISE EXCEPTION '20270328a: baza nu e UTF8 (%); nimic schimbat', current_setting('server_encoding');
+  END IF;
   -- coloanele citite de RPC-uri si cele referite de cheile straine (tipurile din dump-urile de productie ale scheletelor)
   FOR r IN SELECT * FROM (VALUES
       ('executie_proiecte', 'id', '^bigint$'), ('executie_proiecte', 'nume', '^(text|character varying)$'),
+      ('executie_proiecte', 'site_id', '^(integer|bigint)$'),
       ('employees', 'id', '^integer$'), ('employees', 'active', '^boolean$'), ('employees', 'hire_date', '^date$'),
       ('employees', 'termination_date', '^date$'),
       ('logistica_active', 'id', '^integer$'), ('logistica_active', 'stare', '^(text|character varying)$'),
@@ -234,7 +248,12 @@ BEGIN
       ('hr_autorizatii', 'employee_id', '^(integer|bigint)$'), ('hr_autorizatii', 'data_expirare', '^date$'),
       ('hr_autorizatii', 'fara_expirare', '^boolean$'), ('hr_autorizatii', 'deleted_at', '^timestamp with time zone$'),
       ('hr_autorizatii', 'inlocuita_de_id', '^bigint$'),
-      ('profiles', 'id', '^uuid$')
+      ('pontaj_records', 'id', '^(integer|bigint)$'), ('pontaj_records', 'employee_id', '^integer$'),
+      ('pontaj_records', 'site_id', '^(integer|bigint)$'), ('pontaj_records', 'date', '^date$'),
+      ('pontaj_records', 'norma', '^(text|character varying)$'), ('pontaj_records', 'created_at', '^timestamp with time zone$'),
+      ('logistica_alimentari', 'id', '^(integer|bigint)$'), ('logistica_alimentari', 'active_id', '^integer$'),
+      ('logistica_alimentari', 'site_id', '^(integer|bigint)$'), ('logistica_alimentari', 'data_alimentare', '^date$'),
+      ('profiles', 'id', '^uuid$'), ('profiles', 'name', '^(text|character varying)$')
     ) v(t, c, tip) LOOP
     SELECT data_type INTO v_tip FROM information_schema.columns WHERE table_schema = 'public' AND table_name = r.t AND column_name = r.c;
     IF v_tip IS NULL OR v_tip !~ r.tip THEN
@@ -255,179 +274,7 @@ BEGIN
 END $pre$;
 DO $lant_inainte$ BEGIN PERFORM pg_temp.lant_20270328a('inainte'); END $lant_inainte$;
 
--- ── 1. Tabelele ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
--- antetul saptamanii: un rand pe (proiect, luni), creat la prima salvare; versiunea creste la fiecare salvare care schimba ceva
--- (0 = saptamana fara nicio salvare cu continut)
-CREATE TABLE public.executie_plan_saptamani (
-  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  proiect_id bigint NOT NULL REFERENCES public.executie_proiecte(id),
-  luni date NOT NULL CONSTRAINT executie_plan_saptamani_luni_ck CHECK (EXTRACT(ISODOW FROM luni) = 1),
-  versiune bigint NOT NULL DEFAULT 0 CONSTRAINT executie_plan_saptamani_versiune_ck CHECK (versiune >= 0),
-  creat_de uuid NOT NULL,
-  creat_la timestamptz NOT NULL DEFAULT now(),
-  modificat_de uuid NOT NULL,
-  modificat_la timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT executie_plan_saptamani_proiect_luni_uq UNIQUE (proiect_id, luni),
-  CONSTRAINT executie_plan_saptamani_cheie_uq UNIQUE (id, proiect_id, luni)
-);
-COMMENT ON TABLE public.executie_plan_saptamani IS
-  'Executie / fila Echipe: antetul planului saptamanal al unui proiect (luni + versiune). Scriere DOAR prin fn_executie_plan_salveaza_lot / fn_executie_plan_copiaza_saptamana. 20270328a.';
-
-CREATE TABLE public.executie_plan_echipe (
-  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  saptamana_id bigint NOT NULL,
-  proiect_id bigint NOT NULL,
-  luni date NOT NULL,
-  denumire text NOT NULL CONSTRAINT executie_plan_echipe_denumire_ck CHECK (char_length(denumire) BETWEEN 1 AND 80 AND denumire ~ '[^[:space:]]'),
-  ordine smallint NOT NULL DEFAULT 0 CONSTRAINT executie_plan_echipe_ordine_ck CHECK (ordine BETWEEN 0 AND 999),
-  sarcina text CONSTRAINT executie_plan_echipe_sarcina_ck CHECK (char_length(sarcina) BETWEEN 1 AND 1000),
-  -- prima zi a echipei in saptamana: luni sau, pentru o echipa creata in mijlocul saptamanii, ziua crearii (ora Romaniei); fixata la creare.
-  -- Inainte de ea echipa nu exista, deci sarcina saptamanii NU se intinde retroactiv peste zilele trecute.
-  prima_zi date NOT NULL,
-  creat_de uuid NOT NULL,
-  creat_la timestamptz NOT NULL DEFAULT now(),
-  modificat_de uuid NOT NULL,
-  modificat_la timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT executie_plan_echipe_saptamana_fk FOREIGN KEY (saptamana_id, proiect_id, luni)
-    REFERENCES public.executie_plan_saptamani (id, proiect_id, luni),
-  CONSTRAINT executie_plan_echipe_cheie_uq UNIQUE (id, saptamana_id, proiect_id, luni),
-  CONSTRAINT executie_plan_echipe_prima_zi_ck CHECK (prima_zi BETWEEN luni AND luni + 6)
-);
-CREATE INDEX executie_plan_echipe_saptamana_idx ON public.executie_plan_echipe (saptamana_id, ordine, id);
-COMMENT ON TABLE public.executie_plan_echipe IS 'Executie / fila Echipe: echipele unei saptamani (denumire, ordine, sarcina saptamanii, prima zi). 20270328a.';
-
--- sarcina pe zi a unei echipe (inlocuieste, pentru ziua ei, sarcina saptamanii)
-CREATE TABLE public.executie_plan_echipe_zile (
-  echipa_id bigint NOT NULL,
-  data date NOT NULL,
-  saptamana_id bigint NOT NULL,
-  proiect_id bigint NOT NULL,
-  luni date NOT NULL,
-  sarcina text NOT NULL CONSTRAINT executie_plan_echipe_zile_sarcina_ck CHECK (char_length(sarcina) BETWEEN 1 AND 1000),
-  modificat_de uuid NOT NULL,
-  modificat_la timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT executie_plan_echipe_zile_pkey PRIMARY KEY (echipa_id, data),
-  CONSTRAINT executie_plan_echipe_zile_echipa_fk FOREIGN KEY (echipa_id, saptamana_id, proiect_id, luni)
-    REFERENCES public.executie_plan_echipe (id, saptamana_id, proiect_id, luni),
-  CONSTRAINT executie_plan_echipe_zile_in_saptamana_ck CHECK (data BETWEEN luni AND luni + 6)
-);
-CREATE INDEX executie_plan_echipe_zile_saptamana_idx ON public.executie_plan_echipe_zile (saptamana_id, data);
-COMMENT ON TABLE public.executie_plan_echipe_zile IS 'Executie / fila Echipe: sarcina unei echipe intr-o zi a saptamanii. 20270328a.';
-
--- un om (employees) SAU un utilaj / o masina (logistica_active), intr-o echipa, intr-o zi
-CREATE TABLE public.executie_plan_alocari (
-  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  proiect_id bigint NOT NULL,
-  saptamana_id bigint NOT NULL,
-  luni date NOT NULL,
-  echipa_id bigint NOT NULL,
-  data date NOT NULL,
-  employee_id integer REFERENCES public.employees(id),
-  active_id integer REFERENCES public.logistica_active(id),
-  creat_de uuid NOT NULL,
-  creat_la timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT executie_plan_alocari_echipa_fk FOREIGN KEY (echipa_id, saptamana_id, proiect_id, luni)
-    REFERENCES public.executie_plan_echipe (id, saptamana_id, proiect_id, luni),
-  CONSTRAINT executie_plan_alocari_o_resursa_ck CHECK (num_nonnulls(employee_id, active_id) = 1),
-  CONSTRAINT executie_plan_alocari_in_saptamana_ck CHECK (data BETWEEN luni AND luni + 6)
-);
--- in acelasi proiect: un om / un utilaj cel mult o data pe zi (indiferent de echipa)
-CREATE UNIQUE INDEX executie_plan_alocari_om_zi_uq ON public.executie_plan_alocari (proiect_id, data, employee_id) WHERE employee_id IS NOT NULL;
-CREATE UNIQUE INDEX executie_plan_alocari_utilaj_zi_uq ON public.executie_plan_alocari (proiect_id, data, active_id) WHERE active_id IS NOT NULL;
--- intre proiecte (avertismentul „planificat si pe alt proiect”) + cheile straine spre echipe
-CREATE INDEX executie_plan_alocari_om_idx ON public.executie_plan_alocari (data, employee_id) WHERE employee_id IS NOT NULL;
-CREATE INDEX executie_plan_alocari_utilaj_idx ON public.executie_plan_alocari (data, active_id) WHERE active_id IS NOT NULL;
-CREATE INDEX executie_plan_alocari_saptamana_idx ON public.executie_plan_alocari (saptamana_id, data);
-CREATE INDEX executie_plan_alocari_echipa_idx ON public.executie_plan_alocari (echipa_id, saptamana_id, proiect_id, luni);
-COMMENT ON TABLE public.executie_plan_alocari IS
-  'Executie / fila Echipe: un om sau un utilaj intr-o echipa, intr-o zi. Planul NU alimenteaza executie_alocari_personal / logistica_alocari / pontaj / instruiri / diurne. 20270328a.';
-
--- cheia fiecarei cereri (L04): retrimiterea cu aceeasi cheie si acelasi continut intoarce rezultatul anterior; alt continut = refuz
-CREATE TABLE public.executie_plan_operatii (
-  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  autor_id uuid NOT NULL,
-  cheie uuid NOT NULL,
-  amprenta text NOT NULL CONSTRAINT executie_plan_operatii_amprenta_ck CHECK (amprenta ~ '^[0-9a-f]{64}$'),
-  tip text NOT NULL CONSTRAINT executie_plan_operatii_tip_ck CHECK (tip IN ('salveaza', 'copiaza')),
-  proiect_id bigint NOT NULL REFERENCES public.executie_proiecte(id),
-  luni date NOT NULL,
-  saptamana_id bigint NOT NULL REFERENCES public.executie_plan_saptamani(id),
-  versiune_inainte bigint NOT NULL,
-  versiune_dupa bigint NOT NULL,
-  rezultat jsonb NOT NULL,
-  creat_la timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT executie_plan_operatii_cheie_uq UNIQUE (autor_id, cheie)
-);
-CREATE INDEX executie_plan_operatii_saptamana_idx ON public.executie_plan_operatii (saptamana_id, id);
-COMMENT ON TABLE public.executie_plan_operatii IS 'Executie / fila Echipe: cheile cererilor de salvare / copiere (idempotenta). Doar adaugare; fara drepturi pentru clienti. 20270328a.';
-
--- jurnalul: ce s-a schimbat la fiecare operatie (fara nume de persoane: doar id-uri, date si echipe)
-CREATE TABLE public.executie_plan_jurnal (
-  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  operatie_id bigint NOT NULL REFERENCES public.executie_plan_operatii(id),
-  proiect_id bigint NOT NULL REFERENCES public.executie_proiecte(id),
-  saptamana_id bigint NOT NULL REFERENCES public.executie_plan_saptamani(id),
-  luni date NOT NULL,
-  tip text NOT NULL CONSTRAINT executie_plan_jurnal_tip_ck CHECK (tip IN ('salveaza', 'copiaza')),
-  luni_sursa date,
-  autor_id uuid NOT NULL,
-  versiune_inainte bigint NOT NULL,
-  versiune_dupa bigint NOT NULL,
-  alocari_scoase jsonb NOT NULL,
-  alocari_adaugate jsonb NOT NULL,
-  -- {noi: [{id, ref, denumire, ordine, sarcina, prima_zi}], sterse: [{id, denumire, ordine, sarcina, prima_zi}],
-  --  modificate: [{id, inainte: {denumire, ordine, sarcina}, dupa: {denumire, ordine, sarcina}}]}
-  echipe jsonb NOT NULL,
-  -- {scoase: [{echipa_id, data, sarcina}], scrise: [{echipa_id, data, inainte (NULL = noua), dupa}]}
-  sarcini_zi jsonb NOT NULL,
-  creat_la timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT executie_plan_jurnal_sursa_ck CHECK ((tip = 'copiaza') = (luni_sursa IS NOT NULL))
-);
-CREATE INDEX executie_plan_jurnal_proiect_idx ON public.executie_plan_jurnal (proiect_id, luni, id);
-CREATE INDEX executie_plan_jurnal_operatie_idx ON public.executie_plan_jurnal (operatie_id);
-COMMENT ON TABLE public.executie_plan_jurnal IS 'Executie / fila Echipe: jurnalul modificarilor planului (doar adaugare). 20270328a.';
-
--- jurnalul si operatiile: doar adaugare, pentru ORICE rol (L07)
-CREATE FUNCTION public.trg_executie_plan_doar_adaugare() RETURNS trigger
-LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
-BEGIN
-  RAISE EXCEPTION 'Jurnalul planului de echipe nu se modifică și nu se șterge.' USING ERRCODE = '42501', HINT = 'PLAN_JURNAL_IMUABIL';
-END $fn$;
-CREATE TRIGGER executie_plan_operatii_imuabil BEFORE UPDATE OR DELETE ON public.executie_plan_operatii
-  FOR EACH ROW EXECUTE FUNCTION public.trg_executie_plan_doar_adaugare();
-CREATE TRIGGER executie_plan_operatii_fara_truncate BEFORE TRUNCATE ON public.executie_plan_operatii
-  FOR EACH STATEMENT EXECUTE FUNCTION public.trg_executie_plan_doar_adaugare();
-CREATE TRIGGER executie_plan_jurnal_imuabil BEFORE UPDATE OR DELETE ON public.executie_plan_jurnal
-  FOR EACH ROW EXECUTE FUNCTION public.trg_executie_plan_doar_adaugare();
-CREATE TRIGGER executie_plan_jurnal_fara_truncate BEFORE TRUNCATE ON public.executie_plan_jurnal
-  FOR EACH STATEMENT EXECUTE FUNCTION public.trg_executie_plan_doar_adaugare();
-
--- ── 2. Drepturile pe tabele: RLS peste tot; fara DML pentru clienti; citirea dupa dreptul de citire pe proiect ───────────────────────────
-ALTER TABLE public.executie_plan_saptamani ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.executie_plan_echipe ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.executie_plan_echipe_zile ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.executie_plan_alocari ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.executie_plan_operatii ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.executie_plan_jurnal ENABLE ROW LEVEL SECURITY;
--- Supabase da implicit ALL la anon / authenticated / service_role pe tabelele si secventele noi: se retrag explicit
-REVOKE ALL ON TABLE public.executie_plan_saptamani, public.executie_plan_echipe, public.executie_plan_echipe_zile, public.executie_plan_alocari,
-  public.executie_plan_operatii, public.executie_plan_jurnal FROM PUBLIC, anon, authenticated, service_role;
-REVOKE ALL ON SEQUENCE public.executie_plan_saptamani_id_seq, public.executie_plan_echipe_id_seq, public.executie_plan_alocari_id_seq,
-  public.executie_plan_operatii_id_seq, public.executie_plan_jurnal_id_seq FROM PUBLIC, anon, authenticated, service_role;
-GRANT SELECT ON TABLE public.executie_plan_saptamani, public.executie_plan_echipe, public.executie_plan_echipe_zile, public.executie_plan_alocari,
-  public.executie_plan_jurnal TO authenticated;
-CREATE POLICY executie_plan_saptamani_citire ON public.executie_plan_saptamani FOR SELECT TO authenticated
-  USING (public.fn_executie_nod_drept(proiect_id, false));
-CREATE POLICY executie_plan_echipe_citire ON public.executie_plan_echipe FOR SELECT TO authenticated
-  USING (public.fn_executie_nod_drept(proiect_id, false));
-CREATE POLICY executie_plan_echipe_zile_citire ON public.executie_plan_echipe_zile FOR SELECT TO authenticated
-  USING (public.fn_executie_nod_drept(proiect_id, false));
-CREATE POLICY executie_plan_alocari_citire ON public.executie_plan_alocari FOR SELECT TO authenticated
-  USING (public.fn_executie_nod_drept(proiect_id, false));
-CREATE POLICY executie_plan_jurnal_citire ON public.executie_plan_jurnal FOR SELECT TO authenticated
-  USING (public.fn_executie_nod_drept(proiect_id, false));
-
--- ── 3. Functiile interne (fara EXECUTE pentru clienti; chemate doar din RPC-urile DEFINER, ca proprietarul lor) ────────────────────────────
+-- ── 1. Functiile de baza (fara EXECUTE pentru clienti); cea canonica e folosita de coloana generata a echipelor ─────────────────────────────
 -- refuzul unei cereri: mesajul e pentru om (romana), codul stabil pentru ecran in HINT, detaliile (id-uri) in DETAIL ca JSON
 CREATE FUNCTION public.fn_executie_plan_refuz(p_sqlstate text, p_cod text, p_mesaj text, p_detaliu jsonb DEFAULT NULL) RETURNS void
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
@@ -458,11 +305,19 @@ EXCEPTION WHEN invalid_datetime_format OR datetime_field_overflow THEN
   RETURN NULL;
 END $fn$;
 
--- un text scris de om: 1..max caractere, fara spatii la capete, nu doar spatii, fara caractere de control (sarcina: si randuri noi)
-CREATE FUNCTION public.fn_executie_plan_text_ok(p text, p_max integer, p_randuri boolean) RETURNS boolean
+-- cheile unui obiect JSON, sortate (C); NULL daca nu e obiect (ordinea evaluarii e garantata de IF, nu de AND)
+CREATE FUNCTION public.fn_executie_plan_chei(p jsonb) RETURNS text[]
+LANGUAGE plpgsql IMMUTABLE SET search_path = public, pg_temp AS $fn$
+BEGIN
+  IF p IS NULL OR jsonb_typeof(p) IS DISTINCT FROM 'object' THEN RETURN NULL; END IF;
+  RETURN ARRAY(SELECT k FROM jsonb_object_keys(p) k ORDER BY k COLLATE "C");
+END $fn$;
+
+-- un text scris de om in forma ecranului (numeCurat: fara spatii la capete, cate un singur spatiu intre cuvinte, fara caractere de control),
+-- 1..p_max caractere
+CREATE FUNCTION public.fn_executie_plan_text_ok(p text, p_max integer) RETURNS boolean
 LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $fn$
-  SELECT p IS NOT NULL AND char_length(p) BETWEEN 1 AND p_max AND p ~ '[^[:space:]]' AND p !~ '^[[:space:]]' AND p !~ '[[:space:]]$'
-     AND (CASE WHEN p_randuri THEN replace(p, chr(10), ' ') ELSE p END) !~ '[[:cntrl:]]'
+  SELECT p IS NOT NULL AND char_length(p) BETWEEN 1 AND p_max AND p ~ '^[^[:space:][:cntrl:]]+( [^[:space:][:cntrl:]]+)*$'
 $fn$;
 
 -- un id intreg pozitiv din JSON (number, fara zecimale) pana la p_max; altfel NULL (CASE: castul doar dupa forma verificata)
@@ -472,15 +327,231 @@ LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $fn$
               THEN CASE WHEN (p #>> '{}')::bigint <= p_max THEN (p #>> '{}')::bigint END END
 $fn$;
 
--- forma cererii de salvare (starea COMPLETA a saptamanii). Contractul exact: docs/executie/ECHIPE_BD.md §4.
+-- forma canonica a numelui unei echipe = cheieNume() din ecran (norm: Unicode NFD, fara semnele combinate U+0300..U+036F, litere mici);
+-- o singura definitie (L19): coloana generata + unicitatea pe saptamana + „Nealocati” rezervat
+CREATE FUNCTION public.fn_executie_plan_canonic(p text) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $fn$
+  SELECT lower(regexp_replace(normalize(p, NFD), '[' || chr(768) || '-' || chr(879) || ']', '', 'g'))
+$fn$;
+
+-- o sarcina in forma ecranului: null sau {tip: tronson | activitate | text, valoare: 1..200 caractere in forma numeCurat}
+CREATE FUNCTION public.fn_executie_plan_sarcina_ok(p jsonb) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE SET search_path = public, pg_temp AS $fn$
+BEGIN
+  IF p IS NULL THEN RETURN false; END IF;
+  IF jsonb_typeof(p) = 'null' THEN RETURN true; END IF;
+  RETURN public.fn_executie_plan_chei(p) IS NOT DISTINCT FROM ARRAY['tip', 'valoare']
+     AND jsonb_typeof(p -> 'tip') = 'string' AND (p ->> 'tip') IN ('tronson', 'activitate', 'text')
+     AND jsonb_typeof(p -> 'valoare') = 'string' AND public.fn_executie_plan_text_ok(p ->> 'valoare', 200);
+END $fn$;
+
+-- ── 2. Tabelele ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- antetul saptamanii: un rand pe (proiect, luni), creat la prima salvare (= materializarea); versiunea creste la fiecare salvare care schimba
+-- ceva (un rand comis are versiunea >= 1; 0 = saptamana fara plan propriu, citita ca preluata)
+CREATE TABLE public.executie_plan_saptamani (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  proiect_id bigint NOT NULL REFERENCES public.executie_proiecte(id),
+  luni date NOT NULL CONSTRAINT executie_plan_saptamani_luni_ck CHECK (EXTRACT(ISODOW FROM luni) = 1),
+  versiune bigint NOT NULL DEFAULT 0 CONSTRAINT executie_plan_saptamani_versiune_ck CHECK (versiune >= 0),
+  -- ziua din care s-a preluat planul la prima salvare (duminica ultimei saptamani salvate dinainte); NULL = pornit fara sursa
+  preluat_din date CONSTRAINT executie_plan_saptamani_preluat_ck CHECK (preluat_din < luni AND EXTRACT(ISODOW FROM preluat_din) = 7),
+  creat_de uuid NOT NULL,
+  creat_la timestamptz NOT NULL DEFAULT now(),
+  modificat_de uuid NOT NULL,
+  modificat_la timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT executie_plan_saptamani_proiect_luni_uq UNIQUE (proiect_id, luni),
+  CONSTRAINT executie_plan_saptamani_cheie_uq UNIQUE (id, proiect_id, luni)
+);
+COMMENT ON TABLE public.executie_plan_saptamani IS
+  'Executie / fila Echipe: antetul planului saptamanal al unui proiect (luni + versiune + ziua din care s-a preluat). Scriere DOAR prin fn_executie_plan_salveaza_lot. 20270328a.';
+
+-- echipele unei saptamani (in ecran: plan.echipe = [{id, nume, sarcina, completa}]); bifa „completa” e a saptamanii si NU se preia
+CREATE TABLE public.executie_plan_echipe (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  saptamana_id bigint NOT NULL,
+  proiect_id bigint NOT NULL,
+  luni date NOT NULL,
+  denumire text NOT NULL CONSTRAINT executie_plan_echipe_denumire_ck CHECK (char_length(denumire) BETWEEN 1 AND 60),
+  denumire_canonica text GENERATED ALWAYS AS (public.fn_executie_plan_canonic(denumire)) STORED,
+  ordine integer NOT NULL CONSTRAINT executie_plan_echipe_ordine_ck CHECK (ordine >= 0),
+  sarcina_tip text CONSTRAINT executie_plan_echipe_sarcina_tip_ck CHECK (sarcina_tip IN ('tronson', 'activitate', 'text')),
+  sarcina_valoare text CONSTRAINT executie_plan_echipe_sarcina_valoare_ck CHECK (char_length(sarcina_valoare) BETWEEN 1 AND 200),
+  -- prima zi a echipei in saptamana: luni (echipa preluata sau creata intr-o saptamana viitoare) sau ziua crearii (ora Romaniei)
+  prima_zi date NOT NULL,
+  completa boolean NOT NULL DEFAULT false,
+  completa_de uuid,
+  completa_la timestamptz,
+  creat_de uuid NOT NULL,
+  creat_la timestamptz NOT NULL DEFAULT now(),
+  modificat_de uuid NOT NULL,
+  modificat_la timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT executie_plan_echipe_saptamana_fk FOREIGN KEY (saptamana_id, proiect_id, luni)
+    REFERENCES public.executie_plan_saptamani (id, proiect_id, luni),
+  CONSTRAINT executie_plan_echipe_cheie_uq UNIQUE (id, saptamana_id, proiect_id, luni),
+  CONSTRAINT executie_plan_echipe_prima_zi_ck CHECK (prima_zi BETWEEN luni AND luni + 6),
+  CONSTRAINT executie_plan_echipe_sarcina_ck CHECK ((sarcina_tip IS NULL) = (sarcina_valoare IS NULL)),
+  CONSTRAINT executie_plan_echipe_completa_ck CHECK ((completa = (completa_de IS NOT NULL)) AND (completa = (completa_la IS NOT NULL))),
+  CONSTRAINT executie_plan_echipe_rezervat_ck CHECK (denumire_canonica <> 'nealocati'),
+  -- numele unic pe saptamana, pe forma canonica (L16); amanabila: o redenumire in cruce (A <-> B) intr-o salvare trece, verificata la final
+  CONSTRAINT executie_plan_echipe_nume_uq UNIQUE (saptamana_id, denumire_canonica) DEFERRABLE INITIALLY IMMEDIATE
+);
+COMMENT ON TABLE public.executie_plan_echipe IS
+  'Executie / fila Echipe: echipele unei saptamani (nume, sarcina, ordine, prima zi, bifa completa cu cine / cand). 20270328a.';
+
+-- sarcina unei echipe intr-o zi TRECUTA, fixata de server cand sarcina saptamanii se schimba la mijlocul saptamanii (NULL = fara sarcina)
+CREATE TABLE public.executie_plan_echipe_zile (
+  echipa_id bigint NOT NULL,
+  data date NOT NULL,
+  saptamana_id bigint NOT NULL,
+  proiect_id bigint NOT NULL,
+  luni date NOT NULL,
+  sarcina_tip text CONSTRAINT executie_plan_echipe_zile_sarcina_tip_ck CHECK (sarcina_tip IN ('tronson', 'activitate', 'text')),
+  sarcina_valoare text CONSTRAINT executie_plan_echipe_zile_sarcina_valoare_ck CHECK (char_length(sarcina_valoare) BETWEEN 1 AND 200),
+  creat_de uuid NOT NULL,
+  creat_la timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT executie_plan_echipe_zile_pkey PRIMARY KEY (echipa_id, data),
+  CONSTRAINT executie_plan_echipe_zile_echipa_fk FOREIGN KEY (echipa_id, saptamana_id, proiect_id, luni)
+    REFERENCES public.executie_plan_echipe (id, saptamana_id, proiect_id, luni),
+  CONSTRAINT executie_plan_echipe_zile_in_saptamana_ck CHECK (data BETWEEN luni AND luni + 6),
+  CONSTRAINT executie_plan_echipe_zile_sarcina_ck CHECK ((sarcina_tip IS NULL) = (sarcina_valoare IS NULL))
+);
+CREATE INDEX executie_plan_echipe_zile_saptamana_idx ON public.executie_plan_echipe_zile (saptamana_id, data);
+COMMENT ON TABLE public.executie_plan_echipe_zile IS 'Executie / fila Echipe: sarcina fixata a unei echipe intr-o zi trecuta. 20270328a.';
+
+-- un om (employees) SAU un utilaj / o masina (logistica_active), intr-o zi: echipa care se vede (echipa_id) si echipa de baza care se preia
+-- (echipa_baza_id); NULL = „Nealocati”; ambele NULL = fara rand. Diferite = exceptie „doar ziua”.
+CREATE TABLE public.executie_plan_alocari (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  proiect_id bigint NOT NULL,
+  saptamana_id bigint NOT NULL,
+  luni date NOT NULL,
+  data date NOT NULL,
+  employee_id integer REFERENCES public.employees(id),
+  active_id integer REFERENCES public.logistica_active(id),
+  echipa_id bigint,
+  echipa_baza_id bigint,
+  -- locul resursei in plan (ordinea membrilor, preluata mai departe); acelasi pe toate zilele resursei in saptamana
+  ordine integer NOT NULL CONSTRAINT executie_plan_alocari_ordine_ck CHECK (ordine >= 0),
+  creat_de uuid NOT NULL,
+  creat_la timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT executie_plan_alocari_saptamana_fk FOREIGN KEY (saptamana_id, proiect_id, luni)
+    REFERENCES public.executie_plan_saptamani (id, proiect_id, luni),
+  CONSTRAINT executie_plan_alocari_echipa_fk FOREIGN KEY (echipa_id, saptamana_id, proiect_id, luni)
+    REFERENCES public.executie_plan_echipe (id, saptamana_id, proiect_id, luni),
+  CONSTRAINT executie_plan_alocari_baza_fk FOREIGN KEY (echipa_baza_id, saptamana_id, proiect_id, luni)
+    REFERENCES public.executie_plan_echipe (id, saptamana_id, proiect_id, luni),
+  CONSTRAINT executie_plan_alocari_o_resursa_ck CHECK (num_nonnulls(employee_id, active_id) = 1),
+  CONSTRAINT executie_plan_alocari_o_echipa_ck CHECK (num_nonnulls(echipa_id, echipa_baza_id) >= 1),
+  CONSTRAINT executie_plan_alocari_in_saptamana_ck CHECK (data BETWEEN luni AND luni + 6)
+);
+-- in acelasi proiect: un om / un utilaj cel mult un rand pe zi (deci cel mult o echipa vizibila si o echipa de baza)
+CREATE UNIQUE INDEX executie_plan_alocari_om_zi_uq ON public.executie_plan_alocari (proiect_id, data, employee_id) WHERE employee_id IS NOT NULL;
+CREATE UNIQUE INDEX executie_plan_alocari_utilaj_zi_uq ON public.executie_plan_alocari (proiect_id, data, active_id) WHERE active_id IS NOT NULL;
+-- intre proiecte (avertismentul „planificat si pe alt proiect”), preluarea (duminica sursei) + cheile straine spre echipe
+CREATE INDEX executie_plan_alocari_om_idx ON public.executie_plan_alocari (data, employee_id) WHERE employee_id IS NOT NULL;
+CREATE INDEX executie_plan_alocari_utilaj_idx ON public.executie_plan_alocari (data, active_id) WHERE active_id IS NOT NULL;
+CREATE INDEX executie_plan_alocari_saptamana_idx ON public.executie_plan_alocari (saptamana_id, data);
+CREATE INDEX executie_plan_alocari_echipa_idx ON public.executie_plan_alocari (echipa_id, saptamana_id, proiect_id, luni);
+CREATE INDEX executie_plan_alocari_baza_idx ON public.executie_plan_alocari (echipa_baza_id, saptamana_id, proiect_id, luni);
+COMMENT ON TABLE public.executie_plan_alocari IS
+  'Executie / fila Echipe: un om sau un utilaj intr-o zi (echipa vazuta + echipa de baza). Planul NU alimenteaza executie_alocari_personal / logistica_alocari / pontaj / instruiri / diurne. 20270328a.';
+
+-- cheia fiecarei cereri (L04): retrimiterea cu aceeasi cheie si acelasi continut intoarce rezultatul anterior; alt continut = refuz
+CREATE TABLE public.executie_plan_operatii (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  autor_id uuid NOT NULL,
+  cheie uuid NOT NULL,
+  amprenta text NOT NULL CONSTRAINT executie_plan_operatii_amprenta_ck CHECK (amprenta ~ '^[0-9a-f]{64}$'),
+  proiect_id bigint NOT NULL REFERENCES public.executie_proiecte(id),
+  luni date NOT NULL,
+  saptamana_id bigint NOT NULL REFERENCES public.executie_plan_saptamani(id),
+  versiune_inainte bigint NOT NULL,
+  versiune_dupa bigint NOT NULL,
+  rezultat jsonb NOT NULL,
+  creat_la timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT executie_plan_operatii_cheie_uq UNIQUE (autor_id, cheie)
+);
+CREATE INDEX executie_plan_operatii_saptamana_idx ON public.executie_plan_operatii (saptamana_id, id);
+COMMENT ON TABLE public.executie_plan_operatii IS 'Executie / fila Echipe: cheile cererilor de salvare (idempotenta). Doar adaugare; fara drepturi pentru clienti. 20270328a.';
+
+-- jurnalul: ce s-a schimbat la fiecare operatie (fara nume de persoane: doar id-uri, date, echipe, sarcini)
+CREATE TABLE public.executie_plan_jurnal (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  operatie_id bigint NOT NULL REFERENCES public.executie_plan_operatii(id),
+  proiect_id bigint NOT NULL REFERENCES public.executie_proiecte(id),
+  saptamana_id bigint NOT NULL REFERENCES public.executie_plan_saptamani(id),
+  luni date NOT NULL,
+  autor_id uuid NOT NULL,
+  versiune_inainte bigint NOT NULL,
+  versiune_dupa bigint NOT NULL,
+  -- materializarea (prima salvare): {din, versiune_sursa, saptamana_sursa, echipe: {id sursa: id nou}, alocari}; NULL = saptamana avea plan
+  preluare jsonb,
+  -- {noi: [{id, ref, nume, sarcina, ordine, prima_zi}], dizolvate: [{id, nume, sarcina, ordine, prima_zi, completa}],
+  --  redenumite: [{id, de, la}], sarcini: [{id, de, la}], complete: [{id, de, la, explicit}]} (explicit = false: scoasa de server, echipa
+  --  s-a schimbat; bifa: cine / cand pe randul echipei)
+  echipe jsonb NOT NULL,
+  -- [{resursa: o:<employee_id> | a:<active_id>, zi, de, la, deBaza, laBaza}] (id-urile reale ale echipelor; null = Nealocati)
+  mutari jsonb NOT NULL,
+  -- {fixate: [{echipa_id, data, sarcina}], sterse: [{echipa_id, data, sarcina}]}
+  sarcini_zi jsonb NOT NULL,
+  creat_la timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX executie_plan_jurnal_proiect_idx ON public.executie_plan_jurnal (proiect_id, luni, id);
+CREATE INDEX executie_plan_jurnal_operatie_idx ON public.executie_plan_jurnal (operatie_id);
+COMMENT ON TABLE public.executie_plan_jurnal IS 'Executie / fila Echipe: jurnalul modificarilor planului (doar adaugare). 20270328a.';
+
+-- jurnalul si operatiile: doar adaugare, pentru ORICE rol (L07)
+CREATE FUNCTION public.trg_executie_plan_doar_adaugare() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+BEGIN
+  RAISE EXCEPTION 'Jurnalul planului de echipe nu se modifică și nu se șterge.' USING ERRCODE = '42501', HINT = 'PLAN_JURNAL_IMUABIL';
+END $fn$;
+CREATE TRIGGER executie_plan_operatii_imuabil BEFORE UPDATE OR DELETE ON public.executie_plan_operatii
+  FOR EACH ROW EXECUTE FUNCTION public.trg_executie_plan_doar_adaugare();
+CREATE TRIGGER executie_plan_operatii_fara_truncate BEFORE TRUNCATE ON public.executie_plan_operatii
+  FOR EACH STATEMENT EXECUTE FUNCTION public.trg_executie_plan_doar_adaugare();
+CREATE TRIGGER executie_plan_jurnal_imuabil BEFORE UPDATE OR DELETE ON public.executie_plan_jurnal
+  FOR EACH ROW EXECUTE FUNCTION public.trg_executie_plan_doar_adaugare();
+CREATE TRIGGER executie_plan_jurnal_fara_truncate BEFORE TRUNCATE ON public.executie_plan_jurnal
+  FOR EACH STATEMENT EXECUTE FUNCTION public.trg_executie_plan_doar_adaugare();
+
+-- ── 3. Drepturile pe tabele: RLS peste tot; fara DML pentru clienti; citirea dupa dreptul de citire pe proiect ───────────────────────────
+ALTER TABLE public.executie_plan_saptamani ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.executie_plan_echipe ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.executie_plan_echipe_zile ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.executie_plan_alocari ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.executie_plan_operatii ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.executie_plan_jurnal ENABLE ROW LEVEL SECURITY;
+-- Supabase da implicit ALL la anon / authenticated / service_role pe tabelele si secventele noi: se retrag explicit
+REVOKE ALL ON TABLE public.executie_plan_saptamani, public.executie_plan_echipe, public.executie_plan_echipe_zile, public.executie_plan_alocari,
+  public.executie_plan_operatii, public.executie_plan_jurnal FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON SEQUENCE public.executie_plan_saptamani_id_seq, public.executie_plan_echipe_id_seq, public.executie_plan_alocari_id_seq,
+  public.executie_plan_operatii_id_seq, public.executie_plan_jurnal_id_seq FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON TABLE public.executie_plan_saptamani, public.executie_plan_echipe, public.executie_plan_echipe_zile, public.executie_plan_alocari,
+  public.executie_plan_jurnal TO authenticated;
+CREATE POLICY executie_plan_saptamani_citire ON public.executie_plan_saptamani FOR SELECT TO authenticated
+  USING (public.fn_executie_nod_drept(proiect_id, false));
+CREATE POLICY executie_plan_echipe_citire ON public.executie_plan_echipe FOR SELECT TO authenticated
+  USING (public.fn_executie_nod_drept(proiect_id, false));
+CREATE POLICY executie_plan_echipe_zile_citire ON public.executie_plan_echipe_zile FOR SELECT TO authenticated
+  USING (public.fn_executie_nod_drept(proiect_id, false));
+CREATE POLICY executie_plan_alocari_citire ON public.executie_plan_alocari FOR SELECT TO authenticated
+  USING (public.fn_executie_nod_drept(proiect_id, false));
+CREATE POLICY executie_plan_jurnal_citire ON public.executie_plan_jurnal FOR SELECT TO authenticated
+  USING (public.fn_executie_nod_drept(proiect_id, false));
+
+-- ── 4. Functiile interne (fara EXECUTE pentru clienti; chemate doar din RPC-urile DEFINER, ca proprietarul lor) ────────────────────────────
+-- forma cererii de salvare = {proiect_id, luni, versiune, cheie, sursa, diferente}; `diferente` = EXACT iesirea lui diferente() din
+-- echipePlanLogica.js (cu `complete` din PR #1561). Contractul: docs/executie/ECHIPE_BD.md §4.3. Refuzurile de forma = PT400, nimic scris.
 CREATE FUNCTION public.fn_executie_plan_valideaza(p jsonb) RETURNS void
 LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $fn$
-DECLARE v_luni date; v_n bigint; v_dub jsonb;
+DECLARE v_luni date; v_d jsonb; v_n bigint; v_dub jsonb;
+  -- id-ul unei echipe in diferente: un id existent (cifre, din citire) sau unul nou al ecranului (n<k>); null = Nealocati (doar in mutari)
+  c_id CONSTANT text := '^([1-9][0-9]{0,17}|[A-Za-z][A-Za-z0-9_-]{0,39})$';
 BEGIN
-  IF p IS NULL OR jsonb_typeof(p) IS DISTINCT FROM 'object'
-     OR (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(p) k) IS DISTINCT FROM ARRAY['cheie', 'echipe', 'luni', 'proiect_id', 'versiune'] THEN
+  IF public.fn_executie_plan_chei(p) IS DISTINCT FROM ARRAY['cheie', 'diferente', 'luni', 'proiect_id', 'sursa', 'versiune'] THEN
     PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_CERERE_INVALIDA',
-      'Cererea de salvare nu are forma așteptată (proiect_id, luni, versiune, cheie, echipe).');
+      'Cererea de salvare nu are forma așteptată (proiect_id, luni, versiune, cheie, sursa, diferente).');
   END IF;
   IF public.fn_executie_plan_id(p -> 'proiect_id', 9223372036854775807) IS NULL THEN
     PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_CERERE_INVALIDA', 'Proiectul lipsește din cerere sau nu e un număr valid.');
@@ -496,98 +567,196 @@ BEGIN
      OR (p ->> 'cheie') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
     PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_CERERE_INVALIDA', 'Cheia cererii lipsește sau nu e un UUID scris cu litere mici.');
   END IF;
-  IF jsonb_typeof(p -> 'echipe') IS DISTINCT FROM 'array' OR jsonb_array_length(p -> 'echipe') > 40 THEN
-    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_PREA_MULTE_ECHIPE', 'Lista echipelor lipsește sau are peste 40 de echipe într-o săptămână.');
+  -- sursa = exact `stare.sursa` din citire: null (saptamana are plan propriu sau nu are de unde prelua) sau {zi: duminica sursei, versiune}
+  IF NOT (jsonb_typeof(p -> 'sursa') = 'null'
+          OR (public.fn_executie_plan_chei(p -> 'sursa') IS NOT DISTINCT FROM ARRAY['versiune', 'zi']
+              AND public.fn_executie_plan_data(p #> '{sursa,zi}') < v_luni
+              AND EXTRACT(ISODOW FROM public.fn_executie_plan_data(p #> '{sursa,zi}')) = 7
+              AND public.fn_executie_plan_id(p #> '{sursa,versiune}', 999999999999999) IS NOT NULL
+              AND (p ->> 'versiune') = '0')) THEN
+    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_CERERE_INVALIDA',
+      'Sursa preluării nu are forma așteptată: null sau {zi, versiune}, exact cum a venit la citire (doar pentru o săptămână încă nesalvată).');
   END IF;
-  -- fiecare echipa: cheile exacte; exact unul dintre id (echipa existenta) / ref (echipa noua, cheia ecranului)
-  IF EXISTS (SELECT 1 FROM jsonb_array_elements(p -> 'echipe') e(x)
-              WHERE jsonb_typeof(e.x) IS DISTINCT FROM 'object'
-                 OR (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(e.x) k)
-                      IS DISTINCT FROM ARRAY['alocari', 'denumire', 'id', 'ordine', 'ref', 'sarcina', 'zile']
-                 OR NOT ((public.fn_executie_plan_id(e.x -> 'id', 9223372036854775807) IS NOT NULL AND jsonb_typeof(e.x -> 'ref') = 'null')
-                         OR (jsonb_typeof(e.x -> 'id') = 'null' AND jsonb_typeof(e.x -> 'ref') = 'string'
-                             AND (e.x ->> 'ref') ~ '^[A-Za-z0-9_-]{1,40}$'))
-                 OR jsonb_typeof(e.x -> 'denumire') IS DISTINCT FROM 'string'
-                 OR NOT public.fn_executie_plan_text_ok(e.x ->> 'denumire', 80, false)
-                 OR jsonb_typeof(e.x -> 'ordine') IS DISTINCT FROM 'number' OR (e.x ->> 'ordine') !~ '^(0|[1-9][0-9]{0,2})$'
-                 OR NOT (jsonb_typeof(e.x -> 'sarcina') = 'null'
-                         OR (jsonb_typeof(e.x -> 'sarcina') = 'string' AND public.fn_executie_plan_text_ok(e.x ->> 'sarcina', 1000, true)))
-                 OR jsonb_typeof(e.x -> 'zile') IS DISTINCT FROM 'array' OR jsonb_array_length(e.x -> 'zile') > 7
-                 OR jsonb_typeof(e.x -> 'alocari') IS DISTINCT FROM 'array') THEN
+  v_d := p -> 'diferente';
+  IF public.fn_executie_plan_chei(v_d) IS DISTINCT FROM ARRAY['complete', 'echipeDizolvate', 'echipeNoi', 'gol', 'mutari', 'redenumite', 'sarcini']
+     OR jsonb_typeof(v_d -> 'echipeNoi') IS DISTINCT FROM 'array' OR jsonb_typeof(v_d -> 'echipeDizolvate') IS DISTINCT FROM 'array'
+     OR jsonb_typeof(v_d -> 'redenumite') IS DISTINCT FROM 'array' OR jsonb_typeof(v_d -> 'sarcini') IS DISTINCT FROM 'array'
+     OR jsonb_typeof(v_d -> 'complete') IS DISTINCT FROM 'array' OR jsonb_typeof(v_d -> 'mutari') IS DISTINCT FROM 'array'
+     OR jsonb_typeof(v_d -> 'gol') IS DISTINCT FROM 'boolean' THEN
+    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_CERERE_INVALIDA',
+      'Diferențele nu au forma așteptată (echipeNoi, echipeDizolvate, redenumite, sarcini, complete, mutari, gol).');
+  END IF;
+  IF (v_d ->> 'gol')::boolean IS DISTINCT FROM (jsonb_array_length(v_d -> 'echipeNoi') + jsonb_array_length(v_d -> 'echipeDizolvate')
+        + jsonb_array_length(v_d -> 'redenumite') + jsonb_array_length(v_d -> 'sarcini') + jsonb_array_length(v_d -> 'complete')
+        + jsonb_array_length(v_d -> 'mutari') = 0) THEN
+    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_CERERE_INVALIDA', 'Câmpul „gol” nu se potrivește cu listele de diferențe.');
+  END IF;
+  IF jsonb_array_length(v_d -> 'echipeNoi') > 40 OR jsonb_array_length(v_d -> 'echipeDizolvate') > 40 OR jsonb_array_length(v_d -> 'redenumite') > 40
+     OR jsonb_array_length(v_d -> 'sarcini') > 40 OR jsonb_array_length(v_d -> 'complete') > 80 THEN
+    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_PREA_MULTE_ECHIPE', 'O săptămână poate avea cel mult 40 de echipe.');
+  END IF;
+  -- echipele noi: {id, nume, sarcina}; id nou al ecranului (nu cifre), nume in forma ecranului, 1..60, nu „Nealocati”
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_d -> 'echipeNoi') e(x)
+              WHERE public.fn_executie_plan_chei(e.x) IS DISTINCT FROM ARRAY['id', 'nume', 'sarcina']
+                 OR jsonb_typeof(e.x -> 'id') IS DISTINCT FROM 'string' OR (e.x ->> 'id') !~ '^[A-Za-z][A-Za-z0-9_-]{0,39}$'
+                 OR lower(e.x ->> 'id') IN ('null', 'nealocati')
+                 OR jsonb_typeof(e.x -> 'nume') IS DISTINCT FROM 'string' OR NOT public.fn_executie_plan_text_ok(e.x ->> 'nume', 60)
+                 OR public.fn_executie_plan_canonic(e.x ->> 'nume') = 'nealocati'
+                 OR NOT public.fn_executie_plan_sarcina_ok(e.x -> 'sarcina')) THEN
     PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_ECHIPA_INVALIDA',
-      'O echipă din cerere nu are forma așteptată: id (echipă existentă) sau ref (echipă nouă), denumire de 1–80 de caractere, ordine 0–999, sarcină de cel mult 1.000 de caractere, zile, alocări.');
+      'O echipă nouă nu are forma așteptată: id nou, nume de 1–60 de caractere (nu „Nealocați”), sarcină null sau {tip, valoare} de cel mult 200 de caractere.');
   END IF;
-  IF (SELECT count(*) - count(DISTINCT e.x ->> 'id') FROM jsonb_array_elements(p -> 'echipe') e(x) WHERE jsonb_typeof(e.x -> 'id') = 'number') > 0
-     OR (SELECT count(*) - count(DISTINCT e.x ->> 'ref') FROM jsonb_array_elements(p -> 'echipe') e(x) WHERE jsonb_typeof(e.x -> 'ref') = 'string') > 0 THEN
-    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_ECHIPA_DUBLA', 'Aceeași echipă apare de două ori în cerere.');
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_d -> 'echipeDizolvate') e(x)
+              WHERE public.fn_executie_plan_chei(e.x) IS DISTINCT FROM ARRAY['id', 'nume']
+                 OR jsonb_typeof(e.x -> 'id') IS DISTINCT FROM 'string' OR (e.x ->> 'id') !~ c_id OR jsonb_typeof(e.x -> 'nume') IS DISTINCT FROM 'string')
+     OR EXISTS (SELECT 1 FROM jsonb_array_elements(v_d -> 'redenumite') e(x)
+              WHERE public.fn_executie_plan_chei(e.x) IS DISTINCT FROM ARRAY['de', 'id', 'la']
+                 OR jsonb_typeof(e.x -> 'id') IS DISTINCT FROM 'string' OR (e.x ->> 'id') !~ c_id OR jsonb_typeof(e.x -> 'de') IS DISTINCT FROM 'string'
+                 OR jsonb_typeof(e.x -> 'la') IS DISTINCT FROM 'string' OR NOT public.fn_executie_plan_text_ok(e.x ->> 'la', 60)
+                 OR public.fn_executie_plan_canonic(e.x ->> 'la') = 'nealocati')
+     OR EXISTS (SELECT 1 FROM jsonb_array_elements(v_d -> 'sarcini') e(x)
+              WHERE public.fn_executie_plan_chei(e.x) IS DISTINCT FROM ARRAY['de', 'id', 'la']
+                 OR jsonb_typeof(e.x -> 'id') IS DISTINCT FROM 'string' OR (e.x ->> 'id') !~ c_id
+                 OR NOT public.fn_executie_plan_sarcina_ok(e.x -> 'de') OR NOT public.fn_executie_plan_sarcina_ok(e.x -> 'la'))
+     OR EXISTS (SELECT 1 FROM jsonb_array_elements(v_d -> 'complete') e(x)
+              WHERE public.fn_executie_plan_chei(e.x) IS DISTINCT FROM ARRAY['de', 'id', 'la']
+                 OR jsonb_typeof(e.x -> 'id') IS DISTINCT FROM 'string' OR (e.x ->> 'id') !~ c_id
+                 OR jsonb_typeof(e.x -> 'de') IS DISTINCT FROM 'boolean' OR jsonb_typeof(e.x -> 'la') IS DISTINCT FROM 'boolean') THEN
+    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_ECHIPA_INVALIDA',
+      'O schimbare de echipă (dizolvare, redenumire, sarcină, bifa „completă”) nu are forma așteptată.');
   END IF;
-  -- sarcinile pe zi: {data, sarcina}, data in saptamana, cel mult una pe zi si echipa
-  IF EXISTS (SELECT 1 FROM jsonb_array_elements(p -> 'echipe') e(x), jsonb_array_elements(e.x -> 'zile') z(y)
-              WHERE jsonb_typeof(z.y) IS DISTINCT FROM 'object'
-                 OR (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(z.y) k) IS DISTINCT FROM ARRAY['data', 'sarcina']
-                 OR public.fn_executie_plan_data(z.y -> 'data') IS NULL
-                 OR public.fn_executie_plan_data(z.y -> 'data') NOT BETWEEN v_luni AND v_luni + 6
-                 OR jsonb_typeof(z.y -> 'sarcina') IS DISTINCT FROM 'string'
-                 OR NOT public.fn_executie_plan_text_ok(z.y ->> 'sarcina', 1000, true)) THEN
-    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_ZI_INVALIDA',
-      'O sarcină pe zi nu are forma așteptată (data din săptămâna aleasă și un text de 1–1.000 de caractere).');
+  -- fiecare echipa cel mult o data in fiecare lista
+  IF (SELECT count(*) - count(DISTINCT e.x ->> 'id') FROM jsonb_array_elements(v_d -> 'echipeNoi') e(x)) > 0
+     OR (SELECT count(*) - count(DISTINCT e.x ->> 'id') FROM jsonb_array_elements(v_d -> 'echipeDizolvate') e(x)) > 0
+     OR (SELECT count(*) - count(DISTINCT e.x ->> 'id') FROM jsonb_array_elements(v_d -> 'redenumite') e(x)) > 0
+     OR (SELECT count(*) - count(DISTINCT e.x ->> 'id') FROM jsonb_array_elements(v_d -> 'sarcini') e(x)) > 0
+     OR (SELECT count(*) - count(DISTINCT e.x ->> 'id') FROM jsonb_array_elements(v_d -> 'complete') e(x)) > 0 THEN
+    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_ECHIPA_DUBLA', 'Aceeași echipă apare de două ori în aceeași listă de diferențe.');
   END IF;
-  IF EXISTS (SELECT 1 FROM jsonb_array_elements(p -> 'echipe') WITH ORDINALITY e(x, n), jsonb_array_elements(e.x -> 'zile') z(y)
-              GROUP BY e.n, z.y ->> 'data' HAVING count(*) > 1) THEN
-    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_ZI_DUBLA', 'O echipă are două sarcini pentru aceeași zi.');
-  END IF;
-  -- alocarile: {data, employee_id} sau {data, active_id}; cel mult 2.100 pe cerere
-  SELECT coalesce(sum(jsonb_array_length(e.x -> 'alocari')), 0) INTO v_n FROM jsonb_array_elements(p -> 'echipe') e(x);
+  -- mutarile: {cheie, zi, de, la, deBaza, laBaza, exceptie}; cel mult 2.100 pe cerere
+  v_n := jsonb_array_length(v_d -> 'mutari');
   IF v_n > 2100 THEN
-    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_PREA_MULTE_ALOCARI',
-      format('Cererea are %s alocări; o salvare poate avea cel mult 2.100.', v_n), jsonb_build_object('alocari', v_n));
+    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_PREA_MULTE_MUTARI',
+      format('Cererea are %s mutări; o salvare poate avea cel mult 2.100.', v_n), jsonb_build_object('mutari', v_n));
   END IF;
-  IF EXISTS (SELECT 1 FROM jsonb_array_elements(p -> 'echipe') e(x), jsonb_array_elements(e.x -> 'alocari') a(y)
-              WHERE jsonb_typeof(a.y) IS DISTINCT FROM 'object'
-                 OR ((SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(a.y) k) IS DISTINCT FROM ARRAY['data', 'employee_id']
-                     AND (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(a.y) k) IS DISTINCT FROM ARRAY['active_id', 'data'])
-                 OR public.fn_executie_plan_data(a.y -> 'data') IS NULL
-                 OR public.fn_executie_plan_data(a.y -> 'data') NOT BETWEEN v_luni AND v_luni + 6
-                 OR public.fn_executie_plan_id(coalesce(a.y -> 'employee_id', a.y -> 'active_id'), 2147483647) IS NULL) THEN
-    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_ALOCARE_INVALIDA',
-      'O alocare nu are forma așteptată (data din săptămâna aleasă și exact una dintre: persoană / utilaj).');
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_d -> 'mutari') m(x)
+              WHERE public.fn_executie_plan_chei(m.x) IS DISTINCT FROM ARRAY['cheie', 'de', 'deBaza', 'exceptie', 'la', 'laBaza', 'zi']
+                 OR jsonb_typeof(m.x -> 'cheie') IS DISTINCT FROM 'string' OR (m.x ->> 'cheie') !~ '^[oum]:[1-9][0-9]{0,9}$'
+                 OR public.fn_executie_plan_data(m.x -> 'zi') IS NULL
+                 OR public.fn_executie_plan_data(m.x -> 'zi') NOT BETWEEN v_luni AND v_luni + 6
+                 OR jsonb_typeof(m.x -> 'exceptie') IS DISTINCT FROM 'boolean'
+                 OR EXISTS (SELECT 1 FROM (VALUES (m.x -> 'de'), (m.x -> 'la'), (m.x -> 'deBaza'), (m.x -> 'laBaza')) v(t)
+                             WHERE NOT (jsonb_typeof(v.t) = 'null' OR (jsonb_typeof(v.t) = 'string' AND (v.t #>> '{}') ~ c_id)))) THEN
+    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_MUTARE_INVALIDA',
+      'O mutare nu are forma așteptată (resursa o:/u:/m:<id>, ziua din săptămâna aleasă, echipele de / la / deBaza / laBaza, exceptie).');
   END IF;
-  SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('data', q.d, 'employee_id', q.e, 'active_id', q.a)) ORDER BY q.d, q.e, q.a) INTO v_dub
-    FROM (SELECT a.y ->> 'data' AS d, (a.y ->> 'employee_id')::bigint AS e, (a.y ->> 'active_id')::bigint AS a
-            FROM jsonb_array_elements(p -> 'echipe') e(x), jsonb_array_elements(e.x -> 'alocari') a(y)
-           GROUP BY 1, 2, 3 HAVING count(*) > 1) q;
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_d -> 'mutari') m(x)
+              WHERE split_part(m.x ->> 'cheie', ':', 2)::bigint > 2147483647) THEN
+    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_MUTARE_INVALIDA', 'O mutare are un id de resursă în afara domeniului.');
+  END IF;
+  -- exceptie = (la != laBaza), redundant, ca verificare (aplicaDiferente: „exceptie contradictorie”)
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_d -> 'mutari') m(x)
+              WHERE (m.x ->> 'exceptie')::boolean IS DISTINCT FROM ((m.x -> 'la') <> (m.x -> 'laBaza'))) THEN
+    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_EXCEPTIE_CONTRADICTORIE',
+      'O mutare are „exceptie” care nu se potrivește cu echipele ei (exceptie = echipa zilei diferită de echipa de bază).');
+  END IF;
+  -- o resursa o singura data pe zi (u:<id> si m:<id> sunt acelasi utilaj)
+  SELECT jsonb_agg(jsonb_build_object('resursa', q.r, 'zi', q.zi) ORDER BY q.zi, q.r) INTO v_dub
+    FROM (SELECT CASE WHEN m.x ->> 'cheie' LIKE 'o:%' THEN 'o:' ELSE 'a:' END || split_part(m.x ->> 'cheie', ':', 2) AS r, m.x ->> 'zi' AS zi
+            FROM jsonb_array_elements(v_d -> 'mutari') m(x) GROUP BY 1, 2 HAVING count(*) > 1) q;
   IF v_dub IS NOT NULL THEN
-    PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_RESURSA_DE_DOUA_ORI',
-      'Aceeași persoană sau același utilaj apare de mai multe ori în aceeași zi pe acest proiect. O resursă poate fi într-o singură echipă pe zi.',
-      jsonb_build_object('dubluri', v_dub));
+    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_MUTARE_DUBLA', 'Aceeași resursă are două mutări pentru aceeași zi.', jsonb_build_object('dubluri', v_dub));
+  END IF;
+  -- bifa cu de = la: doar rebifarea dupa schimbare ({true, true} pe o echipa SCHIMBATA in aceeasi diferenta = redenumita, cu sarcina schimbata
+  -- sau cu o mutare de <> la care pleaca / intra in ea; echipeSchimbate() din echipePlanLogica.js)
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_d -> 'complete') e(x)
+              WHERE (e.x -> 'de') = (e.x -> 'la')
+                AND NOT ((e.x ->> 'de')::boolean
+                         AND EXISTS (SELECT 1 FROM (SELECT r.x ->> 'id' FROM jsonb_array_elements(v_d -> 'redenumite') r(x)
+                                                    UNION ALL SELECT r.x ->> 'id' FROM jsonb_array_elements(v_d -> 'sarcini') r(x)
+                                                    UNION ALL SELECT m.x ->> 'de' FROM jsonb_array_elements(v_d -> 'mutari') m(x) WHERE (m.x -> 'de') <> (m.x -> 'la')
+                                                    UNION ALL SELECT m.x ->> 'la' FROM jsonb_array_elements(v_d -> 'mutari') m(x) WHERE (m.x -> 'de') <> (m.x -> 'la')) s(id)
+                                      WHERE s.id = e.x ->> 'id'))) THEN
+    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_ECHIPA_INVALIDA',
+      'O bifă „echipă completă” fără schimbare (de = la) e permisă doar ca rebifare a unei echipe schimbate în aceeași salvare.');
   END IF;
 END $fn$;
 
--- starea saptamanii (o singura definitie, L19): antetul (versiunea 0 daca nu exista) + echipele cu zilele si alocarile lor
+-- saptamana-sursa a preluarii (o singura definitie, L19): ultima saptamana SALVATA a proiectului dinaintea lui p_luni (oricat de departe:
+-- weekend, sarbatori, luni fara plan); NULL = proiectul nu are niciuna. Ziua preluata = duminica ei, din componenta de baza.
+CREATE FUNCTION public.fn_executie_plan_sursa(p_proiect bigint, p_luni date) RETURNS bigint
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
+  SELECT s.id FROM public.executie_plan_saptamani s WHERE s.proiect_id = p_proiect AND s.luni < p_luni ORDER BY s.luni DESC LIMIT 1
+$fn$;
+
+-- Membrii EFECTIVI ai saptamanii p_luni (ce arata ecranul fiecarui proiect, o singura definitie): saptamana salvata = randurile ei;
+-- altfel = preluarea din duminica sursei (componenta de baza, aceeasi echipa in toate cele 7 zile, `preluat` = true; echipa_id = id-ul
+-- echipei SURSEI). p_altele = false: doar proiectul p_proiect, toate resursele; true: celelalte proiecte, doar resursele din p_emp / p_act.
+CREATE FUNCTION public.fn_executie_plan_membri(p_luni date, p_proiect bigint, p_altele boolean, p_emp integer[], p_act integer[])
+RETURNS TABLE (proiect_id bigint, saptamana_id bigint, data date, employee_id integer, active_id integer, echipa_id bigint,
+               echipa_baza_id bigint, ordine integer, preluat boolean)
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
+  WITH pr AS (SELECT DISTINCT s.proiect_id AS pid FROM public.executie_plan_saptamani s
+               WHERE s.luni <= p_luni AND (CASE WHEN p_altele THEN s.proiect_id <> p_proiect ELSE s.proiect_id = p_proiect END)),
+  w AS (SELECT s.id AS sid, s.luni AS sl FROM pr
+          JOIN public.executie_plan_saptamani s
+            ON s.id = coalesce((SELECT o.id FROM public.executie_plan_saptamani o WHERE o.proiect_id = pr.pid AND o.luni = p_luni),
+                               public.fn_executie_plan_sursa(pr.pid, p_luni)))
+  SELECT a.proiect_id, a.saptamana_id, a.data, a.employee_id, a.active_id, a.echipa_id, a.echipa_baza_id, a.ordine, false
+    FROM w JOIN public.executie_plan_alocari a ON a.saptamana_id = w.sid
+   WHERE w.sl = p_luni
+     AND (NOT p_altele OR a.employee_id = ANY (coalesce(p_emp, '{}'::integer[])) OR a.active_id = ANY (coalesce(p_act, '{}'::integer[])))
+  UNION ALL
+  SELECT a.proiect_id, a.saptamana_id, p_luni + g.k, a.employee_id, a.active_id, a.echipa_baza_id, a.echipa_baza_id, a.ordine, true
+    FROM w JOIN public.executie_plan_alocari a ON a.saptamana_id = w.sid AND a.data = w.sl + 6 AND a.echipa_baza_id IS NOT NULL
+   CROSS JOIN generate_series(0, 6) g(k)
+   WHERE w.sl < p_luni
+     AND (NOT p_altele OR a.employee_id = ANY (coalesce(p_emp, '{}'::integer[])) OR a.active_id = ANY (coalesce(p_act, '{}'::integer[])))
+$fn$;
+
+-- starea saptamanii pentru ecran (o singura definitie, L19): saptamana salvata sau preluata (`sursa` = {zi, versiune} de trimis inapoi la
+-- prima salvare; `preluat_din` = ziua din care a pornit). Echipele preluate au id-urile sursei, fara bifa si fara sarcini fixate.
 CREATE FUNCTION public.fn_executie_plan_stare(p_proiect bigint, p_luni date) RETURNS jsonb
 LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
+  WITH own AS (SELECT s.id, s.versiune, s.modificat_la, s.preluat_din FROM public.executie_plan_saptamani s
+                WHERE s.proiect_id = p_proiect AND s.luni = p_luni),
+  src AS (SELECT s.id, s.luni, s.versiune FROM public.executie_plan_saptamani s
+           WHERE NOT EXISTS (SELECT 1 FROM own) AND s.id = public.fn_executie_plan_sursa(p_proiect, p_luni)),
+  ech AS (SELECT e.*, EXISTS (SELECT 1 FROM own) AS proprie FROM public.executie_plan_echipe e
+           WHERE e.saptamana_id = coalesce((SELECT own.id FROM own), (SELECT src.id FROM src)))
   SELECT jsonb_build_object(
-    'proiect_id', p_proiect, 'luni', p_luni, 'saptamana_id', s.id, 'versiune', coalesce(s.versiune, 0),
-    'modificat_la', s.modificat_la,
+    'proiect_id', p_proiect, 'luni', p_luni,
+    'saptamana_id', (SELECT own.id FROM own), 'versiune', coalesce((SELECT own.versiune FROM own), 0),
+    'modificat_la', (SELECT own.modificat_la FROM own),
+    'preluat_din', coalesce((SELECT own.preluat_din FROM own), (SELECT src.luni + 6 FROM src)),
+    'sursa', (SELECT jsonb_build_object('zi', src.luni + 6, 'versiune', src.versiune) FROM src),
     'echipe', coalesce((SELECT jsonb_agg(jsonb_build_object(
-        'id', e.id, 'denumire', e.denumire, 'ordine', e.ordine, 'sarcina', e.sarcina, 'prima_zi', e.prima_zi,
-        'zile', coalesce((SELECT jsonb_agg(jsonb_build_object('data', z.data, 'sarcina', z.sarcina) ORDER BY z.data)
-                            FROM public.executie_plan_echipe_zile z WHERE z.echipa_id = e.id), '[]'::jsonb),
-        'alocari', coalesce((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('data', a.data, 'employee_id', a.employee_id, 'active_id', a.active_id))
-                                              ORDER BY a.data, a.employee_id NULLS LAST, a.active_id)
-                               FROM public.executie_plan_alocari a WHERE a.echipa_id = e.id), '[]'::jsonb))
-        ORDER BY e.ordine, e.id)
-      FROM public.executie_plan_echipe e WHERE e.saptamana_id = s.id), '[]'::jsonb))
-  FROM (SELECT 1) x
-  LEFT JOIN public.executie_plan_saptamani s ON s.proiect_id = p_proiect AND s.luni = p_luni
+        'id', e.id, 'nume', e.denumire,
+        'sarcina', CASE WHEN e.sarcina_tip IS NOT NULL THEN jsonb_build_object('tip', e.sarcina_tip, 'valoare', e.sarcina_valoare) END,
+        'ordine', e.ordine,
+        'prima_zi', CASE WHEN e.proprie THEN e.prima_zi ELSE p_luni END,
+        'completa', e.proprie AND e.completa,
+        'completa_de', CASE WHEN e.proprie THEN e.completa_de END,
+        'completa_de_nume', CASE WHEN e.proprie AND e.completa THEN (SELECT pf.name FROM public.profiles pf WHERE pf.id = e.completa_de) END,
+        'completa_la', CASE WHEN e.proprie THEN e.completa_la END,
+        'zile', CASE WHEN e.proprie THEN coalesce((SELECT jsonb_agg(jsonb_build_object('data', z.data, 'sarcina',
+                    CASE WHEN z.sarcina_tip IS NOT NULL THEN jsonb_build_object('tip', z.sarcina_tip, 'valoare', z.sarcina_valoare) END) ORDER BY z.data)
+                  FROM public.executie_plan_echipe_zile z WHERE z.echipa_id = e.id), '[]'::jsonb) ELSE '[]'::jsonb END)
+      ORDER BY e.ordine, e.id) FROM ech e), '[]'::jsonb),
+    'alocari', coalesce((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('data', m.data, 'employee_id', m.employee_id, 'active_id', m.active_id,
+                                                                               'ordine', m.ordine))
+                                          || jsonb_build_object('echipa_id', m.echipa_id, 'echipa_baza_id', m.echipa_baza_id)
+                                          ORDER BY m.data, m.ordine, m.employee_id NULLS LAST, m.active_id)
+                           FROM public.fn_executie_plan_membri(p_luni, p_proiect, false, NULL, NULL) m), '[]'::jsonb))
 $fn$;
 
 -- Disponibilitatea resurselor in saptamana (o singura definitie, L19): DOAR semnale cu verdict + perioada (de_la / pana_la = intervalul in
 -- care se aplica problema; NULL = deschis / necunoscut). Fara tipul sau motivul concediului, fara date medicale, CNP, salarii, documente,
--- numere de autorizatii sau URL-uri. Semnalele (avertismente, nu blocari - decizie de confirmat de owner):
---   persoana: alt_proiect (pe zi; proiectele doar daca apelantul le poate citi, altfel si_altele = true), concediu (cerere aprobata),
---             concediu_cerut (depusa / aprobata_mp, inca neaprobata de HR), angajare (inactiv / inainte de angajare / dupa incetare),
---             autorizatie (o autorizatie neinlocuita expira inainte de sfarsitul saptamanii; expirate de peste 365 de zile nu se mai semnaleaza)
+-- numere de autorizatii sau URL-uri. Semnalele (avertismente, nu blocari - decizia 2 = A):
+--   persoana: alt_proiect (pe zi, din planul EFECTIV al celorlalte proiecte, salvat sau preluat; proiectele doar daca apelantul le poate citi,
+--             altfel si_altele = true), concediu (cerere aprobata), concediu_cerut (depusa / aprobata_mp, inca neaprobata de HR - decizia 4 = A),
+--             angajare (inactiv / inainte de angajare / dupa incetare), autorizatie (o autorizatie neinlocuita expira inainte de sfarsitul
+--             saptamanii; expirate de peste 365 de zile nu se mai semnaleaza - decizia 3 = A)
 --   utilaj:   alt_proiect, utilaj_stare (nu e Functional / vandut / deep sleep; stare necunoscuta = nivel necunoscut), comodat (se termina),
 --             service (fisa in lucru sau programata in saptamana; durata necunoscuta: pana_la NULL), itp (expira / a expirat; fara niciun
 --             document ITP = nivel necunoscut, NU „valabil”)
@@ -597,11 +766,10 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
   WITH sf AS (SELECT p_luni AS d0, p_luni + 6 AS d6),
   emp AS (SELECT DISTINCT x AS id FROM unnest(coalesce(p_emp, '{}'::integer[])) x WHERE x IS NOT NULL),
   act AS (SELECT DISTINCT x AS id FROM unnest(coalesce(p_act, '{}'::integer[])) x WHERE x IS NOT NULL),
-  alt AS (SELECT CASE WHEN a.employee_id IS NOT NULL THEN 'persoana' ELSE 'utilaj' END AS resursa,
-                 coalesce(a.employee_id, a.active_id) AS rid, a.data, a.proiect_id
-            FROM public.executie_plan_alocari a, sf
-           WHERE a.data BETWEEN sf.d0 AND sf.d6 AND a.proiect_id <> p_proiect
-             AND (a.employee_id IN (SELECT id FROM emp) OR a.active_id IN (SELECT id FROM act))),
+  alt AS (SELECT CASE WHEN m.employee_id IS NOT NULL THEN 'persoana' ELSE 'utilaj' END AS resursa,
+                 coalesce(m.employee_id, m.active_id) AS rid, m.data, m.proiect_id
+            FROM public.fn_executie_plan_membri(p_luni, p_proiect, true, p_emp, p_act) m
+           WHERE m.echipa_id IS NOT NULL),
   vizibil AS (SELECT pr.id, pr.nume FROM public.executie_proiecte pr
                WHERE pr.id IN (SELECT DISTINCT alt.proiect_id FROM alt) AND public.fn_executie_nod_drept(pr.id, false)),
   semnale AS (
@@ -657,26 +825,78 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
     FROM semnale s
 $fn$;
 
--- raspunsul comun al celor 3 RPC-uri (L19): azi + dreptul de scriere + starea + disponibilitatea resurselor din saptamana (+ cele cerute)
+-- Sursa listelor ecranului (o singura definitie, L19), pe santierul proiectului (executie_proiecte.site_id), DOAR citire:
+--   pontaj: regula din instruiriZilnice/instruiriApi.js (norma goala = prezent; un cod de absenta = absent, codul NU se intoarce; acelasi
+--     om si prezent si absent in aceeasi zi = prezent). Pentru fiecare zi a saptamanii: `referinte[zi]` = ULTIMA zi ANTERIOARA cu oameni
+--     prezenti (in cele 45 de zile dinainte; zilele cu doar absente se sar); `zile[d]` = {prezenti: in ordinea pontarii (created_at, apoi id),
+--     absenti} pentru zilele saptamanii cu pontaj si pentru zilele de referinta. „Nepontat” = nici prezent, nici absent (il deduce ecranul).
+--     Salvarea NU refuza oameni nepontati: verdictul e doar avertisment.
+--   alimentari: pe utilaj, ultima alimentare PE ACEST SANTIER (pana duminica) si `alt_santier` = alimentat mai recent pe alt santier sau fara
+--     santier (in ultimele 60 de zile pana duminica); zilele cu alimentari pe santier (ultimele 10). Fara litri, preturi, carduri, soferi.
+--   Proiect fara santier: {stare: 'fara_santier'} la ambele.
+CREATE FUNCTION public.fn_executie_plan_liste(p_proiect bigint, p_luni date, p_act integer[]) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
+  WITH pr AS (SELECT p.site_id AS s FROM public.executie_proiecte p WHERE p.id = p_proiect),
+  zile AS (SELECT p_luni + g.k AS d FROM generate_series(0, 6) g(k)),
+  pz AS (SELECT r.id, r.employee_id, r.date AS d, r.created_at, (r.norma IS NOT NULL AND btrim(r.norma) <> '') AS absent
+           FROM public.pontaj_records r JOIN pr ON r.site_id = pr.s
+          WHERE r.date BETWEEN p_luni - 45 AND p_luni + 6 AND r.employee_id IS NOT NULL),
+  cu AS (SELECT DISTINCT pz.d FROM pz WHERE NOT pz.absent),
+  ref AS (SELECT zile.d, (SELECT max(cu.d) FROM cu WHERE cu.d < zile.d AND cu.d >= zile.d - 45) AS r FROM zile),
+  ceru AS (SELECT ref.d FROM ref UNION SELECT ref.r FROM ref WHERE ref.r IS NOT NULL),
+  om AS (SELECT pz.d, pz.employee_id, bool_or(NOT pz.absent) AS prezent,
+                min(pz.created_at) FILTER (WHERE NOT pz.absent) AS t, min(pz.id) FILTER (WHERE NOT pz.absent) AS i
+           FROM pz WHERE pz.d IN (SELECT ceru.d FROM ceru) GROUP BY pz.d, pz.employee_id),
+  loc AS (SELECT a.active_id, max(a.data_alimentare) AS u FROM public.logistica_alimentari a JOIN pr ON a.site_id = pr.s
+           WHERE a.data_alimentare <= p_luni + 6 AND a.active_id IS NOT NULL GROUP BY a.active_id),
+  ac AS (SELECT loc.active_id AS id FROM loc UNION SELECT x FROM unnest(coalesce(p_act, '{}'::integer[])) x WHERE x IS NOT NULL),
+  alt AS (SELECT a.active_id, max(a.data_alimentare) AS u FROM public.logistica_alimentari a, pr
+           WHERE a.site_id IS DISTINCT FROM pr.s AND a.data_alimentare BETWEEN p_luni + 6 - 60 AND p_luni + 6
+             AND a.active_id IN (SELECT ac.id FROM ac) GROUP BY a.active_id),
+  zal AS (SELECT DISTINCT a.data_alimentare AS d FROM public.logistica_alimentari a JOIN pr ON a.site_id = pr.s
+           WHERE a.data_alimentare <= p_luni + 6 ORDER BY 1 DESC LIMIT 10)
+  SELECT CASE WHEN (SELECT pr.s FROM pr) IS NULL
+    THEN jsonb_build_object('pontaj', jsonb_build_object('stare', 'fara_santier'), 'alimentari', jsonb_build_object('stare', 'fara_santier'))
+    ELSE jsonb_build_object(
+      'pontaj', jsonb_build_object('stare', 'ok', 'fereastra_zile', 45,
+        'referinte', (SELECT jsonb_object_agg(ref.d, ref.r) FROM ref),
+        'ultima_zi_cu_prezenti', (SELECT max(cu.d) FROM cu),
+        'zile', coalesce((SELECT jsonb_object_agg(z.d, jsonb_build_object(
+            'prezenti', coalesce((SELECT jsonb_agg(om.employee_id ORDER BY om.t NULLS LAST, om.i) FROM om WHERE om.d = z.d AND om.prezent), '[]'::jsonb),
+            'absenti', coalesce((SELECT jsonb_agg(om.employee_id ORDER BY om.employee_id) FROM om WHERE om.d = z.d AND NOT om.prezent), '[]'::jsonb)))
+          FROM (SELECT DISTINCT om.d FROM om) z), '{}'::jsonb)),
+      'alimentari', jsonb_build_object('stare', 'ok', 'fereastra_alt_santier_zile', 60,
+        'zile_cu_alimentari', coalesce((SELECT jsonb_agg(zal.d ORDER BY zal.d DESC) FROM zal), '[]'::jsonb),
+        'active', coalesce((SELECT jsonb_agg(jsonb_build_object('active_id', ac.id, 'ultima_aici', loc.u,
+                                                                'alt_santier', coalesce(alt.u > coalesce(loc.u, '-infinity'::date), false))
+                                             ORDER BY loc.u DESC NULLS LAST, ac.id DESC)
+                              FROM ac LEFT JOIN loc ON loc.active_id = ac.id LEFT JOIN alt ON alt.active_id = ac.id), '[]'::jsonb)))
+  END
+$fn$;
+
+-- raspunsul comun (L19): azi + dreptul de scriere + starea + disponibilitatea resurselor din plan (+ candidatii) + listele
 CREATE FUNCTION public.fn_executie_plan_raspuns(p_proiect bigint, p_luni date, p_emp integer[], p_act integer[]) RETURNS jsonb
 LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
+  WITH st AS (SELECT public.fn_executie_plan_stare(p_proiect, p_luni) AS s),
+  emp AS (SELECT ARRAY(SELECT DISTINCT q.x FROM (SELECT (a.v ->> 'employee_id')::integer AS x FROM st, jsonb_array_elements(st.s -> 'alocari') a(v)
+                                                 UNION SELECT unnest(coalesce(p_emp, '{}'::integer[]))) q WHERE q.x IS NOT NULL ORDER BY q.x) AS ids),
+  act AS (SELECT ARRAY(SELECT DISTINCT q.x FROM (SELECT (a.v ->> 'active_id')::integer AS x FROM st, jsonb_array_elements(st.s -> 'alocari') a(v)
+                                                 UNION SELECT unnest(coalesce(p_act, '{}'::integer[]))) q WHERE q.x IS NOT NULL ORDER BY q.x) AS ids)
   SELECT jsonb_build_object(
     'azi', public.fn_executie_plan_azi(),
     'poate_scrie', coalesce(public.fn_executie_nod_drept(p_proiect, true), false),
-    'stare', public.fn_executie_plan_stare(p_proiect, p_luni),
-    'disponibilitate', public.fn_executie_plan_disponibilitate(p_proiect, p_luni,
-       ARRAY(SELECT DISTINCT x FROM (SELECT a.employee_id AS x FROM public.executie_plan_alocari a
-                                      WHERE a.proiect_id = p_proiect AND a.luni = p_luni AND a.employee_id IS NOT NULL
-                                     UNION SELECT unnest(coalesce(p_emp, '{}'::integer[]))) q WHERE x IS NOT NULL),
-       ARRAY(SELECT DISTINCT x FROM (SELECT a.active_id AS x FROM public.executie_plan_alocari a
-                                      WHERE a.proiect_id = p_proiect AND a.luni = p_luni AND a.active_id IS NOT NULL
-                                     UNION SELECT unnest(coalesce(p_act, '{}'::integer[]))) q WHERE x IS NOT NULL)))
+    'stare', st.s,
+    'disponibilitate', public.fn_executie_plan_disponibilitate(p_proiect, p_luni, emp.ids, act.ids))
+    || public.fn_executie_plan_liste(p_proiect, p_luni, act.ids)
+    FROM st, emp, act
 $fn$;
 
--- NUCLEUL scrierii (salveaza si copiaza trec prin el): cererea validata (forma de salvare) -> starea completa a saptamanii, atomic.
--- p_amprenta = sha256 al cererii ORIGINALE (la copiere: cererea de copiere), legata de cheie (L04). Ordinea lock-urilor: antetul migrarii.
--- p_extra = campuri calculate de apelant inaintea scrierii (copierea: alocari_sarite_trecut), PASTRATE in rezultatul operatiei (retry identic).
-CREATE FUNCTION public.fn_executie_plan_aplica(p jsonb, p_tip text, p_amprenta text, p_luni_sursa date, p_extra jsonb) RETURNS jsonb
+-- NUCLEUL scrierii: diferenta validata (forma lui diferente()) peste planul citit, atomic = aplicaDiferente() din echipePlanLogica.js:
+-- aceleasi refuzuri (echipa dizolvata / redenumita / cu sarcina care nu porneste din plan, echipa noua cu id existent, mutare care nu
+-- porneste din plan (de / deBaza), echipa-tinta necunoscuta, exceptie contradictorie, echipa dizolvata care mai are resurse = mutari lipsa),
+-- plus regulile serverului: zilele trecute, numele unice, cel mult 40 de echipe, resursele care exista.
+-- p_amprenta = sha256 al cererii, legata de cheie (L04). Ordinea lock-urilor: antetul migrarii.
+CREATE FUNCTION public.fn_executie_plan_aplica(p jsonb, p_amprenta text) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SET search_path = public, pg_temp AS $fn$
 DECLARE
   v_uid uuid := auth.uid();
@@ -684,15 +904,18 @@ DECLARE
   v_luni date := (p ->> 'luni')::date;
   v_versiune bigint := (p ->> 'versiune')::bigint;
   v_cheie uuid := (p ->> 'cheie')::uuid;
+  v_dif jsonb := p -> 'diferente';
   v_azi date := public.fn_executie_plan_azi();
   r_op public.executie_plan_operatii%ROWTYPE;
   r_s public.executie_plan_saptamani%ROWTYPE;
   r record;
-  v_e jsonb; v_z jsonb; v_d jsonb; v_map jsonb := '{}'::jsonb; v_refs jsonb := '{}'::jsonb;
-  v_n bigint; v_id bigint; v_lipsa jsonb;
-  v_scoase jsonb; v_adaugate jsonb; v_echipe_sterse jsonb; v_echipe_modificate jsonb; v_echipe_noi_j jsonb := '[]'::jsonb;
-  v_zile_scoase jsonb; v_zile_scrise_j jsonb;
-  v_zile_sterse integer; v_zile_scrise integer; v_echipe_modif integer; v_echipe_noi integer := 0; v_mutate integer;
+  v_src_id bigint; v_src_luni date; v_src_ver bigint; v_sursa jsonb;
+  v_mat boolean := false; v_preluare jsonb; v_n_mat integer := 0;
+  -- harta: id-ul echipei din planul CITIT (text) -> id-ul real; noi: id-ul nou al ecranului -> id-ul real; real = ambele
+  v_harta jsonb := '{}'::jsonb; v_noi jsonb := '{}'::jsonb; v_real jsonb; v_invers jsonb;
+  v_ramase text[]; v_fin text[]; v_diz bigint[]; v_m jsonb; v_ord jsonb; v_max integer; v_id bigint; v_rau jsonb;
+  v_j_noi jsonb := '[]'::jsonb; v_j_diz jsonb; v_j_ren jsonb; v_j_sar jsonb; v_j_com jsonb; v_j_mut jsonb;
+  v_fixate jsonb; v_sterse jsonb; v_n_mut integer;
   v_versiune_noua bigint; v_rezultat jsonb; v_op bigint;
 BEGIN
   IF v_uid IS NULL THEN
@@ -703,14 +926,14 @@ BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('executie_plan.cheie:' || v_uid::text || ':' || v_cheie::text, 0));
     SELECT * INTO r_op FROM public.executie_plan_operatii o WHERE o.autor_id = v_uid AND o.cheie = v_cheie;
     IF FOUND THEN
-      IF r_op.amprenta IS DISTINCT FROM p_amprenta OR r_op.tip IS DISTINCT FROM p_tip THEN
+      IF r_op.amprenta IS DISTINCT FROM p_amprenta THEN
         PERFORM public.fn_executie_plan_refuz('PT409', 'PLAN_CHEIE_ALT_CONTINUT',
           'Cheia acestei cereri a fost deja folosită pentru o altă modificare. Reîncarcă planul și refă modificarea.');
       END IF;
       -- retrimitere dupa un raspuns pierdut: rezultatul anterior, INAINTEA verificarii versiunii (care intre timp a crescut)
       RETURN r_op.rezultat || jsonb_build_object('deja', true);
     END IF;
-    -- 2. saptamana: nu una incheiata (zilele trecute raman neschimbate), nu mai departe de un an
+    -- 2. saptamana: nu una incheiata (zilele trecute raman neschimbate), nu mai departe de un an (decizia 7 = A)
     IF v_luni + 6 < v_azi THEN
       PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_SAPTAMANA_TRECUTA',
         'Săptămâna aleasă s-a încheiat; planul ei rămâne doar de citit.', jsonb_build_object('azi', v_azi));
@@ -718,7 +941,7 @@ BEGIN
     IF v_luni > v_azi + 371 THEN
       PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_PREA_DEPARTE', 'Planul se poate face cel mult cu un an înainte.');
     END IF;
-    -- 3. antetul saptamanii: creat la prima salvare, blocat; CAS pe versiune (L01)
+    -- 3. antetul saptamanii: creat la prima salvare (versiunea 0 pana la sfarsitul acestei tranzactii), blocat; CAS pe versiune (L01)
     INSERT INTO public.executie_plan_saptamani (proiect_id, luni, creat_de, modificat_de) VALUES (v_proiect, v_luni, v_uid, v_uid)
       ON CONFLICT (proiect_id, luni) DO NOTHING;
     SELECT * INTO r_s FROM public.executie_plan_saptamani s WHERE s.proiect_id = v_proiect AND s.luni = v_luni FOR UPDATE;
@@ -727,175 +950,257 @@ BEGIN
         'Planul acestei săptămâni a fost modificat între timp de altcineva. Reîncarcă planul și refă modificările (nimic nu s-a salvat).',
         jsonb_build_object('versiune_curenta', r_s.versiune, 'versiune_trimisa', v_versiune));
     END IF;
-    IF p_tip = 'copiaza' AND EXISTS (SELECT 1 FROM public.executie_plan_echipe e WHERE e.saptamana_id = r_s.id) THEN
-      PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_TINTA_NEGOALA',
-        'Săptămâna în care copiezi are deja echipe. Copierea se face doar într-o săptămână goală.');
+    v_mat := r_s.versiune = 0;
+    -- 4. prima salvare = materializarea preluarii, din sursa VAZUTA de ecran (zi + versiune), blocata FOR SHARE (o saptamana anterioara)
+    IF v_mat THEN
+      SELECT s.id, s.luni, s.versiune INTO v_src_id, v_src_luni, v_src_ver
+        FROM public.executie_plan_saptamani s WHERE s.id = public.fn_executie_plan_sursa(v_proiect, v_luni) FOR SHARE;
+      v_sursa := CASE WHEN v_src_id IS NULL THEN 'null'::jsonb ELSE jsonb_build_object('zi', v_src_luni + 6, 'versiune', v_src_ver) END;
+      IF (p -> 'sursa') IS DISTINCT FROM v_sursa THEN
+        PERFORM public.fn_executie_plan_refuz('PT409', 'PLAN_VERSIUNE',
+          'Planul din care se preia săptămâna s-a schimbat între timp. Reîncarcă planul și refă modificările (nimic nu s-a salvat).',
+          jsonb_build_object('sursa_curenta', v_sursa, 'sursa_trimisa', p -> 'sursa'));
+      END IF;
+      IF v_src_id IS NOT NULL THEN
+        -- echipele sursei, in ordinea lor (ordinea renumerotata 0..n-1); bifa NU se preia; prima zi = luni
+        FOR r IN SELECT e.id, e.denumire, e.sarcina_tip, e.sarcina_valoare, (row_number() OVER (ORDER BY e.ordine, e.id) - 1)::integer AS ord
+                   FROM public.executie_plan_echipe e WHERE e.saptamana_id = v_src_id ORDER BY e.ordine, e.id LOOP
+          INSERT INTO public.executie_plan_echipe (saptamana_id, proiect_id, luni, denumire, ordine, sarcina_tip, sarcina_valoare, prima_zi, creat_de, modificat_de)
+          VALUES (r_s.id, v_proiect, v_luni, r.denumire, r.ord, r.sarcina_tip, r.sarcina_valoare, v_luni, v_uid, v_uid) RETURNING id INTO v_id;
+          v_harta := v_harta || jsonb_build_object(r.id::text, v_id);
+        END LOOP;
+        -- membrii: componenta de BAZA a duminicii sursei, aceeasi echipa in toate cele 7 zile (exceptiile nu se preiau)
+        INSERT INTO public.executie_plan_alocari (proiect_id, saptamana_id, luni, data, employee_id, active_id, echipa_id, echipa_baza_id, ordine, creat_de)
+        SELECT v_proiect, r_s.id, v_luni, v_luni + g.k, a.employee_id, a.active_id, (v_harta ->> a.echipa_baza_id::text)::bigint,
+               (v_harta ->> a.echipa_baza_id::text)::bigint, a.ordine, v_uid
+          FROM public.executie_plan_alocari a CROSS JOIN generate_series(0, 6) g(k)
+         WHERE a.saptamana_id = v_src_id AND a.data = v_src_luni + 6 AND a.echipa_baza_id IS NOT NULL
+         ORDER BY g.k, a.ordine, a.employee_id, a.active_id;
+        GET DIAGNOSTICS v_n_mat = ROW_COUNT;
+        UPDATE public.executie_plan_saptamani s SET preluat_din = v_src_luni + 6 WHERE s.id = r_s.id;
+      END IF;
+      v_preluare := jsonb_build_object('din', CASE WHEN v_src_id IS NOT NULL THEN v_src_luni + 6 END, 'versiune_sursa', v_src_ver,
+                                       'saptamana_sursa', v_src_id, 'echipe', v_harta, 'alocari', v_n_mat);
+    ELSE
+      SELECT coalesce(jsonb_object_agg(e.id::text, e.id), '{}'::jsonb) INTO v_harta FROM public.executie_plan_echipe e WHERE e.saptamana_id = r_s.id;
     END IF;
-    -- 4. echipele cererii: t = id-ul existent sau -pozitia (provizoriu, pentru echipele noi); zilele si alocarile legate de t
-    SELECT coalesce(jsonb_agg(jsonb_build_object('t', CASE WHEN jsonb_typeof(e.x -> 'id') = 'number' THEN (e.x ->> 'id')::bigint ELSE -e.n END,
-                                                 'ref', e.x -> 'ref', 'den', e.x -> 'denumire', 'ord', e.x -> 'ordine', 'sar', e.x -> 'sarcina')
-                              ORDER BY e.n), '[]'::jsonb)
-      INTO v_e FROM jsonb_array_elements(p -> 'echipe') WITH ORDINALITY e(x, n);
-    SELECT coalesce(jsonb_agg(jsonb_build_object('t', CASE WHEN jsonb_typeof(e.x -> 'id') = 'number' THEN (e.x ->> 'id')::bigint ELSE -e.n END,
-                                                 'zi', z.y -> 'data', 's', z.y -> 'sarcina')), '[]'::jsonb)
-      INTO v_z FROM jsonb_array_elements(p -> 'echipe') WITH ORDINALITY e(x, n), jsonb_array_elements(e.x -> 'zile') z(y);
-    SELECT coalesce(jsonb_agg(jsonb_build_object('t', CASE WHEN jsonb_typeof(e.x -> 'id') = 'number' THEN (e.x ->> 'id')::bigint ELSE -e.n END,
-                                                 'zi', a.y -> 'data', 'e', a.y -> 'employee_id', 'a', a.y -> 'active_id')), '[]'::jsonb)
-      INTO v_d FROM jsonb_array_elements(p -> 'echipe') WITH ORDINALITY e(x, n), jsonb_array_elements(e.x -> 'alocari') a(y);
-    -- echipele existente numite in cerere: ale ACESTEI saptamani
-    IF EXISTS (SELECT 1 FROM jsonb_to_recordset(v_e) q(t bigint)
-                WHERE q.t > 0 AND NOT EXISTS (SELECT 1 FROM public.executie_plan_echipe e WHERE e.id = q.t AND e.saptamana_id = r_s.id)) THEN
-      PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_ECHIPA_NECUNOSCUTA',
-        'O echipă din cerere nu există în această săptămână. Reîncarcă planul.');
+    SELECT coalesce(jsonb_object_agg(h.value, h.key), '{}'::jsonb) INTO v_invers FROM jsonb_each_text(v_harta) h;
+
+    -- 5. echipele: verificarile lui aplicaDiferente, pe planul citit (CAS-ul a trecut: o nepotrivire = diferenta nu porneste din plan)
+    SELECT coalesce(array_agg(q.id), '{}'::text[]) INTO v_ramase FROM jsonb_to_recordset(v_dif -> 'echipeDizolvate') q(id text);
+    IF EXISTS (SELECT 1 FROM unnest(v_ramase) d WHERE NOT v_harta ? d) THEN
+      PERFORM public.fn_executie_plan_refuz('PT409', 'PLAN_DIFERENTA_INVALIDA',
+        'O echipă dizolvată nu există în planul salvat. Reîncarcă planul și refă modificările (nimic nu s-a salvat).');
     END IF;
-    -- resursele: exista (un mesaj citibil inaintea erorii de cheie straina)
-    SELECT jsonb_agg(DISTINCT q.e) INTO v_lipsa FROM jsonb_to_recordset(v_d) q(e integer)
-     WHERE q.e IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.employees x WHERE x.id = q.e);
-    IF v_lipsa IS NOT NULL THEN
-      PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_RESURSA_NECUNOSCUTA', 'O persoană din plan nu mai există în lista de angajați.',
-        jsonb_build_object('employee_ids', v_lipsa));
+    v_diz := ARRAY(SELECT (v_harta ->> d)::bigint FROM unnest(v_ramase) d);
+    IF EXISTS (SELECT 1 FROM jsonb_to_recordset(v_dif -> 'redenumite') q(id text, de text)
+                LEFT JOIN public.executie_plan_echipe e ON e.id = (v_harta ->> q.id)::bigint
+               WHERE e.id IS NULL OR q.id = ANY (v_ramase) OR e.denumire IS DISTINCT FROM q.de)
+       OR EXISTS (SELECT 1 FROM jsonb_to_recordset(v_dif -> 'sarcini') q(id text, de jsonb)
+                LEFT JOIN public.executie_plan_echipe e ON e.id = (v_harta ->> q.id)::bigint
+               WHERE e.id IS NULL OR q.id = ANY (v_ramase)
+                  OR coalesce(q.de, 'null'::jsonb) IS DISTINCT FROM coalesce(CASE WHEN e.sarcina_tip IS NOT NULL
+                                                                           THEN jsonb_build_object('tip', e.sarcina_tip, 'valoare', e.sarcina_valoare) END, 'null'::jsonb)) THEN
+      PERFORM public.fn_executie_plan_refuz('PT409', 'PLAN_DIFERENTA_INVALIDA',
+        'O redenumire sau o sarcină nu pornește din planul salvat. Reîncarcă planul și refă modificările (nimic nu s-a salvat).');
     END IF;
-    SELECT jsonb_agg(DISTINCT q.a) INTO v_lipsa FROM jsonb_to_recordset(v_d) q(a integer)
-     WHERE q.a IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.logistica_active x WHERE x.id = q.a);
-    IF v_lipsa IS NOT NULL THEN
-      PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_RESURSA_NECUNOSCUTA', 'Un utilaj din plan nu mai există în lista Logisticii.',
-        jsonb_build_object('active_ids', v_lipsa));
+    IF EXISTS (SELECT 1 FROM jsonb_to_recordset(v_dif -> 'echipeNoi') q(id text) WHERE v_harta ? q.id) THEN
+      PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_ECHIPA_DUBLA', 'O echipă nouă are id-ul unei echipe existente.');
     END IF;
-    -- 5. zilele trecute (< azi, ora Romaniei), si prin stergerea echipei (denumirea si ordinea sunt ale saptamanii - decizie de confirmat):
-    --    (a) nicio alocare adaugata, scoasa sau mutata;
-    --    (b) aceeasi sarcina EFECTIVA pe fiecare echipa si zi trecuta de la prima ei zi (sarcina pe zi sau, altfel, sarcina saptamanii): schimbarea
-    --        sau stergerea sarcinii saptamanii in mijlocul saptamanii e refuzata cat timp ar schimba o zi trecuta; ecranul o face posibila trimitand,
-    --        pentru zilele trecute, sarcina pe zi egala cu cea de pana acum (fixarea trecutului, singura scriere permisa pe o zi trecuta);
-    --    (c) nicio sarcina pe zi trecuta pentru o echipa noua sau inaintea primei zile a echipei.
-    WITH cer AS MATERIALIZED (SELECT q.t, q.zi, coalesce(q.e, 0) AS e, coalesce(q.a, 0) AS a FROM jsonb_to_recordset(v_d) q(t bigint, zi date, e integer, a integer)
-                                WHERE q.zi < v_azi),
-         cur AS MATERIALIZED (SELECT c.echipa_id AS t, c.data AS zi, coalesce(c.employee_id, 0) AS e, coalesce(c.active_id, 0) AS a
-                                FROM public.executie_plan_alocari c WHERE c.saptamana_id = r_s.id AND c.data < v_azi),
-         zt AS MATERIALIZED (SELECT v_luni + g AS zi FROM generate_series(0, 6) g WHERE v_luni + g < v_azi),
-         ech AS MATERIALIZED (SELECT e.id, e.sarcina, e.prima_zi FROM public.executie_plan_echipe e WHERE e.saptamana_id = r_s.id),
-         cerz AS MATERIALIZED (SELECT q.t, q.zi, q.s FROM jsonb_to_recordset(v_z) q(t bigint, zi date, s text) WHERE q.zi < v_azi),
-         efcur AS MATERIALIZED (SELECT ech.id AS t, zt.zi, coalesce(z.sarcina, ech.sarcina) AS s
-                                  FROM ech JOIN zt ON zt.zi >= ech.prima_zi
-                                  LEFT JOIN public.executie_plan_echipe_zile z ON z.echipa_id = ech.id AND z.data = zt.zi),
-         efcer AS MATERIALIZED (SELECT q.t, zt.zi, coalesce(cerz.s, q.sar) AS s
-                                  FROM jsonb_to_recordset(v_e) q(t bigint, sar text) JOIN ech ON ech.id = q.t JOIN zt ON zt.zi >= ech.prima_zi
-                                  LEFT JOIN cerz ON cerz.t = q.t AND cerz.zi = zt.zi)
-    SELECT (SELECT count(*) FROM ((SELECT * FROM cur EXCEPT SELECT * FROM cer) UNION ALL (SELECT * FROM cer EXCEPT SELECT * FROM cur)) x)
-         + (SELECT count(*) FROM ((SELECT * FROM efcur WHERE s IS NOT NULL EXCEPT SELECT * FROM efcer WHERE s IS NOT NULL)
-                                  UNION ALL (SELECT * FROM efcer WHERE s IS NOT NULL EXCEPT SELECT * FROM efcur WHERE s IS NOT NULL)) y)
-         + (SELECT count(*) FROM cerz LEFT JOIN ech ON ech.id = cerz.t WHERE ech.id IS NULL OR cerz.zi < ech.prima_zi)
-      INTO v_n;
-    IF v_n > 0 THEN
+    -- echipele de dupa salvare (cheile ecranului): cele ramase + cele noi; cel mult 40; numele unice pe forma canonica (L16)
+    v_fin := ARRAY(SELECT k FROM jsonb_object_keys(v_harta) k WHERE NOT k = ANY (v_ramase)
+                   UNION ALL SELECT q.id FROM jsonb_to_recordset(v_dif -> 'echipeNoi') q(id text));
+    IF cardinality(v_fin) > 40 THEN
+      PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_PREA_MULTE_ECHIPE', 'O săptămână poate avea cel mult 40 de echipe.');
+    END IF;
+    SELECT jsonb_agg(DISTINCT x.c) INTO v_rau FROM (
+      SELECT public.fn_executie_plan_canonic(coalesce(q.la, e.denumire)) AS c
+        FROM public.executie_plan_echipe e LEFT JOIN jsonb_to_recordset(v_dif -> 'redenumite') q(id text, la text) ON (v_harta ->> q.id)::bigint = e.id
+       WHERE e.saptamana_id = r_s.id AND NOT e.id = ANY (v_diz)
+      UNION ALL
+      SELECT public.fn_executie_plan_canonic(q.nume) FROM jsonb_to_recordset(v_dif -> 'echipeNoi') q(nume text)) x
+     GROUP BY x.c HAVING count(*) > 1;
+    IF v_rau IS NOT NULL THEN
+      PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_NUME_DUBLU', 'Două echipe ar avea același nume în această săptămână.', jsonb_build_object('nume', v_rau));
+    END IF;
+    IF EXISTS (SELECT 1 FROM jsonb_to_recordset(v_dif -> 'complete') q(id text, de boolean)
+                LEFT JOIN public.executie_plan_echipe e ON e.id = (v_harta ->> q.id)::bigint
+               WHERE NOT q.id = ANY (v_fin) OR coalesce(e.completa, false) IS DISTINCT FROM q.de) THEN
+      PERFORM public.fn_executie_plan_refuz('PT409', 'PLAN_DIFERENTA_INVALIDA',
+        'Bifa „echipă completă” nu pornește din planul salvat. Reîncarcă planul și refă modificările (nimic nu s-a salvat).');
+    END IF;
+
+    -- 6. mutarile: forma normalizata (o = om, a = utilaj / masina), apoi verificarile pe planul citit
+    SELECT coalesce(jsonb_agg(jsonb_build_object('n', m.n, 'tip', CASE WHEN m.x ->> 'cheie' LIKE 'o:%' THEN 'o' ELSE 'a' END,
+                                                 'rid', split_part(m.x ->> 'cheie', ':', 2)::integer, 'zi', m.x -> 'zi',
+                                                 'de', m.x -> 'de', 'la', m.x -> 'la', 'deb', m.x -> 'deBaza', 'lab', m.x -> 'laBaza') ORDER BY m.n), '[]'::jsonb)
+      INTO v_m FROM jsonb_array_elements(v_dif -> 'mutari') WITH ORDINALITY m(x, n);
+    IF EXISTS (SELECT 1 FROM jsonb_to_recordset(v_m) q(zi date) WHERE q.zi < v_azi) THEN
       PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_ZI_TRECUTA',
         'Planul zilelor care au trecut nu se mai modifică. Schimbă doar ziua de azi și zilele care urmează.', jsonb_build_object('azi', v_azi));
     END IF;
-    -- 6. SCRIERILE (operatii pe seturi). 6a. alocarile care nu mai sunt in cerere sau isi schimba echipa
-    WITH cer AS MATERIALIZED (SELECT q.t, q.zi, coalesce(q.e, 0) AS e, coalesce(q.a, 0) AS a FROM jsonb_to_recordset(v_d) q(t bigint, zi date, e integer, a integer)),
-         del AS (DELETE FROM public.executie_plan_alocari c
-                  WHERE c.saptamana_id = r_s.id
-                    AND NOT EXISTS (SELECT 1 FROM cer WHERE cer.t = c.echipa_id AND cer.zi = c.data
-                                      AND cer.e = coalesce(c.employee_id, 0) AND cer.a = coalesce(c.active_id, 0))
-                 RETURNING c.echipa_id, c.data, c.employee_id, c.active_id)
-    SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('echipa_id', del.echipa_id, 'data', del.data, 'employee_id', del.employee_id,
-                                                                   'active_id', del.active_id)) ORDER BY del.data, del.employee_id, del.active_id), '[]'::jsonb)
-      INTO v_scoase FROM del;
-    -- 6b. sarcinile pe zi care nu mai sunt (inclusiv ale echipelor sterse); textul scos ramane in jurnal
-    WITH cerz AS MATERIALIZED (SELECT q.t, q.zi FROM jsonb_to_recordset(v_z) q(t bigint, zi date)),
-         del AS (DELETE FROM public.executie_plan_echipe_zile z
-                  WHERE z.saptamana_id = r_s.id AND NOT EXISTS (SELECT 1 FROM cerz WHERE cerz.t = z.echipa_id AND cerz.zi = z.data)
-                 RETURNING z.echipa_id, z.data, z.sarcina)
-    SELECT coalesce(jsonb_agg(jsonb_build_object('echipa_id', del.echipa_id, 'data', del.data, 'sarcina', del.sarcina)
-                              ORDER BY del.echipa_id, del.data), '[]'::jsonb) INTO v_zile_scoase FROM del;
-    v_zile_sterse := jsonb_array_length(v_zile_scoase);
-    -- 6c. echipele care nu mai sunt (copiii lor au fost scosi la 6a / 6b)
-    WITH del AS (DELETE FROM public.executie_plan_echipe e
-                  WHERE e.saptamana_id = r_s.id AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset(v_e) q(t bigint) WHERE q.t = e.id)
-                 RETURNING e.id, e.denumire, e.ordine, e.sarcina, e.prima_zi)
-    SELECT coalesce(jsonb_agg(jsonb_build_object('id', del.id, 'denumire', del.denumire, 'ordine', del.ordine, 'sarcina', del.sarcina,
-                                                 'prima_zi', del.prima_zi) ORDER BY del.id), '[]'::jsonb)
-      INTO v_echipe_sterse FROM del;
-    -- 6d. echipele existente: denumire / ordine / sarcina saptamanii (o = randul de dinainte, din fotografia instructiunii: inainte / dupa in jurnal)
-    WITH upd AS (UPDATE public.executie_plan_echipe e SET denumire = q.den, ordine = q.ord, sarcina = q.sar, modificat_de = v_uid, modificat_la = now()
-                   FROM jsonb_to_recordset(v_e) q(t bigint, den text, ord smallint, sar text), public.executie_plan_echipe o
-                  WHERE e.id = q.t AND o.id = e.id AND e.saptamana_id = r_s.id AND (e.denumire, e.ordine, e.sarcina) IS DISTINCT FROM (q.den, q.ord, q.sar)
-                 RETURNING e.id, o.denumire AS d0, o.ordine AS o0, o.sarcina AS s0, e.denumire AS d1, e.ordine AS o1, e.sarcina AS s1)
-    SELECT coalesce(jsonb_agg(jsonb_build_object('id', upd.id,
-                                                 'inainte', jsonb_build_object('denumire', upd.d0, 'ordine', upd.o0, 'sarcina', upd.s0),
-                                                 'dupa', jsonb_build_object('denumire', upd.d1, 'ordine', upd.o1, 'sarcina', upd.s1)) ORDER BY upd.id), '[]'::jsonb)
-      INTO v_echipe_modificate FROM upd;
-    v_echipe_modif := jsonb_array_length(v_echipe_modificate);
-    -- 6e. echipele noi (cel mult 40), in ordinea din cerere; prima zi = luni sau azi (echipa creata in mijlocul saptamanii nu are trecut);
-    --     harta id provizoriu -> id real si ref -> id real (raspunsul ecranului)
-    FOR r IN SELECT q.t, q.ref, q.den, q.ord, q.sar FROM jsonb_to_recordset(v_e) q(t bigint, ref text, den text, ord smallint, sar text)
-              WHERE q.t < 0 ORDER BY q.t DESC LOOP
-      INSERT INTO public.executie_plan_echipe (saptamana_id, proiect_id, luni, denumire, ordine, sarcina, prima_zi, creat_de, modificat_de)
-      VALUES (r_s.id, v_proiect, v_luni, r.den, r.ord, r.sar, greatest(v_luni, v_azi), v_uid, v_uid) RETURNING id INTO v_id;
-      v_map := v_map || jsonb_build_object(r.t::text, v_id);
-      v_refs := v_refs || jsonb_build_object(r.ref, v_id);
-      v_echipe_noi_j := v_echipe_noi_j || jsonb_build_array(jsonb_build_object('id', v_id, 'ref', r.ref, 'denumire', r.den, 'ordine', r.ord,
-                                                                               'sarcina', r.sar, 'prima_zi', greatest(v_luni, v_azi)));
-      v_echipe_noi := v_echipe_noi + 1;
+    SELECT jsonb_agg(DISTINCT q.rid) INTO v_rau FROM jsonb_to_recordset(v_m) q(tip text, rid integer)
+     WHERE q.tip = 'o' AND NOT EXISTS (SELECT 1 FROM public.employees x WHERE x.id = q.rid);
+    IF v_rau IS NOT NULL THEN
+      PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_RESURSA_NECUNOSCUTA', 'O persoană din plan nu mai există în lista de angajați.',
+        jsonb_build_object('employee_ids', v_rau));
+    END IF;
+    SELECT jsonb_agg(DISTINCT q.rid) INTO v_rau FROM jsonb_to_recordset(v_m) q(tip text, rid integer)
+     WHERE q.tip = 'a' AND NOT EXISTS (SELECT 1 FROM public.logistica_active x WHERE x.id = q.rid);
+    IF v_rau IS NOT NULL THEN
+      PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_RESURSA_NECUNOSCUTA', 'Un utilaj din plan nu mai există în lista Logisticii.',
+        jsonb_build_object('active_ids', v_rau));
+    END IF;
+    IF EXISTS (SELECT 1 FROM jsonb_to_recordset(v_m) q(la text, lab text)
+                WHERE (q.la IS NOT NULL AND NOT q.la = ANY (v_fin)) OR (q.lab IS NOT NULL AND NOT q.lab = ANY (v_fin))) THEN
+      PERFORM public.fn_executie_plan_refuz('PT409', 'PLAN_DIFERENTA_INVALIDA',
+        'O mutare trimite spre o echipă care nu există în plan. Reîncarcă planul și refă modificările (nimic nu s-a salvat).');
+    END IF;
+    -- de / deBaza = starea citita a randului (fara rand = Nealocati / Nealocati)
+    SELECT jsonb_agg(jsonb_build_object('cheie', q.tip || ':' || q.rid, 'zi', q.zi) ORDER BY q.n) INTO v_rau
+      FROM jsonb_to_recordset(v_m) q(n integer, tip text, rid integer, zi date, de text, deb text)
+      LEFT JOIN public.executie_plan_alocari c ON c.saptamana_id = r_s.id AND c.data = q.zi
+            AND ((q.tip = 'o' AND c.employee_id = q.rid) OR (q.tip = 'a' AND c.active_id = q.rid))
+     WHERE q.de IS DISTINCT FROM (v_invers ->> c.echipa_id::text) OR q.deb IS DISTINCT FROM (v_invers ->> c.echipa_baza_id::text);
+    IF v_rau IS NOT NULL THEN
+      PERFORM public.fn_executie_plan_refuz('PT409', 'PLAN_DIFERENTA_INVALIDA',
+        'O mutare nu pornește din planul salvat. Reîncarcă planul și refă modificările (nimic nu s-a salvat).', jsonb_build_object('mutari', v_rau));
+    END IF;
+
+    -- 7. SCRIERILE (operatii pe seturi). 7a. echipele noi, in ordinea din diferente, dupa cele existente; prima zi = luni sau azi
+    SELECT coalesce(max(e.ordine), -1) INTO v_max FROM public.executie_plan_echipe e WHERE e.saptamana_id = r_s.id;
+    FOR r IN SELECT q.n, q.x FROM jsonb_array_elements(v_dif -> 'echipeNoi') WITH ORDINALITY q(x, n) ORDER BY q.n LOOP
+      INSERT INTO public.executie_plan_echipe (saptamana_id, proiect_id, luni, denumire, ordine, sarcina_tip, sarcina_valoare, prima_zi, creat_de, modificat_de)
+      VALUES (r_s.id, v_proiect, v_luni, r.x ->> 'nume', v_max + r.n::integer, r.x #>> '{sarcina,tip}', r.x #>> '{sarcina,valoare}',
+              greatest(v_luni, v_azi), v_uid, v_uid) RETURNING id INTO v_id;
+      v_noi := v_noi || jsonb_build_object(r.x ->> 'id', v_id);
+      v_j_noi := v_j_noi || jsonb_build_array(jsonb_build_object('id', v_id, 'ref', r.x ->> 'id', 'nume', r.x ->> 'nume', 'sarcina', r.x -> 'sarcina',
+                                                                 'ordine', v_max + r.n::integer, 'prima_zi', greatest(v_luni, v_azi)));
     END LOOP;
-    IF v_echipe_noi > 0 THEN
-      SELECT coalesce(jsonb_agg(CASE WHEN (x.v ->> 't')::bigint < 0 THEN jsonb_set(x.v, '{t}', v_map -> (x.v ->> 't')) ELSE x.v END), '[]'::jsonb)
-        INTO v_z FROM jsonb_array_elements(v_z) x(v);
-      SELECT coalesce(jsonb_agg(CASE WHEN (x.v ->> 't')::bigint < 0 THEN jsonb_set(x.v, '{t}', v_map -> (x.v ->> 't')) ELSE x.v END), '[]'::jsonb)
-        INTO v_d FROM jsonb_array_elements(v_d) x(v);
+    v_real := v_harta || v_noi;
+    -- 7b. redenumirile (unicitatea amanata pana la sfarsitul scrierilor: o redenumire in cruce trece)
+    SET CONSTRAINTS public.executie_plan_echipe_nume_uq DEFERRED;
+    WITH q AS (SELECT (v_harta ->> x.id)::bigint AS eid, x.de, x.la FROM jsonb_to_recordset(v_dif -> 'redenumite') x(id text, de text, la text)),
+         upd AS (UPDATE public.executie_plan_echipe e SET denumire = q.la, modificat_de = v_uid, modificat_la = now()
+                   FROM q WHERE e.id = q.eid AND e.saptamana_id = r_s.id RETURNING e.id, q.de, q.la)
+    SELECT coalesce(jsonb_agg(jsonb_build_object('id', upd.id, 'de', upd.de, 'la', upd.la) ORDER BY upd.id), '[]'::jsonb) INTO v_j_ren FROM upd;
+    -- 7c. sarcinile: intai se fixeaza sarcina zilelor TRECUTE ale echipei (de la prima ei zi, fara sarcina fixata deja) = trecutul ramane
+    --     cum era (decizia 8 = A), apoi sarcina saptamanii
+    WITH q AS (SELECT (v_harta ->> x.id)::bigint AS eid FROM jsonb_to_recordset(v_dif -> 'sarcini') x(id text)),
+         ins AS (INSERT INTO public.executie_plan_echipe_zile (echipa_id, data, saptamana_id, proiect_id, luni, sarcina_tip, sarcina_valoare, creat_de)
+                 SELECT e.id, v_luni + g.k, r_s.id, v_proiect, v_luni, e.sarcina_tip, e.sarcina_valoare, v_uid
+                   FROM q JOIN public.executie_plan_echipe e ON e.id = q.eid CROSS JOIN generate_series(0, 6) g(k)
+                  WHERE v_luni + g.k < v_azi AND v_luni + g.k >= e.prima_zi
+                    AND NOT EXISTS (SELECT 1 FROM public.executie_plan_echipe_zile z WHERE z.echipa_id = e.id AND z.data = v_luni + g.k)
+                  ORDER BY e.id, g.k
+                 RETURNING echipa_id, data, sarcina_tip, sarcina_valoare)
+    SELECT coalesce(jsonb_agg(jsonb_build_object('echipa_id', ins.echipa_id, 'data', ins.data, 'sarcina',
+                      CASE WHEN ins.sarcina_tip IS NOT NULL THEN jsonb_build_object('tip', ins.sarcina_tip, 'valoare', ins.sarcina_valoare) END)
+                    ORDER BY ins.echipa_id, ins.data), '[]'::jsonb) INTO v_fixate FROM ins;
+    WITH q AS (SELECT (v_harta ->> x.id)::bigint AS eid, x.de, x.la FROM jsonb_to_recordset(v_dif -> 'sarcini') x(id text, de jsonb, la jsonb)),
+         upd AS (UPDATE public.executie_plan_echipe e
+                    SET sarcina_tip = CASE WHEN jsonb_typeof(q.la) = 'object' THEN q.la ->> 'tip' END,
+                        sarcina_valoare = CASE WHEN jsonb_typeof(q.la) = 'object' THEN q.la ->> 'valoare' END,
+                        modificat_de = v_uid, modificat_la = now()
+                   FROM q WHERE e.id = q.eid AND e.saptamana_id = r_s.id RETURNING e.id, q.de, q.la)
+    SELECT coalesce(jsonb_agg(jsonb_build_object('id', upd.id, 'de', upd.de, 'la', upd.la) ORDER BY upd.id), '[]'::jsonb) INTO v_j_sar FROM upd;
+    -- 7d. mutarile care schimba ceva: randul vechi scos, cel nou pus (ambele NULL = fara rand); ordinea resursei = cea pe care o are deja in
+    --     saptamana, altfel dupa ultimele, in ordinea primei aparitii in mutari
+    SELECT coalesce(jsonb_object_agg(z.k, z.o), '{}'::jsonb) INTO v_ord FROM (
+      SELECT r2.k, coalesce(ex.o, (SELECT coalesce(max(c.ordine), -1) FROM public.executie_plan_alocari c WHERE c.saptamana_id = r_s.id)
+                                  + (row_number() OVER (PARTITION BY ex.o IS NULL ORDER BY r2.prima))::integer) AS o
+        FROM (SELECT q.tip || ':' || q.rid AS k, min(q.n) AS prima FROM jsonb_to_recordset(v_m) q(n integer, tip text, rid integer) GROUP BY 1) r2
+        LEFT JOIN (SELECT CASE WHEN c.employee_id IS NOT NULL THEN 'o:' || c.employee_id ELSE 'a:' || c.active_id END AS k, min(c.ordine) AS o
+                     FROM public.executie_plan_alocari c WHERE c.saptamana_id = r_s.id GROUP BY 1) ex ON ex.k = r2.k) z;
+    WITH q AS (SELECT x.* FROM jsonb_to_recordset(v_m) x(n integer, tip text, rid integer, zi date, de text, la text, deb text, lab text)
+                WHERE (x.de, x.deb) IS DISTINCT FROM (x.la, x.lab)),
+         del AS (DELETE FROM public.executie_plan_alocari c USING q
+                  WHERE c.saptamana_id = r_s.id AND c.data = q.zi
+                    AND ((q.tip = 'o' AND c.employee_id = q.rid) OR (q.tip = 'a' AND c.active_id = q.rid))
+                 RETURNING c.id)
+    SELECT count(*) INTO v_n_mut FROM del;
+    INSERT INTO public.executie_plan_alocari (proiect_id, saptamana_id, luni, data, employee_id, active_id, echipa_id, echipa_baza_id, ordine, creat_de)
+    SELECT v_proiect, r_s.id, v_luni, q.zi, CASE WHEN q.tip = 'o' THEN q.rid END, CASE WHEN q.tip = 'a' THEN q.rid END,
+           (v_real ->> q.la)::bigint, (v_real ->> q.lab)::bigint, (v_ord ->> (q.tip || ':' || q.rid))::integer, v_uid
+      FROM jsonb_to_recordset(v_m) q(n integer, tip text, rid integer, zi date, de text, la text, deb text, lab text)
+     WHERE (q.de, q.deb) IS DISTINCT FROM (q.la, q.lab) AND (q.la IS NOT NULL OR q.lab IS NOT NULL)
+     ORDER BY q.zi, q.tip, q.rid;
+    SELECT coalesce(jsonb_agg(jsonb_build_object('resursa', q.tip || ':' || q.rid, 'zi', q.zi,
+                                                 'de', (v_harta ->> q.de)::bigint, 'la', (v_real ->> q.la)::bigint,
+                                                 'deBaza', (v_harta ->> q.deb)::bigint, 'laBaza', (v_real ->> q.lab)::bigint) ORDER BY q.n), '[]'::jsonb),
+           count(*)::integer
+      INTO v_j_mut, v_n_mut
+      FROM jsonb_to_recordset(v_m) q(n integer, tip text, rid integer, zi date, de text, la text, deb text, lab text)
+     WHERE (q.de, q.deb) IS DISTINCT FROM (q.la, q.lab);
+    -- 7e. dizolvarea: echipa nu mai are pe nimeni (vazut sau baza) dupa mutari, altfel refuz (aplicaDiferente: „mutari lipsa”)
+    SELECT jsonb_agg(jsonb_build_object('echipa_id', c.echipa_baza_id, 'zi', c.data) ORDER BY c.data, c.id) INTO v_rau
+      FROM public.executie_plan_alocari c WHERE c.saptamana_id = r_s.id AND (c.echipa_id = ANY (v_diz) OR c.echipa_baza_id = ANY (v_diz));
+    IF v_rau IS NOT NULL THEN
+      PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_DIZOLVARE_INCOMPLETA',
+        'O echipă dizolvată mai are oameni sau utilaje în plan (inclusiv în zilele trecute). Mută-i întâi sau păstrează echipa (nimic nu s-a salvat).',
+        jsonb_build_object('ramase', jsonb_array_length(v_rau)));
     END IF;
-    -- 6f. sarcinile pe zi: noi sau cu alt text (inainte / dupa in jurnal, calculate inaintea scrierii, sub lock-ul antetului)
-    SELECT coalesce(jsonb_agg(jsonb_build_object('echipa_id', q.t, 'data', q.zi, 'inainte', z.sarcina, 'dupa', q.s) ORDER BY q.t, q.zi), '[]'::jsonb)
-      INTO v_zile_scrise_j
-      FROM jsonb_to_recordset(v_z) q(t bigint, zi date, s text)
-      LEFT JOIN public.executie_plan_echipe_zile z ON z.echipa_id = q.t AND z.data = q.zi
-     WHERE z.sarcina IS DISTINCT FROM q.s;
-    INSERT INTO public.executie_plan_echipe_zile AS z (echipa_id, data, saptamana_id, proiect_id, luni, sarcina, modificat_de)
-    SELECT q.t, q.zi, r_s.id, v_proiect, v_luni, q.s, v_uid FROM jsonb_to_recordset(v_z) q(t bigint, zi date, s text) ORDER BY q.t, q.zi
-    ON CONFLICT (echipa_id, data) DO UPDATE SET sarcina = EXCLUDED.sarcina, modificat_de = EXCLUDED.modificat_de, modificat_la = now()
-      WHERE z.sarcina IS DISTINCT FROM EXCLUDED.sarcina;
-    GET DIAGNOSTICS v_zile_scrise = ROW_COUNT;
-    IF v_zile_scrise IS DISTINCT FROM jsonb_array_length(v_zile_scrise_j) THEN
-      RAISE EXCEPTION 'Planul de echipe: sarcinile pe zi scrise (%) difera de cele calculate (%); nimic salvat', v_zile_scrise, jsonb_array_length(v_zile_scrise_j);
-    END IF;
-    -- 6g. alocarile noi (sau mutate in alta echipa)
-    WITH cer AS MATERIALIZED (SELECT q.t, q.zi, q.e, q.a FROM jsonb_to_recordset(v_d) q(t bigint, zi date, e integer, a integer)),
-         ins AS (INSERT INTO public.executie_plan_alocari (proiect_id, saptamana_id, luni, echipa_id, data, employee_id, active_id, creat_de)
-                 SELECT v_proiect, r_s.id, v_luni, cer.t, cer.zi, cer.e, cer.a, v_uid FROM cer
-                  WHERE NOT EXISTS (SELECT 1 FROM public.executie_plan_alocari c
-                                     WHERE c.saptamana_id = r_s.id AND c.echipa_id = cer.t AND c.data = cer.zi
-                                       AND coalesce(c.employee_id, 0) = coalesce(cer.e, 0) AND coalesce(c.active_id, 0) = coalesce(cer.a, 0))
-                  ORDER BY cer.zi, cer.e, cer.a
-                 RETURNING echipa_id, data, employee_id, active_id)
-    SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('echipa_id', ins.echipa_id, 'data', ins.data, 'employee_id', ins.employee_id,
-                                                                   'active_id', ins.active_id)) ORDER BY ins.data, ins.employee_id, ins.active_id), '[]'::jsonb)
-      INTO v_adaugate FROM ins;
-    -- mutate = aceeasi resursa, aceeasi zi, scoasa dintr-o echipa si pusa in alta
-    SELECT count(*) INTO v_mutate
-      FROM jsonb_to_recordset(v_scoase) s(data date, employee_id integer, active_id integer)
-      JOIN jsonb_to_recordset(v_adaugate) a(data date, employee_id integer, active_id integer)
-        ON a.data = s.data AND coalesce(a.employee_id, 0) = coalesce(s.employee_id, 0) AND coalesce(a.active_id, 0) = coalesce(s.active_id, 0);
-    -- 7. versiunea: +1 doar daca s-a schimbat ceva
-    IF jsonb_array_length(v_scoase) + jsonb_array_length(v_adaugate) + jsonb_array_length(v_echipe_sterse)
-       + v_zile_sterse + v_zile_scrise + v_echipe_modif + v_echipe_noi > 0 THEN
+    WITH del AS (DELETE FROM public.executie_plan_echipe_zile z WHERE z.echipa_id = ANY (v_diz) RETURNING z.echipa_id, z.data, z.sarcina_tip, z.sarcina_valoare)
+    SELECT coalesce(jsonb_agg(jsonb_build_object('echipa_id', del.echipa_id, 'data', del.data, 'sarcina',
+                      CASE WHEN del.sarcina_tip IS NOT NULL THEN jsonb_build_object('tip', del.sarcina_tip, 'valoare', del.sarcina_valoare) END)
+                    ORDER BY del.echipa_id, del.data), '[]'::jsonb) INTO v_sterse FROM del;
+    WITH del AS (DELETE FROM public.executie_plan_echipe e WHERE e.saptamana_id = r_s.id AND e.id = ANY (v_diz)
+                 RETURNING e.id, e.denumire, e.sarcina_tip, e.sarcina_valoare, e.ordine, e.prima_zi, e.completa)
+    SELECT coalesce(jsonb_agg(jsonb_build_object('id', del.id, 'nume', del.denumire, 'sarcina',
+                      CASE WHEN del.sarcina_tip IS NOT NULL THEN jsonb_build_object('tip', del.sarcina_tip, 'valoare', del.sarcina_valoare) END,
+                      'ordine', del.ordine, 'prima_zi', del.prima_zi, 'completa', del.completa) ORDER BY del.id), '[]'::jsonb)
+      INTO v_j_diz FROM del;
+    -- 7f. bifa „completa” (contractul din echipePlanLogica.js, decizia owner-ului 30.12.2026): echipa SCHIMBATA in diferenta (redenumita, cu
+    --     sarcina schimbata sau cu o mutare de <> la care pleaca / intra in ea = echipeSchimbate()) pierde bifa; apoi intrarile explicite din
+    --     `complete` (la = starea de salvat; {true, true} = rebifata dupa schimbare). Cine / cand = serverul (auth.uid(), now()), doar la o
+    --     intrare explicita care bifeaza; bifa pastrata ramane cu cine / cand-ul ei.
+    WITH sch AS (SELECT x.id FROM jsonb_to_recordset(v_dif -> 'redenumite') x(id text)
+                 UNION SELECT x.id FROM jsonb_to_recordset(v_dif -> 'sarcini') x(id text)
+                 UNION SELECT q.de FROM jsonb_to_recordset(v_m) q(de text, la text) WHERE q.de IS DISTINCT FROM q.la AND q.de IS NOT NULL
+                 UNION SELECT q.la FROM jsonb_to_recordset(v_m) q(de text, la text) WHERE q.de IS DISTINCT FROM q.la AND q.la IS NOT NULL),
+         ex AS (SELECT x.id, x.la FROM jsonb_to_recordset(v_dif -> 'complete') x(id text, la boolean)),
+         t AS (SELECT (v_real ->> k.id)::bigint AS eid, ex.la AS explicit, sch.id IS NOT NULL AS schimbata
+                 FROM (SELECT sch.id FROM sch UNION SELECT ex.id FROM ex) k LEFT JOIN sch ON sch.id = k.id LEFT JOIN ex ON ex.id = k.id
+                WHERE k.id = ANY (v_fin)),
+         cur AS (SELECT e.id, e.completa AS de, coalesce(t.explicit, CASE WHEN t.schimbata THEN false ELSE e.completa END) AS la, t.explicit IS NOT NULL AS ex
+                   FROM t JOIN public.executie_plan_echipe e ON e.id = t.eid AND e.saptamana_id = r_s.id),
+         upd AS (UPDATE public.executie_plan_echipe e
+                    SET completa = cur.la,
+                        completa_de = CASE WHEN NOT cur.la THEN NULL WHEN cur.ex THEN v_uid ELSE e.completa_de END,
+                        completa_la = CASE WHEN NOT cur.la THEN NULL WHEN cur.ex THEN now() ELSE e.completa_la END,
+                        modificat_de = v_uid, modificat_la = now()
+                   FROM cur WHERE e.id = cur.id AND (cur.la IS DISTINCT FROM cur.de OR cur.ex)
+                 RETURNING e.id, cur.de, cur.la, cur.ex)
+    SELECT coalesce(jsonb_agg(jsonb_build_object('id', upd.id, 'de', upd.de, 'la', upd.la, 'explicit', upd.ex) ORDER BY upd.id), '[]'::jsonb)
+      INTO v_j_com FROM upd;
+    SET CONSTRAINTS public.executie_plan_echipe_nume_uq IMMEDIATE;
+    -- 8. versiunea: +1 la materializare sau daca s-a schimbat ceva
+    IF v_mat OR jsonb_array_length(v_j_noi) + jsonb_array_length(v_j_diz) + jsonb_array_length(v_j_ren) + jsonb_array_length(v_j_sar)
+                + jsonb_array_length(v_j_com) + v_n_mut > 0 THEN
       UPDATE public.executie_plan_saptamani s SET versiune = s.versiune + 1, modificat_de = v_uid, modificat_la = now()
        WHERE s.id = r_s.id RETURNING s.versiune INTO v_versiune_noua;
     ELSE
       v_versiune_noua := r_s.versiune;
     END IF;
-    -- 8. operatia (cheia) + jurnalul, in aceeasi tranzactie (campurile apelantului nu pot acoperi cheile nucleului)
-    v_rezultat := coalesce(p_extra, '{}'::jsonb) || jsonb_build_object('ok', true, 'deja', false, 'tip', p_tip, 'proiect_id', v_proiect, 'luni', v_luni,
-      'saptamana_id', r_s.id, 'versiune', v_versiune_noua, 'echipe_noi', v_refs,
-      'modificari', jsonb_build_object('alocari_adaugate', jsonb_array_length(v_adaugate) - v_mutate,
-                                       'alocari_scoase', jsonb_array_length(v_scoase) - v_mutate, 'alocari_mutate', v_mutate,
-                                       'echipe_noi', v_echipe_noi, 'echipe_sterse', jsonb_array_length(v_echipe_sterse),
-                                       'echipe_modificate', v_echipe_modif, 'sarcini_pe_zi', v_zile_sterse + v_zile_scrise));
-    INSERT INTO public.executie_plan_operatii (autor_id, cheie, amprenta, tip, proiect_id, luni, saptamana_id, versiune_inainte, versiune_dupa, rezultat)
-    VALUES (v_uid, v_cheie, p_amprenta, p_tip, v_proiect, v_luni, r_s.id, r_s.versiune, v_versiune_noua, v_rezultat)
+    -- 9. operatia (cheia) + jurnalul, in aceeasi tranzactie
+    v_rezultat := jsonb_build_object('ok', true, 'deja', false, 'proiect_id', v_proiect, 'luni', v_luni,
+      'saptamana_id', r_s.id, 'versiune', v_versiune_noua, 'echipe_noi', v_noi,
+      'echipe_preluate', CASE WHEN v_mat THEN v_harta ELSE '{}'::jsonb END,
+      'preluat_din', CASE WHEN v_mat AND v_src_id IS NOT NULL THEN to_jsonb(v_src_luni + 6) ELSE 'null'::jsonb END,
+      'modificari', jsonb_build_object('materializata', v_mat, 'alocari_preluate', v_n_mat,
+                                       'echipe_noi', jsonb_array_length(v_j_noi), 'echipe_dizolvate', jsonb_array_length(v_j_diz),
+                                       'echipe_redenumite', jsonb_array_length(v_j_ren), 'sarcini', jsonb_array_length(v_j_sar),
+                                       'sarcini_zi_fixate', jsonb_array_length(v_fixate), 'mutari', v_n_mut,
+                                       'complete_puse', (SELECT count(*) FROM jsonb_array_elements(v_j_com) c WHERE (c ->> 'la')::boolean AND NOT (c ->> 'de')::boolean),
+                                       'complete_scoase', (SELECT count(*) FROM jsonb_array_elements(v_j_com) c WHERE (c ->> 'de')::boolean AND NOT (c ->> 'la')::boolean)));
+    INSERT INTO public.executie_plan_operatii (autor_id, cheie, amprenta, proiect_id, luni, saptamana_id, versiune_inainte, versiune_dupa, rezultat)
+    VALUES (v_uid, v_cheie, p_amprenta, v_proiect, v_luni, r_s.id, r_s.versiune, v_versiune_noua, v_rezultat)
     RETURNING id INTO v_op;
-    INSERT INTO public.executie_plan_jurnal (operatie_id, proiect_id, saptamana_id, luni, tip, luni_sursa, autor_id, versiune_inainte, versiune_dupa,
-                                             alocari_scoase, alocari_adaugate, echipe, sarcini_zi)
-    VALUES (v_op, v_proiect, r_s.id, v_luni, p_tip, CASE WHEN p_tip = 'copiaza' THEN p_luni_sursa END, v_uid, r_s.versiune, v_versiune_noua,
-            v_scoase, v_adaugate, jsonb_build_object('noi', v_echipe_noi_j, 'sterse', v_echipe_sterse, 'modificate', v_echipe_modificate),
-            jsonb_build_object('scoase', v_zile_scoase, 'scrise', v_zile_scrise_j));
+    INSERT INTO public.executie_plan_jurnal (operatie_id, proiect_id, saptamana_id, luni, autor_id, versiune_inainte, versiune_dupa,
+                                             preluare, echipe, mutari, sarcini_zi)
+    VALUES (v_op, v_proiect, r_s.id, v_luni, v_uid, r_s.versiune, v_versiune_noua, v_preluare,
+            jsonb_build_object('noi', v_j_noi, 'dizolvate', v_j_diz, 'redenumite', v_j_ren, 'sarcini', v_j_sar, 'complete', v_j_com),
+            v_j_mut, jsonb_build_object('fixate', v_fixate, 'sterse', v_sterse));
     RETURN v_rezultat;
   EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
     -- refuz CERT (nimic scris: subtranzactia e anulata, iar eroarea anuleaza tot apelul); PT409 = HTTP 409, nu 500 (L05)
@@ -905,9 +1210,10 @@ BEGIN
   RETURN NULL;
 END $fn$;
 
--- ── 4. RPC-urile publice (SECURITY DEFINER, EXECUTE doar authenticated) ─────────────────────────────────────────────────────────────────
--- Citirea: saptamana (stare) + disponibilitatea resurselor ei si, optional, a unor resurse-candidat (p_resurse = {employee_ids, active_ids},
--- cel mult 1.000 din fiecare). Dreptul: citire pe proiect (fn_executie_nod_drept(p, false)); proiect inexistent = acelasi refuz.
+-- ── 5. RPC-urile publice (SECURITY DEFINER, EXECUTE doar authenticated) ─────────────────────────────────────────────────────────────────
+-- Citirea: saptamana (salvata sau preluata, fara nicio scriere) + disponibilitatea resurselor ei si, optional, a unor resurse-candidat
+-- (p_resurse = {employee_ids, active_ids}, cel mult 1.000 din fiecare) + listele (pontaj, alimentari). Dreptul: citire pe proiect
+-- (fn_executie_nod_drept(p, false)); proiect inexistent = acelasi refuz.
 CREATE FUNCTION public.fn_executie_plan_citeste(p_proiect bigint, p_luni date, p_resurse jsonb DEFAULT NULL) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
 DECLARE v_emp integer[]; v_act integer[];
@@ -923,13 +1229,17 @@ BEGIN
   END IF;
   IF p_resurse IS NOT NULL THEN
     IF jsonb_typeof(p_resurse) IS DISTINCT FROM 'object'
-       OR EXISTS (SELECT 1 FROM jsonb_object_keys(p_resurse) k WHERE k NOT IN ('employee_ids', 'active_ids'))
+       OR EXISTS (SELECT 1 FROM jsonb_object_keys(CASE WHEN jsonb_typeof(p_resurse) = 'object' THEN p_resurse ELSE '{}'::jsonb END) k
+                   WHERE k NOT IN ('employee_ids', 'active_ids'))
        OR (p_resurse ? 'employee_ids' AND (jsonb_typeof(p_resurse -> 'employee_ids') IS DISTINCT FROM 'array'
-                                           OR jsonb_array_length(p_resurse -> 'employee_ids') > 1000))
+                                           OR jsonb_array_length(CASE WHEN jsonb_typeof(p_resurse -> 'employee_ids') = 'array' THEN p_resurse -> 'employee_ids' ELSE '[]'::jsonb END) > 1000))
        OR (p_resurse ? 'active_ids' AND (jsonb_typeof(p_resurse -> 'active_ids') IS DISTINCT FROM 'array'
-                                         OR jsonb_array_length(p_resurse -> 'active_ids') > 1000))
-       OR EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(p_resurse -> 'employee_ids', '[]'::jsonb)) x(v)
-                   WHERE public.fn_executie_plan_id(x.v, 2147483647) IS NULL)
+                                         OR jsonb_array_length(CASE WHEN jsonb_typeof(p_resurse -> 'active_ids') = 'array' THEN p_resurse -> 'active_ids' ELSE '[]'::jsonb END) > 1000)) THEN
+      PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_RESURSE_INVALIDE',
+        'Lista de resurse pentru disponibilitate nu are forma așteptată ({employee_ids: [...], active_ids: [...]}, cel mult 1.000 din fiecare).');
+    END IF;
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(p_resurse -> 'employee_ids', '[]'::jsonb)) x(v)
+                WHERE public.fn_executie_plan_id(x.v, 2147483647) IS NULL)
        OR EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(p_resurse -> 'active_ids', '[]'::jsonb)) x(v)
                    WHERE public.fn_executie_plan_id(x.v, 2147483647) IS NULL) THEN
       PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_RESURSE_INVALIDE',
@@ -941,7 +1251,8 @@ BEGIN
   RETURN jsonb_build_object('ok', true) || public.fn_executie_plan_raspuns(p_proiect, p_luni, v_emp, v_act);
 END $fn$;
 
--- Salvarea: starea COMPLETA a saptamanii (echipe + sarcini pe zi + alocari), atomic. Dreptul: scriere pe proiect.
+-- Salvarea: diferenta fata de planul citit (forma lui diferente()), atomic; prima salvare a unei saptamani preluate o materializeaza.
+-- Dreptul: scriere pe proiect.
 CREATE FUNCTION public.fn_executie_plan_salveaza_lot(p_cerere jsonb) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '1s' AS $fn$
 DECLARE v_rez jsonb;
@@ -953,96 +1264,23 @@ BEGIN
   IF public.fn_executie_nod_drept((p_cerere ->> 'proiect_id')::bigint, true) IS NOT TRUE THEN
     PERFORM public.fn_executie_plan_refuz('42501', 'PLAN_FARA_DREPT', 'Nu ai drept să modifici planul de echipe al acestui proiect.');
   END IF;
-  v_rez := public.fn_executie_plan_aplica(p_cerere, 'salveaza', encode(sha256(convert_to(p_cerere::text, 'UTF8')), 'hex'), NULL, NULL);
+  v_rez := public.fn_executie_plan_aplica(p_cerere, encode(sha256(convert_to(p_cerere::text, 'UTF8')), 'hex'));
   RETURN v_rez || public.fn_executie_plan_raspuns((v_rez ->> 'proiect_id')::bigint, (v_rez ->> 'luni')::date, NULL, NULL);
 END $fn$;
 
--- Copierea: echipele (denumire, ordine, sarcini) si alocarile saptamanii sursa, mutate cu acelasi numar de zile, intr-o saptamana-tinta GOALA;
--- zilele-tinta deja trecute se sar (planul trecutului nu se scrie). Trece prin acelasi nucleu (validare + aplicare) ca salvarea.
--- Cererea: {proiect_id, luni_sursa, luni_tinta, versiune (a tintei; 0 = nesalvata), cheie}.
--- Retrimiterea cu aceeasi cheie (L04) e recunoscuta INAINTEA citirii sursei: dupa o copiere comisa, sursa poate fi golita / schimbata intre timp,
--- iar retry-ul identic intoarce tot rezultatul pastrat (inclusiv alocari_sarite_trecut), nu PLAN_SURSA_GOALA.
-CREATE FUNCTION public.fn_executie_plan_copiaza_saptamana(p_cerere jsonb) RETURNS jsonb
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '1s' AS $fn$
-DECLARE
-  v_proiect bigint; v_sursa date; v_tinta date; v_delta integer; v_azi date := public.fn_executie_plan_azi(); v_p jsonb; v_rez jsonb;
-  v_sarite integer; v_amprenta text := encode(sha256(convert_to(p_cerere::text, 'UTF8')), 'hex');
-  r_op public.executie_plan_operatii%ROWTYPE; v_gasit boolean := false;
-BEGIN
-  IF auth.uid() IS NULL THEN
-    PERFORM public.fn_executie_plan_refuz('42501', 'PLAN_FARA_CONT', 'Nu ești autentificat.');
-  END IF;
-  IF p_cerere IS NULL OR jsonb_typeof(p_cerere) IS DISTINCT FROM 'object'
-     OR (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(p_cerere) k) IS DISTINCT FROM ARRAY['cheie', 'luni_sursa', 'luni_tinta', 'proiect_id', 'versiune']
-     OR public.fn_executie_plan_id(p_cerere -> 'proiect_id', 9223372036854775807) IS NULL
-     OR jsonb_typeof(p_cerere -> 'versiune') IS DISTINCT FROM 'number' OR (p_cerere ->> 'versiune') !~ '^(0|[1-9][0-9]{0,14})$'
-     OR jsonb_typeof(p_cerere -> 'cheie') IS DISTINCT FROM 'string'
-     OR (p_cerere ->> 'cheie') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
-    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_CERERE_INVALIDA',
-      'Cererea de copiere nu are forma așteptată (proiect_id, luni_sursa, luni_tinta, versiune, cheie).');
-  END IF;
-  v_sursa := public.fn_executie_plan_data(p_cerere -> 'luni_sursa');
-  v_tinta := public.fn_executie_plan_data(p_cerere -> 'luni_tinta');
-  IF v_sursa IS NULL OR v_tinta IS NULL OR EXTRACT(ISODOW FROM v_sursa) <> 1 OR EXTRACT(ISODOW FROM v_tinta) <> 1 OR v_sursa = v_tinta THEN
-    PERFORM public.fn_executie_plan_refuz('PT400', 'PLAN_LUNI_INVALIDA', 'Alege două săptămâni diferite, fiecare prin ziua ei de luni (AAAA-LL-ZZ).');
-  END IF;
-  v_proiect := (p_cerere ->> 'proiect_id')::bigint;
-  IF public.fn_executie_nod_drept(v_proiect, true) IS NOT TRUE THEN
-    PERFORM public.fn_executie_plan_refuz('42501', 'PLAN_FARA_DREPT', 'Nu ai drept să modifici planul de echipe al acestui proiect.');
-  END IF;
-  -- cheia cererii (acelasi lock ca in nucleu, reintrant in tranzactie): operatia deja comisa = rezultatul ei, fara recitirea sursei
-  BEGIN
-    PERFORM pg_advisory_xact_lock(hashtextextended('executie_plan.cheie:' || auth.uid()::text || ':' || (p_cerere ->> 'cheie'), 0));
-    SELECT * INTO r_op FROM public.executie_plan_operatii o WHERE o.autor_id = auth.uid() AND o.cheie = (p_cerere ->> 'cheie')::uuid;
-    v_gasit := FOUND;
-  EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
-    PERFORM public.fn_executie_plan_refuz('PT409', 'PLAN_OCUPAT',
-      'Planul acestei săptămâni e salvat chiar acum de altcineva. Încearcă din nou peste câteva secunde (nimic nu s-a schimbat).');
-  END;
-  IF v_gasit THEN
-    IF r_op.amprenta IS DISTINCT FROM v_amprenta OR r_op.tip IS DISTINCT FROM 'copiaza' THEN
-      PERFORM public.fn_executie_plan_refuz('PT409', 'PLAN_CHEIE_ALT_CONTINUT',
-        'Cheia acestei cereri a fost deja folosită pentru o altă modificare. Reîncarcă planul și refă modificarea.');
-    END IF;
-    RETURN r_op.rezultat || jsonb_build_object('deja', true)
-           || public.fn_executie_plan_raspuns((r_op.rezultat ->> 'proiect_id')::bigint, (r_op.rezultat ->> 'luni')::date, NULL, NULL);
-  END IF;
-  v_delta := v_tinta - v_sursa;
-  -- cererea de salvare echivalenta (aceeasi forma ca a ecranului; echipele sursei devin echipe noi, ref = 's<id sursa>')
-  -- si contorul alocarilor sarite (zilele tinta < azi), in ACEEASI instructiune = aceeasi fotografie a sursei
-  SELECT jsonb_build_object('proiect_id', v_proiect, 'luni', v_tinta, 'versiune', (p_cerere ->> 'versiune')::bigint, 'cheie', p_cerere ->> 'cheie',
-    'echipe', coalesce((SELECT jsonb_agg(jsonb_build_object('id', NULL, 'ref', 's' || e.id, 'denumire', e.denumire, 'ordine', e.ordine, 'sarcina', e.sarcina,
-        'zile', coalesce((SELECT jsonb_agg(jsonb_build_object('data', z.data + v_delta, 'sarcina', z.sarcina) ORDER BY z.data)
-                            FROM public.executie_plan_echipe_zile z WHERE z.echipa_id = e.id AND z.data + v_delta >= v_azi), '[]'::jsonb),
-        'alocari', coalesce((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('data', a.data + v_delta, 'employee_id', a.employee_id, 'active_id', a.active_id))
-                                              ORDER BY a.data, a.employee_id, a.active_id)
-                               FROM public.executie_plan_alocari a WHERE a.echipa_id = e.id AND a.data + v_delta >= v_azi), '[]'::jsonb))
-      ORDER BY e.ordine, e.id)
-      FROM public.executie_plan_echipe e JOIN public.executie_plan_saptamani s ON s.id = e.saptamana_id
-     WHERE s.proiect_id = v_proiect AND s.luni = v_sursa), '[]'::jsonb)),
-         (SELECT count(*)::integer FROM public.executie_plan_alocari a JOIN public.executie_plan_saptamani s ON s.id = a.saptamana_id
-           WHERE s.proiect_id = v_proiect AND s.luni = v_sursa AND a.data + v_delta < v_azi)
-    INTO v_p, v_sarite;
-  IF jsonb_array_length(v_p -> 'echipe') = 0 THEN
-    PERFORM public.fn_executie_plan_refuz('PT422', 'PLAN_SURSA_GOALA', 'Săptămâna din care copiezi nu are nicio echipă.');
-  END IF;
-  PERFORM public.fn_executie_plan_valideaza(v_p);
-  v_rez := public.fn_executie_plan_aplica(v_p, 'copiaza', v_amprenta, v_sursa, jsonb_build_object('alocari_sarite_trecut', v_sarite));
-  RETURN v_rez || public.fn_executie_plan_raspuns((v_rez ->> 'proiect_id')::bigint, (v_rez ->> 'luni')::date, NULL, NULL);
-END $fn$;
-
--- ── 5. Drepturile functiilor (Supabase da implicit EXECUTE la anon / authenticated / service_role: se retrag explicit) ─────────────────────
+-- ── 6. Drepturile functiilor (Supabase da implicit EXECUTE la anon / authenticated / service_role: se retrag explicit) ─────────────────────
 REVOKE ALL ON FUNCTION public.trg_executie_plan_doar_adaugare(), public.fn_executie_plan_refuz(text, text, text, jsonb),
-  public.fn_executie_plan_azi(), public.fn_executie_plan_data(jsonb), public.fn_executie_plan_text_ok(text, integer, boolean),
-  public.fn_executie_plan_id(jsonb, bigint), public.fn_executie_plan_valideaza(jsonb), public.fn_executie_plan_stare(bigint, date),
-  public.fn_executie_plan_disponibilitate(bigint, date, integer[], integer[]), public.fn_executie_plan_raspuns(bigint, date, integer[], integer[]),
-  public.fn_executie_plan_aplica(jsonb, text, text, date, jsonb), public.fn_executie_plan_citeste(bigint, date, jsonb),
-  public.fn_executie_plan_salveaza_lot(jsonb), public.fn_executie_plan_copiaza_saptamana(jsonb)
+  public.fn_executie_plan_azi(), public.fn_executie_plan_data(jsonb), public.fn_executie_plan_chei(jsonb),
+  public.fn_executie_plan_text_ok(text, integer), public.fn_executie_plan_id(jsonb, bigint), public.fn_executie_plan_canonic(text),
+  public.fn_executie_plan_sarcina_ok(jsonb), public.fn_executie_plan_valideaza(jsonb), public.fn_executie_plan_sursa(bigint, date),
+  public.fn_executie_plan_membri(date, bigint, boolean, integer[], integer[]), public.fn_executie_plan_stare(bigint, date),
+  public.fn_executie_plan_disponibilitate(bigint, date, integer[], integer[]), public.fn_executie_plan_liste(bigint, date, integer[]),
+  public.fn_executie_plan_raspuns(bigint, date, integer[], integer[]), public.fn_executie_plan_aplica(jsonb, text),
+  public.fn_executie_plan_citeste(bigint, date, jsonb), public.fn_executie_plan_salveaza_lot(jsonb)
   FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.fn_executie_plan_citeste(bigint, date, jsonb), public.fn_executie_plan_salveaza_lot(jsonb),
-  public.fn_executie_plan_copiaza_saptamana(jsonb) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_executie_plan_citeste(bigint, date, jsonb), public.fn_executie_plan_salveaza_lot(jsonb) TO authenticated;
 
--- ── 6. Postconditii ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+-- ── 7. Postconditii ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 DO $post$
 DECLARE s text; v_acl text[]; r record;
 BEGIN
@@ -1051,7 +1289,7 @@ BEGIN
   END IF;
   -- structura tabelelor: exact cea revizuita (aceeasi amprenta o cere revenirea)
   s := pg_temp.structura_20270328a();
-  IF md5(s) IS DISTINCT FROM 'e0d56d0713b27e35132d682c72f2879b' THEN
+  IF md5(s) IS DISTINCT FROM '708747458e805afd6a93a8c57eba8115' THEN
     RAISE EXCEPTION '20270328a post: structura tabelelor planului difera de cea revizuita (md5 %): %', md5(s), s;
   END IF;
   -- tabelele: proprietar postgres, RLS activ (fara FORCE), drepturile exacte (SELECT doar authenticated, pe 5 tabele; operatii: nimic)
@@ -1101,31 +1339,39 @@ BEGIN
                      || 'executie_plan_operatii.executie_plan_operatii_imuabil:27:O:trg_executie_plan_doar_adaugare():0:true' THEN
     RAISE EXCEPTION '20270328a post: trigger-ele tabelelor planului nu sunt cele declarate (%)', s;
   END IF;
-  -- unicitatea pe zi in acelasi proiect: cei doi indecsi unici partiali, exact
+  -- unicitatea pe zi in acelasi proiect (indecsii unici partiali) si numele unic pe saptamana (constrangerea amanabila), exact
   IF (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY c.relname) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
        WHERE i.indrelid = 'public.executie_plan_alocari'::regclass AND i.indisunique AND NOT i.indisprimary AND i.indisvalid)
      IS DISTINCT FROM 'CREATE UNIQUE INDEX executie_plan_alocari_om_zi_uq ON public.executie_plan_alocari USING btree (proiect_id, data, employee_id) WHERE (employee_id IS NOT NULL)'
-                   || ' | CREATE UNIQUE INDEX executie_plan_alocari_utilaj_zi_uq ON public.executie_plan_alocari USING btree (proiect_id, data, active_id) WHERE (active_id IS NOT NULL)' THEN
-    RAISE EXCEPTION '20270328a post: unicitatea „o resursa o data pe zi in proiect” nu are indecsii declarati';
+                   || ' | CREATE UNIQUE INDEX executie_plan_alocari_utilaj_zi_uq ON public.executie_plan_alocari USING btree (proiect_id, data, active_id) WHERE (active_id IS NOT NULL)'
+     OR (SELECT pg_get_constraintdef(k.oid) || ' ' || k.condeferrable::text || '/' || k.condeferred::text FROM pg_constraint k
+          WHERE k.conrelid = 'public.executie_plan_echipe'::regclass AND k.conname = 'executie_plan_echipe_nume_uq')
+        IS DISTINCT FROM 'UNIQUE (saptamana_id, denumire_canonica) DEFERRABLE true/false' THEN
+    RAISE EXCEPTION '20270328a post: unicitatea „o resursa o data pe zi in proiect” / „nume unic pe saptamana” nu are forma declarata';
   END IF;
-  -- functiile: proprietar postgres, limbajul, volatilitatea, tipul intors, DEFINER doar cele 3 RPC-uri, proconfig EXACT (search_path; la cele
-  -- doua RPC-uri de scriere si lock_timeout = 1s), EXECUTE exact
+  -- functiile: proprietar postgres, limbajul, volatilitatea, tipul intors, DEFINER doar cele 2 RPC-uri, proconfig EXACT (search_path; la
+  -- salvare si lock_timeout = 1s), EXECUTE exact
   FOR r IN SELECT * FROM (VALUES
-      ('public.trg_executie_plan_doar_adaugare()', 'plpgsql', 'v', 'trigger', false, false),
-      ('public.fn_executie_plan_refuz(text, text, text, jsonb)', 'plpgsql', 'v', 'void', false, false),
-      ('public.fn_executie_plan_azi()', 'sql', 's', 'date', false, false),
-      ('public.fn_executie_plan_data(jsonb)', 'plpgsql', 'i', 'date', false, false),
-      ('public.fn_executie_plan_text_ok(text, integer, boolean)', 'sql', 'i', 'boolean', false, false),
-      ('public.fn_executie_plan_id(jsonb, bigint)', 'sql', 'i', 'bigint', false, false),
-      ('public.fn_executie_plan_valideaza(jsonb)', 'plpgsql', 's', 'void', false, false),
-      ('public.fn_executie_plan_stare(bigint, date)', 'sql', 's', 'jsonb', false, false),
-      ('public.fn_executie_plan_disponibilitate(bigint, date, integer[], integer[])', 'sql', 's', 'jsonb', false, false),
-      ('public.fn_executie_plan_raspuns(bigint, date, integer[], integer[])', 'sql', 's', 'jsonb', false, false),
-      ('public.fn_executie_plan_aplica(jsonb, text, text, date, jsonb)', 'plpgsql', 'v', 'jsonb', false, false),
-      ('public.fn_executie_plan_citeste(bigint, date, jsonb)', 'plpgsql', 's', 'jsonb', true, false),
-      ('public.fn_executie_plan_salveaza_lot(jsonb)', 'plpgsql', 'v', 'jsonb', true, true),
-      ('public.fn_executie_plan_copiaza_saptamana(jsonb)', 'plpgsql', 'v', 'jsonb', true, true)
-    ) v(semnatura, limbaj, volatil, intoarce, rpc, cu_lock) LOOP
+      ('public.trg_executie_plan_doar_adaugare()', 'plpgsql', 'v', 'trigger', false, false, false),
+      ('public.fn_executie_plan_refuz(text, text, text, jsonb)', 'plpgsql', 'v', 'void', false, false, false),
+      ('public.fn_executie_plan_azi()', 'sql', 's', 'date', false, false, false),
+      ('public.fn_executie_plan_data(jsonb)', 'plpgsql', 'i', 'date', false, false, false),
+      ('public.fn_executie_plan_chei(jsonb)', 'plpgsql', 'i', 'text[]', false, false, false),
+      ('public.fn_executie_plan_text_ok(text, integer)', 'sql', 'i', 'boolean', false, false, false),
+      ('public.fn_executie_plan_id(jsonb, bigint)', 'sql', 'i', 'bigint', false, false, false),
+      ('public.fn_executie_plan_canonic(text)', 'sql', 'i', 'text', false, false, false),
+      ('public.fn_executie_plan_sarcina_ok(jsonb)', 'plpgsql', 'i', 'boolean', false, false, false),
+      ('public.fn_executie_plan_valideaza(jsonb)', 'plpgsql', 's', 'void', false, false, false),
+      ('public.fn_executie_plan_sursa(bigint, date)', 'sql', 's', 'bigint', false, false, false),
+      ('public.fn_executie_plan_membri(date, bigint, boolean, integer[], integer[])', 'sql', 's', 'record', false, false, true),
+      ('public.fn_executie_plan_stare(bigint, date)', 'sql', 's', 'jsonb', false, false, false),
+      ('public.fn_executie_plan_disponibilitate(bigint, date, integer[], integer[])', 'sql', 's', 'jsonb', false, false, false),
+      ('public.fn_executie_plan_liste(bigint, date, integer[])', 'sql', 's', 'jsonb', false, false, false),
+      ('public.fn_executie_plan_raspuns(bigint, date, integer[], integer[])', 'sql', 's', 'jsonb', false, false, false),
+      ('public.fn_executie_plan_aplica(jsonb, text)', 'plpgsql', 'v', 'jsonb', false, false, false),
+      ('public.fn_executie_plan_citeste(bigint, date, jsonb)', 'plpgsql', 's', 'jsonb', true, false, false),
+      ('public.fn_executie_plan_salveaza_lot(jsonb)', 'plpgsql', 'v', 'jsonb', true, true, false)
+    ) v(semnatura, limbaj, volatil, intoarce, rpc, cu_lock, multime) LOOP
     SELECT array_agg(q.x ORDER BY q.x COLLATE "C") INTO v_acl FROM (
       SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type || '|' || a.is_grantable::text AS x
         FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
@@ -1134,7 +1380,7 @@ BEGIN
        OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure(r.semnatura)
                          AND pg_get_userbyid(p.proowner) = 'postgres'
                          AND p.prolang = (SELECT l.oid FROM pg_language l WHERE l.lanname = r.limbaj)
-                         AND p.provolatile = r.volatil AND format_type(p.prorettype, NULL) = r.intoarce AND NOT p.proretset
+                         AND p.provolatile = r.volatil AND format_type(p.prorettype, NULL) = r.intoarce AND p.proretset = r.multime
                          AND p.prosecdef = r.rpc AND p.prokind = 'f'
                          AND p.proconfig IS NOT DISTINCT FROM (CASE WHEN r.cu_lock THEN ARRAY['search_path=public, pg_temp', 'lock_timeout=1s']
                                                                   ELSE ARRAY['search_path=public, pg_temp'] END))
@@ -1145,8 +1391,8 @@ BEGIN
   END LOOP;
   -- nicio alta functie a planului in afara listei
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
-        AND (p.proname LIKE 'fn\_executie\_plan\_%' OR p.proname LIKE 'trg\_executie\_plan\_%')) <> 14 THEN
-    RAISE EXCEPTION '20270328a post: numarul functiilor planului difera de cel declarat (14)';
+        AND (p.proname LIKE 'fn\_executie\_plan\_%' OR p.proname LIKE 'trg\_executie\_plan\_%')) <> 19 THEN
+    RAISE EXCEPTION '20270328a post: numarul functiilor planului difera de cel declarat (19)';
   END IF;
   -- tabelele sunt goale (nicio data scrisa de migrare)
   IF EXISTS (SELECT 1 FROM public.executie_plan_saptamani) OR EXISTS (SELECT 1 FROM public.executie_plan_operatii) THEN
