@@ -290,9 +290,8 @@ export default function EchipeTab({ proiect, client, isOwner = false, vede = ved
   const ziServer = useCallback((z, { anunta = true } = {}) => {
     if (aziServer.current === null) return   // fără server (modul de azi / sintetic): ziua rămâne a ceasului
     const n = ziMaiNoua(aziServer.current, z)
-    if (n === aziServer.current) return
     aziServer.current = n
-    if (n !== aziRef.current) {
+    if (n !== aziRef.current) {   // și când ziua era știută, dar ecranul arăta alta (jak r3): afișarea se aliniază mereu cu ultima zi a serverului
       aziRef.current = n; setAzi(n)
       if (anunta) arata(`A trecut miezul nopții: azi e ${numeZi(n)}; zilele de dinainte nu se mai schimbă. Modificările nesalvate au rămas pe ecran.`, 'info')
     }
@@ -380,6 +379,10 @@ export default function EchipeTab({ proiect, client, isOwner = false, vede = ved
           const server = cs.disponibil ? { disponibil: true, versiune: st.versiune, sursa: st.sursa, poateScrie: cs.raspuns.poate_scrie, modificatLa: st.modificat_la,
             saptamanaId: st.saptamana_id, preluatDin: st.preluat_din } : { disponibil: false }
           rez = { plan0: r.plan, planBaza: r.plan, ctx: r.ctx, corectii: r.corectii, liste: r.liste, server }
+          // ziua serverului poate să fi avansat cât s-au citit listele (o reverificare pornită înainte de încărcare): propunerea, ziua selectată și
+          // zilele 🔒 pornesc de la ultima zi cunoscută, nu de la cea de la începutul încărcării (jak r3)
+          if (!cititor.current.curent(g)) return
+          if (cs.disponibil) aziAcum = ziMaiNoua(aziAcum, aziServer.current)
           // fără plan în server (nici salvat, nici de preluat): propunerea din pontaj se salvează ca echipe NOI peste planul gol
           if (cs.disponibil && !simulare && st.versiune === 0 && st.sursa === null) rez = { ...rez, plan0: propunereNoua(r.plan, aziAcum), planBaza: planGol(r.plan) }
         }

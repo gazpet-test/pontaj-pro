@@ -1535,6 +1535,28 @@ dom('EchipeTab — jak r2: ziua serverului, trecutul din baza citită, schimbăr
     expect(u.q('zi-2').textContent).toMatch(/^🔒/)
     expect(server.apeluriSalvare).toEqual([]); expect(c.scrieri).toEqual([])
   })
+  it('P2 (jak r3): ziua serverului avansează (reverificare în zbor) cât se încarcă planul: ecranul rămâne pe ziua nouă, propunerea nu pune nimic pe ziua trecută', async () => {
+    const { server } = cuServer()
+    let deschide = null, blocheaza = false
+    const lacat = () => { let f; const p = new Promise(x => { f = x }); return [p, f] }
+    const [listele, dauListele] = lacat()
+    const T = tabeleDeBaza(); T.profiles = [{ id: 'uid-sintetic', name: 'Cont Test' }]
+    const c = clientFals({ T, server, poarta: () => (blocheaza ? listele : null) })
+    const u = await monteaza(c); await u.apasa(u.q('sapt-inainte'))
+    // reverificarea pleacă și rămâne în zbor
+    const citeste = server.citeste
+    server.citeste = a => { const [p, f] = lacat(); deschide = f; return p.then(() => citeste(a)) }
+    await u.fereastra('focus'); expect(deschide).not.toBeNull(); server.citeste = citeste
+    // reîncărcarea primește miercuri, apoi așteaptă listele
+    blocheaza = true; await u.apasa(u.q('sapt-inapoi'))
+    server.azi = '2027-03-25'; await u.act(async () => { deschide() }); await u.asteapta()   // reverificarea răspunde: joi
+    blocheaza = false; await u.act(async () => { dauListele() }); await u.asteapta(); await u.asteapta()
+    expect(u.q('zi-2').textContent).toMatch(/^🔒/); expect(u.q('zi-3').textContent).not.toMatch(/🔒/)
+    expect(u.q('trecut-nesalvat')).toBeNull()
+    await u.apasa(u.q('buton-salveaza'))
+    expect(u.q('banda-salvare')).toBeNull(); expect(server.saptamani[LUNI].versiune).toBe(1)
+    expect(server.apeluriSalvare.at(-1).diferente.mutari.every(m => m.zi >= '2027-03-25')).toBe(true)
+  })
   it('P2 (cazul jak): T3 în bază → T4 miercuri, nesalvat → T5 joi: miercuri arată T3 (ca serverul), nu T4; după salvare + recitire = același ecran', async () => {
     const { server, c } = cuServer({ saptamani: saptamanaCurenta() }); const u = await monteaza(c)
     const sarcina = async (t) => { await u.apasa(u.q('edit-21')); await u.scrieText(u.q('antet-sarcina'), t); await u.apasa(u.q('antet-salveaza')) }
