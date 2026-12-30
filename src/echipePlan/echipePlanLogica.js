@@ -1,0 +1,623 @@
+// echipePlanLogica.js — logica PURĂ a filei „👥 Echipe” din Execuție (planificarea oamenilor, utilajelor și mașinilor pe echipe, pe o săptămână,
+// cu modificări pe zi). Fără React și fără client Supabase: se testează direct (echipePlanLogica.test.js).
+// DOAR planificare: nimic de aici nu scrie pontaj, alocări de utilaje (logistica_alocari) sau alocări de personal (executie_alocari_personal).
+//
+// Starea planului (imuabilă: fiecare operație întoarce un plan NOU; o operație refuzată întoarce EXACT obiectul primit):
+//   { saptamana: 'AAAA-LL-ZZ' (lunea), zile: [7 zile], resurse: { cheie: resursa }, ordine: [chei],
+//     echipe: [{ id, nume, sarcina: { tip, valoare } | null }], alocare: { cheie: [echipaId | null × 7] }, baza: { cheie: [echipaId | null × 7] },
+//     urmator: n, preluatDin: 'AAAA-LL-ZZ' | null, sursaPreluare: 'plan' | 'pontaj' | 'sintetic' | null }
+//   cheie = 'o:<employee_id>' (om) | 'u:<active_id>' (utilaj) | 'm:<active_id>' (mașină); null = „Nealocați”.
+//   alocare = ce se vede în ziua respectivă; baza = componenta care SE PREIA în zilele următoare. Ele diferă doar într-o excepție „doar ziua”
+//   (decizia owner-ului 30.12.2026: excepția de o zi nu se preia în ziua următoare; se preia componenta de bază).
+// Echipele rămân de pe o zi pe alta: o săptămână fără plan propriu pornește din componenta de bază a ULTIMEI zile planificate (preiaPlan),
+// iar zilele trecute (ora României) nu se mai schimbă (opțiunea `azi` la mutări).
+//   Un om / utilaj are în fiecare zi EXACT o valoare (o echipă sau Nealocați): prin construcție nu se poate dubla în planul proiectului,
+//   iar verificaInvariante() dovedește că nu se pierde (nu trimite spre o echipă inexistentă) și că fiecare coloană îl arată o singură dată.
+import { stareAutorizatie } from '../ctc/ctcTabelSudori.js'
+import { norm } from '../lib/diacritice.js'
+import { TIPURI_MASINI } from '../lib/tipuriMasini.js'
+
+// ── Zile (Europe/Bucharest, L17) ────────────────────────────────────────────────────────────────────────────────────────────────
+// Ziua de azi în ora României (nu UTC, nu offsetul calculatorului); aritmetica pe zile se face pe șirul AAAA-LL-ZZ la prânz UTC, deci
+// schimbarea orei (ultima duminică din martie / octombrie) nu mută ziua.
+const FMT_RO = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' })
+export const ziRoAzi = (acum = new Date()) => FMT_RO.format(acum)
+const RE_ZI = /^\d{4}-\d{2}-\d{2}$/
+export const eZi = z => typeof z === 'string' && RE_ZI.test(z) && !Number.isNaN(Date.parse(z + 'T12:00:00Z')) && new Date(z + 'T12:00:00Z').toISOString().slice(0, 10) === z
+export function adaugaZile(zi, n) {
+  if (!eZi(zi)) throw new Error('zi invalidă: ' + zi)
+  const d = new Date(zi + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10)
+}
+// săptămâna începe LUNI
+export function luniaSaptamanii(zi) {
+  if (!eZi(zi)) throw new Error('zi invalidă: ' + zi)
+  const zs = new Date(zi + 'T12:00:00Z').getUTCDay()   // 0 = duminică
+  return adaugaZile(zi, zs === 0 ? -6 : 1 - zs)
+}
+export const zileSaptamana = luni => Array.from({ length: 7 }, (_, i) => adaugaZile(luni, i))
+export const ZILE_SCURT = ['Lu', 'Ma', 'Mi', 'Jo', 'Vi', 'Sâ', 'Du']
+export const fmtZi = z => (eZi(z) ? z.slice(8, 10) + '.' + z.slice(5, 7) : '—')
+export const fmtZiAn = z => (eZi(z) ? z.slice(8, 10) + '.' + z.slice(5, 7) + '.' + z.slice(0, 4) : '—')
+
+// ── Resurse ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// mașinile = aceleași categorii ca lista de navetă din TabSantiere (O SINGURĂ definiție, în lib/tipuriMasini.js, L19)
+export { TIPURI_MASINI }
+export const tipResursaDinCategorie = catTip => (TIPURI_MASINI.includes(catTip) ? 'masina' : 'utilaj')
+export const cheieOm = id => 'o:' + Number(id)
+export const cheieActiv = (id, tip) => (tip === 'masina' ? 'm:' : 'u:') + Number(id)
+export const tipDinCheie = c => (String(c).startsWith('o:') ? 'om' : String(c).startsWith('m:') ? 'masina' : 'utilaj')
+// sudor = meseria din alocarea pe proiect SAU funcția din fișa angajatului
+export const eSudor = r => r?.tip === 'om' && (r.meserie === 'sudor' || /\bsudor/.test(norm(r.functie)))
+
+// ── Planul ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+const NUME_MAX = 60, SARCINA_MAX = 200
+export const TIPURI_SARCINA = Object.freeze(['tronson', 'activitate', 'text'])
+const numeCurat = n => String(n ?? '').replace(/\s+/g, ' ').trim()
+const cheieNume = n => norm(numeCurat(n))
+
+// Construiește planul din date: resurse (cu `cheie`), echipe ({ id, nume, sarcina }), alocare parțială { cheie: [7] }, opțional baza { cheie: [7] }
+// (lipsă = aceeași cu alocarea). Ce lipsește sau trimite spre o echipă necunoscută ajunge în Nealocați (și se raportează în `corectii`, nu dispare tăcut, L12).
+// Câmpurile echipei în afara { id, nume, sarcina } (ex. bifa „echipă completă” din pasul următor) NU intră în plan.
+export function creeazaPlan({ saptamana, resurse = [], echipe = [], alocare = {}, baza = null, preluatDin = null, sursaPreluare = null }) {
+  if (!eZi(saptamana) || luniaSaptamanii(saptamana) !== saptamana) throw new Error('saptamana trebuie să fie o zi de luni (AAAA-LL-ZZ)')
+  const zile = zileSaptamana(saptamana)
+  const rs = {}, ordine = [], corectii = []
+  for (const r of resurse) {
+    if (!r?.cheie || rs[r.cheie]) throw new Error('resursă fără cheie sau dublată: ' + r?.cheie)
+    rs[r.cheie] = Object.freeze({ ...r, tip: tipDinCheie(r.cheie) }); ordine.push(r.cheie)
+  }
+  const ech = [], vazute = new Set()
+  for (const e of echipe) {
+    const nume = numeCurat(e.nume)
+    if (!e.id || ['null', 'nealocati'].includes(String(e.id)) || !nume || vazute.has(cheieNume(nume)) || ech.some(x => x.id === String(e.id))) throw new Error('echipă invalidă sau dublată: ' + e.id)
+    vazute.add(cheieNume(nume)); ech.push(Object.freeze({ id: String(e.id), nume, sarcina: sarcinaCurata(e.sarcina) }))
+  }
+  const ids = new Set(ech.map(e => e.id))
+  const curata = (sursa, c, tip) => {
+    const v = Array.isArray(sursa[c]) ? sursa[c] : []
+    return Object.freeze(zile.map((z, i) => {
+      const x = v[i] ?? null
+      if (x !== null && !ids.has(String(x))) { corectii.push({ cheie: c, zi: z, echipa: x, ...(tip ? { tip } : {}) }); return null }
+      return x === null ? null : String(x)
+    }))
+  }
+  const al = {}, bz = {}
+  for (const c of ordine) {
+    al[c] = curata(alocare, c)
+    if (!baza) { bz[c] = al[c]; continue }
+    const b = curata(baza, c, 'baza')
+    bz[c] = b.every((x, i) => x === al[c][i]) ? al[c] : b
+  }
+  if (preluatDin !== null && !eZi(preluatDin)) throw new Error('preluatDin invalid: ' + preluatDin)
+  // id-urile echipelor noi („n<k>”) continuă după cele existente (o echipă preluată din altă săptămână își păstrează id-ul)
+  const urmator = 1 + Math.max(0, ...ech.map(e => (/^n(\d+)$/.exec(e.id) ? Number(e.id.slice(1)) : 0)))
+  return { plan: Object.freeze({ saptamana, zile: Object.freeze(zile), resurse: Object.freeze(rs), ordine: Object.freeze(ordine), echipe: Object.freeze(ech),
+    alocare: Object.freeze(al), baza: Object.freeze(bz), urmator, preluatDin, sursaPreluare }), corectii }
+}
+function sarcinaCurata(s) {
+  if (!s) return null
+  const valoare = numeCurat(s.valoare)
+  if (!valoare) return null
+  return Object.freeze({ tip: TIPURI_SARCINA.includes(s.tip) ? s.tip : 'text', valoare: valoare.slice(0, SARCINA_MAX) })
+}
+const refuz = (plan, motiv) => ({ plan, ok: false, motiv })
+const reusit = plan => ({ plan, ok: true, motiv: null })
+const cuPlan = (plan, ce) => Object.freeze({ ...plan, ...ce })
+export const echipaDupaId = (plan, id) => plan.echipe.find(e => e.id === id) || null
+export const numeEchipa = (plan, id) => (id === null ? 'Nealocați' : echipaDupaId(plan, id)?.nume || '?')
+
+// Zilele atinse de o mutare: de la ziua aleasă încolo (IMPLICIT, decizia owner-ului 30.12.2026) / doar ziua / toată săptămâna.
+// `azi` (AAAA-LL-ZZ, ora României): zilele dinaintea lui nu se mai schimbă — se scot din mutare; dacă nu rămâne nicio zi = refuz.
+export const MODURI = Object.freeze({ de_la: 'De la ziua asta încolo', zi: 'Doar ziua', saptamana: 'Toată săptămâna' })
+export const MOD_IMPLICIT = 'de_la'
+const TOATE = [0, 1, 2, 3, 4, 5, 6]
+export function indiciZile(plan, mod, zi, azi = null) {
+  let idx = null
+  if (mod === 'saptamana') idx = TOATE
+  else {
+    const i = plan.zile.indexOf(zi)
+    if (i < 0) return null
+    if (mod === 'zi') idx = [i]
+    else if (mod === 'de_la') idx = TOATE.filter(k => k >= i)
+    else return null
+  }
+  return azi ? idx.filter(k => plan.zile[k] >= azi) : idx
+}
+// zilele care se mai pot schimba (azi și după); null = toate
+export const zileEditabile = (plan, azi) => TOATE.filter(k => !azi || plan.zile[k] >= azi)
+export const ziTrecuta = (plan, i, azi) => !!azi && plan.zile[i] < azi
+
+// Mută una sau mai multe resurse în echipa `tinta` (null = Nealocați). „de la” / „săptămâna” schimbă și componenta de bază (se preia mai departe);
+// „doar ziua” schimbă doar ce se vede în ziua aceea (excepție: ziua următoare și săptămâna următoare preiau baza).
+// Refuz (plan neschimbat): listă goală / dublată, resursă necunoscută, echipă inexistentă, mod / zi invalidă, doar zile trecute, nimic de schimbat.
+export function muta(plan, chei, tinta, { mod = MOD_IMPLICIT, zi = null, azi = null } = {}) {
+  if (!Array.isArray(chei) || !chei.length) return refuz(plan, 'nimic selectat')
+  if (new Set(chei).size !== chei.length) return refuz(plan, 'selecție dublată')
+  if (chei.some(c => !plan.resurse[c])) return refuz(plan, 'resursă necunoscută')
+  if (tinta !== null && !echipaDupaId(plan, tinta)) return refuz(plan, 'echipa nu există')
+  const idx = indiciZile(plan, mod, zi, azi)
+  if (!idx) return refuz(plan, 'mod sau zi invalidă')
+  if (!idx.length) return refuz(plan, 'zilele trecute nu se mai schimbă')
+  const nouA = { ...plan.alocare }, nouB = { ...plan.baza }
+  let schimbari = 0
+  for (const c of chei) {
+    const v = plan.alocare[c], b = plan.baza[c]
+    if (mod === 'zi') {
+      if (idx.every(i => v[i] === tinta)) continue
+      const w = [...v]; for (const i of idx) w[i] = tinta
+      nouA[c] = Object.freeze(w)
+    } else {
+      if (idx.every(i => v[i] === tinta && b[i] === tinta)) continue
+      const w = [...v], x = [...b]; for (const i of idx) { w[i] = tinta; x[i] = tinta }
+      nouA[c] = Object.freeze(w)
+      nouB[c] = x.every((y, i) => y === w[i]) ? nouA[c] : Object.freeze(x)
+    }
+    schimbari++
+  }
+  if (!schimbari) return refuz(plan, 'deja acolo')
+  return reusit(cuPlan(plan, { alocare: Object.freeze(nouA), baza: Object.freeze(nouB) }))
+}
+// excepție „doar ziua” = ce se vede diferă de baza care se preia
+export const eExceptie = (plan, c, i) => plan.alocare[c][i] !== plan.baza[c][i]
+
+function valideazaNume(plan, nume, exceptId = null) {
+  const n = numeCurat(nume)
+  if (!n) return [null, 'numele echipei e gol']
+  if (n.length > NUME_MAX) return [null, `numele echipei are peste ${NUME_MAX} de caractere`]
+  if (cheieNume(n) === cheieNume('Nealocați')) return [null, 'numele e rezervat']
+  if (plan.echipe.some(e => e.id !== exceptId && cheieNume(e.nume) === cheieNume(n))) return [null, 'există deja o echipă cu acest nume']
+  return [n, null]
+}
+// Numele, sarcina și echipele noi țin de toată săptămâna: o săptămână trecută în întregime (față de `azi`, ora României) nu se mai schimbă.
+const saptamanaTrecuta = (plan, azi) => !!azi && plan.zile[6] < azi
+const MOTIV_SAPT_TRECUTA = 'săptămâna a trecut: nu se mai schimbă'
+export function echipaNoua(plan, nume, sarcina = null, { azi = null } = {}) {
+  if (saptamanaTrecuta(plan, azi)) return refuz(plan, MOTIV_SAPT_TRECUTA)
+  const [n, err] = valideazaNume(plan, nume)
+  if (err) return refuz(plan, err)
+  let k = plan.urmator, id = 'n' + k
+  while (echipaDupaId(plan, id)) id = 'n' + (++k)
+  const e = Object.freeze({ id, nume: n, sarcina: sarcinaCurata(sarcina) })
+  return { ...reusit(cuPlan(plan, { echipe: Object.freeze([...plan.echipe, e]), urmator: k + 1 })), id }
+}
+export function redenumeste(plan, id, nume, { azi = null } = {}) {
+  const e = echipaDupaId(plan, id)
+  if (!e) return refuz(plan, 'echipa nu există')
+  if (saptamanaTrecuta(plan, azi)) return refuz(plan, MOTIV_SAPT_TRECUTA)
+  const [n, err] = valideazaNume(plan, nume, id)
+  if (err) return refuz(plan, err)
+  if (n === e.nume) return refuz(plan, 'același nume')
+  return reusit(cuPlan(plan, { echipe: Object.freeze(plan.echipe.map(x => (x.id === id ? Object.freeze({ ...x, nume: n }) : x))) }))
+}
+export function seteazaSarcina(plan, id, sarcina, { azi = null } = {}) {
+  const e = echipaDupaId(plan, id)
+  if (!e) return refuz(plan, 'echipa nu există')
+  if (saptamanaTrecuta(plan, azi)) return refuz(plan, MOTIV_SAPT_TRECUTA)
+  if (sarcina && !TIPURI_SARCINA.includes(sarcina.tip)) return refuz(plan, 'tip de sarcină necunoscut')
+  if (sarcina && numeCurat(sarcina.valoare).length > SARCINA_MAX) return refuz(plan, `sarcina are peste ${SARCINA_MAX} de caractere`)
+  const s = sarcinaCurata(sarcina)
+  if (JSON.stringify(s) === JSON.stringify(e.sarcina)) return refuz(plan, 'aceeași sarcină')
+  return reusit(cuPlan(plan, { echipe: Object.freeze(plan.echipe.map(x => (x.id === id ? Object.freeze({ ...x, sarcina: s }) : x))) }))
+}
+// Editorul echipei (nume + sarcină împreună): ambele câmpuri se validează ÎNAINTE; o singură operație (un pas în istoric) sau niciuna
+export function editeazaEchipa(plan, id, { nume, sarcina = null }, { azi = null } = {}) {
+  const e = echipaDupaId(plan, id)
+  if (!e) return refuz(plan, 'echipa nu există')
+  let p = plan
+  if (numeCurat(nume) !== e.nume) { const r = redenumeste(p, id, nume, { azi }); if (!r.ok) return refuz(plan, r.motiv); p = r.plan }
+  if (JSON.stringify(sarcinaCurata(sarcina)) !== JSON.stringify(e.sarcina)) { const r = seteazaSarcina(p, id, sarcina, { azi }); if (!r.ok) return refuz(plan, r.motiv); p = r.plan }
+  return p === plan ? refuz(plan, 'nimic de schimbat') : reusit(p)
+}
+// Dizolvare: membrii echipei merg în Nealocați în zilele care se mai pot schimba (azi și după). Echipa dispare din plan doar dacă nu mai are pe nimeni
+// în nicio zi; dacă are oameni în zilele trecute, rămâne (goală de azi încolo), ca trecutul să nu se schimbe.
+export function dizolva(plan, id, { azi = null } = {}) {
+  if (!echipaDupaId(plan, id)) return refuz(plan, 'echipa nu există')
+  const idx = zileEditabile(plan, azi)
+  if (!idx.length) return refuz(plan, 'zilele trecute nu se mai schimbă')
+  const nouA = {}, nouB = {}
+  let ramane = false
+  for (const c of plan.ordine) {
+    const v = plan.alocare[c], b = plan.baza[c]
+    const w = v.map((x, i) => (x === id && idx.includes(i) ? null : x)), y = b.map((x, i) => (x === id && idx.includes(i) ? null : x))
+    nouA[c] = w.every((x, i) => x === v[i]) ? v : Object.freeze(w)
+    nouB[c] = y.every((x, i) => x === b[i]) ? b : y.every((x, i) => x === nouA[c][i]) ? nouA[c] : Object.freeze(y)
+    if (nouA[c].includes(id) || nouB[c].includes(id)) ramane = true
+  }
+  const echipe = ramane ? plan.echipe : Object.freeze(plan.echipe.filter(e => e.id !== id))
+  if (ramane && plan.ordine.every(c => nouA[c] === plan.alocare[c] && nouB[c] === plan.baza[c])) return refuz(plan, 'echipa nu are pe nimeni de azi încolo')
+  return { ...reusit(cuPlan(plan, { echipe, alocare: Object.freeze(nouA), baza: Object.freeze(nouB) })), ramane }
+}
+
+// ── Preluarea de pe o zi pe alta (decizia owner-ului 30.12.2026) ───────────────────────────────────────────────────────────────
+// Ziua planificată, în forma care se va salva în pasul 2: echipele + componenta de bază (se preia) + excepțiile „doar ziua” (NU se preiau).
+export function ziPlanificata(plan, i) {
+  const baza = {}, exceptii = {}
+  for (const c of plan.ordine) {
+    const b = plan.baza[c][i], a = plan.alocare[c][i]
+    if (b !== null) baza[c] = b
+    if (a !== b) exceptii[c] = a
+  }
+  // `ordine` = ordinea membrilor (explicită: în BD rândurile nu au ordine implicită)
+  return Object.freeze({ zi: plan.zile[i], echipe: plan.echipe.map(e => ({ id: e.id, nume: e.nume, sarcina: e.sarcina })), baza, exceptii, ordine: Object.keys(baza) })
+}
+// Săptămâna fără plan propriu pornește din ULTIMA zi planificată (orice distanță: weekend, sărbători, săptămâni fără plan):
+// aceleași echipe (id, nume, sarcină, ordine) și aceiași membri, în toate cele 7 zile, din componenta de BAZĂ. Excepțiile și bifa „completă” nu se preiau.
+// Resursele care nu mai sunt în lista săptămânii se raportează în `corectii` (nu dispar tăcut); cele noi pornesc din Nealocați.
+export function preiaPlan({ sursa, saptamana, resurse, sursaPreluare = 'plan' }) {
+  if (!sursa || !eZi(sursa.zi)) throw new Error('ziua din care se preia lipsește')
+  if (sursa.zi >= saptamana) throw new Error('se preia doar dintr-o zi anterioară săptămânii')
+  const chei = new Set(resurse.map(r => r.cheie))
+  const alocare = {}, lipsa = []
+  for (const [c, e] of Object.entries(sursa.baza || {})) {
+    if (!chei.has(c)) { lipsa.push({ cheie: c, zi: sursa.zi, echipa: e, tip: 'resursa_lipsa' }); continue }
+    alocare[c] = Array(7).fill(e)
+  }
+  const echipe = (sursa.echipe || []).map(e => ({ id: e.id, nume: e.nume, sarcina: e.sarcina ?? null }))
+  // ordinea membrilor din echipe vine din ziua preluată (nu din lista nouă de resurse); ceilalți își păstrează locul din listă
+  const ord = Array.isArray(sursa.ordine) ? sursa.ordine : Object.keys(sursa.baza || {})
+  const poz = new Map(ord.map((c, k) => [c, k]))
+  const eMembru = r => poz.has(r.cheie) && alocare[r.cheie] !== undefined
+  const membri = resurse.filter(eMembru).sort((a, b) => poz.get(a.cheie) - poz.get(b.cheie))
+  let k = 0
+  const resurseOrd = resurse.map(r => (eMembru(r) ? membri[k++] : r))
+  const r = creeazaPlan({ saptamana, resurse: resurseOrd, echipe, alocare, preluatDin: sursa.zi, sursaPreluare })
+  return { plan: r.plan, corectii: [...lipsa, ...r.corectii] }
+}
+// Dintre săptămânile planificate ({ luni: plan }), ziua din care pornește săptămâna `luni`: duminica ultimei săptămâni planificate dinaintea ei
+// (null = niciuna). Săptămânile de după nu contează: preluarea merge doar înainte, iar trecutul nu se schimbă.
+export function ultimaZiPlanificata(planificate, luni) {
+  let best = null
+  // o intrare a cărei cheie nu e săptămâna planului (date stricate) nu se folosește: altfel s-ar prelua dintr-o zi greșită
+  for (const [l, p] of Object.entries(planificate || {})) if (p?.saptamana === l && l < luni && (!best || l > best)) best = l
+  return best ? ziPlanificata(planificate[best], 6) : null
+}
+
+// ── Coloanele unei zile (ce arată ecranul) și invariantele ──────────────────────────────────────────────────────────────────────
+// { null: [chei], [echipaId]: [chei] } în ordinea resurselor; o valoare spre o echipă inexistentă NU apare nicăieri (= pierdut)
+export function coloaneZi(plan, i) {
+  const col = { null: [] }
+  for (const e of plan.echipe) col[e.id] = []
+  for (const c of plan.ordine) {
+    const x = plan.alocare[c]?.[i]
+    if (x === null) col.null.push(c)
+    else if (x !== undefined && col[x]) col[x].push(c)
+  }
+  return col
+}
+// Pentru fiecare zi: fiecare resursă apare EXACT o dată în coloanele ecranului. Întoarce numărul de pierduți / dublați (0 / 0 = în regulă).
+export function verificaInvariante(plan) {
+  let pierduti = 0, dublati = 0
+  const toate = new Set(plan.ordine)
+  if (toate.size !== plan.ordine.length || Object.keys(plan.alocare).length !== plan.ordine.length) dublati++
+  for (let i = 0; i < 7; i++) {
+    const n = new Map()
+    for (const lista of Object.values(coloaneZi(plan, i))) for (const c of lista) n.set(c, (n.get(c) || 0) + 1)
+    for (const c of toate) { const k = n.get(c) || 0; if (k === 0) pierduti++; else if (k > 1) dublati += k - 1 }
+    for (const c of n.keys()) if (!toate.has(c)) dublati++
+  }
+  // componenta de bază (ce se preia mai departe) trebuie să trimită și ea doar spre echipe existente sau Nealocați
+  const ids = new Set(plan.echipe.map(e => e.id))
+  for (const c of plan.ordine) {
+    const b = plan.baza?.[c]
+    if (!Array.isArray(b) || b.length !== 7) { pierduti++; continue }
+    for (const x of b) if (x !== null && !ids.has(x)) pierduti++
+  }
+  return { pierduti, dublati }
+}
+
+// ── Anulare / refacere ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+// Istoricul ține planurile întregi (imuabile, cu părțile neschimbate partajate): anularea readuce EXACT obiectul anterior.
+export const istoricNou = plan => Object.freeze({ trecut: Object.freeze([]), prezent: plan, viitor: Object.freeze([]) })
+export function aplica(ist, rez, { limita = Infinity } = {}) {
+  if (!rez?.ok || rez.plan === ist.prezent) return ist
+  const trecut = [...ist.trecut, ist.prezent]
+  while (trecut.length > limita) trecut.shift()
+  return Object.freeze({ trecut: Object.freeze(trecut), prezent: rez.plan, viitor: Object.freeze([]) })
+}
+export function anuleaza(ist) {
+  if (!ist.trecut.length) return ist
+  return Object.freeze({ trecut: Object.freeze(ist.trecut.slice(0, -1)), prezent: ist.trecut[ist.trecut.length - 1], viitor: Object.freeze([ist.prezent, ...ist.viitor]) })
+}
+export function reface(ist) {
+  if (!ist.viitor.length) return ist
+  return Object.freeze({ trecut: Object.freeze([...ist.trecut, ist.prezent]), prezent: ist.viitor[0], viitor: Object.freeze(ist.viitor.slice(1)) })
+}
+// Trecerea de la planul `a` la planul `b` (un pas de anulare / refacere) ar schimba o zi dinaintea lui `azi`? (ce se vede SAU baza; iar dacă toată
+// săptămâna a trecut, și echipele: nume, sarcini, echipe noi / dizolvate). Fila poate sta deschisă peste miezul nopții: un pas făcut ieri pe ziua
+// de ieri nu se mai anulează azi.
+export function schimbaTrecutul(a, b, azi) {
+  if (!azi || a === b) return false
+  const trecute = TOATE.filter(i => a.zile[i] < azi)
+  if (!trecute.length) return false
+  for (const c of new Set([...a.ordine, ...b.ordine])) {
+    for (const i of trecute) if (a.alocare[c]?.[i] !== b.alocare[c]?.[i] || a.baza[c]?.[i] !== b.baza[c]?.[i]) return true
+  }
+  if (trecute.length === 7) {
+    const amprenta = p => JSON.stringify(p.echipe.map(e => [e.id, e.nume, e.sarcina]))
+    if (amprenta(a) !== amprenta(b)) return true
+  }
+  return false
+}
+
+// ── Diferența față de planul inițial (ce va trimite salvarea din pasul 2) ───────────────────────────────────────────────────────
+// Fiecare mutare pe zi poartă AMBELE valori, explicit: `de` / `la` = ce se vede în ziua aceea, `deBaza` / `laBaza` = componenta care se preia
+// mai departe. Doar ce se vede NU ajunge: „doar ziua → C” și „de la ziua asta → B, apoi doar ziua → C” arată la fel, dar preiau A, respectiv B.
+// `exceptie` = (la ≠ laBaza), redundant, ca verificare (aplicaDiferente refuză un payload în care nu se potrivește).
+export function diferente(initial, curent) {
+  const ini = new Map(initial.echipe.map(e => [e.id, e])), cur = new Map(curent.echipe.map(e => [e.id, e]))
+  const echipeNoi = curent.echipe.filter(e => !ini.has(e.id)).map(e => ({ id: e.id, nume: e.nume, sarcina: e.sarcina }))
+  const echipeDizolvate = initial.echipe.filter(e => !cur.has(e.id)).map(e => ({ id: e.id, nume: e.nume }))
+  const redenumite = [], sarcini = []
+  for (const e of curent.echipe) {
+    const a = ini.get(e.id)
+    if (!a) continue
+    if (a.nume !== e.nume) redenumite.push({ id: e.id, de: a.nume, la: e.nume })
+    if (JSON.stringify(a.sarcina) !== JSON.stringify(e.sarcina)) sarcini.push({ id: e.id, de: a.sarcina, la: e.sarcina })
+  }
+  // mutările pe zi: se schimbă ce se vede SAU componenta de bază; `exceptie` = noua valoare e o excepție „doar ziua” (nu se preia)
+  const mutari = []
+  if (initial.saptamana === curent.saptamana) {
+    for (const c of curent.ordine) {
+      const a = initial.alocare[c], b = curent.alocare[c], ab = initial.baza?.[c] || a, bb = curent.baza?.[c] || b
+      if (!a) continue
+      for (let i = 0; i < 7; i++) if (a[i] !== b[i] || ab[i] !== bb[i]) mutari.push({ cheie: c, zi: curent.zile[i], de: a[i], la: b[i], deBaza: ab[i], laBaza: bb[i], exceptie: b[i] !== bb[i] })
+    }
+  }
+  return { echipeNoi, echipeDizolvate, redenumite, sarcini, mutari, gol: !echipeNoi.length && !echipeDizolvate.length && !redenumite.length && !sarcini.length && !mutari.length }
+}
+// Aplică o diferență peste planul inițial = ce va face RPC-ul din pasul 2 (aici: dovada că payload-ul ajunge ca să refacă EXACT ce se vede și baza).
+// Refuz (excepție, nimic aplicat pe jumătate): mutare care nu pornește din planul inițial (de / deBaza), `exceptie` contradictoriu, echipă necunoscută,
+// zi / resursă necunoscută, echipă dizolvată / redenumită care nu există, echipă nouă cu id deja folosit, echipă dizolvată care mai are pe cineva
+// după mutările din payload (mutări lipsă: nu se golește nimic pe tăcute).
+export function aplicaDiferente(initial, dif) {
+  const dizolvate = new Set()
+  for (const e of dif.echipeDizolvate || []) { if (!echipaDupaId(initial, e.id)) throw new Error('echipă dizolvată necunoscută: ' + e.id); dizolvate.add(e.id) }
+  const nume = new Map((dif.redenumite || []).map(r => [r.id, r])), sarc = new Map((dif.sarcini || []).map(s => [s.id, s]))
+  for (const [id, r] of nume) { const e = echipaDupaId(initial, id); if (!e || dizolvate.has(id) || e.nume !== r.de) throw new Error('redenumire care nu pornește din planul inițial: ' + id) }
+  for (const [id, s] of sarc) { const e = echipaDupaId(initial, id); if (!e || dizolvate.has(id) || JSON.stringify(e.sarcina) !== JSON.stringify(s.de)) throw new Error('sarcină care nu pornește din planul inițial: ' + id) }
+  const echipe = initial.echipe.filter(e => !dizolvate.has(e.id)).map(e => ({ id: e.id, nume: nume.get(e.id)?.la ?? e.nume, sarcina: sarc.has(e.id) ? sarc.get(e.id).la : e.sarcina }))
+  for (const e of dif.echipeNoi || []) { if (echipaDupaId(initial, e.id)) throw new Error('echipă nouă cu id existent: ' + e.id); echipe.push({ id: e.id, nume: e.nume, sarcina: e.sarcina }) }
+  const ids = new Set(echipe.map(e => e.id))
+  const al = {}, bz = {}
+  for (const c of initial.ordine) { al[c] = [...initial.alocare[c]]; bz[c] = [...initial.baza[c]] }
+  for (const m of dif.mutari || []) {
+    const i = initial.zile.indexOf(m.zi)
+    if (i < 0 || !al[m.cheie]) throw new Error('mutare pe o zi / resursă necunoscută: ' + m.cheie + ' ' + m.zi)
+    if (initial.alocare[m.cheie][i] !== m.de || initial.baza[m.cheie][i] !== m.deBaza) throw new Error('mutare care nu pornește din planul inițial: ' + m.cheie + ' ' + m.zi)
+    for (const x of [m.la, m.laBaza]) if (x !== null && !ids.has(x)) throw new Error('mutare spre o echipă necunoscută: ' + x)
+    if (m.exceptie !== (m.la !== m.laBaza)) throw new Error('exceptie contradictorie: ' + m.cheie + ' ' + m.zi)
+    al[m.cheie][i] = m.la; bz[m.cheie][i] = m.laBaza
+  }
+  for (const c of initial.ordine) for (const v of [al[c], bz[c]]) for (const x of v) if (x !== null && !ids.has(x)) throw new Error('echipă dizolvată care mai are resurse (mutări lipsă): ' + x + ' ' + c)
+  return creeazaPlan({ saptamana: initial.saptamana, resurse: initial.ordine.map(c => initial.resurse[c]), echipe, alocare: al, baza: bz,
+    preluatDin: initial.preluatDin, sursaPreluare: initial.sursaPreluare }).plan
+}
+
+// ── Avertismente ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// Nu blochează mutarea. nivel: 'grav' (se confirmă la mutarea într-o echipă) | 'atentie' | 'neverificat' (datele nu s-au putut citi —
+// NICIODATĂ „în regulă”, L18). Contextul (ctx) vine din citiri (echipePlanDate.js) sau din generatorul sintetic:
+//   concedii    { stare: 'ok'|'neverificat'|'eroare', motiv, perOm: { cheie: [{ de, pana, status }] } }
+//   autorizatii { stare, motiv, perOm: { cheie: [{ data_expirare, fara_expirare, inlocuita }] } }   (doar pentru sudori)
+//   utilaje     { stare, motiv, per: { cheie: { stare, clasa, itp_ok, itp_exp, service_ok, vazutInStare: bool } } }
+//   prezenta    { cheie: [bool × 7] }   (omul are alocare pe proiect / utilajul e alocat pe șantier în ziua respectivă)
+//   externe     { cheie: [[texte] × 7] } (același om / utilaj pe ALT proiect / șantier în aceeași zi)
+//   externeStare { stare, motiv, peTip: { om: { stare, motiv }, utilaj: { stare, motiv } } }   (lipsă = neverificat)
+//   dubluriImport { cheie: [[nume echipe] × 7] } (în datele citite apare în două echipe în aceeași zi)
+export const NIVELURI = Object.freeze(['grav', 'atentie', 'neverificat'])
+const STARI_CONCEDIU_IGNORATE = new Set(['respinsa', 'anulata'])
+const STARI_CONCEDIU_IN_CURS = new Set(['depusa', 'aprobata_mp'])
+const STARI_SERVICE = new Set(['In service', 'In_service', 'Service', 'În service'])
+const CLASE_CU_ITP = new Set(['auto', 'tractat'])
+const av = (cod, nivel, text) => ({ cod, nivel, text })
+
+export function avertismenteResursa(r, i, zi, ctx = {}) {
+  const out = []
+  const ext = ctx.externe?.[r.cheie]?.[i]
+  if (ext?.length) out.push(av('dublura_extern', 'grav', 'Planificat și în altă parte în aceeași zi: ' + ext.join(', ')))
+  // citirea dublurilor eșuată / lipsă = „neverificat” pe cartonaș (L18), pe tipul afectat (oameni sau utilaje / mașini)
+  const es = ctx.externeStare?.peTip?.[r.tip === 'om' ? 'om' : 'utilaj'] ?? ctx.externeStare
+  if (!es || es.stare !== 'ok') out.push(av('extern_neverificat', 'neverificat', 'Dublurile pe alte proiecte nu s-au putut verifica' + (es?.motiv ? ': ' + es.motiv : '')))
+  const dub = ctx.dubluriImport?.[r.cheie]?.[i]
+  if (dub?.length) out.push(av('dublura_import', 'grav', 'În alocările existente apare în două echipe în aceeași zi: ' + dub.join(', ')))
+  // fără alocare OFICIALĂ = doar notă discretă (în detaliile cartonașului), nu avertisment: alocările oficiale sunt aproape goale azi (owner, 30.12.2026)
+  const prez = ctx.prezenta?.[r.cheie]
+  if (prez && prez[i] === false) out.push(av('in_afara_alocarii', 'nota', r.tip === 'om' ? 'Fără alocare oficială pe proiect' : 'Fără alocare oficială pe șantier'))
+  if (r.tip === 'om') {
+    const co = ctx.concedii
+    if (!co || co.stare !== 'ok') out.push(av('concediu_neverificat', 'neverificat', 'Concediile nu s-au putut verifica' + (co?.motiv ? ': ' + co.motiv : '')))
+    else {
+      for (const c of co.perOm?.[r.cheie] || []) {
+        if (!(c.de <= zi && zi <= c.pana)) continue
+        if (c.status === 'aprobata') out.push(av('concediu', 'grav', `În concediu aprobat (${fmtZi(c.de)}–${fmtZi(c.pana)})`))
+        else if (STARI_CONCEDIU_IN_CURS.has(c.status)) out.push(av('concediu_cerere', 'atentie', `Cerere de concediu în curs (${fmtZi(c.de)}–${fmtZi(c.pana)})`))
+        else if (!STARI_CONCEDIU_IGNORATE.has(c.status)) out.push(av('concediu_stare', 'neverificat', 'Cerere de concediu cu stare necunoscută'))
+      }
+    }
+    if (eSudor(r)) {
+      const au = ctx.autorizatii
+      if (!au || au.stare !== 'ok') out.push(av('autorizatie_neverificata', 'neverificat', 'Autorizația de sudor nu s-a putut verifica' + (au?.motiv ? ': ' + au.motiv : '')))
+      else {
+        const stari = (au.perOm?.[r.cheie] || []).map(a => ({ st: stareAutorizatie(a, zi), exp: a.data_expirare }))
+        if (stari.some(s => s.st === 'valabila')) { /* în regulă */ }
+        else if (stari.some(s => s.st === 'necunoscuta')) out.push(av('autorizatie_fara_data', 'neverificat', 'Autorizație de sudor fără dată de expirare'))
+        else if (stari.some(s => s.st === 'expirata')) {
+          const exp = stari.filter(s => s.st === 'expirata').map(s => String(s.exp).slice(0, 10)).sort().pop()
+          out.push(av('autorizatie_expirata', 'grav', 'Autorizația de sudor a expirat (' + fmtZiAn(exp) + ')'))
+        } else out.push(av('autorizatie_lipsa', 'grav', 'Sudor fără autorizație valabilă în HR'))
+      }
+    }
+  } else {
+    const ut = ctx.utilaje
+    const u = ut?.per?.[r.cheie]
+    if (!ut || ut.stare !== 'ok' || !u) out.push(av('utilaj_neverificat', 'neverificat', 'Starea / ITP-ul nu s-au putut verifica' + (ut?.motiv ? ': ' + ut.motiv : '')))
+    else {
+      if (u.stare === 'Nefunctional') out.push(av('utilaj_nefunctional', 'grav', 'Nefuncțional'))
+      else if (STARI_SERVICE.has(u.stare)) out.push(av('utilaj_service', 'grav', 'În service'))
+      else if (u.stare !== 'Functional') out.push(av('utilaj_stare', 'neverificat', 'Stare necunoscută' + (u.stare ? ' (' + u.stare + ')' : '')))
+      if (!u.vazutInStare) out.push(av('itp_neverificat', 'neverificat', 'ITP / revizia nu s-au putut verifica'))
+      else {
+        if (u.service_ok === false) out.push(av('revizie', 'atentie', 'Revizie scadentă'))
+        if (CLASE_CU_ITP.has(u.clasa)) {
+          if (u.itp_ok !== true || !u.itp_exp) out.push(av('itp_lipsa', 'grav', 'Fără ITP valabil'))
+          else if (String(u.itp_exp).slice(0, 10) < zi) out.push(av('itp_expirat', 'grav', 'ITP expirat la ' + fmtZiAn(String(u.itp_exp).slice(0, 10))))
+        }
+      }
+    }
+  }
+  return out
+}
+// harta completă { cheie: [[avertismente] × 7] }: nu depinde de echipe (se calculează o dată la încărcare, nu la fiecare mutare)
+export function calculeazaAvertismente(plan, ctx) {
+  const h = {}
+  for (const c of plan.ordine) h[c] = plan.zile.map((z, i) => avertismenteResursa(plan.resurse[c], i, z, ctx))
+  return h
+}
+// rezumatul zilei: doar resursele DIN ECHIPE (cine stă în Nealocați nu lucrează); pe nivel și pe echipă
+export function rezumatAvertismente(plan, harta, i) {
+  const total = { grav: 0, atentie: 0, neverificat: 0 }, peEchipa = {}
+  for (const c of plan.ordine) {
+    const e = plan.alocare[c][i]
+    if (e === null) continue
+    for (const a of harta[c]?.[i] || []) {
+      if (!NIVELURI.includes(a.nivel)) continue   // notele discrete nu se numără
+      total[a.nivel]++
+      const pe = (peEchipa[e] ||= { grav: 0, atentie: 0, neverificat: 0 }); pe[a.nivel]++
+    }
+  }
+  return { total, peEchipa }
+}
+// avertismentele GRAVE care trebuie confirmate înainte de o mutare într-o echipă (în Nealocați nu se confirmă nimic)
+export function graveDeConfirmat(plan, harta, chei, tinta, { mod = MOD_IMPLICIT, zi = null, azi = null } = {}) {
+  if (tinta === null) return []
+  const idx = indiciZile(plan, mod, zi, azi) || []
+  const out = []
+  for (const c of chei) for (const i of idx) for (const a of harta[c]?.[i] || []) if (a.nivel === 'grav') out.push({ cheie: c, zi: plan.zile[i], text: a.text })
+  return out
+}
+// numărătorile unei coloane: oameni, sudori, utilaje, mașini
+export function numaratori(plan, chei) {
+  const n = { oameni: 0, sudori: 0, utilaje: 0, masini: 0 }
+  for (const c of chei) {
+    const r = plan.resurse[c]
+    if (r.tip === 'om') { n.oameni++; if (eSudor(r)) n.sudori++ } else if (r.tip === 'masina') n.masini++; else n.utilaje++
+  }
+  return n
+}
+// filtrul ecranului: tip (oameni / utilaje / mașini) + text (nume, funcție, etichetă), fără diacritice
+export function potrivesteFiltru(r, { tipuri = { om: true, utilaj: true, masina: true }, text = '' } = {}) {
+  if (!tipuri[r.tip]) return false
+  const q = norm(text).trim()
+  if (!q) return true
+  return [r.eticheta, r.functie, r.meserie, r.detaliu].some(v => norm(v).includes(q))
+}
+
+// ── Generator determinist (simulare + teste) ───────────────────────────────────────────────────────────────────────────────────
+// PRNG cu sămânță fixă (mulberry32): aceeași sămânță = aceleași date și aceleași mutări
+export function prng(samanta) {
+  let a = (Number(samanta) >>> 0) || 1
+  return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
+}
+const alege = (rnd, a) => a[Math.floor(rnd() * a.length)]
+const MESERII_SINT = ['sudor', 'sudor', 'muncitor_izolator', 'muncitor_izolator', 'muncitor_izolator', 'deservent_utilaje', 'lacatus_mecanic', 'sofer', 'tesa_paza']
+const UTILAJE_SINT = ['Excavator', 'Buldoexcavator', 'Lansator de țeavă', 'Generator', 'Compresor', 'Mașină de sudură', 'Încărcător frontal']
+const MASINI_SINT = ['Autoutilitară', 'Autoturism', 'Camion']
+
+// Date SINTETICE (nume generice, fără persoane / numere reale): oameni, utilaje, mașini, echipe, cu avertismente presărate determinist.
+export function genereazaSintetic({ oameni = 150, utilaje = 80, masini = 20, echipe = 12, samanta = 1, saptamana } = {}) {
+  const rnd = prng(samanta)
+  const luni = saptamana || luniaSaptamanii(ziRoAzi())
+  const zile = zileSaptamana(luni)
+  const resurse = []
+  for (let k = 1; k <= oameni; k++) {
+    const meserie = alege(rnd, MESERII_SINT)
+    resurse.push({ cheie: cheieOm(k), eticheta: 'Om ' + String(k).padStart(3, '0'), functie: meserie.replace('_', ' '), meserie })
+  }
+  for (let k = 1; k <= utilaje; k++) resurse.push({ cheie: cheieActiv(k, 'utilaj'), eticheta: 'Utilaj ' + String(k).padStart(3, '0'), detaliu: alege(rnd, UTILAJE_SINT) })
+  for (let k = 1; k <= masini; k++) resurse.push({ cheie: cheieActiv(utilaje + k, 'masina'), eticheta: 'Mașină ' + String(k).padStart(3, '0'), detaliu: alege(rnd, MASINI_SINT) })
+  const ech = Array.from({ length: echipe }, (_, k) => ({ id: 'e' + (k + 1), nume: 'Echipa ' + (k + 1), sarcina: k % 3 === 0 ? { tip: 'tronson', valoare: 'T' + (k + 1) } : null }))
+  const alocare = {}
+  for (const r of resurse) { const e = rnd() < 0.85 ? alege(rnd, ech).id : null; alocare[r.cheie] = zile.map(() => e) }
+  // planul sintetic e „preluat” din vinerea dinainte (ca o săptămână fără plan propriu)
+  const { plan } = creeazaPlan({ saptamana: luni, resurse, echipe: ech, alocare, preluatDin: adaugaZile(luni, -3), sursaPreluare: 'sintetic' })
+  // pontajul șantierului (site 1) în cele 12 zile dinainte + luni și marți: prezenții (norma goală) în ordinea înregistrării, câteva absențe (CO),
+  // duminicile fără pontaj; alimentările: ~15% din utilaje / mașini pe zi pe șantier, câteva pe alt șantier sau fără șantier, remorcile niciodată
+  const pontaj = [], alimentari = []
+  let idP = 0, idA = 0
+  const oameniK = resurse.filter(r => r.cheie.startsWith('o:')), activeK = resurse.filter(r => !r.cheie.startsWith('o:'))
+  const faraAlimentare = new Set(activeK.filter((r, k) => k % 10 === 9).map(r => Number(r.cheie.slice(2))))
+  for (let d = -12; d <= 1; d++) {
+    const zi = adaugaZile(luni, d)
+    if (new Date(zi + 'T12:00:00Z').getUTCDay() === 0) continue
+    for (const [k, r] of oameniK.entries()) {
+      const x = rnd()
+      if (x < 0.82) pontaj.push({ id: ++idP, employee_id: Number(r.cheie.slice(2)), site_id: 1, date: zi, norma: null, created_at: `${zi}T05:${String(k % 60).padStart(2, '0')}:00Z` })
+      else if (x < 0.86) pontaj.push({ id: ++idP, employee_id: Number(r.cheie.slice(2)), site_id: 1, date: zi, norma: 'CO', created_at: `${zi}T06:00:00Z` })
+    }
+    for (const r of activeK) {
+      const id = Number(r.cheie.slice(2))
+      if (faraAlimentare.has(id)) continue
+      const x = rnd()
+      if (x < 0.15) alimentari.push({ id: ++idA, active_id: id, site_id: 1, data_alimentare: zi })
+      else if (x < 0.17) alimentari.push({ id: ++idA, active_id: id, site_id: 2, data_alimentare: zi })
+      else if (x < 0.175) alimentari.push({ id: ++idA, active_id: id, site_id: null, data_alimentare: zi })
+    }
+  }
+  const active = activeK.map(r => ({ id: Number(r.cheie.slice(2)), faraAlimentare: faraAlimentare.has(Number(r.cheie.slice(2))) }))
+  const ctx = { concedii: { stare: 'ok', perOm: {} }, autorizatii: { stare: 'ok', perOm: {} }, utilaje: { stare: 'ok', per: {}, motivItp: null },
+    prezenta: {}, externe: {}, externeStare: { stare: 'ok' }, dubluriImport: {} }
+  for (const r of resurse) {
+    if (r.cheie.startsWith('o:')) {
+      if (rnd() < 0.05) { const d = Math.floor(rnd() * 5); ctx.concedii.perOm[r.cheie] = [{ de: zile[d], pana: zile[Math.min(6, d + 2)], status: rnd() < 0.7 ? 'aprobata' : 'depusa' }] }
+      if (r.meserie === 'sudor') {
+        const x = rnd()
+        ctx.autorizatii.perOm[r.cheie] = x < 0.08 ? [] : x < 0.14 ? [{ data_expirare: zile[2], fara_expirare: false, inlocuita: false }] : [{ data_expirare: adaugaZile(luni, 400), fara_expirare: false, inlocuita: false }]
+      }
+      if (rnd() < 0.02) ctx.externe[r.cheie] = zile.map((z, i) => (i === 3 ? ['alt proiect (sintetic)'] : []))
+    } else {
+      const masina = r.cheie.startsWith('m:'), x = rnd()
+      ctx.utilaje.per[r.cheie] = { stare: x < 0.05 ? 'Nefunctional' : x < 0.09 ? 'In service' : 'Functional', clasa: masina ? 'auto' : 'utilaj', service_ok: rnd() > 0.05, vazutInStare: true,
+        itp_ok: masina ? rnd() > 0.1 : null, itp_exp: masina ? (rnd() < 0.15 ? zile[4] : adaugaZile(luni, 200)) : null }
+    }
+  }
+  return { plan, ctx, pontaj, alimentari, active, siteId: 1 }
+}
+
+// N mutări aleatoare (sămânță fixă) cu invariantele verificate după FIECARE mutare, apoi anulare până la început.
+// Raport: mutări aplicate, refuzate, pierduți, dublați (cumulat pe toate verificările), zile trecute schimbate (trebuie 0), avertismente grave, timp,
+// anulare completă, plus preluarea în săptămâna următoare verificată la final (din baza duminicii, fără excepții).
+export function ruleazaMutariAleatoare(plan, harta, { n = 1000, samanta = 7, ceas = () => Date.now(), azi = null } = {}) {
+  const rnd = prng(samanta)
+  const t0 = ceas()
+  let ist = istoricNou(plan)
+  let mutari = 0, refuzate = 0, refuzuriCuSchimbare = 0, pierduti = 0, dublati = 0, grave = 0, trecutSchimbat = 0
+  const chei = plan.ordine
+  const trecut = TOATE.filter(i => ziTrecuta(plan, i, azi))
+  for (let k = 0; k < n; k++) {
+    const p = ist.prezent
+    const cate = 1 + Math.floor(rnd() * 5)
+    const sel = [...new Set(Array.from({ length: cate }, () => alege(rnd, chei)))]
+    const x = rnd()
+    const tinta = x < 0.15 ? null : x < 0.18 ? 'inexistenta' : alege(rnd, p.echipe.length ? p.echipe : [{ id: null }]).id
+    const mod = alege(rnd, ['de_la', 'de_la', 'zi', 'saptamana'])
+    const zi = alege(rnd, p.zile)
+    grave += graveDeConfirmat(p, harta, sel, tinta === 'inexistenta' ? null : tinta, { mod, zi, azi }).length
+    const r = muta(p, sel, tinta, { mod, zi, azi })
+    if (r.ok) mutari++; else { refuzate++; if (r.plan !== p) refuzuriCuSchimbare++ }   // un refuz care schimbă planul = defect
+    ist = aplica(ist, r)
+    const inv = verificaInvariante(ist.prezent)
+    pierduti += inv.pierduti; dublati += inv.dublati
+    for (const c of sel) for (const i of trecut) if (ist.prezent.alocare[c][i] !== plan.alocare[c][i] || ist.prezent.baza[c][i] !== plan.baza[c][i]) trecutSchimbat++
+  }
+  // preluarea: săptămâna următoare pornește din BAZA duminicii (excepțiile nu trec)
+  const fin = ist.prezent
+  const urm = preiaPlan({ sursa: ziPlanificata(fin, 6), saptamana: adaugaZile(fin.saptamana, 7), resurse: fin.ordine.map(c => fin.resurse[c]) }).plan
+  const preluareCorecta = fin.ordine.every(c => urm.alocare[c].every(x => x === fin.baza[c][6]))
+  // payload-ul salvării (diferența față de planul de pornire) reface exact ce se vede ȘI baza
+  let diferentaCorecta = false
+  try {
+    const q = aplicaDiferente(plan, diferente(plan, fin))
+    diferentaCorecta = fin.ordine.every(c => TOATE.every(i => q.alocare[c][i] === fin.alocare[c][i] && q.baza[c][i] === fin.baza[c][i]))
+  } catch { diferentaCorecta = false }
+  while (ist.trecut.length) ist = anuleaza(ist)
+  return { mutari, refuzate, refuzuriCuSchimbare, pierduti, dublati, trecutSchimbat, preluareCorecta, diferentaCorecta, avertismenteGrave: grave, timpMs: Math.max(0, ceas() - t0), anulareCompleta: ist.prezent === plan }
+}
