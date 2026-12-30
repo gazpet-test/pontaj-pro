@@ -19,6 +19,11 @@ export function cerinteAplicabile(st) {
     add('service', 'Service la zi', st.service_ok)
     if (st.necesita_iscir) add('iscir', 'Autorizație ISCIR', st.iscir_ok, st.iscir_exp)
   }
+  // 20270321a (D11): service_ok NULL = scadența nu se poate calcula (utilaj pe trepte fără ore cunoscute) — „nu se știe”, nu „la zi”
+  if (st.service_ok === null) {
+    const s = arr.find(c => c.key === 'service')
+    if (s) { s.label = 'Service: ore necunoscute (de verificat)'; s.necunoscut = true }
+  }
   return arr
 }
 

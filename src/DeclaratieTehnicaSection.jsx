@@ -181,7 +181,7 @@ export default function DeclaratieTehnicaSection({ activ, canEdit, showToast }) 
               <span style={{ fontSize: 14 }}>{c.ok ? '✅' : '❌'}</span>
               <span style={{ color: c.ok ? G.text : G.red, fontWeight: 600 }}>{c.label}</span>
               {c.exp && <span style={{ color: daysUntil(c.exp) < 0 ? G.red : G.muted, fontSize: 11 }}>· valabil până {fmtDate(c.exp)}</span>}
-              {!c.ok && !c.exp && <span style={{ color: G.red, fontSize: 11 }}>· {c.key === 'service' ? 'scadență depășită' : 'lipsă / expirat'}</span>}
+              {!c.ok && !c.exp && <span style={{ color: G.red, fontSize: 11 }}>· {c.key === 'service' ? (c.necunoscut ? 'de verificat (contorul de ore)' : 'scadență depășită') : 'lipsă / expirat'}</span>}
             </div>
           ))}
         </div>

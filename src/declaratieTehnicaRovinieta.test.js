@@ -16,6 +16,14 @@ describe('rovinieta la declarația tehnică', () => {
     expect(cerinteAplicabile({ ...st('Remorcă'), clasa: 'tractat' }).map(c => c.key)).toEqual(['itp', 'rca'])
     expect(cerinteAplicabile({ clasa: 'utilaj', service_ok: true, necesita_iscir: false }).map(c => c.key)).toEqual(['service'])
   })
+  it('20270321a (D11): service_ok NULL = „nu se știe” (ore necunoscute), nu „la zi”', () => {
+    const u = cerinteAplicabile({ clasa: 'utilaj', service_ok: null, necesita_iscir: false })
+    expect(u).toEqual([{ key: 'service', label: 'Service: ore necunoscute (de verificat)', ok: false, exp: null, necunoscut: true }])
+    const a = cerinteAplicabile({ ...st('Autoturism'), service_ok: null })
+    expect(a.find(c => c.key === 'service')).toMatchObject({ ok: false, necunoscut: true })
+    expect(cerinteAplicabile({ clasa: 'utilaj', service_ok: false, necesita_iscir: false })[0]).toEqual({ key: 'service', label: 'Service la zi', ok: false, exp: null })
+    expect(cerinteAplicabile({ clasa: 'utilaj', service_ok: true, necesita_iscir: false })[0]).toEqual({ key: 'service', label: 'Service la zi', ok: true, exp: null })
+  })
   it('faraRovinieta doar pe categorie, exact', () => {
     expect([faraRovinieta('Camion'), faraRovinieta('Cap tractor'), faraRovinieta('camion'), faraRovinieta('Autoutilitară'), faraRovinieta(null)]).toEqual([true, true, false, false, false])
   })
