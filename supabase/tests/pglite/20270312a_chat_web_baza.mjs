@@ -33,8 +33,21 @@ const IMPLICITE = `ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public G
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon, authenticated, service_role;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated, service_role;`
 
-export async function bazaChat({ schelet = citeste(F_SCHELET) } = {}) {
-  const db = await PGlite.create()
+// icu = true: baza are colatia implicita ICU en-US (ca productia si clona), nu C; ordinea textelor fara COLLATE explicit difera (ex. "_" inainte de "(").
+async function creeaza(icu) {
+  if (!icu) return PGlite.create()
+  const b = await PGlite.create()
+  await b.exec("CREATE DATABASE icu TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER icu ICU_LOCALE 'en-US' LOCALE 'C'")
+  const date = await b.dumpDataDir('none')
+  await b.close()
+  const db = await PGlite.create({ loadDataDir: date, database: 'icu' })
+  const r = (await db.query("SELECT d.datlocprovider::text AS p, d.datlocale AS l FROM pg_database d WHERE d.datname = current_database()")).rows[0]
+  if (r.p !== 'i' || r.l !== 'en-US') throw new Error('bazaChat: baza ICU nu are colatia ceruta: ' + JSON.stringify(r))
+  return db
+}
+
+export async function bazaChat({ schelet = citeste(F_SCHELET), icu = false } = {}) {
+  const db = await creeaza(icu)
   for (const s of BOOT) await db.exec(s)
   await db.exec('SET SESSION AUTHORIZATION postgres')
   const r = (await db.query("SELECT current_user::text AS cu, (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS s, (SELECT rolname::text FROM pg_roles WHERE oid = 10) AS boot")).rows[0]

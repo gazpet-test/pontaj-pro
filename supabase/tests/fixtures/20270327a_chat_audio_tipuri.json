@@ -1,0 +1,18 @@
+{
+  "descriere": "Tipurile audio acceptate la documentele chat-ului (migrarea 20270327a, public.fn_chatdoc_mime): extensie -> tipul canonic cu care ecranul incarca fisierul (Content-Type EXACT, fara parametri). null = refuzat. 'inregistrare' = ce raporteaza MediaRecorder (cu sau fara ';codecs=...') -> extensia aleasa de ecran si tipul canonic.",
+  "tipuri": [
+    ["m4a", "audio/mp4"], ["mp3", "audio/mpeg"], ["aac", "audio/aac"], ["ogg", "audio/ogg"], ["opus", "audio/ogg"],
+    ["wav", "audio/wav"], ["webm", "audio/webm"], ["amr", "audio/amr"],
+    ["M4A", null], ["mp4", null], ["flac", null], ["mid", null], ["3gp", null], ["aiff", null], ["weba", null], ["wma", null], ["m4a ", null]
+  ],
+  "inregistrare": [
+    ["audio/webm;codecs=opus", "webm", "audio/webm"],
+    ["audio/webm", "webm", "audio/webm"],
+    ["audio/ogg;codecs=opus", "ogg", "audio/ogg"],
+    ["audio/mp4", "m4a", "audio/mp4"],
+    ["audio/mp4;codecs=mp4a.40.2", "m4a", "audio/mp4"],
+    ["audio/aac", "aac", "audio/aac"],
+    ["audio/mpeg", "mp3", "audio/mpeg"],
+    ["audio/wav", "wav", "audio/wav"]
+  ]
+}

@@ -80,8 +80,8 @@ GRANT EXECUTE ON FUNCTION public.fn_verifica_secret(text,text) TO service_role;
 `
 
 // baza: chat-ul cu 20270312a aplicata + machetele + secretul (secret = false: fara CHAT_PUSH_SECRET)
-export async function bazaPush({ secret = true } = {}) {
-  const db = await bazaChat()
+export async function bazaPush({ secret = true, icu = false } = {}) {
+  const db = await bazaChat({ icu })
   await aplica312a(db)
   await db.exec('RESET ROLE')
   await db.exec('SET SESSION AUTHORIZATION supabase_admin')

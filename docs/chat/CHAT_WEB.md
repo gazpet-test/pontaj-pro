@@ -158,3 +158,171 @@ bucket (decizie separata de curatare) si se face inaintea revenirii 20270312a.
   refuza un .docx care are de fapt macro-uri. O verificare de continut pe server (functie separata, cu fisierul tinut „in carantina”
   pana trece) e o decizie separata (cere deploy).
 - O incarcare intrerupta se reia de la zero (fara incarcare pe bucati in v1).
+
+## Etapa 3: conversatii in doi, audio, mentiuni (migrarea 20270327a, NEAPLICATA)
+
+Cere 20270312a, 20270313a si 20270314a aplicate, exact in forma lor (amprentele salvate de ele in comentarii). Ecranul se face in alt PR;
+pana la aplicare functiile lipsesc (`PGRST202` / `42883`) si ecranul arata „indisponibil deocamdata”, ca la documente.
+
+### Conversatii in doi (direct)
+
+- Un chat cu `chat_type = 'direct'`, exact 2 membri, amandoi `member`; perechea sta in `public.chat_directe` (`user_mic < user_mare`, cheie
+  primara pe pereche, `chat_id` unic) -> o singura conversatie pe pereche, oricine o deschide. Tabelul nu are niciun drept pentru clienti.
+- Numele chat-ului e neutru (`Conversație în doi`, coloana e NOT NULL); **ecranul arata numele celuilalt**, din `fn_chat_directe_mele`.
+- Nimeni (niciun client, nici owner-ul) nu adauga / scoate membri, nu schimba roluri, nu redenumeste, nu arhiveaza, nu sterge si nu transforma
+  un chat in doi in grup sau invers (`chat_type` nu se mai schimba pe nicio cale). Fiecare membru isi schimba doar randul lui: citit
+  (`fn_chat_mark_read`), „fara sunet”, notificari. Caile server (stergerea unui cont, RPC-urile) trec.
+- **Confidentialitate**: exceptia owner-ului ERP (`fn_is_app_owner`) NU mai acopera conversatiile in doi: nici mesaje, membri, chat, poze,
+  documente, nici lista (`v_chat_list`), nici necititele. Pe grupuri ramane ca azi. Regula sta intr-un singur loc: `fn_chat_owner_peste(chat, user)`
+  (owner SI chat-ul nu e in doi), folosita de toate cele 11 politici care o aveau si de `fn_chat_imagine_permis` / `fn_chatdoc_permis` (Storage).
+- **Cine afla membrii (r2)**: `fn_is_chat_member(chat, user)` / `fn_is_chat_admin(chat, user)` sunt apelabile de clienti. Pe o conversatie in
+  doi, un client care NU e membru al ei (orice cont, inclusiv owner-ul ERP; anon; fara sesiune) primeste `false`, exact ca pentru un id de chat
+  inexistent. Raspund adevarul: membrii conversatiei, intrebarea despre tine insuti si caile server (rolul instructiunii nu e `anon` /
+  `authenticated`: postgres, cron, functiile edge cu `service_role`). Pe grupuri: neschimbat. Regula intr-un singur loc: `fn_chat_membri_vizibili`.
+  Politicile, trigger-ele si RPC-urile intreaba mereu despre apelantul insusi, deci nu se schimba nimic pentru ele.
+- **Owner-ul ERP poate avea propriile conversatii in doi**, ca orice cont (le deschide, le citeste, scrie, vede membrii); nimeni din afara celor
+  doi, nici owner-ul, nu are acces la conversatiile ALTORA. Testul SQL verifica explicit ambele sensuri.
+- **Cont dezactivat**: conversatia ramane citibila pentru amandoi; un mesaj nou (text, poza, document, vocal) e refuzat cu
+  `PT409 CHAT_DIRECT_CONT_INACTIV` pe ORICE cale (trigger pe `chat_messages`), iar `poate_scrie = false` in lista. Daca contul e sters de tot,
+  randul perechii dispare (cascada): celalalt citeste in continuare conversatia din lista de chat-uri, dar ea nu mai apare in `fn_chat_directe_mele`.
+
+### Audio (prin documente)
+
+- Aceeasi cale ca documentele (bucket `chat-documente`, 25 MB, lista POZITIVA). Extensii noi si tipul canonic (exact acest `Content-Type` la incarcare):
+
+| Extensie | Tip |
+|---|---|
+| m4a | audio/mp4 |
+| mp3 | audio/mpeg |
+| aac | audio/aac |
+| ogg, opus | audio/ogg |
+| wav | audio/wav |
+| webm | audio/webm |
+| amr | audio/amr |
+
+- Inregistrarea din browser (MediaRecorder) da tipuri cu parametri (`audio/webm;codecs=opus`, `audio/ogg;codecs=opus`, `audio/mp4`): ecranul
+  ia partea dinainte de `;`, alege extensia (webm / ogg / m4a) si incarca cu tipul CANONIC din tabel, FARA `codecs=`. Serverul refuza orice alt
+  tip declarat (`PT400 CHAT_DOC_TIP_NEPERMIS`). Cazurile comune: `supabase/tests/fixtures/20270327a_chat_audio_tipuri.json` (cheia `inregistrare`).
+- Un fisier audio trimis ca fisier = `fn_chatdoc_trimite` (neschimbata, aceleasi argumente si rezultat).
+- Mesajul vocal are marcajul lui (`chat_documente.vocal = true`) si durata in secunde (`durata_s`, 1..300). **Durata e informativa**: o declara
+  ecranul, serverul verifica doar forma (intreg 1..300) si ca fisierul e audio, nu citeste fisierul.
+- Textul mesajului vocal incepe cu prefixul `🎤 Mesaj vocal (m:ss)`. **Un ecran neactualizat (versiunea de dinainte de etapa 3) arata doar
+  acest text** (si documentul atasat ca fisier obisnuit), fara player; dupa actualizarea ecranului, mesajul apare ca mesaj vocal.
+
+### Contractul cu ecranul (etapa 3)
+
+| RPC | Argumente | Rezultat | Erori |
+|---|---|---|---|
+| `fn_chat_direct_deschide` | `{ p_user }` (uuid-ul celuilalt) | id-ul chat-ului (bigint); existent sau nou | `42501 CHAT_ACCES_REFUZAT` (fara sesiune / contul tau inactiv), `PT400 CHAT_DIRECT_INVALID` (lipsa sau tu insuti), `PT409 CHAT_DIRECT_CONT_INACTIV` (celalalt nu e activ si conversatia nu exista inca), `55P03` (ocupat, reincearca) |
+| `fn_chat_directe_mele` | — | randuri `{ chat_id, celalalt, nume, poate_scrie }` | `42501 CHAT_ACCES_REFUZAT` (fara sesiune) |
+| `fn_chatdoc_trimite_vocal` | `{ p_chat_id, p_cale, p_durata_s, p_client_id, p_reply_to_id }` (ultimul optional) | id-ul mesajului | ca `fn_chatdoc_trimite` + `PT400 CHAT_DOC_DURATA_INVALIDA` (lipsa / in afara 1..300); `PT400 CHAT_DOC_TIP_NEPERMIS` daca fisierul nu e audio |
+
+- `fn_chat_direct_deschide`: idempotenta si fara curse (lacat pe pereche): doua deschideri simultane, de la oricare dintre cei doi, dau acelasi id.
+  Conversatia existenta se deschide si cand celalalt cont e inactiv (de citit).
+- (r3) Crearea efectiva (chat, cei doi membri, perechea) e in functia INTERNA `fn_chat_direct_creeaza(p_mic, p_mare)`: nu o poate chema niciun
+  client si nici `service_role` (o cheama doar `fn_chat_direct_deschide`, dupa lacatul perechii si cautare). Asteptarea de cel mult 200 ms pe
+  lacatele de cheie e clauza ei (`SET lock_timeout = '200ms'`, ca `fn_chat_creeaza`), deci functia publica nu mai contine `set_config`
+  (controlul 0e al runner-ului, `scripts/control_0e.sql`, o refuza la o functie executabila de clienti). Functia interna nu se bazeaza pe
+  apelant: reverifica identitatea (`auth.uid()`), perechea ordonata (doua conturi diferite), ca apelantul e unul dintre cei doi, conturile
+  active, ca lacatul perechii e tinut de tranzactie si ca perechea nu exista. Pentru ecran nu se schimba nimic (acelasi RPC, aceleasi erori).
+- `fn_chatdoc_trimite_vocal`: numele documentului il pune serverul (`Mesaj vocal.<ext>`); textul mesajului = `🎤 Mesaj vocal (m:ss)` (asa apare
+  in lista, in notificari si la clientii vechi). Reluarea cu aceeasi cheie si aceeasi cerere (inclusiv durata) = acelasi mesaj; alta durata
+  cu aceeasi cheie = `23505 CHAT_CHEIE_REFOLOSITA`.
+- Scrierea intr-o conversatie in doi cu un cont inactiv (orice RPC de mesaj sau insert direct): `PT409 CHAT_DIRECT_CONT_INACTIV` ->
+  ecranul arata „Colegul nu mai are cont activ; conversatia ramane de citit”. Doar pentru cei doi membri: un nemembru primeste refuzul
+  obisnuit al politicii (`42501`), ca la orice chat in care nu e (r2).
+- Garzile (erori pe care ecranul nu ar trebui sa le vada, doar daca incearca o cale interzisa): `CHAT_DIRECT_DOAR_PRIN_FN_CHAT_DIRECT_DESCHIDE`,
+  `CHAT_DIRECT_NEMODIFICABIL`, `CHAT_DIRECT_MEMBRI_FICSI`, `CHAT_TIP_IMUABIL` (toate `42501`). Redenumirea / arhivarea / scoaterea altuia
+  printr-un update direct pe tabel nu da eroare: politicile filtreaza randul (0 randuri schimbate).
+- Mentiunile raman scrise in text ca azi (`@Prenume Nume`, `src/chat/chatMentiuni.js`); serverul le citeste singur pentru notificari, ecranul
+  nu trimite nimic in plus. Notificarea primita are `me: true` cand destinatarul e mentionat (vezi `CHAT_PUSH.md`).
+
+### Mentiunile pe server = acelasi contract ca ecranul
+
+- `fn_chat_mentionati(chat, text)` = membrii chat-ului mentionati in text, cu ACELASI algoritm ca `src/chat/chatMentiuni.js` (`fn_chat_mentionati_lista`
+  e portul lui). Vectorii comuni (ecran si server): `supabase/tests/fixtures/20270327a_chat_mentiuni_vectori.json` (cratime, spatii duble,
+  diacritice, mail de tip `a@b`, sfarsit de propozitie, nume duplicate, NBSP), rulati de testul static (JS) si de proba PGlite / clona (SQL).
+- **Divergente declarate** (marcate `divergent` in vectori, cu asteptari separate js / sql): litera `İ` (I cu punct, U+0130) si sigma finala `ς`.
+  JS face literele mici cu corespondenta completa Unicode, Postgres (`pg_c_utf8`) cu cea simpla. Nume romanesti: fara diferenta.
+- „Caracter de cuvant” = multimea calculata cu Node (Unicode 17.0); un Node cu alta versiune Unicode poate diferi pe litere adaugate recent
+  (testul static spune daca versiunea s-a schimbat).
+
+### Cine ce poate (etapa 3)
+
+| Actiune | Cine |
+|---|---|
+| Deschide o conversatie in doi | orice cont activ, cu alt cont activ (sau una existenta, cu oricine) |
+| Citeste conversatia in doi (mesaje, poze, documente, membri) | doar cei doi membri; owner-ul ERP NU (decat in conversatiile lui) |
+| Afla membrii prin `fn_is_chat_member` / `fn_is_chat_admin` | in doi: cei doi membri si caile server; altfel `false`, ca la un chat inexistent |
+| Scrie in ea | cei doi, cat AMBELE conturi sunt active |
+| Membri / nume / arhivare / stergere / tip | nimeni (doar caile server) |
+| Citit, „fara sunet”, notificari | fiecare membru, pe randul lui |
+| Grupuri | neschimbat (owner-ul ERP vede si administreaza ca azi) |
+
+### Caile verificate
+
+- Politicile celor 4 tabele (11 politici cu exceptia owner-ului, rescrise prin `fn_chat_owner_peste`), Storage (poze + documente), `v_chat_list`
+  (security_invoker, leaga doar membrii proprii), `fn_chat_total_unread` / `fn_chat_push_necitite` (doar chat-urile in care esti membru),
+  Realtime (`postgres_changes` aplica politicile SELECT), RPC-urile existente (`fn_chat_creeaza`, `fn_chat_mark_read`, `fn_chatdoc_trimite` lucreaza ca
+  membru, nu ca owner). Asistentul ERP si functiile edge nu citesc tabelele chat-ului (cautare in `supabase/functions`, `src`, `api`, `scripts`).
+
+### Probe
+
+- Test SQL (roluri reale prin `SET ROLE`: membru, nemembru, owner nemembru, anon, service_role, cont inactiv; peste 200 de verificari, tranzactie
+  anulata): `supabase/tests/20270327a_chat_direct_audio_mentiuni.test.sql`, cu `SET clona.da = 'da'` si vectorii in `clona.vectori_mentiuni`.
+- Proba locala (PGlite): `node supabase/tests/pglite/20270327a_chat_direct_audio_mentiuni_local.mjs` (aplicare + test + testele 12a / 13a / 14a
+  dupa 27a, revenire = starea de dinainte, refuzuri, reaplicare, revenirea in lant, mutanti, paritatea vectorilor, masuratoare pe grup de 30;
+  r2: t6 = acelasi lucru pe o baza cu colatia ICU en-US, unde forma r1 e refuzata; t7 = plafonul tranzactiei la aplicare si la revenire;
+  r3: controlul 0e = fisierul runner-ului `scripts/control_0e.sql` rulat dupa aplicare, pe colatia C si pe ICU: 0 randuri; forma r2
+  (`set_config` in functia publica) e prinsa ca mutant, de 0e si de testul SQL, sectiunea Z, care contine aceeasi interogare, verificata
+  octet cu octet de testul static).
+- Statice: `npx vitest run supabase/tests/20270327a_chat_direct_audio_mentiuni_migrare.test.js`.
+- Clona prin runner: `CHAT327A_CLONA=da supabase/tests/20270327a_chat_direct_audio_mentiuni_clona.sh <dosar_jurnal> <system_identifier> [host] [port]`
+  (aplicare, test, a doua aplicare refuzata, revenire = starea de pornire, reaplicare, doua deschideri simultane din doua sesiuni = acelasi chat,
+  curatare). Starea: `supabase/tests/20270327a_chat_direct_audio_mentiuni_stare.sql`.
+- Dupa 27a, testul 20270314a pica DOAR la verificarea „bucket-ul: 14 tipuri” (are 21); asteptat si declarat in proba locala.
+
+### Aplicare si revenire (comenzile exacte, r2)
+
+Doar prin runner, cu plafonul tranzactiei de **15000 ms** (migrarea si revenirea il cer EXACT: fara el, sau cu alta valoare, validatorul
+runner-ului refuza inainte de conexiune, iar garda din fisier refuza in tranzactie; peste 15 s = tranzactia oprita, nimic aplicat):
+
+```
+bash scripts/livrare_migrare.sh --migrare supabase/migrations/20270327a_chat_direct_audio_mentiuni.sql --sha256 <sha256 fisier> \
+  --versiune 20270327100000 --tinta-db postgres --tinta-sistem <system_identifier> --tinta-host <H> --tinta-port <P> --user postgres \
+  --plafon-tranzactie-ms 15000
+
+bash scripts/livrare_migrare.sh --migrare supabase/revenire/20270327a_chat_direct_audio_mentiuni_ROLLBACK.sql --sha256 <sha256 fisier> \
+  --versiune 20270327100001 --tinta-db postgres --tinta-sistem <system_identifier> --tinta-host <H> --tinta-port <P> --user postgres \
+  --plafon-tranzactie-ms 15000
+```
+
+- **De ce 15000** (nu 5000): ritualul portilor Izometrie (verificarea „inainte” + POST, ~2,6 s pe apel pe productie, ca la 20270308a /
+  20270311a) + pasul „dupa” al runner-ului + cele 5 stampile nu incap in 5 s. Fara amprenta globala (valoarea e intre 100 si 600000).
+- **Cat sta chat-ul blocat**: verificarile care nu cer lacatul (garda, plafonul, portile „inainte”) se fac INAINTEA lui `LOCK TABLE`; sub lacat
+  raman amprentele, schimbarile si POST-ul (poarta reala). Migrarea scrie la final `NOTICE LOCK_CHAT_MS <n>` (r3: ms de la CEREREA lacatului,
+  inainte de `LOCK TABLE`, deci cu asteptarea lui, pana la sfarsitul POST-ului): pe clona se citeste din jurnal; estimat 5-8 s pe productie.
+  **Nu e durata completa**: dupa el urmeaza garda portilor din runner si inregistrarea; durata completa a tranzactiei = `NOTICE LIVRARE_TIMP`
+  al runner-ului. Revenirea: lacatele `NOWAIT` (ocupat = refuz imediat, se reia).
+- Proba pe clona (`..._clona.sh`) da aceleasi argumente runner-ului.
+
+### Ordinea
+
+12a -> 13a si 14a (orice ordine) -> 27a. Revenirile in ordine inversa: 27a INAINTE de 14a / 13a / 12a (acelea refuza cat 27a e aplicata, fiindca
+amprentele lor nu se mai potrivesc). Revenirea 27a pune inapoi EXACT forma lasata de 12a + 13a + 14a (definitiile salvate in comentariul
+`chat_directe`, verificate cu amprentele de dinainte), deci revenirile vechi gasesc iar amprentele exacte. Revenirea 27a refuza daca exista
+conversatii in doi, documente audio sau fisiere audio in bucket (decizie separata de curatare).
+
+### Riscuri ramase (etapa 3)
+
+- Migrarea tine `ACCESS EXCLUSIVE` pe `chat_messages`, `chat_members`, `internal_chats`, `chat_documente` cat ruleaza (DDL scurt, tabele mici,
+  `lock_timeout` 2 s: ocupat = nimic schimbat, se reia). Revenirea ia lacatele `NOWAIT`.
+- Un apelant care deschide in `REPEATABLE READ` (nu e cazul PostgREST) poate primi `23505` la o deschidere simultana (atomic, nimic pe jumatate).
+- `fn_chat_e_direct(chat)` si `fn_chat_owner_peste(chat, user)` sunt apelabile de clienti (le folosesc politicile si trigger-ele): spun doar
+  daca un id de chat e „in doi”, nimic despre membri sau continut. La fel refuzul `CHAT_DIRECT_MEMBRI_FICSI` (incercarea de a te adauga).
+- Forma comparata de PRE / POST (`pg_temp.chat_et3_forma`) are colatia C fixa pe fiecare cheie de ordonare (r2): rezultatul nu depinde de
+  colatia bazei (productia si clona: ICU en-US). Proba locala o verifica pe o baza PGlite cu ICU en-US (t6); colatia exacta a productiei
+  (versiunea ICU) se vede abia pe clona.
+- PRE cere ca `fn_is_chat_member` / `fn_is_chat_admin` sa aiba forma lasata de 12a (proprietar postgres); altfel refuza, nimic schimbat.
+- Durata mesajului vocal e cea declarata de ecran (informativa).
+- Tipurile MediaRecorder difera pe browsere (Safari: `audio/mp4`); proba reala a incarcarii pe telefon se face cu ecranul.
