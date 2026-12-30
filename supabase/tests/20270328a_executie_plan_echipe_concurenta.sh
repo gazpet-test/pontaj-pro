@@ -3,7 +3,7 @@
 # O ruleaza sesiunea coordonatoare, DOAR pe clona, DUPA aplicarea migrarii 20270328a, cu variabilele PG* ale clonei in mediu si cu acordul
 # explicit ca pe clona se pot rula apeluri de proba:  PROBA_328_CLONA=da bash supabase/tests/20270328a_executie_plan_echipe_concurenta.sh
 # De ce nu local: cu o singura conexiune (PGlite) lock-urile nu au niciun efect vizibil. Aici a doua salvare vine cat prima e inca necomisa.
-# NIMIC nu se comite: ambele sesiuni anuleaza (ROLLBACK) fiecare apel. Jurnalul si cheile planului sunt doar-adaugare, deci un apel comis ar
+# In modul implicit NIMIC nu se comite: ambele sesiuni anuleaza (ROLLBACK) fiecare apel. Jurnalul si cheile planului sunt doar-adaugare, deci un apel comis ar
 # lasa randuri care nu se mai pot sterge si ar bloca revenirea 20270328a (ea refuza cand exista planuri). La final se verifica: zero randuri.
 # Mecanica (tiparul 20270326a): sesiunea H (psql tinut deschis prin coproc) face salvarea si se opreste la un marcaj (\warn PAS_<n> :SQLSTATE),
 # necomisa; abia apoi sesiunea S (psql separat) incearca operatia concurenta. Ambele lucreaza ca utilizator authenticated (SET LOCAL ROLE +
@@ -18,6 +18,18 @@
 #       intre proiecte e doar avertisment, fara asteptare.
 #   C5: H tine salvarea; S salveaza aceeasi saptamana in FUNDAL -> asteapta (confirmat in pg_locks: blocata de pid-ul lui H); H anuleaza ->
 #       S trece (00000, versiunea 1): asteptarea scurta se termina cu salvarea, fara deadlock si fara refuz.
+#   C1 si C2 ruleaza S in fundal si citesc din pg_locks TIPUL lock-ului pe care asteapta: C1 = transactionid (inserarea antetului necomis al
+#   lui H), C2 = advisory (cheia cererii) - deci cele doua refuzuri vin din mecanisme diferite; durata lui S (cap-coada, cu pornirea psql)
+#   trebuie sa fie >= 0,9 s (a asteptat lock_timeout-ul de 1 s) si < 5 s.
+# MODUL COMIS (optional, DOAR pe o clona de unica folosinta: PROBA_328_COMITE=da). Lasa planuri comise in tabelele doar-adaugare, deci
+# revenirea 20270328a va refuza pe acea clona dupa proba. Acopera cazul antetului DEJA comis (randul exista, blocarea e FOR UPDATE):
+#   C6: antetul saptamanii W3 comis (versiunea 1); H salveaza W3 (versiunea 1 -> 2, necomis); S salveaza W3 cu versiunea 1 -> asteapta
+#       randul antetului modificat de H (pg_locks: transactionid / tuple, NU advisory; verificarea de unicitate a inserarii ON CONFLICT sau
+#       FOR UPDATE, ambele pe randul lui H) si iese PT409 ocupat dupa ~1 s.
+#   C7: S salveaza din nou W3 cu versiunea 1, in fundal, blocata de H; H face COMMIT -> S citeste versiunea 2 si iese PLAN_VERSIUNE
+#       (CAS dupa COMMIT: nicio scriere peste salvarea comisa a celuilalt).
+#   La final: exact +5 randuri numarate (1 saptamana + 2 operatii + 2 jurnale; alocarea primei salvari e scoasa de a doua).
+# Fara PROBA_328_COMITE=da, C6 / C7 apar ca NEACOPERIT, iar verificarea finala cere zero randuri noi.
 # Toate instructiunile citite cu \gset pleaca FARA ";" (cu ";" inainte, \gset ar retrimite instructiunea: doua apeluri).
 # Iesire: "PROBA_CONCURENTA_GATA" si cod 0; orice abatere = cod 1. ASCII, fara CR.
 set -euo pipefail
@@ -79,15 +91,21 @@ sesiune_s() {
   printf 'BEGIN;\n%s\n\\set REZ_R -\n%s \\gset\n\\echo REZ :SQLSTATE|:LAST_ERROR_MESSAGE|:REZ_R\nROLLBACK;\n' "$CA_OM" "$(stmt_s "$1")" \
     | "${PSQL[@]}" -v ON_ERROR_STOP=0 -At -f - 2>/dev/null | sed -n 's/^REZ //p' | tail -n 1
 }
+acum_ms() { date +%s%3N; }
 sesiune_s_fundal() {
-  rm -f "$TMP/s.rez"
-  ( sesiune_s "$1" > "$TMP/s.rez" ) &
+  rm -f "$TMP/s.rez" "$TMP/s.ms"
+  ( t0=$(acum_ms); sesiune_s "$1" > "$TMP/s.rez"; echo $(( $(acum_ms) - t0 )) > "$TMP/s.ms" ) &
   SPID=$!
 }
-# asteptarea se vede in pg_locks: exact o sesiune blocata de pid-ul lui H; sondaj la 20 ms intr-o singura instructiune (S are 1 s)
+# asteapta S din fundal: REZ_S = rezultatul, MS_S = durata cap-coada (ms)
+termina_s() { wait "$SPID" || true; SPID=''; REZ_S=$(cat "$TMP/s.rez" 2>/dev/null || true); MS_S=$(cat "$TMP/s.ms" 2>/dev/null || echo 0); }
+durata_ok() { { [ "$2" -ge 900 ] && [ "$2" -lt 5000 ]; } || esec "$1: S trebuia sa astepte lock_timeout-ul (0,9-5 s), a durat $2 ms"; }
+# asteptarea se vede in pg_locks: exact o sesiune blocata de pid-ul lui H; sondaj la 20 ms intr-o singura instructiune (S are 1 s).
+# $3 (optional) = expresia regulata a tipului de lock asteptat (pg_locks.locktype): toate lock-urile neacordate blocate de H au acest tip
 asteapta_s_blocata() {
-  "${PSQL[@]}" -c "DO 'BEGIN FOR i IN 1..400 LOOP IF (SELECT count(DISTINCT w.pid) FROM pg_locks w WHERE NOT w.granted AND $2 = ANY (pg_blocking_pids(w.pid))) = 1 THEN RETURN; END IF; PERFORM pg_sleep(0.02); END LOOP; RAISE EXCEPTION ''S nu asteapta''; END'" >/dev/null 2>&1 \
-    || esec "$1: sesiunea S nu a ajuns sa astepte un lock tinut de H"
+  local tip=${3:-.}
+  "${PSQL[@]}" -c "DO 'BEGIN FOR i IN 1..400 LOOP IF (SELECT count(DISTINCT w.pid) FROM pg_locks w WHERE NOT w.granted AND $2 = ANY (pg_blocking_pids(w.pid))) = 1 AND NOT EXISTS (SELECT 1 FROM pg_locks w WHERE NOT w.granted AND $2 = ANY (pg_blocking_pids(w.pid)) AND w.locktype !~ ''$tip'') THEN RETURN; END IF; PERFORM pg_sleep(0.02); END LOOP; RAISE EXCEPTION ''S nu asteapta''; END'" >/dev/null 2>&1 \
+    || esec "$1: sesiunea S nu a ajuns sa astepte (doar) un lock de tipul $tip tinut de H"
 }
 cod() { printf '%s' "${1%%|*}"; }
 msg() { local r=${1#*|}; printf '%s' "${r%%|*}"; }
@@ -104,12 +122,18 @@ HPG=''
 while IFS= read -r -t 60 -u "$HOUT" l; do case "$l" in "PAS_3 "*) HPG=${l#"PAS_3 "}; break ;; esac; done
 [[ "$HPG" =~ ^[0-9]+$ ]] || esec "pid-ul lui H: $HPG"
 pas_h 4 "$(cerere "$P1" "$W" "$K1")"; [ "$REZ" = 00000 ] || esec "salvarea in H (necomisa): $REZ"
-S=$(sesiune_s "$(cerere "$P1" "$W" "$("${PSQL[@]}" -At -c "SELECT gen_random_uuid()")")")
-ocupat "$S" || esec "C1: a doua salvare a aceleiasi saptamani trebuia refuzata curat (PT409, ocupat), a dat $S"
-echo "OK C1 aceeasi saptamana, in timpul altei salvari -> PT409 (planul e salvat chiar acum), nimic scris"
-S=$(sesiune_s "$(cerere "$P1" "$W" "$K1")")
-ocupat "$S" || esec "C2: retrimiterea cu aceeasi cheie in timpul primei trebuia sa astepte cheia (PT409), a dat $S"
-echo "OK C2 aceeasi cheie retrimisa in timpul primei -> PT409, nu o a doua operatie"
+sesiune_s_fundal "$(cerere "$P1" "$W" "$("${PSQL[@]}" -At -c "SELECT gen_random_uuid()")")"
+asteapta_s_blocata C1 "$HPG" '^transactionid$'
+termina_s
+ocupat "$REZ_S" || esec "C1: a doua salvare a aceleiasi saptamani trebuia refuzata curat (PT409, ocupat), a dat $REZ_S"
+durata_ok C1 "$MS_S"
+echo "OK C1 aceeasi saptamana, in timpul altei salvari -> asteapta antetul (transactionid), apoi PT409 dupa $MS_S ms, nimic scris"
+sesiune_s_fundal "$(cerere "$P1" "$W" "$K1")"
+asteapta_s_blocata C2 "$HPG" '^advisory$'
+termina_s
+ocupat "$REZ_S" || esec "C2: retrimiterea cu aceeasi cheie in timpul primei trebuia sa astepte cheia (PT409), a dat $REZ_S"
+durata_ok C2 "$MS_S"
+echo "OK C2 aceeasi cheie retrimisa in timpul primei -> asteapta cheia (advisory), apoi PT409 dupa $MS_S ms, nu o a doua operatie"
 S=$(sesiune_s "$(cerere "$P1" "$W2" "$("${PSQL[@]}" -At -c "SELECT gen_random_uuid()")")")
 [ "$(cod "$S")" = 00000 ] || esec "C3: alta saptamana a aceluiasi proiect trebuia sa treaca, a dat $S"
 case "$(rand "$S")" in *'"ok": true'*) ;; *) esec "C3: raspunsul trebuia ok:true: $(rand "$S")" ;; esac
@@ -126,12 +150,52 @@ fi
 sesiune_s_fundal "$(cerere "$P1" "$W" "$("${PSQL[@]}" -At -c "SELECT gen_random_uuid()")")"
 asteapta_s_blocata C5 "$HPG"
 opreste_h 5 'ROLLBACK;'
-wait "$SPID" || true; SPID=''
-S=$(cat "$TMP/s.rez" 2>/dev/null || true)
+termina_s; S=$REZ_S
 [ "$(cod "$S")" = 00000 ] || esec "C5: dupa anularea lui H, salvarea care astepta trebuia sa treaca, a dat $S"
 case "$(rand "$S")" in *'"versiune": 1'*) ;; *) esec "C5: salvarea care a asteptat trebuia sa dea versiunea 1: $(rand "$S")" ;; esac
-echo "OK C5 salvarea care asteapta trece dupa anularea celeilalte (versiunea 1), fara deadlock"
+echo "OK C5 salvarea care asteapta trece dupa anularea celeilalte (versiunea 1, $MS_S ms cap-coada), fara deadlock"
+
+# C6 / C7: antetul deja comis (doar in modul comis, pe o clona de unica folosinta)
+ASTEPTAT=0
+# cererea cu versiunea 1 pentru W3: saptamana golita (fara echipe)
+gol() {
+  printf "SELECT public.fn_executie_plan_salveaza_lot('{\"proiect_id\": %s, \"luni\": \"%s\", \"versiune\": 1, \"cheie\": \"%s\", \"echipe\": []}'::jsonb) AS r;" "$P1" "$W3" "$1"
+}
+if [ "${PROBA_328_COMITE:-}" = da ]; then
+  W3=$("${PSQL[@]}" -At -c "SELECT ('$W'::date + 14)::text")
+  [ "$("${PSQL[@]}" -At -c "SELECT count(*) FROM public.executie_plan_saptamani WHERE luni = '$W3'")" = 0 ] || esec 'C6: saptamana W3 are deja planuri'
+  # versiunea 1, COMISA (o echipa cu omul E)
+  printf 'BEGIN;\n%s\n%s\nCOMMIT;\n' "$CA_OM" "$(cerere "$P1" "$W3" "$("${PSQL[@]}" -At -c "SELECT gen_random_uuid()")")" | "${PSQL[@]}" -At -f - >/dev/null \
+    || esec 'C6: prima salvare comisa a saptamanii W3'
+  porneste_h
+  pas_h 11 'BEGIN;'; [ "$REZ" = 00000 ] || esec "C6: BEGIN in H: $REZ"
+  pas_h 12 "$CA_OM"; [ "$REZ" = 00000 ] || esec "C6: rolul in H: $REZ"
+  printf 'SELECT pg_backend_pid() AS h_pid \\gset\n\\warn PAS_13 :h_pid\n' >&"$HIN"
+  HPG=''
+  while IFS= read -r -t 60 -u "$HOUT" l; do case "$l" in "PAS_13 "*) HPG=${l#"PAS_13 "}; break ;; esac; done
+  [[ "$HPG" =~ ^[0-9]+$ ]] || esec "C6: pid-ul lui H: $HPG"
+  pas_h 14 "$(gol "$("${PSQL[@]}" -At -c "SELECT gen_random_uuid()")")"; [ "$REZ" = 00000 ] || esec "C6: versiunea 2 in H (necomisa): $REZ"
+  sesiune_s_fundal "$(gol "$("${PSQL[@]}" -At -c "SELECT gen_random_uuid()")")"
+  asteapta_s_blocata C6 "$HPG" '^(transactionid|tuple)$'
+  termina_s
+  ocupat "$REZ_S" || esec "C6: salvarea pe antetul comis, blocat de H, trebuia sa iasa PT409 ocupat, a dat $REZ_S"
+  durata_ok C6 "$MS_S"
+  echo "OK C6 antet comis, blocat de alta salvare -> asteapta randul (FOR UPDATE), apoi PT409 dupa $MS_S ms"
+  sesiune_s_fundal "$(gol "$("${PSQL[@]}" -At -c "SELECT gen_random_uuid()")")"
+  asteapta_s_blocata C7 "$HPG" '^(transactionid|tuple)$'
+  opreste_h 15 'COMMIT;'; [ "$REZ" = 00000 ] || esec "C7: COMMIT in H: $REZ"
+  termina_s
+  { [ "$(cod "$REZ_S")" = PT409 ] && case "$(msg "$REZ_S")" in *"modificat"*) true ;; *) false ;; esac; } \
+    || esec "C7: dupa COMMIT-ul lui H, salvarea cu versiunea 1 trebuia refuzata cu PLAN_VERSIUNE, a dat $REZ_S"
+  [ "$("${PSQL[@]}" -At -c "SELECT versiune FROM public.executie_plan_saptamani WHERE proiect_id = $P1 AND luni = '$W3'")" = 2 ] || esec 'C7: versiunea comisa nu e 2'
+  echo "OK C7 CAS dupa COMMIT: salvarea care astepta citeste versiunea 2 si e refuzata (PLAN_VERSIUNE), nimic scris peste"
+  ASTEPTAT=5
+  echo "ATENTIE: modul comis a lasat planuri pe aceasta clona (saptamana $W3); revenirea 20270328a va refuza aici - clona e de unica folosinta"
+else
+  echo "NEACOPERIT C6: antet deja comis (PROBA_328_COMITE=da, doar pe o clona de unica folosinta)"
+  echo "NEACOPERIT C7: CAS dupa COMMIT (PROBA_328_COMITE=da, doar pe o clona de unica folosinta)"
+fi
 
 DUPA=$("${PSQL[@]}" -At -c "$NUMARA")
-[ "$INAINTE" = "$DUPA" ] || esec "s-a comis ceva in tabelele planului: $INAINTE -> $DUPA"
+[ $(( DUPA - INAINTE )) = "$ASTEPTAT" ] || esec "randuri noi in tabelele planului: $INAINTE -> $DUPA (asteptat +$ASTEPTAT)"
 echo PROBA_CONCURENTA_GATA

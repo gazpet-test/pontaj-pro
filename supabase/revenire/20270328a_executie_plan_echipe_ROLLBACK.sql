@@ -70,11 +70,39 @@ BEGIN
   END IF;
 END $lant$;
 -- <<< LANT_DREPT_20270328a
+
+-- >>> STRUCTURA_20270328a (identic in migrare si in revenire)
+-- Structura celor 6 tabele ale planului, in forma canonica: coloanele (tip, NOT NULL, identitate, valoarea implicita), constrangerile (fara cele
+-- NOT NULL, care pe PG 18 apar si in pg_constraint) si indecsii. Postconditia migrarii si revenirea compara md5-ul ei cu aceeasi valoare.
+CREATE FUNCTION pg_temp.structura_20270328a() RETURNS text
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $str$
+  WITH t AS (SELECT c.oid, c.relname FROM pg_class c
+              WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
+                AND c.relname IN ('executie_plan_saptamani', 'executie_plan_echipe', 'executie_plan_echipe_zile', 'executie_plan_alocari',
+                                  'executie_plan_operatii', 'executie_plan_jurnal'))
+  SELECT string_agg(q.x, chr(10) ORDER BY q.x COLLATE "C") FROM (
+    SELECT 'col ' || t.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod) || ' nn=' || a.attnotnull::text
+           || ' id=' || a.attidentity::text || ' def=' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-') AS x
+      FROM t JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum > 0 AND NOT a.attisdropped
+      LEFT JOIN pg_attrdef d ON d.adrelid = t.oid AND d.adnum = a.attnum
+    UNION ALL
+    SELECT 'con ' || t.relname || '.' || k.conname || ' ' || pg_get_constraintdef(k.oid)
+      FROM t JOIN pg_constraint k ON k.conrelid = t.oid WHERE k.contype <> 'n'
+    UNION ALL
+    SELECT 'idx ' || pg_get_indexdef(i.indexrelid) || ' valid=' || i.indisvalid::text FROM t JOIN pg_index i ON i.indrelid = t.oid
+  ) q
+$str$;
+-- <<< STRUCTURA_20270328a
 DO $lant_inainte$ BEGIN PERFORM pg_temp.lant_20270328a('revenire inainte'); END $lant_inainte$;
 
 DO $pre$
-DECLARE r record; v_acl text[];
+DECLARE r record; v_acl text[]; s text;
 BEGIN
+  -- structura tabelelor: exact cea pusa de migrare (aceeasi amprenta ca postconditia ei); o coloana / constrangere / un index adaugat = analiza intai
+  s := pg_temp.structura_20270328a();
+  IF md5(s) IS DISTINCT FROM '58fe0ec55297bc8faa8f0b9ed31bb710' THEN
+    RAISE EXCEPTION '20270328a revenire: structura tabelelor planului nu e cea pusa de 20270328a (md5 %); nimic schimbat: %', md5(s), s;
+  END IF;
   -- planurile salvate nu se sterg printr-o revenire
   IF EXISTS (SELECT 1 FROM public.executie_plan_saptamani) OR EXISTS (SELECT 1 FROM public.executie_plan_echipe)
      OR EXISTS (SELECT 1 FROM public.executie_plan_echipe_zile) OR EXISTS (SELECT 1 FROM public.executie_plan_alocari)
@@ -92,13 +120,13 @@ BEGIN
       ('public.fn_executie_plan_text_ok(text, integer, boolean)', '1baef7ffd68f99ca37394d4f43dedcb4', false, false),
       ('public.fn_executie_plan_id(jsonb, bigint)', 'b0964fb39e0ca869c0dc60179cd26c40', false, false),
       ('public.fn_executie_plan_valideaza(jsonb)', '0aaaa93d4e815b6b9be9e59a239dd2a9', false, false),
-      ('public.fn_executie_plan_stare(bigint, date)', '2d1d6614d385b2863b6ec576f550e510', false, false),
+      ('public.fn_executie_plan_stare(bigint, date)', 'e4203f2955e540ef8a6cc0515b3bd70e', false, false),
       ('public.fn_executie_plan_disponibilitate(bigint, date, integer[], integer[])', '095f1eebffbea9a539528a5f0264b269', false, false),
       ('public.fn_executie_plan_raspuns(bigint, date, integer[], integer[])', 'c0706d6f3260c864f8e2aa55b1c7fa3c', false, false),
-      ('public.fn_executie_plan_aplica(jsonb, text, text, date)', '465779d83569eee1f8ecb0ed7961525f', false, false),
+      ('public.fn_executie_plan_aplica(jsonb, text, text, date, jsonb)', '122d6bc721d6c52909f4f0ba44528e0d', false, false),
       ('public.fn_executie_plan_citeste(bigint, date, jsonb)', '05b5c6376b3e10d1c578182a37434598', true, true),
-      ('public.fn_executie_plan_salveaza_lot(jsonb)', 'be7ddf42e1001e3eba1ec1c0237ad4a6', true, true),
-      ('public.fn_executie_plan_copiaza_saptamana(jsonb)', '1b72d4c264a0c4406298a6c53a556fa5', true, true)
+      ('public.fn_executie_plan_salveaza_lot(jsonb)', 'b55e9d803018b6fcaac2949d81b8df88', true, true),
+      ('public.fn_executie_plan_copiaza_saptamana(jsonb)', '634bef6adacec5b0bcd0923788a836be', true, true)
     ) v(semnatura, amprenta, definer, rpc) LOOP
     SELECT array_agg(q.x ORDER BY q.x COLLATE "C") INTO v_acl FROM (
       SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END) || '|' || a.privilege_type AS x
@@ -108,8 +136,11 @@ BEGIN
        OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure(r.semnatura)) IS DISTINCT FROM r.amprenta
        OR (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = to_regprocedure(r.semnatura)) IS DISTINCT FROM r.definer
        OR (SELECT pg_get_userbyid(p.proowner) FROM pg_proc p WHERE p.oid = to_regprocedure(r.semnatura)) IS DISTINCT FROM 'postgres'
+       OR (SELECT p.proconfig FROM pg_proc p WHERE p.oid = to_regprocedure(r.semnatura))
+            IS DISTINCT FROM (CASE WHEN r.semnatura ~ '^public\.fn_executie_plan_(salveaza_lot|copiaza_saptamana)\('
+                                   THEN ARRAY['search_path=public, pg_temp', 'lock_timeout=1s'] ELSE ARRAY['search_path=public, pg_temp'] END)
        OR v_acl IS DISTINCT FROM (CASE WHEN r.rpc THEN ARRAY['authenticated|EXECUTE', 'postgres|EXECUTE'] ELSE ARRAY['postgres|EXECUTE'] END)::text[] THEN
-      RAISE EXCEPTION '20270328a revenire: functia % nu e cea pusa de 20270328a (corp / securitate / proprietar / drepturi: %); nimic schimbat',
+      RAISE EXCEPTION '20270328a revenire: functia % nu e cea pusa de 20270328a (corp / securitate / proprietar / setari / drepturi: %); nimic schimbat',
         r.semnatura, v_acl;
     END IF;
   END LOOP;
@@ -117,27 +148,32 @@ BEGIN
         AND (p.proname LIKE 'fn\_executie\_plan\_%' OR p.proname LIKE 'trg\_executie\_plan\_%')) <> 14 THEN
     RAISE EXCEPTION '20270328a revenire: numarul functiilor planului nu e 14 (o functie straina cu acelasi prefix?); nimic schimbat';
   END IF;
-  -- politicile (5) si trigger-ele (4) ale migrarii, exact
-  IF (SELECT string_agg(po.polrelid::regclass::text || '.' || po.polname || ':' || po.polcmd::text || ':' || coalesce(pg_get_expr(po.polqual, po.polrelid), '-'),
-                        ',' ORDER BY po.polrelid::regclass::text, po.polname)
-        FROM pg_policy po WHERE po.polrelid IN ('public.executie_plan_saptamani'::regclass, 'public.executie_plan_echipe'::regclass,
-          'public.executie_plan_echipe_zile'::regclass, 'public.executie_plan_alocari'::regclass, 'public.executie_plan_operatii'::regclass,
-          'public.executie_plan_jurnal'::regclass))
-     IS DISTINCT FROM 'executie_plan_alocari.executie_plan_alocari_citire:r:fn_executie_nod_drept(proiect_id, false),'
-                   || 'executie_plan_echipe.executie_plan_echipe_citire:r:fn_executie_nod_drept(proiect_id, false),'
-                   || 'executie_plan_echipe_zile.executie_plan_echipe_zile_citire:r:fn_executie_nod_drept(proiect_id, false),'
-                   || 'executie_plan_jurnal.executie_plan_jurnal_citire:r:fn_executie_nod_drept(proiect_id, false),'
-                   || 'executie_plan_saptamani.executie_plan_saptamani_citire:r:fn_executie_nod_drept(proiect_id, false)'
-     OR (SELECT string_agg(t.tgrelid::regclass::text || '.' || t.tgname || ':' || t.tgtype::text || ':' || t.tgfoid::regprocedure::text, ','
-                           ORDER BY t.tgrelid::regclass::text, t.tgname)
-           FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgrelid IN ('public.executie_plan_saptamani'::regclass, 'public.executie_plan_echipe'::regclass,
-             'public.executie_plan_echipe_zile'::regclass, 'public.executie_plan_alocari'::regclass, 'public.executie_plan_operatii'::regclass,
-             'public.executie_plan_jurnal'::regclass))
-     IS DISTINCT FROM 'executie_plan_jurnal.executie_plan_jurnal_fara_truncate:34:trg_executie_plan_doar_adaugare(),'
-                   || 'executie_plan_jurnal.executie_plan_jurnal_imuabil:27:trg_executie_plan_doar_adaugare(),'
-                   || 'executie_plan_operatii.executie_plan_operatii_fara_truncate:34:trg_executie_plan_doar_adaugare(),'
-                   || 'executie_plan_operatii.executie_plan_operatii_imuabil:27:trg_executie_plan_doar_adaugare()' THEN
-    RAISE EXCEPTION '20270328a revenire: politicile / trigger-ele tabelelor planului nu sunt cele puse de 20270328a; nimic schimbat';
+  -- politicile (5, pe fiecare tabel: comanda, permisiva, rolurile, USING, WITH CHECK) si trigger-ele (4, active) ale migrarii, exact
+  s := (SELECT string_agg(po.polrelid::regclass::text || '.' || po.polname || ':' || po.polcmd::text || ':' || po.polpermissive::text || ':'
+                          || array_to_string(ARRAY(SELECT pg_get_userbyid(x) FROM unnest(po.polroles) x ORDER BY 1), '+') || ':'
+                          || coalesce(pg_get_expr(po.polqual, po.polrelid), '-') || ':' || coalesce(pg_get_expr(po.polwithcheck, po.polrelid), '-'),
+                          ',' ORDER BY po.polrelid::regclass::text, po.polname)
+          FROM pg_policy po WHERE po.polrelid IN ('public.executie_plan_saptamani'::regclass, 'public.executie_plan_echipe'::regclass,
+            'public.executie_plan_echipe_zile'::regclass, 'public.executie_plan_alocari'::regclass, 'public.executie_plan_operatii'::regclass,
+            'public.executie_plan_jurnal'::regclass));
+  IF s IS DISTINCT FROM 'executie_plan_alocari.executie_plan_alocari_citire:r:true:authenticated:fn_executie_nod_drept(proiect_id, false):-,'
+                     || 'executie_plan_echipe.executie_plan_echipe_citire:r:true:authenticated:fn_executie_nod_drept(proiect_id, false):-,'
+                     || 'executie_plan_echipe_zile.executie_plan_echipe_zile_citire:r:true:authenticated:fn_executie_nod_drept(proiect_id, false):-,'
+                     || 'executie_plan_jurnal.executie_plan_jurnal_citire:r:true:authenticated:fn_executie_nod_drept(proiect_id, false):-,'
+                     || 'executie_plan_saptamani.executie_plan_saptamani_citire:r:true:authenticated:fn_executie_nod_drept(proiect_id, false):-' THEN
+    RAISE EXCEPTION '20270328a revenire: politicile tabelelor planului nu sunt cele puse de 20270328a (%); nimic schimbat', s;
+  END IF;
+  s := (SELECT string_agg(t.tgrelid::regclass::text || '.' || t.tgname || ':' || t.tgtype::text || ':' || t.tgenabled::text || ':'
+                          || t.tgfoid::regprocedure::text || ':' || t.tgnargs::text || ':' || (t.tgqual IS NULL)::text, ','
+                          ORDER BY t.tgrelid::regclass::text, t.tgname)
+          FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgrelid IN ('public.executie_plan_saptamani'::regclass, 'public.executie_plan_echipe'::regclass,
+            'public.executie_plan_echipe_zile'::regclass, 'public.executie_plan_alocari'::regclass, 'public.executie_plan_operatii'::regclass,
+            'public.executie_plan_jurnal'::regclass));
+  IF s IS DISTINCT FROM 'executie_plan_jurnal.executie_plan_jurnal_fara_truncate:34:O:trg_executie_plan_doar_adaugare():0:true,'
+                     || 'executie_plan_jurnal.executie_plan_jurnal_imuabil:27:O:trg_executie_plan_doar_adaugare():0:true,'
+                     || 'executie_plan_operatii.executie_plan_operatii_fara_truncate:34:O:trg_executie_plan_doar_adaugare():0:true,'
+                     || 'executie_plan_operatii.executie_plan_operatii_imuabil:27:O:trg_executie_plan_doar_adaugare():0:true' THEN
+    RAISE EXCEPTION '20270328a revenire: trigger-ele tabelelor planului nu sunt cele puse de 20270328a (%); nimic schimbat', s;
   END IF;
 END $pre$;
 
@@ -151,7 +187,7 @@ DROP TABLE public.executie_plan_alocari;
 DROP TABLE public.executie_plan_echipe_zile;
 DROP TABLE public.executie_plan_echipe;
 DROP TABLE public.executie_plan_saptamani;
-DROP FUNCTION public.fn_executie_plan_aplica(jsonb, text, text, date);
+DROP FUNCTION public.fn_executie_plan_aplica(jsonb, text, text, date, jsonb);
 DROP FUNCTION public.fn_executie_plan_raspuns(bigint, date, integer[], integer[]);
 DROP FUNCTION public.fn_executie_plan_disponibilitate(bigint, date, integer[], integer[]);
 DROP FUNCTION public.fn_executie_plan_stare(bigint, date);
@@ -177,5 +213,6 @@ BEGIN
 END $post$;
 DO $lant_dupa$ BEGIN PERFORM pg_temp.lant_20270328a('revenire dupa'); END $lant_dupa$;
 DROP FUNCTION pg_temp.lant_20270328a(text);
+DROP FUNCTION pg_temp.structura_20270328a();
 
 NOTIFY pgrst, 'reload schema';

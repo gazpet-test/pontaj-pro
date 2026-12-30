@@ -23,20 +23,20 @@ Modelul urmează analiza de arhitectură (GO pe model separat). Punctele marcate
 4. **Concediu, service, ITP, autorizație, angajare = avertisment, nu blocare.** Date lipsă / necitibile = nivel „necunoscut” (ex. utilaj fără niciun document ITP), nu „valabil”. *(de confirmat de owner)*
 5. **Disponibilitatea întoarce doar verdictul + perioada**: fără tipul / motivul concediului, fără date medicale, CNP, salarii, documente, numere de autorizații, URL-uri.
 6. **Drepturi**: `fn_executie_nod_drept` neschimbată (citire pe proiect = vede planul; scriere pe proiect = îl modifică). Niciun drept nou.
-7. **Trecutul**: zilele de dinainte de azi (ora României) nu se mai modifică; o săptămână încheiată nu se mai salvează; săptămânile vechi rămân de citit. *(de confirmat de owner: redenumirea unei echipe într-o săptămână parțial trecută e permisă — numele echipei e al săptămânii, nu al zilei)*
+7. **Trecutul**: zilele de dinainte de azi (ora României) nu se mai modifică — nici alocările, nici **sarcina efectivă** a echipei în ziua aceea (sarcina pe zi sau, dacă nu are, sarcina săptămânii); o săptămână încheiată nu se mai salvează; săptămânile vechi rămân de citit. O echipă creată în mijlocul săptămânii începe **azi** (`prima_zi`), deci sarcina ei nu se întinde peste zilele trecute. *(de confirmat de owner: redenumirea / reordonarea unei echipe într-o săptămână parțial trecută e permisă — numele echipei e al săptămânii, nu al zilei)*
 8. **Orizont**: cel mult un an înainte (`luni ≤ azi + 371 de zile`). *(de confirmat de owner)*
-9. **Jurnal**: fiecare salvare / copiere lasă un rând de jurnal, doar adăugare, păstrat nelimitat. *(de confirmat de owner: retenția)*
+9. **Jurnal**: fiecare salvare / copiere lasă un rând de jurnal, doar adăugare, păstrat nelimitat, cu ce era înainte și ce e după: alocările scoase / adăugate, echipele noi / șterse / modificate (denumire, ordine, sarcină: înainte și după), sarcinile pe zi scoase (cu textul lor) și scrise (înainte și după). *(de confirmat de owner: retenția)*
 
 ## 2. Tabelele
 
 | Tabel | Rol | Chei |
 |---|---|---|
 | `executie_plan_saptamani` | antetul săptămânii: proiect + luni + **versiune** | UNIQUE (proiect, luni); luni = zi de luni; versiune ≥ 0 (0 = nesalvată) |
-| `executie_plan_echipe` | echipele săptămânii: denumire (1–80), ordine (0–999), sarcina săptămânii (≤ 1.000) | FK compus spre săptămână (id, proiect, luni) |
+| `executie_plan_echipe` | echipele săptămânii: denumire (1–80), ordine (0–999), sarcina săptămânii (≤ 1.000), `prima_zi` (luni sau ziua creării, fixată la creare) | FK compus spre săptămână (id, proiect, luni); `prima_zi` în săptămână |
 | `executie_plan_echipe_zile` | sarcina unei echipe într-o zi (înlocuiește, pentru ziua ei, sarcina săptămânii) | PK (echipa, data); data în săptămână |
 | `executie_plan_alocari` | un om (`employee_id`) SAU un utilaj (`active_id`, din `logistica_active`) într-o echipă, într-o zi | exact una dintre resurse; data în săptămână; unic (proiect, data, om) și (proiect, data, utilaj) |
 | `executie_plan_operatii` | cheia fiecărei cereri (autor + cheie, amprenta sha256 a cererii, rezultatul) | UNIQUE (autor, cheie); doar adăugare; fără niciun drept pentru clienți |
-| `executie_plan_jurnal` | ce s-a schimbat la fiecare operație (id-uri, date, echipe; fără nume de persoane) | doar adăugare |
+| `executie_plan_jurnal` | ce s-a schimbat la fiecare operație, înainte / după (id-uri, date, echipe, sarcini; fără nume de persoane): `alocari_scoase`, `alocari_adaugate`, `echipe` = `{noi, sterse, modificate}`, `sarcini_zi` = `{scoase, scrise}` | doar adăugare |
 
 Toate au RLS. `authenticated` are doar SELECT (pe 5 tabele, nu pe operații), prin politica `fn_executie_nod_drept(proiect_id, false)`. Nimeni (nici `service_role`) nu are INSERT / UPDATE / DELETE: scrierea trece doar prin RPC-uri.
 
@@ -83,7 +83,7 @@ Răspuns:
   "stare": {
     "proiect_id": 12, "luni": "2027-02-08", "saptamana_id": 345, "versiune": 4, "modificat_la": "2027-02-03T09:12:44.1+00:00",
     "echipe": [
-      { "id": 901, "denumire": "Echipa sudură", "ordine": 0, "sarcina": "Tronson 3",
+      { "id": 901, "denumire": "Echipa sudură", "ordine": 0, "sarcina": "Tronson 3", "prima_zi": "2027-02-08",
         "zile": [ { "data": "2027-02-10", "sarcina": "Probe de presiune" } ],
         "alocari": [ { "data": "2027-02-08", "employee_id": 101 }, { "data": "2027-02-08", "active_id": 7 } ] }
     ]
@@ -100,6 +100,7 @@ Răspuns:
 - Săptămână nesalvată: `saptamana_id: null`, `versiune: 0`, `echipe: []`.
 - Echipele: ordonate după `ordine`, apoi `id`. Alocările: după dată, apoi om, apoi utilaj.
 - `poate_scrie` = dreptul de scriere pe proiect (butoanele de salvare / copiere). Zilele `< azi` se afișează doar de citit.
+- `prima_zi` (doar în răspuns, nu se trimite la salvare): înaintea ei echipa nu există — în zilele de dinainte ecranul nu îi arată nici sarcina săptămânii. **Sarcina efectivă** a echipei într-o zi `d ≥ prima_zi` = sarcina pe zi, dacă există, altfel sarcina săptămânii.
 - `disponibilitate` cuprinde resursele planificate în săptămână + candidații din `p_resurse`. Doar semnalele (o resursă fără semnal = nimic de spus). Tipuri:
 
 | `tip` | Resursa | Când | `de_la` / `pana_la` |
@@ -138,7 +139,8 @@ Răspuns:
 - Echipe existente: `id` (al acestei săptămâni) + `ref: null`. Echipe noi: `id: null` + `ref` (`[A-Za-z0-9_-]{1,40}`, unic în cerere); răspunsul dă `echipe_noi: { "<ref>": <id> }`.
 - Ce lipsește din cerere se ȘTERGE (echipe, sarcini pe zi, alocări). Mutarea unui om dintr-o echipă în alta = scos dintr-una, pus în cealaltă, în aceeași cerere.
 - Limite: cel mult 40 de echipe, 7 sarcini pe zi pe echipă (una pe zi), **2.100 de alocări** pe cerere; un om / utilaj o singură dată pe zi în proiect.
-- Zilele `< azi`: nicio alocare / sarcină pe zi adăugată, scoasă sau mutată (nici prin ștergerea echipei). Se trimit neschimbate, așa cum au fost citite.
+- Zilele `< azi`: nicio alocare adăugată, scoasă sau mutată, iar **sarcina efectivă** a fiecărei echipe în fiecare zi trecută (de la `prima_zi`) rămâne aceeași — nici prin ștergerea echipei. Se trimit neschimbate, așa cum au fost citite. Echipele noi nu primesc sarcini pe zi în trecut.
+- **Schimbarea sarcinii săptămânii în mijlocul săptămânii**: dacă echipa are zile trecute fără sarcină pe zi, ele ar lua sarcina nouă → `PLAN_ZI_TRECUTA`. Ecranul o face posibilă trimițând, în aceeași cerere, pentru fiecare zi trecută a echipei (`prima_zi ≤ d < azi`) fără sarcină pe zi, o sarcină pe zi egală cu sarcina săptămânii de până acum („fixarea trecutului”; e singura scriere permisă pe o zi trecută, pentru că nu schimbă ce se vede). Același lucru la ștergerea sarcinii săptămânii.
 
 Răspuns (succes):
 
@@ -162,7 +164,8 @@ O cerere fără nicio schimbare trece, dar nu crește versiunea.
 
 - Ținta trebuie să fie GOALĂ (nicio echipă), altfel `PLAN_TINTA_NEGOALA`. `versiune` = versiunea țintei (0 dacă e nesalvată).
 - Echipele sursei devin echipe noi (`ref` = `s<id sursă>`), cu denumire, ordine, sarcini; alocările și sarcinile pe zi se mută cu același număr de zile. Zilele-țintă deja trecute se sar: `alocari_sarite_trecut` spune câte alocări.
-- Răspuns: ca la salvare, cu `tip: "copiaza"` și `alocari_sarite_trecut`. Aceeași regulă a cheii.
+- Echipele copiate primesc `prima_zi` = luni-țintă sau, dacă ținta e săptămâna curentă, azi.
+- Răspuns: ca la salvare, cu `tip: "copiaza"` și `alocari_sarite_trecut` (păstrat în rezultatul operației). Aceeași regulă a cheii: retrimiterea cu aceeași cheie e recunoscută ÎNAINTEA citirii sursei, deci întoarce rezultatul primei copieri (`deja: true`, același `alocari_sarite_trecut`) chiar dacă între timp sursa a fost golită sau schimbată.
 
 ## 5. Refuzurile (codul stabil e în `error.hint`)
 
@@ -184,7 +187,7 @@ O cerere fără nicio schimbare trece, dar nu crește versiunea.
 | `PLAN_RESURSA_NECUNOSCUTA` | PT422 (422) | om / utilaj inexistent; `details.employee_ids` / `active_ids` | recitește listele |
 | `PLAN_ECHIPA_NECUNOSCUTA` | PT422 (422) | o echipă cu `id` care nu e a acestei săptămâni | recitește |
 | `PLAN_SAPTAMANA_TRECUTA` | PT422 (422) | săptămâna s-a încheiat; `details.azi` | doar citire |
-| `PLAN_ZI_TRECUTA` | PT422 (422) | o schimbare pe o zi < azi; `details.azi` | recitește, refă doar viitorul |
+| `PLAN_ZI_TRECUTA` | PT422 (422) | o schimbare pe o zi < azi (alocare, sarcină efectivă, sarcină pe zi a unei echipe noi); `details.azi` | recitește; la schimbarea sarcinii săptămânii fixează zilele trecute (§4.2) |
 | `PLAN_PREA_DEPARTE` | PT422 (422) | peste un an înainte | mesaj |
 | `PLAN_TINTA_NEGOALA` | PT422 (422) | copiere într-o săptămână cu echipe | mesaj |
 | `PLAN_SURSA_GOALA` | PT422 (422) | copiere dintr-o săptămână fără echipe | mesaj |
@@ -197,21 +200,23 @@ Toate refuzurile au loc ÎNAINTE de orice scriere sau anulează tot apelul: un r
 
 ## 6. Ordinea lock-urilor (aceeași pe toate căile de scriere)
 
-lacătul consultativ pe (autor, cheie) → rândul săptămânii (INSERT … ON CONFLICT DO NOTHING, apoi FOR UPDATE; CAS pe versiune) → alocări (DELETE) → sarcini pe zi (DELETE) → echipe (DELETE / UPDATE / INSERT) → sarcini pe zi (INSERT / UPDATE) → alocări (INSERT) → versiunea → operația → jurnalul. Toți scriitorii unei săptămâni trec întâi prin rândul ei, deci nu se pot bloca în ciclu. Săptămâni diferite (chiar ale aceluiași proiect) se salvează în paralel.
+lacătul consultativ pe (autor, cheie) → rândul săptămânii (INSERT … ON CONFLICT DO NOTHING, apoi FOR UPDATE; CAS pe versiune) → alocări (DELETE) → sarcini pe zi (DELETE) → echipe (DELETE / UPDATE / INSERT) → sarcini pe zi (INSERT / UPDATE) → alocări (INSERT) → versiunea → operația → jurnalul. Toți scriitorii unei săptămâni trec întâi prin rândul ei, deci nu se pot bloca în ciclu. Săptămâni diferite (chiar ale aceluiași proiect) se salvează în paralel. Copierea ia același lacăt consultativ (reintrant în tranzacție) înainte să citească sursa; sursa se citește fără lock (o singură instrucțiune, o fotografie consistentă).
+
+Ce așteaptă o a doua salvare a aceleiași săptămâni: dacă antetul e creat chiar de prima (încă necomis) — inserarea antetului (`transactionid`); dacă antetul exista deja — rândul lui, modificat / blocat de prima (`transactionid` / `tuple`); aceeași cheie — lacătul consultativ (`advisory`). În toate cazurile, după 1 s: `PLAN_OCUPAT`; după COMMIT-ul primei: CAS → `PLAN_VERSIUNE`.
 
 ## 7. Probe și ce nu e încă dovedit
 
 Dovedit local (fără bază reală):
 
-- **PGlite** (PostgreSQL 17 în proces, schemă sintetică tip Supabase, date sintetice): aplicare + refuzuri (fără marcaj, lanț de drept schimbat, coloană lipsă), a doua aplicare refuzată; matricea de drepturi (owner, editor, viewer, fără modul, cont restrâns pe proiect, cont pe alt proiect, anon, service_role); retrimitere, cheie cu alt conținut, versiune veche; zilele trecute; copiere (și parțial trecută); avertismentele și absența datelor sensibile; eroare forțată la ultima scriere = zero modificări; jurnal doar-adăugare; 2.100 acceptate / 2.107 refuzate; 300 de mutări (~60 ms pe PGlite); revenire → catalog identic → re-aplicare; revenire refuzată cu planuri; 12 mutanți ai migrării prinși; proba pentru clonă rulată pe PGlite (trece; prinde 4 mutanți).
-- **Static** (vitest): forma pentru runner, amprentele, drepturile, regulile citite din text, coduri documentate.
+- **PGlite** (PostgreSQL 17 în proces, schemă sintetică tip Supabase, date sintetice): aplicare + refuzuri (fără marcaj, lanț de drept schimbat, coloană lipsă), a doua aplicare refuzată; amprenta structurii tabelelor; revenirea refuzată la structură schimbată / trigger dezactivat / politică extinsă / `lock_timeout` scos; matricea de drepturi (owner, editor, viewer, fără modul, cont restrâns pe proiect, cont pe alt proiect, anon, service_role); retrimitere, cheie cu alt conținut, versiune veche; zilele trecute (alocări + sarcina efectivă: schimbare / ștergere / fixare parțială / fixare greșită refuzate, fixarea corectă acceptată; echipă nouă = prima zi azi); jurnalul înainte / după; copiere (și parțial trecută) + retrimiterea ei după golirea sursei; avertismentele și absența datelor sensibile; eroare forțată la ultima scriere = zero modificări; jurnal doar-adăugare; 2.100 acceptate / 2.107 refuzate; 300 de mutări (~60 ms pe PGlite); revenire → catalog identic → re-aplicare; revenire refuzată cu planuri; 19 mutanți ai migrării prinși; proba pentru clonă rulată pe PGlite (trece; prinde 8 mutanți, inclusiv o politică `USING (true)`).
+- **Static** (vitest): forma pentru runner, amprentele (corpuri + structură), postcondițiile exacte, drepturile, regulile citite din text, coduri documentate.
 
-De făcut pe clonă (coordonatoarea): aplicare → proba pe clonă → concurența → revenire → re-aplicare → proba pe clonă din nou.
+De făcut pe clonă (coordonatoarea): aplicare → proba pe clonă → concurența → revenire → re-aplicare → proba pe clonă din nou. Opțional, pe o clonă **de unică folosință**: concurența cu `PROBA_328_COMITE=da` (C6 / C7: antet deja comis, CAS după COMMIT) — lasă planuri comise, deci după ea revenirea refuză pe acea clonă.
 
 Nedovedit până la clonă / producție:
 
 - comportamentul pe schema reală (trigger-e și vederi existente pe tabelele citite; coloanele reale ale tabelelor HR / Logistică);
-- concurența reală (două conexiuni) — doar pe clonă;
+- concurența reală (două conexiuni) — doar pe clonă; amprenta structurii (md5) e calculată pe PGlite (PostgreSQL 17, ca producția): dacă deparsarea diferă pe clonă, aplicarea pe clonă pică în postcondiție cu textul structurii (nimic schimbat) și amprenta se actualizează;
 - timpul cap-coadă „sub 2 secunde” pentru 300 de mutări (rețea + PostgREST + ecran) — proba pe clonă măsoară doar timpul din bază; cap-coadă se măsoară după deploy, din ecran;
 - șef de punct / manager ca roluri distincte: folosesc aceleași drepturi (`fn_executie_nod_drept`); pe clonă se testează doar conturile care există acolo.
 

@@ -22,7 +22,7 @@ const MIG = brut(F_MIG), REV = brut(F_REV), CLONA = brut(F_CLONA), CONC = brut(F
 const NL = String.fromCharCode(10), CR = String.fromCharCode(13)
 const md5 = s => createHash('md5').update(s, 'utf8').digest('hex')
 const faraComentarii = t => t.split(NL).filter(l => !/^\s*--/.test(l)).join(NL)
-const faraCorpuri = t => t.replace(/AS \$(fn|lant)\$[\s\S]*?\$\1\$;/g, '').replace(/DO \$(\w+)\$[\s\S]*?\$\1\$;/g, '')
+const faraCorpuri = t => t.replace(/AS \$(fn|lant|str)\$[\s\S]*?\$\1\$;/g, '').replace(/DO \$(\w+)\$[\s\S]*?\$\1\$;/g, '')
 
 // corpurile functiilor publice din migrare: semnatura (forma regprocedure) -> prosrc
 const SEMNATURI = {
@@ -36,7 +36,7 @@ const SEMNATURI = {
   fn_executie_plan_stare: 'public.fn_executie_plan_stare(bigint, date)',
   fn_executie_plan_disponibilitate: 'public.fn_executie_plan_disponibilitate(bigint, date, integer[], integer[])',
   fn_executie_plan_raspuns: 'public.fn_executie_plan_raspuns(bigint, date, integer[], integer[])',
-  fn_executie_plan_aplica: 'public.fn_executie_plan_aplica(jsonb, text, text, date)',
+  fn_executie_plan_aplica: 'public.fn_executie_plan_aplica(jsonb, text, text, date, jsonb)',
   fn_executie_plan_citeste: 'public.fn_executie_plan_citeste(bigint, date, jsonb)',
   fn_executie_plan_salveaza_lot: 'public.fn_executie_plan_salveaza_lot(jsonb)',
   fn_executie_plan_copiaza_saptamana: 'public.fn_executie_plan_copiaza_saptamana(jsonb)',
@@ -97,6 +97,21 @@ describe('20270328a: amprentele', () => {
       'd9e123a46b83530a7203d4a24da5cf9b', 'e7cf9b852002a1c1cbe781772c33bf0c']) {
       expect(bloc(MIG)).toContain(m)
       expect(brut('supabase/migrations/20261225a_executie_uscare.sql').includes(m) || brut('supabase/migrations/20261209a_executie_acces_proiect.sql').includes(m), m).toBe(true)
+    }
+  })
+  it('structura tabelelor: acelasi bloc STRUCTURA in migrare si revenire, aceeasi amprenta md5 in postconditie si in revenire (jak r1, P2)', () => {
+    const bloc = t => { const a = t.indexOf('-- >>> STRUCTURA_20270328a'), b = t.indexOf('-- <<< STRUCTURA_20270328a'); expect(a).toBeGreaterThan(0); expect(b).toBeGreaterThan(a); return t.slice(a, b) }
+    expect(bloc(REV)).toBe(bloc(MIG))
+    const am = t => [...t.matchAll(/IF md5\(s\) IS DISTINCT FROM '([0-9a-f]{32})' THEN/g)].map(m => m[1])
+    expect(am(MIG)).toHaveLength(1)
+    expect(am(REV)).toEqual(am(MIG))
+    for (const t of [MIG, REV]) expect(t).toContain('DROP FUNCTION pg_temp.structura_20270328a();')
+  })
+  it('postconditia si revenirea compara EXACT politicile (rolurile, WITH CHECK), trigger-ele (tgenabled) si setarile functiilor (lock_timeout)', () => {
+    for (const t of [MIG, REV]) {
+      expect(t).toContain("executie_plan_alocari.executie_plan_alocari_citire:r:true:authenticated:fn_executie_nod_drept(proiect_id, false):-,")
+      expect(t).toContain("executie_plan_jurnal.executie_plan_jurnal_imuabil:27:O:trg_executie_plan_doar_adaugare():0:true,")
+      expect(t).toContain("ARRAY['search_path=public, pg_temp', 'lock_timeout=1s']")
     }
   })
 })
@@ -162,6 +177,31 @@ describe('20270328a: regulile, citite din text', () => {
     expect(CORPURI.fn_executie_plan_azi).toContain("(now() AT TIME ZONE 'Europe/Bucharest')::date")
     expect(a).not.toMatch(/\bcurrent_date\b/i)
   })
+  it('zilele trecute: sarcina EFECTIVA (sarcina pe zi sau a saptamanii, de la prima zi a echipei) comparata; echipa noua incepe azi (jak r1, P1)', () => {
+    const a = CORPURI.fn_executie_plan_aplica
+    expect(a).toContain('efcur AS MATERIALIZED (SELECT ech.id AS t, zt.zi, coalesce(z.sarcina, ech.sarcina) AS s')
+    expect(a).toContain('efcer AS MATERIALIZED (SELECT q.t, zt.zi, coalesce(cerz.s, q.sar) AS s')
+    expect(a).toContain('r.sar, greatest(v_luni, v_azi), v_uid, v_uid)')
+    expect(MIG).toContain('CONSTRAINT executie_plan_echipe_prima_zi_ck CHECK (prima_zi BETWEEN luni AND luni + 6)')
+  })
+  it('copierea: cheia (lock + operatia existenta) INAINTEA citirii sursei; alocari_sarite_trecut pastrat in operatie (jak r1, P1)', () => {
+    const c = CORPURI.fn_executie_plan_copiaza_saptamana
+    const i = x => { const k = c.indexOf(x); expect(k, x).toBeGreaterThan(-1); return k }
+    expect(i('pg_advisory_xact_lock(')).toBeLessThan(i('IF v_gasit THEN'))
+    expect(i('IF v_gasit THEN')).toBeLessThan(i('FROM public.executie_plan_echipe e JOIN public.executie_plan_saptamani s'))
+    expect(i('IF v_gasit THEN')).toBeLessThan(i("'PLAN_SURSA_GOALA'"))
+    expect(i('IF public.fn_executie_nod_drept(v_proiect, true) IS NOT TRUE THEN')).toBeLessThan(i('pg_advisory_xact_lock('))
+    expect(c).toContain("jsonb_build_object('alocari_sarite_trecut', v_sarite));")
+    // acelasi lock ca in nucleu
+    expect(c).toContain("hashtextextended('executie_plan.cheie:' || auth.uid()::text || ':' || (p_cerere ->> 'cheie'), 0)")
+    expect(CORPURI.fn_executie_plan_aplica).toContain("hashtextextended('executie_plan.cheie:' || v_uid::text || ':' || v_cheie::text, 0)")
+  })
+  it('jurnalul pastreaza inainte / dupa: echipele modificate / sterse / noi, sarcinile pe zi scoase / scrise (jak r1, P2)', () => {
+    const a = CORPURI.fn_executie_plan_aplica
+    expect(MIG).toContain('  sarcini_zi jsonb NOT NULL,')
+    expect(a).toContain("'inainte', jsonb_build_object('denumire', upd.d0, 'ordine', upd.o0, 'sarcina', upd.s0)")
+    expect(a).toContain("jsonb_build_object('scoase', v_zile_scoase, 'scrise', v_zile_scrise_j)")
+  })
   it('refuzurile: SQLSTATE de clasa PT4xx / 42501 si un cod stabil (HINT) PLAN_*; toate codurile sunt descrise in documentul pentru ecran', () => {
     const coduri = [...new Set([...MIG.matchAll(/fn_executie_plan_refuz\('(PT4\d\d|42501)', '(PLAN_[A-Z_]+)'/g)].map(m => m[2]))].sort()
     expect(coduri.length).toBeGreaterThanOrEqual(20)
@@ -179,17 +219,27 @@ describe('20270328a: probele, .gitattributes, ecranul neatins', () => {
     expect(CLONA).toMatch(/^\\set ON_ERROR_STOP 1$/m)
     expect(CLONA.trimEnd().endsWith('ROLLBACK;')).toBe(true)
     expect(faraComentarii(CLONA)).not.toMatch(/^\s*COMMIT\s*;/im)
-    for (const s of ['S0', 'S1', 'S2', 'S3', 'S4', 'S5', 'S5b', 'S6', 'S7', 'S8', 'S9']) expect(CLONA).toContain(`'OK ${s}:`)
+    for (const s of ['S0', 'S1', 'S2', 'S2b', 'S3', 'S4', 'S5', 'S5b', 'S6', 'S7', 'S8', 'S9']) expect(CLONA).toContain(`'OK ${s}:`)
+    // fotografia "nimic schimbat": toate cele 6 tabele, toate coloanele
+    for (const t of ['saptamani', 'echipe', 'echipe_zile', 'alocari', 'operatii', 'jurnal']) expect(CLONA).toMatch(new RegExp(`string_agg\\(to_jsonb\\(\\w\\)::text, ';' ORDER BY [^)]*\\) FROM public\\.executie_plan_${t} \\w\\)`))
     expect(CLONA).toContain("SELECT 'PROBA_20270328a_GATA neacoperite=' || current_setting('proba.neacoperit') AS rezultat;")
   })
-  it('proba de concurenta: bash strict, poarta de mediu, C1..C5, PT409, nimic comis (numaratoarea dinainte = dupa), ASCII, fara CR', () => {
+  it('proba de concurenta: bash strict, poarta de mediu, C1..C7, PT409, tipul lock-ului, durata; COMMIT doar in modul comis; ASCII, fara CR', () => {
     expect(CONC.startsWith('#!/usr/bin/env bash\n')).toBe(true)
     expect(CONC).toContain('set -euo pipefail')
     expect(CONC).toContain('[ "${PROBA_328_CLONA:-}" = da ] ||')
-    for (const c of ['C1', 'C2', 'C3', 'C4', 'C5']) expect(CONC).toMatch(new RegExp(`^#\\s+${c}:`, 'm'))
+    for (const c of ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7']) expect(CONC).toMatch(new RegExp(`^#\\s+${c}:`, 'm'))
     expect(CONC).toContain('PT409')
-    expect(CONC).toContain('[ "$INAINTE" = "$DUPA" ]')
-    expect(CONC).not.toMatch(/COMMIT;/)
+    expect(CONC).toContain('[ $(( DUPA - INAINTE )) = "$ASTEPTAT" ]')
+    expect(CONC).toContain("asteapta_s_blocata C1 \"$HPG\" '^transactionid$'")
+    expect(CONC).toContain("asteapta_s_blocata C2 \"$HPG\" '^advisory$'")
+    expect(CONC).toContain('durata_ok C1 "$MS_S"')
+    // COMMIT doar in blocul modului comis (poarta separata)
+    const iCom = CONC.indexOf('if [ "${PROBA_328_COMITE:-}" = da ]; then'), iElse = CONC.indexOf(NL + 'else' + NL, iCom)
+    expect(iCom).toBeGreaterThan(0)
+    expect(iElse).toBeGreaterThan(iCom)
+    expect(CONC.slice(0, iCom)).not.toMatch(/COMMIT;/)
+    expect(CONC.slice(iElse)).not.toMatch(/COMMIT;/)
     expect(CONC).toMatch(/^trap curata EXIT/m)
     expect(CONC).toContain('PROBA_CONCURENTA_GATA')
     expect(CONC.includes(CR)).toBe(false)

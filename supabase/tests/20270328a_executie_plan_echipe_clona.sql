@@ -17,9 +17,14 @@
 --   S2 salvare + retrimitere: aceeasi cheie si acelasi continut = deja:true, aceeasi versiune, nimic in plus; aceeasi cheie cu alt continut =
 --      PLAN_CHEIE_ALT_CONTINUT; versiune veche cu alta cheie = PLAN_VERSIUNE; o resursa de doua ori in aceeasi zi = PLAN_RESURSA_DE_DOUA_ORI;
 --      schimbul reciproc a doi oameni intre doua echipe, in aceeasi zi, intr-un apel = 2 mutari (versiunea 2).
+--   S2b jurnalul pastreaza inainte / dupa (sarcina saptamanii, sarcina pe zi); RLS pe randuri EXISTENTE: pe cele 5 tabele citibile owner-ul
+--      vede randurile proiectului, un cont fara drept vede 0.
 --   S3 trecutul: saptamana incheiata = PLAN_SAPTAMANA_TRECUTA; in saptamana curenta (daca azi nu e luni) planul de luni, scris direct ca
---      operator, nu se poate scoate (PLAN_ZI_TRECUTA), iar o alocare pe azi se adauga pastrandu-l.
---   S4 copierea intr-o saptamana goala (echipele + alocarile mutate cu 7 zile); a doua copiere in aceeasi tinta = PLAN_TINTA_NEGOALA.
+--      operator, nu se poate scoate (PLAN_ZI_TRECUTA), iar o alocare pe azi se adauga pastrandu-l; sarcina saptamanii schimbata / stearsa fara
+--      fixarea zilelor trecute = PLAN_ZI_TRECUTA, cu ele fixate = acceptata; o echipa noua incepe azi.
+--   S4 copierea intr-o saptamana goala (echipele + alocarile mutate cu 7 zile); a doua copiere in aceeasi tinta = PLAN_TINTA_NEGOALA;
+--      retrimiterea unei copieri comise dupa golirea sursei = deja (acelasi rezultat), cu cheie noua = PLAN_SURSA_GOALA.
+--   "Nimic schimbat" = aceeasi fotografie completa a celor 6 tabele (toate coloanele si randurile, inclusiv operatiile si jurnalul).
 --   S5 date sensibile absente: raspunsul citirii (cu pana la 200 de oameni si 100 de utilaje candidati) nu are chei de CNP / salariu /
 --      observatii / diagnostic / documente / motiv; semnalele au DOAR cheile declarate; CNP-urile candidatilor nu apar in text.
 --   S6 300 de mutari intr-un apel (cronometrate in baza; refuz peste 2 s - criteriul analizei e "sub 2 s cap-coada", deci timpul din baza
@@ -110,12 +115,16 @@ CREATE FUNCTION pg_temp.p_aloc(p_luni date, p_n integer, p_z0 integer DEFAULT 0,
     FROM (SELECT r.k, r.tip, r.id, p_luni + z AS d FROM pg_temp.p_res r, generate_series(p_z0, 6) z
            WHERE r.k > p_sari ORDER BY r.k, z LIMIT p_n) q
 $h$;
+-- fotografia COMPLETA a celor 6 tabele (toate coloanele, toate randurile, inclusiv sarcinile pe zi, campurile echipelor si continutul
+-- operatiilor / jurnalului): "nimic schimbat" = aceeasi fotografie (p_proiect pastrat doar pentru apelanti; fotografia e pe toate proiectele)
 CREATE FUNCTION pg_temp.p_foto(p_proiect bigint) RETURNS text LANGUAGE sql AS $h$
-  SELECT md5(coalesce((SELECT string_agg(s.id || ':' || s.luni || ':' || s.versiune, ',' ORDER BY s.id) FROM public.executie_plan_saptamani s WHERE s.proiect_id = p_proiect), '')
-          || '/' || coalesce((SELECT string_agg(e.id || ':' || e.denumire, ',' ORDER BY e.id) FROM public.executie_plan_echipe e WHERE e.proiect_id = p_proiect), '')
-          || '/' || coalesce((SELECT string_agg(a.echipa_id || ':' || a.data || ':' || coalesce(a.employee_id, 0) || ':' || coalesce(a.active_id, 0), ',' ORDER BY a.id)
-                                FROM public.executie_plan_alocari a WHERE a.proiect_id = p_proiect), '')
-          || '/' || (SELECT count(*) FROM public.executie_plan_operatii) || '/' || (SELECT count(*) FROM public.executie_plan_jurnal))
+  SELECT md5(concat_ws('#',
+    (SELECT string_agg(to_jsonb(s)::text, ';' ORDER BY s.id) FROM public.executie_plan_saptamani s),
+    (SELECT string_agg(to_jsonb(e)::text, ';' ORDER BY e.id) FROM public.executie_plan_echipe e),
+    (SELECT string_agg(to_jsonb(z)::text, ';' ORDER BY z.echipa_id, z.data) FROM public.executie_plan_echipe_zile z),
+    (SELECT string_agg(to_jsonb(a)::text, ';' ORDER BY a.id) FROM public.executie_plan_alocari a),
+    (SELECT string_agg(to_jsonb(o)::text, ';' ORDER BY o.id) FROM public.executie_plan_operatii o),
+    (SELECT string_agg(to_jsonb(j)::text, ';' ORDER BY j.id) FROM public.executie_plan_jurnal j)))
 $h$;
 CREATE FUNCTION pg_temp.p_neacoperit(p_s text) RETURNS void LANGUAGE plpgsql AS $h$
 BEGIN
@@ -135,13 +144,13 @@ BEGIN
       ('public.fn_executie_plan_text_ok(text, integer, boolean)', '1baef7ffd68f99ca37394d4f43dedcb4', false),
       ('public.fn_executie_plan_id(jsonb, bigint)', 'b0964fb39e0ca869c0dc60179cd26c40', false),
       ('public.fn_executie_plan_valideaza(jsonb)', '0aaaa93d4e815b6b9be9e59a239dd2a9', false),
-      ('public.fn_executie_plan_stare(bigint, date)', '2d1d6614d385b2863b6ec576f550e510', false),
+      ('public.fn_executie_plan_stare(bigint, date)', 'e4203f2955e540ef8a6cc0515b3bd70e', false),
       ('public.fn_executie_plan_disponibilitate(bigint, date, integer[], integer[])', '095f1eebffbea9a539528a5f0264b269', false),
       ('public.fn_executie_plan_raspuns(bigint, date, integer[], integer[])', 'c0706d6f3260c864f8e2aa55b1c7fa3c', false),
-      ('public.fn_executie_plan_aplica(jsonb, text, text, date)', '465779d83569eee1f8ecb0ed7961525f', false),
+      ('public.fn_executie_plan_aplica(jsonb, text, text, date, jsonb)', '122d6bc721d6c52909f4f0ba44528e0d', false),
       ('public.fn_executie_plan_citeste(bigint, date, jsonb)', '05b5c6376b3e10d1c578182a37434598', true),
-      ('public.fn_executie_plan_salveaza_lot(jsonb)', 'be7ddf42e1001e3eba1ec1c0237ad4a6', true),
-      ('public.fn_executie_plan_copiaza_saptamana(jsonb)', '1b72d4c264a0c4406298a6c53a556fa5', true)) v(s, m, rpc) LOOP
+      ('public.fn_executie_plan_salveaza_lot(jsonb)', 'b55e9d803018b6fcaac2949d81b8df88', true),
+      ('public.fn_executie_plan_copiaza_saptamana(jsonb)', '634bef6adacec5b0bcd0923788a836be', true)) v(s, m, rpc) LOOP
     IF to_regprocedure(r.s) IS NULL
        OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure(r.s)) IS DISTINCT FROM r.m
        OR (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = to_regprocedure(r.s)) IS DISTINCT FROM r.rpc
@@ -270,6 +279,35 @@ BEGIN
   RAISE NOTICE 'OK S2: salvare (versiune 1, 12 alocari, 2 echipe noi); retrimitere = deja; alta incarcatura / versiune veche / dublura = refuz, nimic scris; schimb reciproc = 2 mutari';
 END $s2$;
 
+-- -- S2b RLS pe randuri EXISTENTE (dupa populare) + jurnalul inainte / dupa ----------------------------------------------------------------
+-- o sarcina pe zi + o sarcina a saptamanii schimbata; apoi SELECT direct pe cele 5 tabele citibile: owner-ul vede randurile proiectului,
+-- un cont fara drept vede 0 (o politica USING(true) ar da > 0 aici)
+DO $s2b$
+DECLARE p1 bigint := current_setting('proba.p1')::bigint; l1 date := current_setting('proba.l1')::date; ow text := current_setting('proba.owner');
+  v jsonb; v_st jsonb; v_j record; v_t text; v_strain text := gen_random_uuid()::text; v_a text; v_b text;
+BEGIN
+  v_st := pg_temp.p_din_stare(current_setting('proba.stare_l1')::jsonb);
+  v_st := jsonb_set(jsonb_set(v_st, '{0,sarcina}', '"Sarcina saptamanii S2b"'), '{0,zile}', jsonb_build_array(jsonb_build_object('data', l1 + 2, 'sarcina', 'Sarcina pe zi S2b')));
+  v := pg_temp.p_rpc('authenticated', ow, 'salveaza', pg_temp.p_cer(p1, l1, 2, v_st));
+  IF (v #>> '{r,versiune}') IS DISTINCT FROM '3' OR (v #>> '{r,modificari,echipe_modificate}') IS DISTINCT FROM '1' OR (v #>> '{r,modificari,sarcini_pe_zi}') IS DISTINCT FROM '1' THEN
+    RAISE EXCEPTION 'PROBA S2b: sarcina saptamanii + sarcina pe zi: %', left(v::text, 400);
+  END IF;
+  SELECT j.echipe, j.sarcini_zi INTO v_j FROM public.executie_plan_jurnal j WHERE j.proiect_id = p1 AND j.luni = l1 ORDER BY j.id DESC LIMIT 1;
+  IF (v_j.echipe #>> '{modificate,0,inainte,sarcina}') IS NOT NULL OR (v_j.echipe #>> '{modificate,0,dupa,sarcina}') IS DISTINCT FROM 'Sarcina saptamanii S2b'
+     OR (v_j.sarcini_zi #>> '{scrise,0,dupa}') IS DISTINCT FROM 'Sarcina pe zi S2b' OR (v_j.sarcini_zi -> 'scrise' -> 0 -> 'inainte') IS DISTINCT FROM 'null'::jsonb THEN
+    RAISE EXCEPTION 'PROBA S2b: jurnalul nu pastreaza inainte / dupa: % / %', v_j.echipe, v_j.sarcini_zi;
+  END IF;
+  PERFORM set_config('proba.stare_l1', (v #> '{r,stare}')::text, true);
+  FOREACH v_t IN ARRAY ARRAY['executie_plan_saptamani', 'executie_plan_echipe', 'executie_plan_echipe_zile', 'executie_plan_alocari', 'executie_plan_jurnal'] LOOP
+    v_a := pg_temp.p_sql('authenticated', ow, format('SELECT count(*) FROM public.%I WHERE proiect_id = %s', v_t, p1));
+    v_b := pg_temp.p_sql('authenticated', v_strain, format('SELECT count(*) FROM public.%I', v_t));
+    IF v_a !~ '^00000:[1-9]' OR v_b <> '00000:0' THEN
+      RAISE EXCEPTION 'PROBA S2b: RLS pe %: owner % (asteptat > 0), cont fara drept % (asteptat 0)', v_t, v_a, v_b;
+    END IF;
+  END LOOP;
+  RAISE NOTICE 'OK S2b: jurnalul cu inainte / dupa; RLS pe randuri existente: owner-ul vede, contul fara drept nu (5 tabele)';
+END $s2b$;
+
 -- -- S3 trecutul ----------------------------------------------------------------------------------------------------------------------------
 DO $s3$
 DECLARE p1 bigint := current_setting('proba.p1')::bigint; ow text := current_setting('proba.owner'); azi date := current_setting('proba.azi')::date;
@@ -283,7 +321,8 @@ BEGIN
   END IF;
   -- planul de luni (trecut), scris direct ca operator (ca si cum ar fi fost salvat atunci)
   INSERT INTO public.executie_plan_saptamani (proiect_id, luni, creat_de, modificat_de) VALUES (p1, l0, ow::uuid, ow::uuid) RETURNING id INTO v_s;
-  INSERT INTO public.executie_plan_echipe (saptamana_id, proiect_id, luni, denumire, creat_de, modificat_de) VALUES (v_s, p1, l0, 'Echipa ieri', ow::uuid, ow::uuid) RETURNING id INTO v_e;
+  INSERT INTO public.executie_plan_echipe (saptamana_id, proiect_id, luni, denumire, sarcina, prima_zi, creat_de, modificat_de)
+  VALUES (v_s, p1, l0, 'Echipa ieri', 'Sarcina de luni', l0, ow::uuid, ow::uuid) RETURNING id INTO v_e;
   INSERT INTO public.executie_plan_alocari (proiect_id, saptamana_id, luni, echipa_id, data, employee_id, active_id, creat_de)
   SELECT p1, v_s, l0, v_e, l0, CASE WHEN r.tip = 'om' THEN r.id END, CASE WHEN r.tip = 'utilaj' THEN r.id END, ow::uuid FROM pg_temp.p_res r WHERE r.k = 1;
   v_f := pg_temp.p_foto(p1);
@@ -300,12 +339,36 @@ BEGIN
   IF (v #>> '{r,ok}') IS DISTINCT FROM 'true' OR (v #>> '{r,modificari,alocari_adaugate}') IS DISTINCT FROM '1' OR (v #>> '{r,modificari,alocari_scoase}') IS DISTINCT FROM '0' THEN
     RAISE EXCEPTION 'PROBA S3: alocarea pe azi (cu trecutul pastrat): %', left(v::text, 400);
   END IF;
-  RAISE NOTICE 'OK S3: saptamana incheiata si planul zilelor trecute nu se schimba; azi se adauga';
+  -- sarcina EFECTIVA a zilelor trecute: sarcina saptamanii (echipa exista de luni) nu se schimba / sterge fara fixarea zilelor trecute
+  v_st := pg_temp.p_din_stare(v #> '{r,stare}');
+  v_f := pg_temp.p_foto(p1);
+  v := pg_temp.p_rpc('authenticated', ow, 'salveaza', pg_temp.p_cer(p1, l0, 1, jsonb_set(v_st, '{0,sarcina}', '"Alta sarcina"')));
+  IF v ->> 'hint' IS DISTINCT FROM 'PLAN_ZI_TRECUTA' OR pg_temp.p_foto(p1) <> v_f THEN RAISE EXCEPTION 'PROBA S3: sarcina saptamanii schimbata retroactiv: %', v; END IF;
+  v := pg_temp.p_rpc('authenticated', ow, 'salveaza', pg_temp.p_cer(p1, l0, 1, jsonb_set(v_st, '{0,sarcina}', 'null'::jsonb)));
+  IF v ->> 'hint' IS DISTINCT FROM 'PLAN_ZI_TRECUTA' OR pg_temp.p_foto(p1) <> v_f THEN RAISE EXCEPTION 'PROBA S3: sarcina saptamanii stearsa retroactiv: %', v; END IF;
+  -- cu zilele trecute fixate pe sarcina veche: acceptat, iar jurnalul pastreaza sarcinile pe zi scrise
+  v := pg_temp.p_rpc('authenticated', ow, 'salveaza', pg_temp.p_cer(p1, l0, 1, jsonb_set(jsonb_set(v_st, '{0,sarcina}', '"Alta sarcina"'), '{0,zile}',
+         (SELECT jsonb_agg(jsonb_build_object('data', l0 + g, 'sarcina', 'Sarcina de luni') ORDER BY g) FROM generate_series(0, azi - l0 - 1) g))));
+  IF (v #>> '{r,ok}') IS DISTINCT FROM 'true' OR (v #>> '{r,stare,echipe,0,sarcina}') IS DISTINCT FROM 'Alta sarcina'
+     OR (SELECT count(*) FROM jsonb_array_elements(v #> '{r,stare,echipe,0,zile}') z(x) WHERE (z.x ->> 'data')::date < azi AND z.x ->> 'sarcina' = 'Sarcina de luni') <> azi - l0 THEN
+    RAISE EXCEPTION 'PROBA S3: fixarea zilelor trecute la schimbarea sarcinii saptamanii: %', left(v::text, 400);
+  END IF;
+  IF (SELECT jsonb_array_length(j.sarcini_zi -> 'scrise') FROM public.executie_plan_jurnal j WHERE j.proiect_id = p1 AND j.luni = l0 ORDER BY j.id DESC LIMIT 1) <> azi - l0 THEN
+    RAISE EXCEPTION 'PROBA S3: jurnalul nu are sarcinile pe zi fixate';
+  END IF;
+  -- o echipa noua azi, cu sarcina saptamanii: prima ei zi = azi (sarcina nu acopera trecutul)
+  v := pg_temp.p_rpc('authenticated', ow, 'salveaza', pg_temp.p_cer(p1, l0, 2, pg_temp.p_din_stare(v #> '{r,stare}')
+         || jsonb_build_array(jsonb_set(pg_temp.p_ech('azi', 'Echipa de azi', '[]'::jsonb), '{sarcina}', '"Montaj"'))));
+  IF (SELECT x.e ->> 'prima_zi' FROM jsonb_array_elements(v #> '{r,stare,echipe}') x(e) WHERE x.e ->> 'denumire' = 'Echipa de azi') IS DISTINCT FROM azi::text THEN
+    RAISE EXCEPTION 'PROBA S3: echipa noua din mijlocul saptamanii nu incepe azi: %', left(v::text, 400);
+  END IF;
+  RAISE NOTICE 'OK S3: saptamana incheiata si planul zilelor trecute nu se schimba (alocari si sarcina efectiva); azi se adauga; echipa noua incepe azi';
 END $s3$;
 
 -- -- S4 copierea ----------------------------------------------------------------------------------------------------------------------------
 DO $s4$
-DECLARE p1 bigint := current_setting('proba.p1')::bigint; l1 date := current_setting('proba.l1')::date; ow text := current_setting('proba.owner'); v jsonb;
+DECLARE p1 bigint := current_setting('proba.p1')::bigint; l1 date := current_setting('proba.l1')::date; ow text := current_setting('proba.owner');
+  v jsonb; v1 jsonb; v_c jsonb; v_f text;
 BEGIN
   v := pg_temp.p_rpc('authenticated', ow, 'copiaza', jsonb_build_object('proiect_id', p1, 'luni_sursa', l1, 'luni_tinta', l1 + 7, 'versiune', 0, 'cheie', gen_random_uuid()::text));
   IF (v #>> '{r,ok}') IS DISTINCT FROM 'true' OR (v #>> '{r,tip}') IS DISTINCT FROM 'copiaza' OR jsonb_array_length(v #> '{r,stare,echipe}') <> 2
@@ -315,7 +378,22 @@ BEGIN
   END IF;
   v := pg_temp.p_rpc('authenticated', ow, 'copiaza', jsonb_build_object('proiect_id', p1, 'luni_sursa', l1, 'luni_tinta', l1 + 7, 'versiune', 1, 'cheie', gen_random_uuid()::text));
   IF v ->> 'hint' IS DISTINCT FROM 'PLAN_TINTA_NEGOALA' THEN RAISE EXCEPTION 'PROBA S4: copierea peste o saptamana cu echipe: %', v; END IF;
-  RAISE NOTICE 'OK S4: copierea intr-o saptamana goala (2 echipe, 12 alocari, +7 zile); peste una cu echipe = PLAN_TINTA_NEGOALA';
+  -- retrimiterea unei copieri deja comise, DUPA ce sursa a fost golita (raspuns pierdut): rezultatul pastrat, nu PLAN_SURSA_GOALA
+  v_c := jsonb_build_object('proiect_id', p1, 'luni_sursa', l1 + 7, 'luni_tinta', l1 + 28, 'versiune', 0, 'cheie', gen_random_uuid()::text);
+  v1 := pg_temp.p_rpc('authenticated', ow, 'copiaza', v_c);
+  IF (v1 #>> '{r,ok}') IS DISTINCT FROM 'true' OR (v1 #>> '{r,alocari_sarite_trecut}') IS DISTINCT FROM '0' THEN RAISE EXCEPTION 'PROBA S4: a doua copiere: %', left(v1::text, 300); END IF;
+  v := pg_temp.p_rpc('authenticated', ow, 'salveaza', pg_temp.p_cer(p1, l1 + 7, 1, '[]'::jsonb));
+  IF (v #>> '{r,ok}') IS DISTINCT FROM 'true' OR jsonb_array_length(v #> '{r,stare,echipe}') <> 0 THEN RAISE EXCEPTION 'PROBA S4: golirea sursei: %', left(v::text, 300); END IF;
+  v_f := pg_temp.p_foto(p1);
+  v := pg_temp.p_rpc('authenticated', ow, 'copiaza', v_c);
+  IF (v #>> '{r,deja}') IS DISTINCT FROM 'true' OR (v #>> '{r,versiune}') IS DISTINCT FROM (v1 #>> '{r,versiune}')
+     OR (v #>> '{r,saptamana_id}') IS DISTINCT FROM (v1 #>> '{r,saptamana_id}') OR (v #>> '{r,alocari_sarite_trecut}') IS DISTINCT FROM '0'
+     OR pg_temp.p_foto(p1) <> v_f THEN
+    RAISE EXCEPTION 'PROBA S4: retrimiterea copierii dupa golirea sursei: %', left(v::text, 300);
+  END IF;
+  v := pg_temp.p_rpc('authenticated', ow, 'copiaza', jsonb_set(v_c, '{cheie}', to_jsonb(gen_random_uuid()::text)));
+  IF v ->> 'hint' IS DISTINCT FROM 'PLAN_SURSA_GOALA' THEN RAISE EXCEPTION 'PROBA S4: copierea unei surse goale cu cheie noua: %', v; END IF;
+  RAISE NOTICE 'OK S4: copierea intr-o saptamana goala (2 echipe, 12 alocari, +7 zile); peste una cu echipe = PLAN_TINTA_NEGOALA; retrimiterea dupa golirea sursei = deja';
 END $s4$;
 
 -- -- S5 date sensibile ----------------------------------------------------------------------------------------------------------------------

@@ -301,6 +301,39 @@ async function verificaPasi(db, ab, { masoara = false } = {}) {
   const st5 = (await citire(db, U.editor, 1, W0)).r.stare
   cere((await salveaza(db, U.editor, cerere(1, W0, st5.versiune, []))).hint === 'PLAN_ZI_TRECUTA', 'ștergerea unei echipe cu plan pe marți (trecut): PLAN_ZI_TRECUTA')
   cere((await salveaza(db, U.editor, cerere(1, W0, st5.versiune, dinStare(st5).map(e => ({ ...e, denumire: 'Echipa A2' }))))).r?.ok === true, 'redenumirea echipei cu trecut: acceptată (trecutul neschimbat)')
+  // jurnalul echipei șterse (B): denumirea, ordinea, sarcina și prima zi păstrate
+  const jB = await val(db, `SELECT j.echipe -> 'sterse' -> 0 AS e FROM public.executie_plan_jurnal j WHERE jsonb_array_length(j.echipe -> 'sterse') > 0 ORDER BY j.id LIMIT 1`)
+  cere(jB && jB.denumire === 'Echipa B' && jB.ordine === 2 && jB.sarcina === null && jB.prima_zi === AZI, 'jurnalul păstrează echipa ștearsă (denumire, ordine, sarcină, prima zi): ' + JSON.stringify(jB))
+  // ── sarcina EFECTIVĂ a zilelor trecute (jak r1, P1): echipa există de luni (simulat), sarcina săptămânii acoperă luni și marți ──
+  await caSuper(db, `UPDATE public.executie_plan_echipe SET prima_zi = DATE '${W0}' WHERE saptamana_id = ${s5.r?.saptamana_id || 0}`)
+  const st6 = (await citire(db, U.editor, 1, W0)).r.stare
+  const sarV = st6.echipe[0]?.sarcina
+  cere(st6.echipe[0]?.prima_zi === W0 && sarV === 'Sudura tronson 1', 'echipa A: prima zi luni, sarcina săptămânii „Sudura tronson 1”')
+  const f6 = await FOTO(db)
+  const cu = fn => cerere(1, W0, st6.versiune, dinStare(st6).map((e, i) => i === 0 ? fn(e) : e))
+  cere((await salveaza(db, U.editor, cu(e => ({ ...e, sarcina: 'Alta sarcina' })))).hint === 'PLAN_ZI_TRECUTA', 'sarcina săptămânii schimbată fără fixarea zilelor trecute: PLAN_ZI_TRECUTA')
+  cere((await salveaza(db, U.editor, cu(e => ({ ...e, sarcina: null })))).hint === 'PLAN_ZI_TRECUTA', 'sarcina săptămânii ștearsă (luni / marți ar rămâne fără): PLAN_ZI_TRECUTA')
+  cere((await salveaza(db, U.editor, cu(e => ({ ...e, sarcina: 'Alta sarcina', zile: [...e.zile, { data: zi(W0, 0), sarcina: sarV }] })))).hint === 'PLAN_ZI_TRECUTA', 'fixată doar lunea (marțea s-ar schimba): PLAN_ZI_TRECUTA')
+  cere((await salveaza(db, U.editor, cu(e => ({ ...e, sarcina: 'Alta sarcina', zile: [...e.zile, { data: zi(W0, 0), sarcina: sarV }, { data: zi(W0, 1), sarcina: 'Altceva' }] })))).hint === 'PLAN_ZI_TRECUTA', 'fixarea trecutului cu alt text: PLAN_ZI_TRECUTA')
+  cere((await salveaza(db, U.editor, cerere(1, W0, st6.versiune, [...dinStare(st6), ech({ ref: 'nz', denumire: 'Noua cu trecut', zile: [{ data: zi(W0, 1), sarcina: 'Ieri' }] })]))).hint === 'PLAN_ZI_TRECUTA', 'echipă nouă cu sarcină pe marți (trecut): PLAN_ZI_TRECUTA')
+  cere(await FOTO(db) === f6, 'refuzurile sarcinii efective: nimic schimbat')
+  const s6 = await salveaza(db, U.editor, cu(e => ({ ...e, sarcina: 'Alta sarcina', zile: [...e.zile, { data: zi(W0, 0), sarcina: sarV }, { data: zi(W0, 1), sarcina: sarV }] })))
+  const eA6 = s6.r?.stare.echipe[0]
+  cere(eA6 && eA6.sarcina === 'Alta sarcina' && eA6.zile.filter(z => z.data < AZI).map(z => z.sarcina).join('|') === sarV + '|' + sarV, 'sarcina nouă cu luni / marți fixate pe cea veche: acceptată, trecutul are aceeași sarcină efectivă')
+  const j6 = await val(db, `SELECT jsonb_build_object('e', echipe, 'z', sarcini_zi) AS j FROM public.executie_plan_jurnal ORDER BY id DESC LIMIT 1`)
+  cere(j6 && j6.e.modificate.length === 1 && j6.e.modificate[0].inainte.sarcina === sarV && j6.e.modificate[0].dupa.sarcina === 'Alta sarcina'
+       && j6.z.scrise.length === 2 && j6.z.scrise.every(x => x.inainte === null && x.dupa === sarV), 'jurnalul: sarcina săptămânii înainte / după + sarcinile pe zi scrise (înainte = nimic)')
+  cere((await salveaza(db, U.editor, cerere(1, W0, s6.r?.versiune, dinStare(s6.r.stare).map((e, i) => i === 0 ? { ...e, zile: e.zile.filter(z => z.data !== zi(W0, 0)) } : e)))).hint === 'PLAN_ZI_TRECUTA', 'scoaterea sarcinii fixate pe luni (ar lua sarcina nouă): PLAN_ZI_TRECUTA')
+  // o echipă nouă în mijlocul săptămânii, cu sarcina săptămânii: prima zi = azi, trecutul neatins
+  const s7 = await salveaza(db, U.editor, cerere(1, W0, s6.r?.versiune, [...dinStare(s6.r.stare), ech({ ref: 'mij', denumire: 'Echipa Miercuri', ordine: 5, sarcina: 'Montaj' })]))
+  const eM = s7.r?.stare.echipe.find(e => e.denumire === 'Echipa Miercuri')
+  cere(eM && eM.prima_zi === AZI, 'echipă nouă miercuri cu sarcina săptămânii: acceptată, prima zi = azi: ' + JSON.stringify(s7.r?.stare.echipe.map(e => e.prima_zi) || s7))
+  const j7 = await val(db, `SELECT echipe -> 'noi' -> 0 AS e FROM public.executie_plan_jurnal ORDER BY id DESC LIMIT 1`)
+  cere(j7 && j7.ref === 'mij' && j7.id === eM?.id && j7.sarcina === 'Montaj' && j7.prima_zi === AZI, 'jurnalul: echipa nouă cu ref, id, sarcina și prima zi')
+  // ștergerea sarcinii pe zi de azi (nu trecut): acceptată, textul scos rămâne în jurnal
+  const s8 = await salveaza(db, U.editor, cerere(1, W0, s7.r?.versiune, dinStare(s7.r.stare).map((e, i) => i === 0 ? { ...e, zile: e.zile.filter(z => z.data !== AZI) } : e)))
+  const j8 = await val(db, `SELECT sarcini_zi -> 'scoase' AS z FROM public.executie_plan_jurnal ORDER BY id DESC LIMIT 1`)
+  cere(s8.r?.ok && j8 && j8.length === 1 && j8[0].data === AZI && j8[0].sarcina === 'Proba de presiune', 'sarcina pe zi de azi scoasă: acceptată, textul ei în jurnal: ' + JSON.stringify(j8 || s8))
   // ── avertismentele + date sensibile ──
   const W1e = [ech({ ref: 'p', denumire: 'Echipa P', alocari: [om(zi(W1, 0), 10), om(zi(W1, 0), 11), om(zi(W1, 0), 6), om(zi(W1, 0), 7), om(zi(W1, 0), 8), om(zi(W1, 0), 13),
     om(zi(W1, 0), 14), om(zi(W1, 0), 15), ut(zi(W1, 0), 1), ut(zi(W1, 0), 2), ut(zi(W1, 0), 3), ut(zi(W1, 0), 4), ut(zi(W1, 0), 5), ut(zi(W1, 0), 6), ut(zi(W1, 0), 7), ut(zi(W1, 0), 8)] })]
@@ -347,8 +380,21 @@ async function verificaPasi(db, ab, { masoara = false } = {}) {
   cere((await copiaza(db, U.editor, { proiect_id: 1, luni_sursa: W3, luni_tinta: zi(W3, 7), versiune: 0, cheie: cheie() })).hint === 'PLAN_SURSA_GOALA', 'sursă goală: refuz')
   // copiere în săptămâna curentă (parțial trecută) a proiectului 3: zilele trecute se sar
   await salveaza(db, U.owner, cerere(3, W1, 0, [ech({ ref: 'c', denumire: 'C', alocari: [om(zi(W1, 0), 50), om(zi(W1, 1), 50), om(zi(W1, 2), 50), om(zi(W1, 4), 50)] })]))
-  const cpTr = await copiaza(db, U.owner, { proiect_id: 3, luni_sursa: W1, luni_tinta: W0, versiune: 0, cheie: cheie() })
+  const ccTr = { proiect_id: 3, luni_sursa: W1, luni_tinta: W0, versiune: 0, cheie: cheie() }
+  const cpTr = await copiaza(db, U.owner, ccTr)
   cere(cpTr.r && cpTr.r.alocari_sarite_trecut === 2 && cpTr.r.stare.echipe[0].alocari.length === 2, 'copiere în săptămâna curentă: luni + marți sărite (2), miercuri + vineri copiate')
+  cere(cpTr.r && cpTr.r.stare.echipe[0].prima_zi === AZI, 'echipa copiată în săptămâna curentă începe azi (sarcina ei nu acoperă zilele trecute)')
+  // retry-ul copierii după ce sursa a fost golită între timp (răspuns pierdut): rezultatul păstrat, nu PLAN_SURSA_GOALA (jak r1, P1)
+  const stSrc = (await citire(db, U.owner, 3, W1)).r.stare
+  const gol = await salveaza(db, U.owner, cerere(3, W1, stSrc.versiune, []))
+  cere(gol.r?.ok && gol.r.stare.echipe.length === 0, 'sursa copierii golită după copiere')
+  const fTr = await FOTO(db)
+  const cpTr2 = await copiaza(db, U.owner, ccTr)
+  cere(cpTr2.r?.deja === true && cpTr2.r.alocari_sarite_trecut === 2 && cpTr2.r.versiune === cpTr.r?.versiune && cpTr2.r.saptamana_id === cpTr.r?.saptamana_id,
+       'copiere retrimisă după golirea sursei: deja = true, același rezultat (inclusiv alocari_sarite_trecut = 2): ' + JSON.stringify(cpTr2).slice(0, 160))
+  cere(await FOTO(db) === fTr, 'retry-ul copierii după golirea sursei: nimic scris')
+  cere((await copiaza(db, U.owner, { ...ccTr, cheie: cheie() })).hint === 'PLAN_SURSA_GOALA', 'aceeași copiere cu o cheie NOUĂ, sursa goală: PLAN_SURSA_GOALA')
+  cere((await copiaza(db, U.owner, { ...ccTr, luni_tinta: W2 })).hint === 'PLAN_CHEIE_ALT_CONTINUT', 'cheia copierii refolosită pentru altă țintă: PLAN_CHEIE_ALT_CONTINUT')
   const kc = cheie(), cc = { proiect_id: 1, luni_sursa: W1, luni_tinta: W3, versiune: 0, cheie: kc }
   const cp1 = await copiaza(db, U.editor, cc), fcp = await FOTO(db)
   const cp2 = await copiaza(db, U.editor, cc)
@@ -428,6 +474,28 @@ if (ruleaza('t0')) {
   const md5 = await db.query(`SELECT p.oid::regprocedure::text AS s, md5(replace(p.prosrc, chr(13), '')) AS m FROM pg_proc p WHERE p.proname LIKE 'fn\\_executie\\_plan\\_%' OR p.proname LIKE 'trg\\_executie\\_plan\\_%' ORDER BY 1`)
   const lipsa = md5.rows.filter(r => !REV.includes(`'${r.m}'`))
   ok(lipsa.length === 0, 'revenirea cere exact corpurile din migrare (md5 fără CR): ' + (lipsa.length ? lipsa.map(r => r.s + '=' + r.m).join(' ') : 'toate 14'))
+  const lipsaClona = md5.rows.filter(r => !CLONA.includes(`'${r.m}'`))
+  ok(lipsaClona.length === 0, 'proba pentru clonă (S0) cere aceleași corpuri: ' + (lipsaClona.length ? lipsaClona.map(r => r.s + '=' + r.m).join(' ') : 'toate 14'))
+  // amprenta structurii: blocul identic în migrare și revenire, iar valoarea din ambele = cea calculată pe tabelele create
+  const STR = MIG.slice(MIG.indexOf('-- >>> STRUCTURA_20270328a'), MIG.indexOf('-- <<< STRUCTURA_20270328a'))
+  ok(STR.length > 200 && REV.includes(STR), 'blocul STRUCTURA e identic în migrare și în revenire')
+  await db.exec(STR)
+  const mS = await val(db, 'SELECT md5(pg_temp.structura_20270328a()) AS m')
+  await db.exec('DROP FUNCTION pg_temp.structura_20270328a()')
+  ok(MIG.split(`'${mS}'`).length === 2 && REV.split(`'${mS}'`).length === 2, 'amprenta structurii tabelelor (migrare + revenire): ' + mS)
+  // structura schimbată (o coloană în plus): revenirea refuză
+  await caSuper(db, 'ALTER TABLE public.executie_plan_jurnal ADD COLUMN proba_x integer')
+  ok(/structura tabelelor planului nu e cea pusa/.test(await eroare(revino(db)) || ''), 'revenire pe o structură schimbată (coloană adăugată): refuz')
+  await caSuper(db, 'ALTER TABLE public.executie_plan_jurnal DROP COLUMN proba_x')
+  // o politică cu alt rol / un trigger dezactivat: revenirea refuză
+  await caSuper(db, 'ALTER TABLE public.executie_plan_jurnal DISABLE TRIGGER executie_plan_jurnal_imuabil')
+  ok(/trigger-ele tabelelor planului nu sunt/.test(await eroare(revino(db)) || ''), 'revenire cu un trigger dezactivat: refuz')
+  await caSuper(db, 'ALTER TABLE public.executie_plan_jurnal ENABLE TRIGGER executie_plan_jurnal_imuabil')
+  await caSuper(db, 'ALTER POLICY executie_plan_jurnal_citire ON public.executie_plan_jurnal TO authenticated, anon')
+  ok(/politicile tabelelor planului nu sunt/.test(await eroare(revino(db)) || ''), 'revenire cu o politică extinsă la anon: refuz')
+  await caSuper(db, 'ALTER POLICY executie_plan_jurnal_citire ON public.executie_plan_jurnal TO authenticated')
+  await caSuper(db, "ALTER FUNCTION public.fn_executie_plan_salveaza_lot(jsonb) RESET lock_timeout")
+  ok(/nu e cea pusa de 20270328a/.test(await eroare(revino(db)) || ''), 'revenire cu lock_timeout scos de pe salvare: refuz')
   db.close()
 }
 if (ruleaza('t1')) {
@@ -470,10 +538,18 @@ if (ruleaza('t5')) {
     ['citire fără drept', "  IF public.fn_executie_nod_drept(p_proiect, false) IS NOT TRUE THEN", '  IF false THEN'],
     ['scriere cu dreptul de citire', "  IF public.fn_executie_nod_drept((p_cerere ->> 'proiect_id')::bigint, true) IS NOT TRUE THEN", "  IF public.fn_executie_nod_drept((p_cerere ->> 'proiect_id')::bigint, false) IS NOT TRUE THEN"],
     ['INSERT direct pentru authenticated', 'GRANT SELECT ON TABLE public.executie_plan_saptamani,', 'GRANT SELECT, INSERT ON TABLE public.executie_plan_saptamani,'],
-    ['EXECUTE pe nucleu pentru authenticated', '  public.fn_executie_plan_copiaza_saptamana(jsonb) TO authenticated;', '  public.fn_executie_plan_copiaza_saptamana(jsonb), public.fn_executie_plan_aplica(jsonb, text, text, date) TO authenticated;'],
+    ['EXECUTE pe nucleu pentru authenticated', '  public.fn_executie_plan_copiaza_saptamana(jsonb) TO authenticated;', '  public.fn_executie_plan_copiaza_saptamana(jsonb), public.fn_executie_plan_aplica(jsonb, text, text, date, jsonb) TO authenticated;'],
     ['concediul: și motivul', "'avertisment',\n           c.data_start, c.data_sfarsit, NULL::jsonb", "'avertisment',\n           c.data_start, c.data_sfarsit, jsonb_build_object('motiv', c.observatii)"],
     ['ITP lipsă = valabil', "CASE WHEN i.exp IS NULL THEN 'necunoscut' ELSE 'avertisment' END", "'avertisment'"],
     ['unicitatea pe zi scoasă', 'CREATE UNIQUE INDEX executie_plan_alocari_om_zi_uq', 'CREATE INDEX executie_plan_alocari_om_zi_uq'],
+    // jak r1: P1 (copiere retrimisă, sarcina efectivă) + P2 (jurnalul înainte / după)
+    ['copierea retrimisă recunoscută abia după citirea sursei', '  IF v_gasit THEN', '  IF false THEN'],
+    ['alocari_sarite_trecut nepăstrat în operație', "jsonb_build_object('alocari_sarite_trecut', v_sarite));", 'NULL);'],
+    ['sarcina efectivă a trecutului ignorată', '         + (SELECT count(*) FROM ((SELECT * FROM efcur WHERE s IS NOT NULL', '         + 0 * (SELECT count(*) FROM ((SELECT * FROM efcur WHERE s IS NOT NULL'],
+    ['sarcina pe zi trecută a unei echipe noi permisă', '         + (SELECT count(*) FROM cerz LEFT JOIN ech', '         + 0 * (SELECT count(*) FROM cerz LEFT JOIN ech'],
+    ['echipa nouă începe lunea (sarcina acoperă trecutul)', 'r.sar, greatest(v_luni, v_azi), v_uid, v_uid)', 'r.sar, v_luni, v_uid, v_uid)'],
+    ['jurnalul: „înainte” = „după”', "'sarcina', upd.s0)", "'sarcina', upd.s1)"],
+    ['jurnalul: sarcina pe zi scoasă fără text', "jsonb_build_object('echipa_id', del.echipa_id, 'data', del.data, 'sarcina', del.sarcina)", "jsonb_build_object('echipa_id', del.echipa_id, 'data', del.data)"],
   ]
   for (const [nume, din, in_] of MUT) {
     if (!MIG.includes(din)) { ok(false, `mutantul „${nume}”: textul de înlocuit lipsește din migrare`); continue }
@@ -518,7 +594,11 @@ if (ruleaza('t6')) {
     ['fără CAS pe versiune', 'IF r_s.versiune IS DISTINCT FROM v_versiune THEN', 'IF false THEN'],
     ['retry ignorat', "      RETURN r_op.rezultat || jsonb_build_object('deja', true);", '      NULL;'],
     ['concediul: și motivul', "'avertisment',\n           c.data_start, c.data_sfarsit, NULL::jsonb", "'avertisment',\n           c.data_start, c.data_sfarsit, jsonb_build_object('motiv', c.observatii)"],
-    ['EXECUTE pe nucleu pentru authenticated', '  public.fn_executie_plan_copiaza_saptamana(jsonb) TO authenticated;', '  public.fn_executie_plan_copiaza_saptamana(jsonb), public.fn_executie_plan_aplica(jsonb, text, text, date) TO authenticated;'],
+    ['EXECUTE pe nucleu pentru authenticated', '  public.fn_executie_plan_copiaza_saptamana(jsonb) TO authenticated;', '  public.fn_executie_plan_copiaza_saptamana(jsonb), public.fn_executie_plan_aplica(jsonb, text, text, date, jsonb) TO authenticated;'],
+    ['copierea retrimisă recunoscută abia după citirea sursei', '  IF v_gasit THEN', '  IF false THEN'],
+    ['sarcina efectivă a trecutului ignorată', '         + (SELECT count(*) FROM ((SELECT * FROM efcur WHERE s IS NOT NULL', '         + 0 * (SELECT count(*) FROM ((SELECT * FROM efcur WHERE s IS NOT NULL'],
+    ['RLS USING(true) pe alocări', 'ON public.executie_plan_alocari FOR SELECT TO authenticated\n  USING (public.fn_executie_nod_drept(proiect_id, false));', 'ON public.executie_plan_alocari FOR SELECT TO authenticated\n  USING (true);'],
+    ['jurnalul: „înainte” = „după”', "'sarcina', upd.s0)", "'sarcina', upd.s1)"],
   ]) {
     const db = await bazaNoua()
     let prins = null
