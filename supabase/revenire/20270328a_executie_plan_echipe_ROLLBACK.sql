@@ -82,7 +82,8 @@ END $lant$;
 -- au amprentele lor separate).
 CREATE FUNCTION pg_temp.structura_20270328a() RETURNS text
 LANGUAGE sql STABLE SET search_path = public, pg_temp SET quote_all_identifiers = off AS $str$
-  WITH t AS (SELECT c.oid, c.relname, c.relowner, c.relrowsecurity, c.relforcerowsecurity, c.relacl FROM pg_class c
+  WITH t AS (SELECT c.oid, c.relname, c.relowner, c.relrowsecurity, c.relforcerowsecurity, c.relacl, c.relpersistence, c.relreplident, c.reloptions
+               FROM pg_class c
               WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
                 AND c.relname IN ('executie_plan_saptamani', 'executie_plan_echipe', 'executie_plan_echipe_zile', 'executie_plan_alocari',
                                   'executie_plan_operatii', 'executie_plan_jurnal')),
@@ -105,7 +106,8 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp SET quote_all_identifiers 
     SELECT 'idx ' || pg_get_indexdef(i.indexrelid) || ' valid=' || i.indisvalid::text FROM t JOIN pg_index i ON i.indrelid = t.oid
     UNION ALL
     SELECT 'tab ' || t.relname || ' owner=' || pg_get_userbyid(t.relowner)::text || ' rls=' || t.relrowsecurity::text
-           || ' force=' || t.relforcerowsecurity::text
+           || ' force=' || t.relforcerowsecurity::text || ' persist=' || t.relpersistence::text || ' replident=' || t.relreplident::text
+           || ' optiuni=' || coalesce(array_to_string(t.reloptions, ','), '-')
            || ' acl=' || coalesce((SELECT string_agg(g.x, ',' ORDER BY g.x COLLATE "C") FROM (
                 SELECT (CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(e.grantee)::text END) || '|' || e.privilege_type || '|' || e.is_grantable::text AS x
                   FROM aclexplode(coalesce(t.relacl, acldefault('r', t.relowner))) e) g), '-')
@@ -134,6 +136,14 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp SET quote_all_identifiers 
            || ' amanabil=' || tg.tgdeferrable::text || '/' || tg.tginitdeferred::text
       FROM t JOIN pg_constraint k ON k.conrelid = t.oid AND k.contype = 'f' JOIN pg_trigger tg ON tg.tgconstraint = k.oid
     UNION ALL
+    -- regulile (CREATE RULE pot devia scrierile, ex. ON INSERT DO INSTEAD NOTHING pe jurnal): planul nu are niciuna
+    SELECT 'regula ' || t.relname || '.' || rw.rulename || ' ' || pg_get_ruledef(rw.oid) || ' activ=' || rw.ev_enabled::text
+      FROM t JOIN pg_rewrite rw ON rw.ev_class = t.oid
+    UNION ALL
+    -- mostenirea / partitiile (un tabel copil atasat ar primi randuri ocolind constrangerile proprii): planul nu are niciuna
+    SELECT 'mostenire ' || i.inhparent::regclass::text || ' > ' || i.inhrelid::regclass::text
+      FROM pg_inherits i WHERE i.inhparent IN (SELECT t.oid FROM t) OR i.inhrelid IN (SELECT t.oid FROM t)
+    UNION ALL
     SELECT 'fn ' || fn.oid::regprocedure::text || ' owner=' || pg_get_userbyid(fn.proowner)::text
            || ' lang=' || (SELECT l.lanname::text FROM pg_language l WHERE l.oid = fn.prolang) || ' vol=' || fn.provolatile::text
            || ' ret=' || format_type(fn.prorettype, NULL) || ' setof=' || fn.proretset::text || ' definer=' || fn.prosecdef::text
@@ -153,7 +163,7 @@ DECLARE r record; v_acl text[]; s text;
 BEGIN
   -- structura tabelelor: exact cea pusa de migrare (aceeasi amprenta ca postconditia ei); o coloana / constrangere / un index adaugat = analiza intai
   s := pg_temp.structura_20270328a();
-  IF md5(s) IS DISTINCT FROM '91c1b35f58f11ea9732b46ece99b518f' THEN
+  IF md5(s) IS DISTINCT FROM '3698fa5ab9712629a2ff449ec83ec280' THEN
     RAISE EXCEPTION '20270328a revenire: structura tabelelor planului nu e cea pusa de 20270328a (md5 %); nimic schimbat: %', md5(s), s;
   END IF;
   -- planurile salvate nu se sterg printr-o revenire

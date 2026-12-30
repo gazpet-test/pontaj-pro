@@ -523,6 +523,10 @@ if (ruleaza('t0')) {
     // jak r3 P2-2: trigger-ele interne ale cheilor străine dezactivate (alocări nu are trigger-e utilizator)
     ['cheile străine ale alocărilor dezactivate', 'ALTER TABLE public.executie_plan_alocari DISABLE TRIGGER ALL', 'ALTER TABLE public.executie_plan_alocari ENABLE TRIGGER ALL'],
     ['cheia străină dezactivată pe capătul referit', 'ALTER TABLE public.executie_plan_echipe DISABLE TRIGGER ALL', 'ALTER TABLE public.executie_plan_echipe ENABLE TRIGGER ALL'],
+    // jak r4 P2: o regulă care suprimă scrierea jurnalului; plus moștenirea și identitatea de replicare (aceeași clasă de derivă administrativă)
+    ['o regulă ON INSERT DO INSTEAD NOTHING pe jurnal', 'CREATE RULE proba_fara_jurnal AS ON INSERT TO public.executie_plan_jurnal DO INSTEAD NOTHING', 'DROP RULE proba_fara_jurnal ON public.executie_plan_jurnal'],
+    ['un tabel copil care moștenește săptămânile', 'CREATE TABLE public.proba_copil_saptamani () INHERITS (public.executie_plan_saptamani)', 'DROP TABLE public.proba_copil_saptamani'],
+    ['identitatea de replicare schimbată', 'ALTER TABLE public.executie_plan_alocari REPLICA IDENTITY FULL', 'ALTER TABLE public.executie_plan_alocari REPLICA IDENTITY DEFAULT'],
   ]) {
     await caSuper(db, strica)
     const cs = await CATALOG(db)

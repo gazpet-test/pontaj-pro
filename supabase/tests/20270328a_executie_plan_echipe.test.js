@@ -112,7 +112,9 @@ describe('20270328a: amprentele', () => {
     for (const x of ["'tab '", "' rls='", "' force='", "'seq '", "'pol '", "'trg '", "'fn '", "' vol='", "' definer='", "' cfg='",
                      'aclexplode(a.attacl)', 'e.is_grantable::text', "acldefault('r', t.relowner)", "acldefault('s', sq.relowner)", "acldefault('f', fn.proowner)",
                      // jak r3: coloanele evenimentului, trigger-ele interne ale cheilor straine (prin constrangere), setarea de deparsare fixata
-                     "' coloane=' || coalesce(tg.tgattr::text, '-')", "'fk '", 'JOIN pg_trigger tg ON tg.tgconstraint = k.oid', 'SET quote_all_identifiers = off AS $str$']) {
+                     "' coloane=' || coalesce(tg.tgattr::text, '-')", "'fk '", 'JOIN pg_trigger tg ON tg.tgconstraint = k.oid', 'SET quote_all_identifiers = off AS $str$',
+                     // jak r4: regulile, mostenirea, persistenta / identitatea de replicare / optiunile tabelelor
+                     'JOIN pg_rewrite rw ON rw.ev_class = t.oid', 'FROM pg_inherits i', "' persist='", "' replident='", "' optiuni='"]) {
       expect(b, x).toContain(x)
     }
     // verificarile explicite de drepturi compara si grant option
