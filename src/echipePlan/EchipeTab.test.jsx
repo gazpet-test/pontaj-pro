@@ -177,7 +177,7 @@ dom('EchipeTab — fila „👥 Echipe” (doar citiri + simulare; echipele răm
   it('fără zi planificată: echipele pornesc din ultima zi cu pontaj (instruiri A / B); banda „Preluat din”; modul implicit „de la ziua asta încolo”', async () => {
     const c = clientFals(); const u = await monteaza(c)
     expect(u.q('saptamana').textContent).toBe('22.03 – 28.03.2027')
-    expect(u.q('banda-preluare').textContent).toMatch(/Preluat din vineri 19\.03\.2027 \(ultima zi cu oameni pontați; echipele din instruiri\)/)
+    expect(u.q('banda-preluare').textContent).toMatch(/Preluat din vineri 19\.03\.2027 \(ultima zi normală de lucru; echipele din instruiri\)/)
     expect(u.coloaneIds()).toEqual(['nealocati', 'p:A', 'p:B'])
     expect(u.coloanaLui('o:101')).toBe('p:A'); expect(u.coloanaLui('o:102')).toBe('p:A'); expect(u.coloanaLui('o:103')).toBe('p:B'); expect(u.coloanaLui('o:105')).toBe('p:B')
     expect(u.q('mod-de_la').getAttribute('aria-pressed')).toBe('true'); expect(u.q('mod-saptamana').getAttribute('aria-pressed')).toBe('false')
@@ -287,7 +287,7 @@ dom('EchipeTab — fila „👥 Echipe” (doar citiri + simulare; echipele răm
     expect(c.scrieri).toEqual([])
     // instruirile ziua de referință: citire eșuată / fără echipe = banda o spune (nu „echipele din instruiri”); oamenii pontați rămân vizibili
     const v = await monteaza(clientFals({ erori: { instruiri_prezenta: 'timeout' } }))
-    expect(v.q('banda-preluare').textContent).toMatch(/vineri 19\.03\.2027 \(ultima zi cu oameni pontați; echipele din instruiri nu s-au putut citi\)/)
+    expect(v.q('banda-preluare').textContent).toMatch(/vineri 19\.03\.2027 \(ultima zi normală de lucru; echipele din instruiri nu s-au putut citi\)/)
     expect(v.q('rezumat').textContent).toMatch(/nu am putut citi echipele din instruiri \(timeout\)/); expect(v.sectiuneaLui('o:101')).toBe('pontati')
     // ziua de referință fără echipe și nicio zi dinainte cu echipe (în fereastră) = toți la Nealocați, banda o spune
     const T = tabeleDeBaza(); T.instruiri_prezenta = T.instruiri_prezenta.map(r => ({ ...r, echipa: null }))
@@ -310,7 +310,7 @@ dom('EchipeTab — fila „👥 Echipe” (doar citiri + simulare; echipele răm
     const c = clientFals({ T }); const u = await monteaza(c)
     const b = u.q('banda-preluare')
     expect(b.getAttribute('data-alta-zi')).toBe('1')
-    expect(b.textContent).toMatch(/Preluat din vineri 19\.03\.2027 \(ultima zi cu oameni pontați; ziua aceea nu are echipe în instruiri: oamenii sunt cei pontați atunci, ECHIPELE vin din instruirile de vineri 12\.03\.2027\)/)
+    expect(b.textContent).toMatch(/Preluat din vineri 19\.03\.2027 \(ultima zi normală de lucru; ziua aceea nu are echipe în instruiri: oamenii sunt cei pontați atunci, ECHIPELE vin din instruirile de vineri 12\.03\.2027\)/)
     expect(u.coloaneIds()).toEqual(['nealocati', 'p:A', 'p:B'])
     expect(u.coloanaLui('o:103')).toBe('p:A'); expect(u.coloanaLui('o:101')).toBe('p:B'); expect(u.coloanaLui('o:102')).toBe('p:B')
     expect(u.coloanaLui('o:104')).toBe('nealocati'); expect(u.coloanaLui('o:105')).toBe('nealocati')   // pontați 19.03, fără echipă pe 12.03
@@ -611,7 +611,9 @@ dom('EchipeTab — fila „👥 Echipe” (doar citiri + simulare; echipele răm
     let elibereaza
     const blocata = new Promise(r => { elibereaza = r })
     let prima = true
-    const c = clientFals({ poarta: t => (t === 'executie_proiecte' && prima ? (prima = false, blocata) : null) })
+    const T = tabeleDeBaza()   // vinerea 26 are destui oameni ca să fie zi normală de lucru (ziua de referință, decizia A)
+    for (const e of [105, 106]) T.pontaj_records.push({ ...pon(e, '2027-03-26', null, '08:00'), id: 9000 + e })
+    const c = clientFals({ T, poarta: t => (t === 'executie_proiecte' && prima ? (prima = false, blocata) : null) })
     const u = await monteaza(c)
     expect(u.q('echipe-incarcare')).not.toBeNull()
     await u.apasa(u.q('sapt-inainte'))
@@ -627,7 +629,8 @@ dom('EchipeTab — fila „👥 Echipe” (doar citiri + simulare; echipele răm
     // rândurile mari au id-uri MICI (vin primele): o citire trunchiată la 1000 ar pierde exact vinerea de referință și alimentările recente
     const mari = []
     for (const z of ['2027-03-15', '2027-03-16', '2027-03-17', '2027-03-18']) for (let e = 300; e < 700; e++) mari.push(pon(e, z, null, '07:' + String(e % 60).padStart(2, '0')))
-    T.pontaj_records = [...mari, ...T.pontaj_records].map((r, k) => ({ ...r, id: k + 1 }))
+    const vineri = Array.from({ length: 200 }, (_, k) => pon(300 + k, '2027-03-19', null, '09:00'))   // vinerea = zi normală (jumătate din prezența obișnuită)
+    T.pontaj_records = [...mari, ...T.pontaj_records, ...vineri].map((r, k) => ({ ...r, id: k + 1 }))
     const alimMari = Array.from({ length: 2500 }, (_, k) => ({ id: 0, active_id: 202, site_id: 4, data_alimentare: '2027-02-' + String(1 + (k % 28)).padStart(2, '0') }))
     T.logistica_alimentari = [...alimMari, ...T.logistica_alimentari].map((r, k) => ({ ...r, id: k + 1 }))
     const c = clientFals({ T, limita: 1000 }); const u = await monteaza(c)
@@ -1183,7 +1186,7 @@ dom('EchipeTab — PR 3: citirea și salvarea prin baza de date', () => {
   it('fără nimic în baza de date: propunerea din pontaj (echipe noi, zilele trecute goale) se salvează o dată; apoi se recitește (id-uri reale, „Plan salvat”)', async () => {
     const { server, c } = cuServer(); const u = await monteaza(c)
     expect(u.coloaneIds()).toEqual(['nealocati', 'n1', 'n2'])
-    expect(u.q('banda-preluare').textContent).toMatch(/ultima zi cu oameni pontați.*nesalvat încă: „Salvează” îl păstrează/)
+    expect(u.q('banda-preluare').textContent).toMatch(/ultima zi normală de lucru.*nesalvat încă: „Salvează” îl păstrează/)
     expect(u.coloanaLui('o:101')).toBe('n1')
     await u.apasa(u.q('zi-0')); expect(u.coloanaLui('o:101')).toBe('nealocati')   // luni a trecut: în baza de date nu e nimic pe ea
     await u.apasa(u.q('zi-2'))

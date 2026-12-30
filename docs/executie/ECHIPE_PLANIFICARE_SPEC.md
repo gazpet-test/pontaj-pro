@@ -91,7 +91,7 @@ Nu face încă: disponibilitatea (`disponibilitate`) și listele (`pontaj`, `ali
 
 ## Listele din „Nealocați”
 
-**Oamenii** pornesc din **ultima zi ANTERIOARĂ cu oameni prezenți** pontați pe șantierul proiectului (ziua de referință; zilele cu doar absențe se sar):
+**Oamenii** pornesc din **ultima zi NORMALĂ de lucru** dinaintea zilei planificate, pontată pe șantierul proiectului (ziua de referință; decizia owner-ului 30.12.2026, varianta A). Zi normală = cel puțin jumătate din prezența obișnuită a șantierului (mediana zilelor anterioare cu prezenți din fereastra citită); zilele cu doar absențe și cele cu foarte puțini oameni se sar. Regula e în ecran (`ziReferinta`); câmpul `referinte` din răspunsul serverului, nefolosit de ecran, rămâne „ultima zi cu prezenți”:
 
 - prezent = `norma` goală; un cod de absență (CO, CM…) = absent (regula din `instruiriApi.js`);
 - grupați după echipa lor din ziua aceea (planul, apoi `instruiri_prezenta.echipa`), în ordinea echipelor; în grup, în ordinea pontării (`created_at`, apoi `id`); cei fără echipă = grup separat, primii;

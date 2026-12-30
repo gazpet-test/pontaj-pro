@@ -48,11 +48,17 @@ export function pontajPeZile(randuri, siteId) {
   const cuPrezenti = [...zile.entries()].filter(([, z]) => z.prezenti.length).map(([d]) => d).sort()
   return { zile, cuPrezenti, ignorate, neclari }
 }
-// ultima zi STRICT ANTERIOARĂ lui `zi` cu cel puțin un om prezent (zilele cu doar absențe se sar); null = nicio zi în fereastra citită
+// ziua de referință = ultima ZI NORMALĂ de lucru strict anterioară lui `zi` (decizia owner-ului 30.12.2026, varianta A): o zi cu cel puțin jumătate din
+// prezența obișnuită a șantierului = mediana zilelor anterioare cu prezenți din fereastra citită. Zilele cu doar absențe și cele cu foarte puțini
+// oameni (sărbători, weekend de gardă) se sar. null = nicio zi cu prezenți în fereastră.
 export function ziReferinta(pz, zi) {
-  let r = null
-  for (const d of pz.cuPrezenti) { if (d < zi) r = d; else break }
-  return r
+  const inainte = pz.cuPrezenti.filter(d => d < zi)
+  if (!inainte.length) return null
+  const nr = d => pz.zile.get(d).prezenti.length
+  const n = inainte.map(nr).sort((a, b) => a - b), m = n.length
+  const mediana = m % 2 ? n[(m - 1) / 2] : (n[m / 2 - 1] + n[m / 2]) / 2
+  // jumătate dintre zile sunt cel puțin cât mediana, deci există mereu o zi peste prag
+  return inainte.filter(d => nr(d) * 2 >= mediana).pop()
 }
 // verdictul unui om într-o zi: 'prezent' | 'absent' | 'nepontat' (ziua are pontaj, omul nu) | null (ziua nu are pontaj deloc)
 export function verdictPontaj(pz, eid, zi) {

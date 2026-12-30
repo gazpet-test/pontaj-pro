@@ -965,7 +965,7 @@ function BandaPreluare({ plan, date, saptTrecuta, modificat, server = null }) {
     ? `Plan salvat${server.modificatLa ? ' (ultima salvare ' + fmtMoment(server.modificatLa) + ')' : ''}${server.preluatDin ? ` · pornit din ${numeZi(server.preluatDin)}` : ''}`
     : date?.dinMemorie ? 'Săptămână planificată în simularea curentă'
     : !p ? `Nicio zi planificată și nicio zi cu pontaj în ${fereastra}: echipele pornesc goale`
-      : plan.sursaPreluare === 'pontaj' ? `Preluat din ${numeZi(p)} (ultima zi cu oameni pontați; ${
+      : plan.sursaPreluare === 'pontaj' ? `Preluat din ${numeZi(p)} (ultima zi normală de lucru; ${
         ins?.stare && ins.stare !== 'ok' ? 'echipele din instruiri nu s-au putut citi'
           : dinAltaZi && !ins.ziEchipe ? `ziua aceea nu are echipe în instruiri și nici o zi dinainte, în ${fereastra}: toți sunt la Nealocați`
             : dinAltaZi && !date?.plan0?.echipe.length ? `ziua aceea nu are echipe în instruiri; în ${numeZi(ins.ziEchipe)} erau echipe, dar fără oamenii pontați acum`
