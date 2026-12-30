@@ -1433,21 +1433,127 @@ dom('EchipeTab — jak r1: necunoscut păstrat, sarcina zilei, ziua serverului',
     expect(server.apeluriSalvare.length).toBe(2); expect(server.apeluriSalvare[1].diferente.mutari.every(x => x.zi >= '2027-03-25')).toBe(true)
     expect(u.q('banda-salvare')).toBeNull(); expect(server.saptamani[LUNI].versiune).toBe(3)
   })
-  it('P3: săptămâna deschisă = a serverului (calculatorul încă duminică 23:50, serverul luni); miezul nopții local nu mută ziua mai departe', async () => {
+  it('P3: săptămâna deschisă = a serverului (calculatorul încă duminică 23:50, serverul luni); miezul nopții local nu mută ziua; doar serverul o mută', async () => {
     const ceas = { t: new Date('2027-03-28T20:50:00Z') }   // 23:50 ora României, duminică
-    const { server, c } = cuServer({ azi: '2027-03-29' }); const u = await monteaza(c, { acum: () => ceas.t, verificaZiMs: 20 })
+    const { server, c } = cuServer({ azi: '2027-03-29' }); const u = await monteaza(c, { acum: () => ceas.t, verificaZiMs: 20, reverificaZiMs: 60 })
     expect(u.q('saptamana').textContent).toBe('29.03 – 04.04.2027'); expect(server.apeluriCitire.at(-1).p_luni).toBe('2027-03-29')
     expect(u.q('zi-0').textContent).not.toMatch(/🔒/)
     ceas.t = new Date('2027-03-28T21:05:00Z')   // 00:05 luni pe calculator
-    await u.doarma(60); await u.asteapta()
+    await u.doarma(80); await u.asteapta()
     expect(u.q('zi-0').textContent).not.toMatch(/🔒/); expect(u.q('zi-1').textContent).not.toMatch(/🔒/)
     expect(u.text()).not.toMatch(/A trecut miezul nopții/)
-    ceas.t = new Date('2027-03-29T21:05:00Z')   // 00:05 marți: acum chiar a trecut
-    await u.doarma(60); await u.asteapta()
-    expect(u.q('zi-0').textContent).toMatch(/^🔒/); expect(u.q('zi-1').textContent).not.toMatch(/🔒/)
+    ceas.t = new Date('2027-03-29T21:05:00Z')   // 00:05 marți pe calculator, dar serverul încă luni: nimic nu se încuie (jak r2 P1)
+    await u.doarma(80); await u.asteapta()
+    expect(u.q('zi-0').textContent).not.toMatch(/🔒/); expect(u.text()).not.toMatch(/A trecut miezul nopții/)
+    server.azi = '2027-03-30'                   // serverul trece și el: reverificarea o aduce
+    await u.doarma(120); await u.asteapta()
+    expect(u.q('zi-0').textContent).toMatch(/^🔒/); expect(u.q('zi-1').textContent).not.toMatch(/🔒/); expect(u.text()).toMatch(/A trecut miezul nopții: azi e/)
   })
   it('P3: fără funcția de citire (modul de azi) ziua rămâne ora României locală', async () => {
     const c = clientFals(); const u = await monteaza(c, { acum: () => new Date('2027-03-24T22:30:00Z') })   // joi 01:30 ora României
     expect(u.q('zi-2').textContent).toMatch(/^🔒/); expect(u.q('zi-3').textContent).not.toMatch(/🔒/)
+  })
+})
+
+// ── jak r2 (PR #1562): P1 ziua = ultima zi spusă de server (ceasul doar declanșează reverificarea); P2 trecutul calculat din baza citită ────────
+dom('EchipeTab — jak r2: ziua serverului, trecutul din baza citită, schimbările rămase pe zile trecute', () => {
+  // serverul: miercuri 23:56 → joi 00:00 (ora României, UTC+2 până la 28.03). Ceasul calculatorului: exact / cu 5 minute înainte (cazul jak) /
+  // cu 5 minute în urmă / cu o zi înainte / cu o zi în urmă. Același șir de evenimente = același rezultat pe ecran.
+  const scenariu = async decalajMs => {
+    const server0 = new Date('2027-03-24T21:56:00Z').getTime()
+    const ceas = { t: new Date(server0 + decalajMs) }
+    const { server, c } = cuServer({ saptamani: saptamanaCurenta() })
+    const u = await monteaza(c, { acum: () => ceas.t, verificaZiMs: 20, reverificaZiMs: 60 })
+    await trageMouse(u, 'o:104', u.coloana('22'))   // o modificare nesalvată, miercuri
+    const stare = () => [u.q('saptamana').textContent, u.q('zi-2').textContent.startsWith('🔒'), u.q('zi-3').textContent.startsWith('🔒'), !!u.q('nesalvat'), u.coloanaLui('o:104')]
+    const pasi = [stare()]
+    ceas.t = new Date(ceas.t.getTime() + 8 * 60000)   // serverul încă miercuri 23:59 (doar ceasul local trece, eventual, de miezul nopții)
+    await u.doarma(100); await u.asteapta(); pasi.push(stare())
+    server.azi = '2027-03-25'; ceas.t = new Date(ceas.t.getTime() + 2 * 60000)   // serverul: joi
+    await u.doarma(150); await u.asteapta(); pasi.push(stare())
+    return { pasi, u, server }
+  }
+  it('P1: ceasul calculatorului (exact, ±5 minute, ±1 zi) nu schimbă ziua; doar serverul o schimbă; modificările nesalvate rămân', async () => {
+    const rez = []
+    for (const d of [0, 5 * 60000, -5 * 60000, 24 * 3600e3, -24 * 3600e3]) rez.push((await scenariu(d)).pasi)
+    expect(rez[0]).toEqual([
+      ['22.03 – 28.03.2027', false, false, true, '22'],
+      ['22.03 – 28.03.2027', false, false, true, '22'],   // miercuri rămâne editabilă cât serverul e miercuri (jak r2: nu se încuie după 1 ms)
+      ['22.03 – 28.03.2027', true, false, true, '22'],    // serverul a trecut: miercuri 🔒, modificarea e tot pe ecran
+    ])
+    for (const r of rez.slice(1)) expect(r).toEqual(rez[0])
+  })
+  it('P1: reverificarea eșuată lasă ultima zi; refuzul PLAN_ZI_TRECUTA o aduce; banda arată schimbarea rămasă pe ziua trecută, „Renunță” o scoate, restul se salvează', async () => {
+    const { server, c } = cuServer({ saptamani: saptamanaCurenta() }); const u = await monteaza(c)
+    await u.apasa(u.q('mod-zi')); await trageMouse(u, 'o:105', u.coloana('21'))   // doar miercuri (sudor fără autorizație: confirmare)
+    await u.apasa(u.q('confirmare-da')); expect(u.coloanaLui('o:105')).toBe('21')
+    await u.apasa(u.q('mod-de_la')); await trageMouse(u, 'o:104', u.coloana('22'))   // de miercuri încolo
+    expect(u.coloanaLui('o:104')).toBe('22')
+    server.citireEroare = { data: null, error: { code: 'XX000', message: 'citire picată' }, status: 500 }
+    server.azi = '2027-03-25'
+    const n0 = server.apeluriCitire.length
+    await u.fereastra('focus')   // reverificarea pică: rămâne miercuri, fără eroare pe ecran, fără pierderi
+    expect(server.apeluriCitire.length).toBe(n0 + 1)
+    expect(u.q('zi-2').textContent).not.toMatch(/^🔒/); expect(u.q('echipe-eroare')).toBeNull(); expect(u.q('nesalvat')).not.toBeNull()
+    expect(u.q('trecut-nesalvat')).toBeNull(); expect(u.q('buton-salveaza').disabled).toBe(false)
+    server.citireEroare = null
+    await u.apasa(u.q('buton-salveaza'))
+    expect(u.q('banda-salvare').getAttribute('data-cod')).toBe('PLAN_ZI_TRECUTA'); expect(server.saptamani[LUNI].versiune).toBe(2)
+    expect(u.q('zi-2').textContent).toMatch(/^🔒/)
+    const banda = u.q('trecut-nesalvat')
+    expect(banda.textContent).toMatch(/Mi 24\.03: 2 oameni \/ utilaje/); expect(banda.textContent).toMatch(/exportă planul/)
+    expect(u.q('buton-salveaza').disabled).toBe(true); expect(u.q('salvare-motiv').textContent).toMatch(/zile care au trecut/)
+    await u.apasa(u.q('scoate-trecutul'))
+    expect(u.q('trecut-nesalvat')).toBeNull(); expect(u.q('banda-salvare')).toBeNull(); expect(u.q('echipe-mesaj').textContent).toMatch(/Am scos schimbările de pe zilele trecute \(2 oameni \/ utilaje\)/)
+    await u.apasa(u.q('zi-2')); expect(u.coloanaLui('o:104')).not.toBe('22'); expect(u.coloanaLui('o:105')).not.toBe('21')
+    await u.apasa(u.q('zi-3')); expect(u.coloanaLui('o:104')).toBe('22')
+    // anularea pasului „Renunță” ar schimba o zi trecută: nu se face
+    await u.apasa(u.q('anuleaza')); expect(u.q('trecut-nesalvat')).toBeNull(); expect(u.q('echipe-mesaj').textContent).toMatch(/zi care a trecut între timp/)
+    await u.apasa(u.q('buton-salveaza'))
+    expect(u.q('banda-salvare')).toBeNull(); expect(server.saptamani[LUNI].versiune).toBe(3)
+    expect(server.apeluriSalvare.at(-1).diferente.mutari.every(m => m.zi >= '2027-03-25')).toBe(true)
+    expect(u.q('echipe-mesaj').textContent).toMatch(/✓ Planul a fost salvat. Ce vezi e planul din baza de date/)
+  })
+  it('P1: miezul nopții LOCAL declanșează reverificarea (fără bătaia periodică); fără el, ziua rămâne până la următorul semnal', async () => {
+    const ceas = { t: new Date('2027-03-24T21:50:00Z') }   // miercuri 23:50 ora României
+    const { server, c } = cuServer({ saptamani: saptamanaCurenta() })
+    const u = await monteaza(c, { acum: () => ceas.t, verificaZiMs: 20, reverificaZiMs: 1e9 })
+    server.azi = '2027-03-25'; await u.doarma(100); await u.asteapta()
+    expect(u.q('zi-2').textContent).not.toMatch(/^🔒/)   // ceasul local încă miercuri: niciun semnal, nicio citire
+    ceas.t = new Date('2027-03-24T22:01:00Z'); await u.doarma(100); await u.asteapta()   // 00:01 joi local
+    expect(u.q('zi-2').textContent).toMatch(/^🔒/); expect(u.q('zi-3').textContent).not.toMatch(/🔒/)
+  })
+  it('P1: revenirea în fereastră reverifică ziua (fără să atingă planul); o reverificare cu ziua de ieri (răspuns întârziat) nu întoarce ecranul', async () => {
+    const { server, c } = cuServer({ saptamani: saptamanaCurenta() }); const u = await monteaza(c)
+    await trageMouse(u, 'o:104', u.coloana('22'))
+    const n0 = server.apeluriCitire.length
+    server.azi = '2027-03-25'; await u.fereastra('focus')
+    expect(server.apeluriCitire.length).toBe(n0 + 1); expect(u.q('zi-2').textContent).toMatch(/^🔒/); expect(u.coloanaLui('o:104')).toBe('22')
+    expect(u.q('echipe-mesaj').textContent).toMatch(/A trecut miezul nopții: azi e .*Modificările nesalvate au rămas pe ecran/)
+    expect(u.q('trecut-nesalvat')).not.toBeNull()
+    server.azi = '2027-03-24'; await u.fereastra('focus')
+    expect(u.q('zi-2').textContent).toMatch(/^🔒/)
+    expect(server.apeluriSalvare).toEqual([]); expect(c.scrieri).toEqual([])
+  })
+  it('P2 (cazul jak): T3 în bază → T4 miercuri, nesalvat → T5 joi: miercuri arată T3 (ca serverul), nu T4; după salvare + recitire = același ecran', async () => {
+    const { server, c } = cuServer({ saptamani: saptamanaCurenta() }); const u = await monteaza(c)
+    const sarcina = async (t) => { await u.apasa(u.q('edit-21')); await u.scrieText(u.q('antet-sarcina'), t); await u.apasa(u.q('antet-salveaza')) }
+    await sarcina('T4')
+    await u.apasa(u.q('zi-1')); expect(u.q('sarcina-21').textContent).toBe('Tronson: T3'); expect(u.q('sarcina-acum-21').textContent).toMatch(/de acum: Tronson: T4/)
+    await u.apasa(u.q('zi-2')); expect(u.q('sarcina-21').textContent).toBe('Tronson: T4')   // miercuri = azi: sarcina nouă
+    server.azi = '2027-03-25'; await u.fereastra('focus')   // joi pe server
+    await sarcina('T5')
+    await u.apasa(u.q('zi-2')); expect(u.q('sarcina-21').textContent).toBe('Tronson: T3')   // NU T4 (sarcina intermediară, nesalvată)
+    await u.apasa(u.q('zi-3')); expect(u.q('sarcina-21').textContent).toBe('Tronson: T5')
+    // anularea până la T3 (sarcina din bază): nimic de fixat; refacerea: din nou T3 pe miercuri
+    await u.apasa(u.q('anuleaza')); await u.apasa(u.q('anuleaza'))
+    await u.apasa(u.q('zi-2')); expect(u.q('sarcina-21').textContent).toBe('Tronson: T3'); expect(u.q('sarcina-acum-21')).toBeNull()
+    await u.apasa(u.q('reface')); await u.apasa(u.q('reface'))
+    expect(u.q('sarcina-21').textContent).toBe('Tronson: T3'); expect(u.q('sarcina-acum-21').textContent).toMatch(/de acum: Tronson: T5/)
+    await u.apasa(u.q('buton-salveaza'))
+    expect(server.apeluriSalvare[0].diferente.sarcini).toEqual([{ id: '21', de: { tip: 'tronson', valoare: 'T3' }, la: { tip: 'tronson', valoare: 'T5' } }])
+    expect(server.saptamani[LUNI].echipe[0].zile.map(z => [z.data, z.sarcina.valoare])).toEqual([['2027-03-22', 'T3'], ['2027-03-23', 'T3'], ['2027-03-24', 'T3']])
+    expect(u.q('echipe-mesaj').textContent).toMatch(/✓ Planul a fost salvat. Ce vezi e planul din baza de date/)
+    await u.apasa(u.q('zi-2')); expect(u.q('sarcina-21').textContent).toBe('Tronson: T3')
   })
 })

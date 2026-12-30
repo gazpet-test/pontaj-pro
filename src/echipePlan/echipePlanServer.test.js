@@ -6,9 +6,10 @@ import { readFileSync } from 'node:fs'
 import {
   functieLipsa, citestePlanServer, planDinServer, propunereNoua, planGol, cerereSalvare, cheieNoua, clasificaRaspuns, salveazaPlanServer,
   aceeasiPlanificare, TEXTE_REFUZ, RPC_CITESTE, RPC_SALVEAZA, NECUNOSCUT, NECUNOSCUT_FARA_DREPT, resurseDinStare, lamuresteConflict,
-  DUPA_NECUNOSCUT, NECUNOSCUT_OCUPAT, NECUNOSCUT_REFUZ, decalajZiServer, ziCuDecalaj,
+  DUPA_NECUNOSCUT, NECUNOSCUT_OCUPAT, NECUNOSCUT_REFUZ, ziMaiNoua,
 } from './echipePlanServer.js'
-import { creeazaPlan, diferente, muta, echipaNoua, redenumeste, marcheazaCompleta, seteazaSarcina, dizolva, prng, sarcinaZi, ziPlanificata, editeazaEchipa } from './echipePlanLogica.js'
+import { creeazaPlan, diferente, muta, echipaNoua, redenumeste, marcheazaCompleta, seteazaSarcina, dizolva, prng, sarcinaZi, ziPlanificata, editeazaEchipa,
+  cuTrecutulFixat, scoateTrecutul, mutariPeZileTrecute, istoricNou, aplica, anuleaza, reface, schimbaTrecutul } from './echipePlanLogica.js'
 import { intrareDinPlan, pregatesteExport } from './echipePlanExport.js'
 import { serverFals } from './echipeServerFals.testutil.js'
 
@@ -251,7 +252,8 @@ describe('dus-întors prin serverul FALS (aplicare independentă de logica ecran
         expect(rez.rez, JSON.stringify(rez)).toBe('ok')
         st = (await citestePlanServer(c, { proiectId: 7, luni: LUNI })).raspuns.stare
         const recitit = planDinServer({ stare: st, resurse: RESURSE }).plan
-        expect(aceeasiPlanificare(recitit, p), `sămânța ${samanta}, runda ${runda}`).toBe(true)
+        // ce arată ecranul = planul de lucru cu trecutul calculat din baza citită (cuTrecutulFixat), nu planul de lucru gol de fixări
+        expect(aceeasiPlanificare(recitit, cuTrecutulFixat(baza, p, AZI)), `sămânța ${samanta}, runda ${runda}`).toBe(true)
         expect(st.versiune).toBe(runda + 1)
       }
     }
@@ -322,23 +324,46 @@ describe('P2 (jak r1): sarcina zilelor trecute', () => {
     const b = marcheazaCompleta(redenumeste(m, '21', 'Sudură Nord', { azi: AZI }).plan, '22', true, { azi: AZI }).plan
     expect(sarcinaZi(b, '21', 0)).toEqual(T3); expect(diferente(plan, b).sarcini).toEqual([])
   })
-  it('ecranul fixează local trecutul ca serverul: planul de dinainte de salvare = planul recitit (aceeasiPlanificare cu sarcinile zilelor)', async () => {
-    const { nou, plan } = await cuSarcinaSchimbata()
-    expect([0, 1, 2].map(i => sarcinaZi(nou, '21', i))).toEqual([T3, T3, T4])
-    expect(aceeasiPlanificare(nou, plan)).toBe(true)
+  it('ecranul arată trecutul ca serverul, calculat din baza citită: planul de dinainte de salvare = planul recitit (aceeasiPlanificare cu sarcinile zilelor)', async () => {
+    const { baza, nou, plan } = await cuSarcinaSchimbata()
+    // operația nu fixează nimic în planul de lucru; ce arată ecranul = cuTrecutulFixat(baza citită, plan, ziua serverului)
+    expect(nou.sarciniZi).toBe(baza.sarciniZi)
+    const afisat = cuTrecutulFixat(baza, nou, AZI)
+    expect([0, 1, 2].map(i => sarcinaZi(afisat, '21', i))).toEqual([T3, T3, T4])
+    expect(aceeasiPlanificare(afisat, plan)).toBe(true)
     // o zi trecută cu altă sarcină = alt plan (comparația o vede)
     const altul = { ...plan, sarciniZi: { ...plan.sarciniZi, 21: { '2027-03-22': T4, '2027-03-23': T3 } } }
     expect(aceeasiPlanificare(altul, plan)).toBe(false)
     // echipa nouă a ecranului începe azi: nimic de fixat; o echipă cu prima zi marți: doar de la ea
     const n = echipaNoua(plan, 'Nouă', T3, { azi: AZI }); const n2 = seteazaSarcina(n.plan, n.id, T4, { azi: AZI }).plan
-    expect(sarcinaZi(n2, n.id, 0)).toEqual(T4)
+    expect(sarcinaZi(cuTrecutulFixat(plan, n2, AZI), n.id, 0)).toEqual(T4)
     const pz = creeazaPlan({ saptamana: LUNI, resurse: RESURSE, echipe: [{ id: '30', nume: 'Mijloc', sarcina: T3 }], primaZi: { 30: '2027-03-23' } }).plan
     const pz2 = seteazaSarcina(pz, '30', T4, { azi: AZI }).plan
-    expect([0, 1, 2].map(i => sarcinaZi(pz2, '30', i))).toEqual([T4, T3, T4])
-    // a doua schimbare nu rescrie zilele fixate deja
+    expect([0, 1, 2].map(i => sarcinaZi(cuTrecutulFixat(pz, pz2, AZI), '30', i))).toEqual([T4, T3, T4])
+    // fără schimbare față de bază = EXACT același obiect (randarea nu se reface degeaba)
+    expect(cuTrecutulFixat(plan, plan, '2027-03-27')).toBe(plan)
+  })
+  it('jak r2 P2: T3 în bază → T4 miercuri (nesalvat) → T5 joi: ecranul arată miercuri T3, ca serverul (nu T4, sarcina intermediară nesalvată)', async () => {
+    const T5 = { tip: 'tronson', valoare: 'T5' }
+    const s = serverFals({ azi: AZI, saptamani: saptamana22() }); const c = client(s)
+    const baza = planDinServer({ stare: (await citestePlanServer(c, { proiectId: 7, luni: LUNI })).raspuns.stare, resurse: RESURSE }).plan
+    const mi = seteazaSarcina(baza, '21', T4, { azi: AZI }).plan            // miercuri 24.03
+    const jo = seteazaSarcina(mi, '21', T5, { azi: '2027-03-25' }).plan     // joi 25.03, fără salvare între ele
+    const afisat = cuTrecutulFixat(baza, jo, '2027-03-25')
+    expect([0, 1, 2, 3].map(i => sarcinaZi(afisat, '21', i))).toEqual([T3, T3, T3, T5])
+    s.azi = '2027-03-25'
+    const r = await salveazaPlanServer(c, cerereSalvare({ proiectId: 7, luni: LUNI, versiune: 2, sursa: null, diferente: diferente(baza, jo), cheie: cheieNoua() }))
+    expect(r.rez).toBe('ok')
+    const recitit = planDinServer({ stare: (await citestePlanServer(c, { proiectId: 7, luni: LUNI })).raspuns.stare, resurse: RESURSE }).plan
+    expect([0, 1, 2, 3].map(i => sarcinaZi(recitit, '21', i))).toEqual([T3, T3, T3, T5])
+    expect(aceeasiPlanificare(afisat, recitit)).toBe(true)
+    // anularea până la T3 (sarcina din bază): nimic de fixat, ca serverul (diferența nu are sarcini)
+    const inapoi = cuTrecutulFixat(baza, seteazaSarcina(jo, '21', T3, { azi: '2027-03-25' }).plan, '2027-03-25')
+    expect(inapoi.sarciniZi).toEqual({}); expect([0, 3, 6].map(i => sarcinaZi(inapoi, '21', i))).toEqual([T3, T3, T3])
+    // a doua schimbare după o salvare nu rescrie zilele fixate deja: baza recitită are luni–miercuri T3, sarcina T5; joi → X vineri
     const X = { tip: 'text', valoare: 'X' }
-    const de2 = seteazaSarcina(seteazaSarcina(plan, '21', X, { azi: '2027-03-25' }).plan, '21', T4, { azi: '2027-03-26' }).plan
-    expect([0, 1, 2, 3, 4].map(i => sarcinaZi(de2, '21', i))).toEqual([T3, T3, T4, X, T4])
+    const af2 = cuTrecutulFixat(recitit, seteazaSarcina(recitit, '21', X, { azi: '2027-03-26' }).plan, '2027-03-26')
+    expect([0, 1, 2, 3, 4].map(i => sarcinaZi(af2, '21', i))).toEqual([T3, T3, T3, T5, X])
   })
   it('exportul: pe o zi = sarcina zilei; pe săptămână = intervale; ziua planificată = sarcina zilei, duminica = sarcina săptămânii (preluarea din contract)', async () => {
     const { plan, c } = await cuSarcinaSchimbata()
@@ -373,28 +398,140 @@ describe('P2 (jak r1): sarcina zilelor trecute', () => {
   })
 })
 
-// ── jak r1 P3: ziua serverului = ceasul local + decalajul cel mai mic care îl aduce în ziua serverului ───────────────────────────────────────
-describe('P3 (jak r1): decalajZiServer / ziCuDecalaj', () => {
-  const t = s => new Date(s).getTime()
-  it('aceeași zi = decalaj 0; ceasul local rămas în urmă = împins la începutul zilei serverului; înainte = tras la sfârșitul ei', () => {
-    expect(decalajZiServer('2027-03-24', t('2027-03-24T09:00:00Z'))).toBe(0)
-    const d1 = decalajZiServer('2027-03-25', t('2027-03-24T21:50:00Z'))   // 23:50 miercuri local, serverul joi
-    expect(d1).toBe(10 * 60e3)
-    expect(ziCuDecalaj(new Date('2027-03-24T21:50:00Z'), d1)).toBe('2027-03-25')
-    expect(ziCuDecalaj(new Date('2027-03-24T22:05:00Z'), d1)).toBe('2027-03-25')   // 00:05 joi local: tot joi, nu vineri
-    expect(ziCuDecalaj(new Date('2027-03-25T21:55:00Z'), d1)).toBe('2027-03-26')   // a doua zi: vineri
-    const d2 = decalajZiServer('2027-03-24', t('2027-03-24T22:01:00Z'))   // 00:01 joi local, serverul încă miercuri
-    expect(ziCuDecalaj(new Date('2027-03-24T22:01:00Z'), d2)).toBe('2027-03-24')
-    expect(d2).toBe(-(60e3 + 1))
-    const d3 = decalajZiServer('2027-03-25', t('2027-03-24T08:00:00Z'))   // ceasul cu o zi în urmă (10:00 miercuri local)
-    expect(ziCuDecalaj(new Date('2027-03-24T08:00:00Z'), d3)).toBe('2027-03-25')
+// ── jak r2 P1: ziua valabilă = ultima zi spusă de server (ceasul local doar declanșează reverificarea; testele de ecran: EchipeTab.test.jsx) ──
+describe('P1 (jak r2): ziMaiNoua — ziua serverului merge doar înainte', () => {
+  it('o zi mai nouă o înlocuiește; una mai veche sau egală (răspuns întârziat) nu; o zi greșită e ignorată', () => {
+    expect(ziMaiNoua(null, '2027-03-24')).toBe('2027-03-24')
+    expect(ziMaiNoua('2027-03-24', '2027-03-25')).toBe('2027-03-25')
+    expect(ziMaiNoua('2027-03-25', '2027-03-24')).toBe('2027-03-25')
+    expect(ziMaiNoua('2027-03-25', '2027-03-25')).toBe('2027-03-25')
+    for (const z of [null, undefined, '', '2027-02-30', '25.03.2027', 20270325]) expect(ziMaiNoua('2027-03-24', z)).toBe('2027-03-24')
   })
-  it('schimbarea orei: începutul zilei în ora României (iarnă +2, vară +3)', () => {
-    expect(decalajZiServer('2027-03-29', t('2027-03-28T20:50:00Z'))).toBe(10 * 60e3)   // după trecerea la ora de vară: miezul nopții = 21:00Z
-    expect(decalajZiServer('2027-03-24', t('2027-03-23T21:50:00Z'))).toBe(10 * 60e3)   // iarnă: miezul nopții = 22:00Z
-    expect(decalajZiServer('2027-11-01', t('2027-10-31T21:50:00Z'))).toBe(10 * 60e3)   // după trecerea la ora de iarnă
+})
+
+// ── jak r2 P2: ce arată ecranul înainte de salvare = ce întoarce serverul după salvare + recitire, după ORICE șir de editări cu trecerea zilei ──
+// Serverul fals (independent de logica ecranului) aplică diferențele și fixează sarcina veche pe zilele trecute; ecranul calculează același
+// lucru doar din baza citită + ziua serverului (cuTrecutulFixat). Schimbările rămase pe zile trecute: ecranul le prezice exact (mutariPeZileTrecute
+// = refuzul PLAN_ZI_TRECUTA al serverului), omul renunță explicit la ele (scoateTrecutul), restul se salvează.
+const T = ['T1', 'T2', 'T3', 'T4', 'T5'].map(valoare => ({ tip: 'tronson', valoare }))
+const RES_ALEATOR = [...RESURSE, ...[106, 107, 108, 109].map(id => ({ cheie: 'o:' + id, eticheta: 'Om ' + id })), { cheie: 'u:204', eticheta: 'Utilaj 204' }]
+function bazaAleatoare(rnd, preluata) {
+  const z22 = zile(LUNI), z15 = zile('2027-03-15')
+  const ech = [{ id: 21, nume: 'Sudură', sarcina: T[2] }, { id: 22, nume: 'Izolații', sarcina: null }, { id: 23, nume: 'Montaj', sarcina: T[0], prima_zi: '2027-03-23' }]
+  const alocari = []
+  const ids = [101, 102, 103, 104, 105, 106, 107]
+  ids.forEach((id, k) => {
+    const e = [21, 22, null][Math.floor(rnd() * 3)]
+    if (e !== null) (preluata ? z15 : z22).forEach(data => alocari.push({ data, employee_id: id, ordine: k, echipa_id: e, echipa_baza_id: e }))
   })
-  it('ziua serverului lipsă / greșită = excepție (nu ziua locală pe tăcute)', () => {
-    for (const z of [null, '', '2027-02-30', '25.03.2027']) expect(() => decalajZiServer(z, Date.now())).toThrow()
+  if (!preluata) {
+    // Montaj (de marți): 108 de marți încolo; o sarcină fixată deja pe luni pentru Sudură (dintr-o salvare anterioară)
+    z22.slice(1).forEach(data => alocari.push({ data, employee_id: 108, ordine: 7, echipa_id: 23, echipa_baza_id: 23 }))
+    ech[0].zile = [{ data: LUNI, sarcina: T[1] }]
+    return { [LUNI]: { versiune: 3, echipe: ech, alocari } }
+  }
+  return { '2027-03-15': { versiune: 5, echipe: ech.slice(0, 2), alocari } }
+}
+async function citesteBaza(c) {
+  const st = (await citestePlanServer(c, { proiectId: 7, luni: LUNI })).raspuns.stare
+  return { st, plan: planDinServer({ stare: st, resurse: RES_ALEATOR }).plan }
+}
+async function rulareAleatoare(samanta, { cicluri = 3, pasi = 30 } = {}) {
+  const rnd = prng(samanta)
+  const alege = a => a[Math.floor(rnd() * a.length)]
+  const s = serverFals({ azi: alege([LUNI, '2027-03-23', AZI]), saptamani: bazaAleatoare(rnd, samanta % 3 === 0) }); const c = client(s)
+  const out = { salvari: 0, preziseTrecut: 0, scoase: 0, faraScoatere: 0, zileTrecute: 0, sarciniFixate: 0, nepotriviri: [] }
+  let { st, plan: baza } = await citesteBaza(c)
+  for (let ciclu = 0; ciclu < cicluri; ciclu++) {
+    let ist = istoricNou(baza)
+    for (let k = 0; k < pasi; k++) {
+      const p = ist.prezent, x = rnd(), azi = s.azi
+      const echipa = () => (p.echipe.length ? alege(p.echipe).id : null)
+      if (x < 0.1) { if (azi < '2027-03-28') { s.azi = adauga1(azi); out.zileTrecute++ } }   // miezul nopții: ziua serverului (ecranul o află la reverificare)
+      else if (x < 0.42) ist = aplica(ist, muta(p, [...new Set([alege(p.ordine), alege(p.ordine)])], rnd() < 0.2 ? null : echipa(), { mod: alege(['de_la', 'de_la', 'zi', 'saptamana']), zi: alege(p.zile), azi }))
+      else if (x < 0.56) { const id = echipa(); if (id) ist = aplica(ist, seteazaSarcina(p, id, rnd() < 0.15 ? null : alege(T), { azi })) }
+      else if (x < 0.61) { const id = echipa(); if (id) ist = aplica(ist, redenumeste(p, id, alege(['Sudură', 'Izolații', 'Montaj', 'Alfa', 'Beta']), { azi })) }
+      else if (x < 0.66) ist = aplica(ist, echipaNoua(p, alege(['Nouă', 'Gama', 'Alfa']), rnd() < 0.5 ? alege(T) : null, { azi }))
+      else if (x < 0.71) { const id = echipa(); if (id) ist = aplica(ist, dizolva(p, id, { azi })) }
+      else if (x < 0.8) { const id = echipa(); if (id) ist = aplica(ist, marcheazaCompleta(p, id, rnd() < 0.7, { azi })) }
+      else {
+        // anulare / refacere, cu regula ecranului: un pas care ar schimba o zi devenită trecută nu se face
+        const nou = x < 0.92 ? anuleaza(ist) : reface(ist)
+        if (!schimbaTrecutul(ist.prezent, nou.prezent, azi)) ist = nou
+      }
+    }
+    const azi = s.azi
+    let lucru = ist.prezent
+    const trecut = mutariPeZileTrecute(baza, lucru, azi)
+    const cerere = (dif, cheie = cheieNoua()) => cerereSalvare({ proiectId: 7, luni: LUNI, versiune: st.versiune, sursa: st.sursa, diferente: dif, cheie })
+    if (trecut.length) {
+      // predicția ecranului = refuzul serverului; nimic scris
+      out.preziseTrecut++
+      const v0 = JSON.stringify(s.saptamani)
+      const r = await salveazaPlanServer(c, cerere(diferente(baza, lucru)))
+      if (r.rez !== 'refuz' || r.cod !== 'PLAN_ZI_TRECUTA' || JSON.stringify(s.saptamani) !== v0) out.nepotriviri.push({ samanta, ciclu, ce: 'trecut prezis, server: ' + (r.cod || r.rez) })
+      const sc = scoateTrecutul(baza, lucru, azi)
+      if (!sc.ok) { out.faraScoatere++; ({ st, plan: baza } = await citesteBaza(c)); continue }   // refuz explicit (nume luat): omul reîncarcă
+      out.scoase++; lucru = sc.plan
+      if (mutariPeZileTrecute(baza, lucru, azi).length) out.nepotriviri.push({ samanta, ciclu, ce: 'au rămas schimbări pe zile trecute' })
+    }
+    const afisat = cuTrecutulFixat(baza, lucru, azi)
+    const r = await salveazaPlanServer(c, cerere(diferente(baza, lucru)))
+    if (r.rez !== 'ok') { out.nepotriviri.push({ samanta, ciclu, ce: 'salvare ' + (r.cod || r.rez) }); break }
+    out.salvari++
+    ;({ st, plan: baza } = await citesteBaza(c))
+    out.sarciniFixate += Object.values(baza.sarciniZi).reduce((n, f) => n + Object.keys(f).length, 0)
+    if (!aceeasiPlanificare(afisat, baza)) {
+      const zi = p => JSON.stringify(p.echipe.map(e => [e.nume, p.zile.map((_, i) => sarcinaZi(p, e.id, i)?.valoare ?? '-')]).sort())
+      out.nepotriviri.push({ samanta, ciclu, ce: 'ecran ≠ server', ecran: zi(afisat), server: zi(baza) })
+    }
+  }
+  return out
+}
+const adauga1 = z => { const d = new Date(z + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10) }
+describe('P2 (jak r2): sarcina zilelor trecute și schimbările rămase pe zile trecute = serverul, după orice șir aleator', () => {
+  it('300 de rulări (sămânță fixă, câte 3 salvări): ecranul înainte de salvare = serverul după salvare + recitire; trecutul prezis = refuzul serverului', async () => {
+    const tot = { salvari: 0, preziseTrecut: 0, scoase: 0, faraScoatere: 0, zileTrecute: 0, sarciniFixate: 0, nepotriviri: [] }
+    for (let k = 1; k <= 300; k++) {
+      const o = await rulareAleatoare(k)
+      for (const [n, v] of Object.entries(o)) tot[n] = Array.isArray(v) ? [...tot[n], ...v] : tot[n] + v
+    }
+    expect(tot.nepotriviri.slice(0, 3)).toEqual([])
+    // acoperirea: șirurile chiar trec prin miezul nopții, fixează sarcini, lasă schimbări pe zile trecute și le scot
+    expect(tot.salvari).toBeGreaterThan(700); expect(tot.zileTrecute).toBeGreaterThan(500); expect(tot.sarciniFixate).toBeGreaterThan(300)
+    expect(tot.preziseTrecut).toBeGreaterThan(50); expect(tot.scoase).toBeGreaterThan(40)
+  }, 120000)
+  it('scoateTrecutul: doar zilele trecute revin la planul citit (ce se vede ȘI baza); restul rămâne; un pas de anulare îl desface', async () => {
+    const s = serverFals({ azi: AZI, saptamani: saptamana22() }); const c = client(s)
+    const { plan: baza } = await citesteBaza(c)
+    // miercuri: 104 → Sudură de miercuri încolo, 105 → Izolații doar miercuri; joi = miezul nopții
+    const p1 = muta(muta(baza, ['o:104'], '21', { mod: 'de_la', zi: AZI, azi: AZI }).plan, ['o:105'], '22', { mod: 'zi', zi: AZI, azi: AZI }).plan
+    expect(mutariPeZileTrecute(baza, p1, AZI)).toEqual([])
+    const trec = mutariPeZileTrecute(baza, p1, '2027-03-25')
+    expect(trec.map(m => [m.cheie, m.zi])).toEqual([['o:104', AZI], ['o:105', AZI]])
+    const r = scoateTrecutul(baza, p1, '2027-03-25')
+    expect(r.ok).toBe(true); expect(r.n).toBe(2); expect(r.restaurate).toEqual([])
+    expect(r.plan.alocare['o:104'].slice(2)).toEqual([null, '21', '21', '21', '21']); expect(r.plan.alocare['o:105'][2]).toBe(null)
+    expect(mutariPeZileTrecute(baza, r.plan, '2027-03-25')).toEqual([])
+    expect(scoateTrecutul(baza, r.plan, '2027-03-25')).toMatchObject({ ok: false, motiv: 'nicio schimbare pe zilele trecute' })
+    // salvarea de joi trece (doar zilele de joi încolo)
+    s.azi = '2027-03-25'
+    const sv = await salveazaPlanServer(c, cerereSalvare({ proiectId: 7, luni: LUNI, versiune: 2, sursa: null, diferente: diferente(baza, r.plan), cheie: cheieNoua() }))
+    expect(sv.rez).toBe('ok')
+  })
+  it('scoateTrecutul: echipa dizolvată care avea oameni pe ziua devenită trecută revine (goală de azi încolo); numele luat = refuz explicit', async () => {
+    const s = serverFals({ azi: AZI, saptamani: saptamana22() }); const c = client(s)
+    const { plan: baza } = await citesteBaza(c)
+    // miercuri: Izolații (103 de luni) — luni și marți trecute, deci rămâne; o variantă fără trecut: 103 doar de miercuri
+    const dz = dizolva(baza, '22', { azi: '2027-03-22' })   // dizolvată luni (nimic trecut): echipa dispare
+    expect(dz.ramane).toBe(false); expect(dz.plan.echipe.map(e => e.id)).toEqual(['21'])
+    const r = scoateTrecutul(baza, dz.plan, AZI)          // miercuri: luni și marți trecute → 103 revine în Izolații
+    expect(r.ok).toBe(true); expect(r.restaurate).toEqual(['Izolații'])
+    expect(r.plan.echipe.map(e => [e.id, e.nume])).toEqual([['21', 'Sudură'], ['22', 'Izolații']])
+    expect(r.plan.alocare['o:103']).toEqual(['22', '22', null, null, null, null, null])
+    // numele luat între timp de o echipă nouă = refuz, planul neschimbat
+    const n = echipaNoua(dz.plan, 'izolatii', null, { azi: '2027-03-22' }).plan
+    const rf = scoateTrecutul(baza, n, AZI)
+    expect(rf.ok).toBe(false); expect(rf.plan).toBe(n); expect(rf.motiv).toMatch(/numele ei e luat/)
   })
 })

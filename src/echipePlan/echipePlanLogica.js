@@ -8,7 +8,8 @@
 //   completa = bifa „Echipă completă” pe săptămâna planului: orice schimbare a echipei (membri în orice zi, nume, sarcină, dizolvare) o scoate;
 //   preluarea în săptămâna următoare pornește NEBIFAT.
 //     urmator: n, preluatDin: 'AAAA-LL-ZZ' | null, sursaPreluare: 'plan' | 'pontaj' | 'sintetic' | null,
-//     sarciniZi: { idEchipă: { zi: sarcina | null } } (sarcina fixată pe zilele trecute; efectivă = sarcinaZi()), primaZi: { idEchipă: zi } }
+//     sarciniZi: { idEchipă: { zi: sarcina | null } } (sarcina fixată pe zilele trecute, CITITĂ din bază; operațiile nu o schimbă; ce arată ecranul
+//     înainte de salvare = cuTrecutulFixat(baza, plan, azi); efectivă = sarcinaZi()), primaZi: { idEchipă: zi } }
 //   cheie = 'o:<employee_id>' (om) | 'u:<active_id>' (utilaj) | 'm:<active_id>' (mașină); null = „Nealocați”.
 //   alocare = ce se vede în ziua respectivă; baza = componenta care SE PREIA în zilele următoare. Ele diferă doar într-o excepție „doar ziua”
 //   (decizia owner-ului 30.12.2026: excepția de o zi nu se preia în ziua următoare; se preia componenta de bază).
@@ -121,16 +122,30 @@ export function sarcinaZi(plan, id, i) {
   const f = plan.sarciniZi?.[id]
   return areZi(f, plan.zile[i]) ? f[plan.zile[i]] : e.sarcina
 }
-// La schimbarea sarcinii săptămânii, zilele TRECUTE ale echipei (de la prima ei zi, fără sarcină fixată deja) păstrează sarcina veche: aceeași
-// regulă ca serverul (ECHIPE_BD.md §4.3, decizia 8 = A), ca ecranul să arate înainte de salvare ce va arăta după. O echipă nouă a ecranului (n1, n2…)
-// începe azi în server: nu are zile trecute de fixat.
-function fixeazaTrecutul(plan, e, azi) {
-  if (!azi || /^n\d+$/.test(e.id)) return plan.sarciniZi
-  const de = plan.primaZi?.[e.id] ?? plan.saptamana
-  const f = { ...(plan.sarciniZi?.[e.id] || {}) }
-  let n = 0
-  for (const z of plan.zile) if (z < azi && z >= de && !areZi(f, z)) { f[z] = e.sarcina; n++ }
-  return n ? Object.freeze({ ...(plan.sarciniZi || {}), [e.id]: Object.freeze(f) }) : plan.sarciniZi
+// Ce arată ecranul pentru sarcina zilelor trecute = ce va scrie serverul la salvare (ECHIPE_BD.md §4.3, decizia 8 = A), calculat DOAR din planul
+// CITIT din bază (`baza`) + ziua de azi a serverului, niciodată din stările intermediare ale ecranului (jak r2 P2: T3 în bază → T4 miercuri, nesalvat →
+// T5 joi; serverul primește doar T3 → T5 și fixează miercurea la T3, nu la T4). Regula serverului, aceeași aici: pentru fiecare echipă a bazei a cărei
+// sarcină diferă acum de cea din bază, zilele `< azi`, de la prima ei zi, fără sarcină fixată deja în bază, primesc sarcina DIN BAZĂ. Restul = sarcinile
+// fixate ale bazei. Echipele noi ale ecranului (fără corespondent în bază) încep în ziua salvării: nimic de fixat. Pură și deterministă: aceeași
+// (bază, plan, azi) = același rezultat, oricare ar fi drumul (anulare / refacere, trecerea zilei cu modificări nesalvate, redenumiri, echipe noi).
+// Planul întors diferă de `plan` doar prin `sarciniZi` (alocările, echipele, bifa = aceleași obiecte); fără schimbare = EXACT `plan`.
+export function cuTrecutulFixat(baza, plan, azi) {
+  if (!plan || !baza || baza.saptamana !== plan.saptamana) return plan
+  const sz = {}
+  for (const [id, f] of Object.entries(baza.sarciniZi || {})) if (Object.keys(f).length) sz[id] = f
+  if (azi) {
+    for (const e of plan.echipe) {
+      const b = echipaDupaId(baza, e.id)
+      if (!b || JSON.stringify(b.sarcina) === JSON.stringify(e.sarcina)) continue
+      const de = baza.primaZi?.[e.id] ?? baza.saptamana
+      const f = { ...(baza.sarciniZi?.[e.id] || {}) }
+      let n = 0
+      for (const z of plan.zile) if (z < azi && z >= de && !areZi(f, z)) { f[z] = b.sarcina; n++ }
+      if (n) sz[e.id] = Object.freeze(f)
+    }
+  }
+  const ordonat = o => JSON.stringify(Object.keys(o).sort().map(id => [id, Object.keys(o[id]).sort().map(z => [z, o[id][z]])]))
+  return ordonat(sz) === ordonat(plan.sarciniZi || {}) ? plan : cuPlan(plan, { sarciniZi: Object.freeze(sz) })
 }
 function sarcinaCurata(s) {
   if (!s) return null
@@ -239,9 +254,8 @@ export function seteazaSarcina(plan, id, sarcina, { azi = null } = {}) {
   if (sarcina && numeCurat(sarcina.valoare).length > SARCINA_MAX) return refuz(plan, `sarcina are peste ${SARCINA_MAX} de caractere`)
   const s = sarcinaCurata(sarcina)
   if (JSON.stringify(s) === JSON.stringify(e.sarcina)) return refuz(plan, 'aceeași sarcină')
-  // zilele trecute păstrează sarcina veche (ca serverul la salvare); sarcina săptămânii = cea nouă
-  return reusit(cuPlan(plan, { echipe: Object.freeze(plan.echipe.map(x => (x.id === id ? Object.freeze({ ...x, sarcina: s, completa: false }) : x))),
-    sarciniZi: fixeazaTrecutul(plan, e, azi) }))
+  // doar sarcina săptămânii; ce rămâne pe zilele trecute se calculează din baza citită (cuTrecutulFixat), nu din pașii ecranului
+  return reusit(cuPlan(plan, { echipe: Object.freeze(plan.echipe.map(x => (x.id === id ? Object.freeze({ ...x, sarcina: s, completa: false }) : x))) }))
 }
 // Bifa „Echipă completă” (pe săptămâna planului). Se pune / se scoate explicit; refuz dacă echipa nu există, are deja valoarea
 // sau săptămâna a trecut în întregime față de `azi` (ora României). Zilele trecute dintr-o săptămână în curs nu o blochează: bifa ține de săptămână.
@@ -405,6 +419,41 @@ export function schimbaTrecutul(a, b, azi) {
     if (amprenta(a) !== amprenta(b)) return true
   }
   return false
+}
+// Schimbări NESALVATE rămase pe zile care între timp au trecut (fila stă deschisă peste miezul nopții): serverul refuză toată salvarea
+// (PLAN_ZI_TRECUTA), deci ecranul le arată ÎNAINTE de salvare și omul alege (renunță la ele / exportă / reîncarcă). Nimic nu dispare pe tăcute.
+// = mutările din diferente(baza, plan) cu zi < azi (exact ce ar refuza serverul).
+export const mutariPeZileTrecute = (baza, plan, azi) => (!azi || !baza || !plan ? [] : diferente(baza, plan).mutari.filter(m => m.zi < azi))
+// Renunțarea EXPLICITĂ la ele (un pas în istoric, cu mesaj): zilele `< azi` revin la planul citit (ce se vede ȘI baza), restul rămâne cum e.
+// O echipă a bazei scoasă de pe ecran (dizolvată) care avea oameni pe acele zile revine (goală de azi încolo, ca după o dizolvare cu trecut), cu
+// numele și sarcina din bază; dacă numele ei e luat între timp de altă echipă = refuz (omul redenumește). `restaurate` = numele echipelor readuse.
+export function scoateTrecutul(baza, plan, azi) {
+  if (!baza || !azi || baza.saptamana !== plan.saptamana) return refuz(plan, 'nimic de scos')
+  const trec = TOATE.filter(i => plan.zile[i] < azi)
+  const nouA = { ...plan.alocare }, nouB = { ...plan.baza }
+  const lipsa = new Set()
+  let n = 0
+  for (const c of plan.ordine) {
+    const a0 = baza.alocare[c], b0 = baza.baza[c], v = plan.alocare[c], b = plan.baza[c]
+    if (!a0 || trec.every(i => v[i] === a0[i] && b[i] === b0[i])) continue
+    const w = [...v], x = [...b]
+    for (const i of trec) { w[i] = a0[i]; x[i] = b0[i] }
+    for (const y of [...w, ...x]) if (y !== null && !echipaDupaId(plan, y)) lipsa.add(y)
+    nouA[c] = Object.freeze(w); nouB[c] = x.every((y, i) => y === w[i]) ? nouA[c] : Object.freeze(x)
+    n++
+  }
+  if (!n) return refuz(plan, 'nicio schimbare pe zilele trecute')
+  let echipe = plan.echipe
+  const restaurate = []
+  for (const id of lipsa) {
+    const e = echipaDupaId(baza, id)
+    if (!e) return refuz(plan, 'o zi trecută trimite spre o echipă necunoscută: reîncarcă planul')
+    const [, err] = valideazaNume({ echipe }, e.nume)
+    if (err) return refuz(plan, `echipa „${e.nume}” avea oameni în zilele trecute, dar numele ei e luat acum de altă echipă: redenumește-o, apoi reîncearcă`)
+    echipe = Object.freeze([...echipe, Object.freeze({ id: e.id, nume: e.nume, sarcina: e.sarcina, completa: false })])
+    restaurate.push(e.nume)
+  }
+  return { ...reusit(cuPlan(plan, { echipe, alocare: Object.freeze(nouA), baza: Object.freeze(nouB) })), n, restaurate }
 }
 
 // ── Diferența față de planul inițial (ce va trimite salvarea din pasul 2) ───────────────────────────────────────────────────────

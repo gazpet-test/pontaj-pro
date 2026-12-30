@@ -6,7 +6,7 @@
 //     e una pe intenție și o alege ecranul înainte de primul `await` (L04).
 //   • Rezultatul: `ok` (dovedit de răspunsul serverului) | `refuz` (cod cunoscut sau orice 4xx = nimic scris, contractul §5) |
 //     `necunoscut` (rețea, timp depășit, 5xx, răspuns de neînțeles): se retrimite IDENTIC, cu aceeași cheie, sau se recitește; niciodată orb (L05).
-import { creeazaPlan, zileSaptamana, cheieOm, eZi, sarcinaZi, ziRoAzi, adaugaZile } from './echipePlanLogica.js'
+import { creeazaPlan, zileSaptamana, cheieOm, eZi, sarcinaZi } from './echipePlanLogica.js'
 
 export const RPC_CITESTE = 'fn_executie_plan_citeste'
 export const RPC_SALVEAZA = 'fn_executie_plan_salveaza_lot'
@@ -38,7 +38,8 @@ export const TEXTE_REFUZ = Object.freeze({
   PLAN_NUME_DUBLU: { actiune: 'corecteaza', text: 'Două echipe ar avea același nume. Schimbă unul dintre nume, apoi salvează. Nimic nu s-a salvat.' },
   PLAN_DIZOLVARE_INCOMPLETA: { actiune: 'reincarca', text: 'O echipă dizolvată mai are oameni sau utilaje în plan (și în zilele trecute). Reîncarcă planul și verifică echipa. Nimic nu s-a salvat.' },
   PLAN_RESURSA_NECUNOSCUTA: { actiune: 'reincarca', text: 'Un om sau un utilaj din plan nu mai există. Reîncarcă planul. Nimic nu s-a salvat.' },
-  PLAN_ZI_TRECUTA: { actiune: 'reincarca', text: 'O zi din schimbări a trecut între timp, iar zilele trecute nu se mai schimbă. Reîncarcă planul și refă schimbările de azi încolo. Nimic nu s-a salvat.' },
+  // ziua din refuz se ia imediat (ecranul arată banda cu schimbările rămase pe zilele trecute): omul renunță la ele și salvează restul, sau reîncarcă
+  PLAN_ZI_TRECUTA: { actiune: 'corecteaza', text: 'O zi din schimbări a trecut între timp, iar zilele trecute nu se mai schimbă. Renunță la schimbările de pe zilele trecute (banda galbenă de mai jos) și salvează din nou, sau reîncarcă planul. Nimic nu s-a salvat.' },
   PLAN_SAPTAMANA_TRECUTA: { actiune: 'reincarca', text: 'Săptămâna s-a încheiat: planul ei rămâne doar de citit. Nimic nu s-a salvat.' },
   PLAN_PREA_DEPARTE: { actiune: 'corecteaza', text: 'Planul se poate face cel mult cu un an înainte. Nimic nu s-a salvat.' },
   PLAN_VERSIUNE: { actiune: 'conflict', text: 'Altcineva a salvat planul acestei săptămâni între timp. Nimic nu s-a salvat; modificările tale sunt încă pe ecran.' },
@@ -88,22 +89,12 @@ export function valideazaRaspuns(r, { proiectId, luni }) {
   return r
 }
 
-// ── Ziua de azi = ziua SERVERULUI (`raspuns.azi`, ora României a serverului), nu ceasul calculatorului (L17) ──────────────────────────
-// Serverul spune doar ziua, nu ora. Ecranul ține un decalaj (ms) față de ceasul local, CEL MAI MIC care face ca ceasul local să cadă în ziua
-// serverului la momentul citirii: aceeași zi = 0 (rămân doar minutele de abatere, corectate la următoarea citire / refuz); calculatorul rămas în
-// urmă = împins la începutul zilei serverului; calculatorul înainte = tras la sfârșitul ei. De acolo ziua curge cu ceasul local (miezul nopții
-// trece singur), iar fiecare răspuns al serverului (citire, salvare, PLAN_ZI_TRECUTA cu `details.azi`) îl reface.
-const inceputZi = z => {   // primul moment (ms) al zilei z în ora României (fusul e +2 sau +3; schimbarea orei nu e la miezul nopții)
-  let t = Date.parse(z + 'T00:00:00Z') - 3 * 3600e3
-  while (ziRoAzi(new Date(t)) !== z) t += 3600e3
-  return t
-}
-export function decalajZiServer(aziServer, acumMs) {
-  if (!eZi(aziServer) || !Number.isFinite(acumMs)) throw new Error('ziua serverului lipsește')
-  const de = inceputZi(aziServer), pana = inceputZi(adaugaZile(aziServer, 1)) - 1
-  return acumMs < de ? de - acumMs : acumMs > pana ? pana - acumMs : 0
-}
-export const ziCuDecalaj = (acum, decalajMs = 0) => ziRoAzi(new Date(acum.getTime() + decalajMs))
+// ── Ziua de azi = ziua SERVERULUI (`raspuns.azi`, ora României a serverului), nu ceasul calculatorului (L17, jak r2 P1) ─────────────────────
+// Ziua valabilă = ULTIMA zi spusă de server (citire, salvare, refuz cu `details.azi`, reverificare). Ceasul calculatorului NU schimbă ziua: doar
+// declanșează o reverificare (miezul nopții local, revenirea în fereastră, periodic rar), adică o citire care nu atinge planul de pe ecran. O
+// reverificare eșuată lasă ultima zi cunoscută; oricum serverul decide la salvare (PLAN_ZI_TRECUTA / PLAN_SAPTAMANA_TRECUTA dau ziua lui).
+// Ziua serverului nu merge înapoi: un răspuns vechi (o citire pornită înainte, sosită după) nu întoarce ecranul în ziua de ieri.
+export const ziMaiNoua = (curenta, z) => (!eZi(z) ? curenta : !eZi(curenta) || z > curenta ? z : curenta)
 
 // Id-urile resurselor din planul serverului (ca lista ecranului să le cuprindă pe toate, inclusiv inactive / vândute)
 export function resurseDinStare(stare) {
@@ -246,7 +237,7 @@ export async function salveazaPlanServer(client, cerere, { timpMs = TIMP_SALVARE
     if (raspuns?.timp) return { rez: 'necunoscut', text: NECUNOSCUT }
     const r = clasificaRaspuns(raspuns, { proiectId: cerere.proiect_id, luni: cerere.luni })
     // după un rezultat necunoscut, doar un refuz care DOVEDEȘTE soarta primei cereri iese din „necunoscut” (lista albă de mai sus)
-    if (dupaNecunoscut && r.rez === 'refuz' && DUPA_NECUNOSCUT[r.cod] !== 'dovedeste') return { rez: 'necunoscut', text: textDupaNecunoscut(r, raspuns), cod: r.cod }
+    if (dupaNecunoscut && r.rez === 'refuz' && DUPA_NECUNOSCUT[r.cod] !== 'dovedeste') return { rez: 'necunoscut', text: textDupaNecunoscut(r, raspuns), cod: r.cod, ...(r.detalii != null ? { detalii: r.detalii } : {}) }
     return r
   } catch {
     return { rez: 'necunoscut', text: NECUNOSCUT }

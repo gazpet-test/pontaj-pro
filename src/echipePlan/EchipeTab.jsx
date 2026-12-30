@@ -12,7 +12,7 @@ import {
   ziRoAzi, luniaSaptamanii, adaugaZile, ZILE_SCURT, fmtZi, fmtZiAn, MODURI, MOD_IMPLICIT, TIPURI_SARCINA, muta, echipaNoua, editeazaEchipa, dizolva,
   coloaneZi, istoricNou, aplica, anuleaza, reface, diferente, calculeazaAvertismente, rezumatAvertismente, graveDeConfirmat, NIVELURI,
   numaratori, potrivesteFiltru, numeEchipa, eSudor, genereazaSintetic, ruleazaMutariAleatoare, preiaPlan, ultimaZiPlanificata, ziTrecuta, eExceptie, schimbaTrecutul,
-  marcheazaCompleta, echipeComplete, bifePierdute, avertismenteEchipa, sarcinaZi, eZi,
+  marcheazaCompleta, echipeComplete, bifePierdute, avertismenteEchipa, sarcinaZi, eZi, cuTrecutulFixat, scoateTrecutul,
 } from './echipePlanLogica.js'
 import EchipeExport from './EchipeExport.jsx'
 import { incarcaPlanProiect, FEREASTRA_PONTAJ_ZILE } from './echipePlanDate.js'
@@ -21,7 +21,7 @@ import { activa, ultimulCastiga } from '../instruiriZilnice/utilajeMpApi.js'
 import { creeazaTragere, TINTA_NEALOCATI } from './tragere.js'
 import { seteazaGarda, armeazaInapoi } from './gardaParasire.js'
 import { citestePlanServer, propunereNoua, planGol, cerereSalvare, cheieNoua, salveazaPlanServer, aceeasiPlanificare, lamuresteConflict, MAX_MUTARI, TEXTE_REFUZ, TIMP_SALVARE_MS,
-  decalajZiServer, ziCuDecalaj } from './echipePlanServer.js'
+  ziMaiNoua } from './echipePlanServer.js'
 import { vedeFilaEchipe } from './echipeVizibilitate.js'
 
 const G = {
@@ -193,7 +193,7 @@ const Coloana = memo(function Coloana({ idTinta, echipa, chei, sectiuni, deschis
 
 // optiuniPdf / nav / creeazaMotor: doar pentru teste (măsurarea PDF-ului, navigator.share, motorul chat-ului)
 // vede = cine vede fila (o singură regulă: echipeVizibilitate.js); isOwner rămâne doar pentru citirile HR (concedii, autorizații)
-export default function EchipeTab({ proiect, client, isOwner = false, vede = vedeFilaEchipe({ isOwner }), acum = () => new Date(), intarziereTactil = 400, verificaZiMs = 60000, timpSalvareMs = TIMP_SALVARE_MS, optiuniPdf, nav, creeazaMotor }) {
+export default function EchipeTab({ proiect, client, isOwner = false, vede = vedeFilaEchipe({ isOwner }), acum = () => new Date(), intarziereTactil = 400, verificaZiMs = 60000, reverificaZiMs = 15 * 60000, timpSalvareMs = TIMP_SALVARE_MS, optiuniPdf, nav, creeazaMotor }) {
   const proiectId = proiect?.id ?? null
   const [luni, setLuni] = useState(() => luniaSaptamanii(ziRoAzi(acum())))
   const [simulare, setSimulare] = useState(false)
@@ -230,12 +230,14 @@ export default function EchipeTab({ proiect, client, isOwner = false, vede = ved
   const [unelte, setUnelte] = useState(false)     // pe telefon: căutarea, filtrele, echipa nouă, generatorul stau sub „⚙ Unelte”
   const ingust = useIngust()
   const cuUnelte = !ingust || unelte
-  // ziua de azi (ora României) = STARE: ce arată ecranul. Ceasul se recitește la fiecare aplicare (ziuaCurenta) și periodic (miezul nopții cu fila deschisă)
-  // Cu baza de date, ziua e a SERVERULUI (`azi` din răspuns): ceasul local + decalajul față de ziua serverului (decalajZiServer), refăcut la fiecare
-  // răspuns. Fără funcția de citire (modul de azi) sau pe date sintetice: ora României din ceasul local (decalaj 0).
+  // ziua de azi (ora României) = STARE: ce arată ecranul; recitită la fiecare aplicare (ziuaCurenta).
+  //   • Cu baza de date (funcția de citire există): ziua = ULTIMA zi spusă de server (aziServer). Ceasul calculatorului NU o schimbă (înainte, în urmă
+  //     sau cu fus greșit = același rezultat): el doar declanșează o reverificare (miezul nopții local, revenirea în fereastră, periodic rar), o citire
+  //     care nu atinge planul de pe ecran și nu blochează nimic; eșuată = rămâne ultima zi cunoscută, iar serverul decide la salvare (jak r2 P1).
+  //   • Fără funcția de citire (modul de azi) sau pe date sintetice: ora României din ceasul local, ca înainte (aziServer = null).
   const acumRef = useRef(acum); acumRef.current = acum
-  const decalaj = useRef(0)
-  const aziDinCeas = useCallback(() => ziCuDecalaj(acumRef.current(), decalaj.current), [])
+  const aziServer = useRef(null)
+  const aziValabila = useCallback(() => aziServer.current ?? ziRoAzi(acumRef.current()), [])
   const [azi, setAzi] = useState(() => ziRoAzi(acum()))
   // săptămâna aleasă la deschidere vine din ceasul local până la primul răspuns al serverului; dacă serverul e în altă săptămână și omul n-a ales
   // încă alta, se trece pe săptămâna serverului
@@ -252,7 +254,9 @@ export default function EchipeTab({ proiect, client, isOwner = false, vede = ved
   const ziRef = useRef(ziIdx); ziRef.current = ziIdx
   const modRef = useRef(modMutare); modRef.current = modMutare
   const aziRef = useRef(azi); aziRef.current = azi
-  const plan = ist?.prezent || null
+  // planul de pe ecran (randare, export, comparații) = planul de lucru cu sarcina zilelor trecute calculată din planul CITIT + ziua serverului
+  // (cuTrecutulFixat, aceeași regulă ca serverul la salvare); operațiile lucrează pe ist.prezent, care nu ține nicio fixare intermediară (jak r2 P2)
+  const plan = useMemo(() => (ist ? cuTrecutulFixat(date?.planBaza, ist.prezent, azi) : null), [ist, date, azi])
   const modificat = !!(ist && date && ist.prezent !== date.plan0)
   const inMemorie = simulare && Object.keys(memorie.current[cheieMem] || {}).length > 0
   // o salvare în zbor sau nelămurită (rezultat necunoscut) se pierde și ea la plecare: întrebare
@@ -275,26 +279,66 @@ export default function EchipeTab({ proiect, client, isOwner = false, vede = ved
   // `vazuta` = ziua pe care o arăta ecranul când omul a pornit operația (implicit: cea randată acum). Dacă între timp a trecut miezul nopții:
   // NIMIC nu se aplică, ecranul se re-randează cu ziua nouă (zilele de dinainte primesc 🔒) și omul reia operația pe ce vede.
   const ziuaCurenta = useCallback((vazuta = aziRef.current) => {
-    const z = aziDinCeas()
+    const z = aziValabila()
     if (z === vazuta && z === aziRef.current) return z
-    setAzi(z)
+    aziRef.current = z; setAzi(z)
     arata(`Nu s-a schimbat nimic: a trecut miezul nopții (azi e ${numeZi(z)}), iar zilele de dinainte nu se mai schimbă. Ecranul s-a actualizat; reia operația.`, 'err')
     return null
-  }, [arata, aziDinCeas])
-  // fila lăsată deschisă peste miezul nopții, fără nicio acțiune: ecranul se actualizează singur
+  }, [arata, aziValabila])
+  // ziua spusă de server într-un răspuns (citire, salvare, refuz cu `details.azi`, reverificare): doar înainte, niciodată înapoi (ziMaiNoua).
+  // Modificările nesalvate rămân pe ecran; ce s-a schimbat (zilele 🔒, sarcina zilelor trecute, schimbările rămase pe zile trecute) se recalculează.
+  const ziServer = useCallback((z, { anunta = true } = {}) => {
+    if (aziServer.current === null) return   // fără server (modul de azi / sintetic): ziua rămâne a ceasului
+    const n = ziMaiNoua(aziServer.current, z)
+    if (n === aziServer.current) return
+    aziServer.current = n
+    if (n !== aziRef.current) {
+      aziRef.current = n; setAzi(n)
+      if (anunta) arata(`A trecut miezul nopții: azi e ${numeZi(n)}; zilele de dinainte nu se mai schimbă. Modificările nesalvate au rămas pe ecran.`, 'info')
+    }
+  }, [arata])
+  // Reverificarea zilei serverului: o citire (nu scrie nimic, nu înlocuiește planul de pe ecran, nu blochează operațiile); una singură odată.
+  const clientRef = useRef(client); clientRef.current = client
+  const proiectRef = useRef(proiectId); proiectRef.current = proiectId
+  const reverificaInZbor = useRef(false)
+  const reverifica = useCallback(async () => {
+    const d = dateRef.current
+    if (aziServer.current === null || reverificaInZbor.current || !d?.server?.disponibil || proiectRef.current == null) return null
+    reverificaInZbor.current = true
+    try {
+      const r = await citestePlanServer(clientRef.current, { proiectId: proiectRef.current, luni: d.planBaza.saptamana })
+      if (r.disponibil && montat.current) { ziServer(r.raspuns.azi); return r.raspuns.azi }
+    } catch { /* rămâne ultima zi cunoscută; serverul decide oricum la salvare */ } finally { reverificaInZbor.current = false }
+    return null
+  }, [ziServer])
+  // Fila lăsată deschisă: fără server, ceasul local (ca înainte). Cu server, ceasul doar DECLANȘEAZĂ reverificarea: la schimbarea zilei locale
+  // (ora României) se reverifică la fiecare bătaie, cel mult o jumătate de oră (ceasul calculatorului poate fi cu minute înainte / în urmă), până când
+  // serverul ajunge și el în ziua aceea; în rest, periodic, la `reverificaZiMs`; plus la revenirea în fereastră.
+  const ziLocala = useRef(null)
+  const urmarire = useRef(0)
   useEffect(() => {
     if (!vede) return undefined
+    const bataiPeriodic = Math.max(1, Math.round(reverificaZiMs / verificaZiMs))
+    let n = 0
     const t = setInterval(() => {
-      const z = aziDinCeas()
-      if (z !== aziRef.current) { setAzi(z); arata(`A trecut miezul nopții: azi e ${numeZi(z)}; zilele de dinainte nu se mai schimbă.`, 'info') }
+      const local = ziRoAzi(acumRef.current())
+      if (aziServer.current === null) {
+        if (local !== aziRef.current) { aziRef.current = local; setAzi(local); arata(`A trecut miezul nopții: azi e ${numeZi(local)}; zilele de dinainte nu se mai schimbă.`, 'info') }
+        return
+      }
+      if (ziLocala.current !== null && local !== ziLocala.current) urmarire.current = Math.max(1, Math.ceil(30 * 60000 / verificaZiMs))
+      ziLocala.current = local
+      n++
+      if (urmarire.current > 0) {
+        urmarire.current--
+        reverifica().then(z => { if (z && z >= local) urmarire.current = 0 })
+      } else if (n % bataiPeriodic === 0) reverifica()
     }, verificaZiMs)
-    return () => clearInterval(t)
-  }, [vede, verificaZiMs, arata, aziDinCeas])
-  // ziua spusă de server într-un răspuns (citire, refuz cu `details.azi`): decalajul se reface; ecranul o arată dacă s-a schimbat
-  const ziServer = useCallback(z => {
-    try { decalaj.current = decalajZiServer(z, acumRef.current().getTime()) } catch { return }
-    if (z !== aziRef.current) { aziRef.current = z; setAzi(z) }
-  }, [])
+    const laRevenire = () => { if (globalThis.document?.visibilityState !== 'hidden' && aziServer.current !== null) reverifica() }
+    window.addEventListener('focus', laRevenire)
+    globalThis.document?.addEventListener?.('visibilitychange', laRevenire)
+    return () => { clearInterval(t); window.removeEventListener('focus', laRevenire); globalThis.document?.removeEventListener?.('visibilitychange', laRevenire) }
+  }, [vede, verificaZiMs, reverificaZiMs, arata, reverifica])
 
   // ── încărcarea (L24: generație + id-ul proiectului; schimbarea proiectului / săptămânii în timpul citirii nu amestecă datele) ──
   const cititor = useRef(null)
@@ -315,7 +359,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, vede = ved
         let rez
         let aziAcum
         if (simulare && sursa === 'sintetic') {
-          decalaj.current = 0; aziAcum = ziRoAzi(acum())   // fără server: ora României din ceasul local
+          aziServer.current = null; aziAcum = ziRoAzi(acum())   // fără server: ora României din ceasul local
           const s = genereazaSintetic({ saptamana: luni, samanta: 1 })
           const p = ziPreluare ? preiaPlan({ sursa: ziPreluare, saptamana: luni, resurse: s.plan.ordine.map(c => s.plan.resurse[c]) }).plan : s.plan
           rez = { plan0: p, ctx: s.ctx, corectii: [], liste: { siteId: s.siteId, pz: pontajPeZile(s.pontaj, s.siteId), activeMeta: s.active, alimentari: s.alimentari, alocariUtilaje: [],
@@ -324,7 +368,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, vede = ved
           const cs = await citestePlanServer(client, { proiectId, luni })
           if (!cititor.current.curent(g)) return
           // ziua de azi = a serverului (zilele editabile, propunerea din pontaj, ordinea utilajelor); fără funcția de citire = ceasul local
-          if (cs.disponibil) { decalaj.current = decalajZiServer(cs.raspuns.azi, acum().getTime()); aziAcum = cs.raspuns.azi } else { decalaj.current = 0; aziAcum = ziRoAzi(acum()) }
+          if (cs.disponibil) { aziServer.current = ziMaiNoua(aziServer.current, cs.raspuns.azi); aziAcum = aziServer.current } else { aziServer.current = null; aziAcum = ziRoAzi(acum()) }
           // prima citire: săptămâna deschisă implicit e cea a SERVERULUI (dacă omul n-a ales alta între timp)
           if (!saptAleasa.current) {
             saptAleasa.current = true
@@ -559,7 +603,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, vede = ved
     if (salvareOcupata() || !potOpriExportul()) return
     if (simulare) {
       const cur = istRef.current, mem = (memorie.current[cheieMem] ||= {})
-      if (cur && dateRef.current && (cur.prezent !== dateRef.current.plan0 || mem[luni])) mem[luni] = cur.prezent
+      if (cur && dateRef.current && (cur.prezent !== dateRef.current.plan0 || mem[luni])) mem[luni] = cuTrecutulFixat(dateRef.current.planBaza, cur.prezent, aziRef.current)
     } else if (modRefM.current && !window.confirm(textParasire.current)) return
     saptAleasa.current = true   // alegerea omului: nu mai trecem singuri pe săptămâna serverului
     setLuni(l => adaugaZile(l, 7 * d))
@@ -588,7 +632,8 @@ export default function EchipeTab({ proiect, client, isOwner = false, vede = ved
     }
     inZbor.current = true
     setSalv({ stare: 'trimite' }); setMesaj(null)
-    const planTrimis = cur.prezent
+    // ce vede omul la trimitere (cu sarcina zilelor trecute calculată ca serverul): comparat cu planul recitit după salvare
+    const planTrimis = cuTrecutulFixat(d.planBaza, cur.prezent, aziRef.current)
     it.planTrimis = planTrimis
     let r
     try {
@@ -597,6 +642,7 @@ export default function EchipeTab({ proiect, client, isOwner = false, vede = ved
     if (!montat.current || dateRef.current !== d) return
     if (r.rez === 'ok') {
       intentie.current = null
+      ziServer(r.raspuns.azi, { anunta: false })
       dupaIncarcare.current = { planTrimis, deja: r.raspuns.deja === true }
       setSalv(null)
       setReincarcare(k => k + 1)                     // planul se recitește din baza de date (versiunea nouă, id-urile reale)
@@ -604,14 +650,17 @@ export default function EchipeTab({ proiect, client, isOwner = false, vede = ved
     }
     // necunoscut (rețea, timp depășit, 5xx) SAU, după un necunoscut, un refuz care nu dovedește soarta primei cereri (DUPA_NECUNOSCUT):
     // planul rămâne blocat pe aceeași cerere și aceeași cheie; ieșirile: „Încearcă din nou” și „Reîncarcă planul”
+    // Ziua serverului dintr-un refuz „zi / săptămână trecută” (și după un necunoscut) se ia imediat: zilele încuiate și schimbările rămase pe zile
+    // trecute se văd înainte de recitire (fără `details.azi`: se reverifică ziua)
+    if (r.cod === 'PLAN_ZI_TRECUTA' || r.cod === 'PLAN_SAPTAMANA_TRECUTA') { if (eZi(r.detalii?.azi)) ziServer(r.detalii.azi, { anunta: false }); else reverifica() }
     if (r.rez === 'necunoscut') { it.necunoscut = true; setSalv({ stare: 'necunoscut', text: r.text, cod: r.cod || null }); return }
-    // refuz sigur: nimic scris. Ziua serverului din refuz (zi / săptămână trecută) se ia imediat: zilele încuiate se văd înainte de recitire
-    if ((r.cod === 'PLAN_ZI_TRECUTA' || r.cod === 'PLAN_SAPTAMANA_TRECUTA') && eZi(r.detalii?.azi)) ziServer(r.detalii.azi)
+    // refuz sigur: nimic scris
     if (r.actiune !== 'reincearca' && r.actiune !== 'relogare') intentie.current = null
     if (r.actiune === 'fara_drept') setDate(x => (x === d ? { ...x, server: { ...x.server, poateScrie: false } } : x))
     if (r.actiune === 'conflict') {
       setSalv({ stare: 'conflict', cod: r.cod, text: r.text, lamurire: null })
-      const l = await lamuresteConflict(client, { proiectId, luni: d.planBaza.saptamana, resurse: cur.prezent.ordine.map(c => cur.prezent.resurse[c]), curent: istRef.current?.prezent || cur.prezent })
+      const l = await lamuresteConflict(client, { proiectId, luni: d.planBaza.saptamana, resurse: cur.prezent.ordine.map(c => cur.prezent.resurse[c]),
+        curent: cuTrecutulFixat(d.planBaza, istRef.current?.prezent || cur.prezent, aziRef.current) })
       if (montat.current && dateRef.current === d) setSalv(s => (s?.stare === 'conflict' ? { ...s, lamurire: l } : s))
       return
     }
@@ -630,6 +679,14 @@ export default function EchipeTab({ proiect, client, isOwner = false, vede = ved
     intentie.current = null; setSalv(null); setReincarcare(k => k + 1)
   }
 
+  // renunțarea EXPLICITĂ la schimbările nesalvate rămase pe zile trecute (un pas în istoric): restul modificărilor rămâne și se poate salva
+  const renuntaLaTrecut = () => {
+    const d = dateRef.current
+    if (!d) return
+    const r = ruleaza((p, z) => scoateTrecutul(d.planBaza, p, z), x => `Am scos schimbările de pe zilele trecute (${x.n} ${x.n === 1 ? 'om / utilaj' : 'oameni / utilaje'}); restul modificărilor a rămas`
+      + (x.restaurate.length ? `. ${x.restaurate.map(n => `„${n}”`).join(', ')} ${x.restaurate.length === 1 ? 'rămâne' : 'rămân'} în zilele trecute (${x.restaurate.length === 1 ? 'goală' : 'goale'} de azi încolo)` : '') + '. Acum poți salva.')
+    if (r?.ok) setSalv(s => (s?.stare === 'refuz' && s.cod === 'PLAN_ZI_TRECUTA' ? null : s))
+  }
   const adaugaEchipa = () => { const r = ruleaza((p, z) => echipaNoua(p, numeNou, null, { azi: z }), 'Echipă nouă adăugată'); if (r?.ok) setNumeNou(null) }
   const ruleazaGenerator = () => {
     const n = Math.trunc(Number(gen.n)), sam = Math.trunc(Number(gen.samanta))
@@ -650,9 +707,13 @@ export default function EchipeTab({ proiect, client, isOwner = false, vede = ved
   const deMaterializat = modServer && !!plan && srv.versiune === 0 && (srv.sursa !== null || plan.echipe.length > 0)
   const areCeSalva = !!difSalvare && (!difSalvare.gol || deMaterializat)
   const necunoscut = salv?.stare === 'necunoscut'
+  // schimbări nesalvate rămase pe zile care au trecut între timp (după ziua SERVERULUI): serverul ar refuza toată salvarea → se arată înainte
+  // (banda galbenă), iar „Salvează” așteaptă alegerea omului. O retrimitere după un rezultat necunoscut NU se oprește (poate primi „deja salvat”).
+  const trecutNesalvat = difSalvare ? difSalvare.mutari.filter(m => m.zi < azi) : []
   const motivSalvareOprita = !modServer ? null
     : doarCitire ? 'Doar citire: contul nu are drept de modificare pe acest proiect'
       : saptTrecuta ? 'Săptămâna s-a încheiat: planul ei rămâne doar de citit'
+        : trecutNesalvat.length && !necunoscut && salv?.stare !== 'trimite' ? 'Ai schimbări pe zile care au trecut: renunță întâi la ele (banda galbenă)'
         : salv?.stare === 'trimite' ? 'Se salvează…'
           : salv?.stare === 'conflict' || salv?.actiune === 'reincarca' ? 'Reîncarcă întâi planul din baza de date'
             : !areCeSalva && !necunoscut ? 'Nimic de salvat' : null
@@ -700,6 +761,19 @@ export default function EchipeTab({ proiect, client, isOwner = false, vede = ved
         </div>
       )}
       {salv && salv.stare !== 'trimite' && <BandaSalvare salv={salv} onReincearca={salveaza} onReincarca={reincarcaPlan} />}
+      {modServer && !doarCitire && !saptTrecuta && trecutNesalvat.length > 0 && (() => {
+        const oameni = new Set(trecutNesalvat.map(m => m.cheie)).size
+        const zileT = [...new Set(trecutNesalvat.map(m => m.zi))].sort().map(z => `${ZILE_SCURT[zile.indexOf(z)] || ''} ${fmtZi(z)}`.trim())
+        return (
+          <div data-test="trecut-nesalvat" style={{ background: G.yellow + '18', border: `1px solid ${G.yellow}`, color: G.yellow, borderRadius: 10, padding: '8px 12px', marginBottom: 10, fontSize: 12.5, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span style={{ flex: '1 1 260px' }}>
+              ⚠ Ai schimbări nesalvate pe {zileT.length === 1 ? 'o zi care a trecut' : 'zile care au trecut'} între timp ({zileT.join(', ')}: {oameni} {oameni === 1 ? 'om / utilaj' : 'oameni / utilaje'}).
+              Zilele trecute nu se mai schimbă, deci serverul nu le mai primește. Renunță la ele ca să salvezi restul{necunoscut ? ' (întâi lămurește salvarea de mai devreme)' : ''}; dacă vrei să le păstrezi undeva, exportă planul înainte.
+            </span>
+            <button data-test="scoate-trecutul" style={{ ...S.btn, color: G.yellow, borderColor: G.yellow }} onClick={renuntaLaTrecut} disabled={!!blocaj}>Renunță la schimbările de pe zilele trecute</button>
+          </div>
+        )
+      })()}
 
       {simulare && cuUnelte && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10, fontSize: 12.5 }}>
@@ -921,7 +995,7 @@ function BandaSalvare({ salv, onReincearca, onReincarca }) {
       {(salv.stare === 'necunoscut' || salv.actiune === 'reincearca') && (
         <button data-test="salvare-reincearca" style={{ ...S.btn, background: G.green, color: G.bg, borderColor: G.green }} onClick={onReincearca}>↻ Încearcă din nou</button>
       )}
-      {(salv.stare === 'necunoscut' || salv.stare === 'conflict' || salv.actiune === 'reincarca' || salv.actiune === 'reincearca') && (
+      {(salv.stare === 'necunoscut' || salv.stare === 'conflict' || salv.actiune === 'reincarca' || salv.actiune === 'reincearca' || salv.cod === 'PLAN_ZI_TRECUTA') && (
         <button data-test="salvare-reincarca" style={S.btn} onClick={onReincarca}>↻ Reîncarcă planul salvat</button>
       )}
     </div>
