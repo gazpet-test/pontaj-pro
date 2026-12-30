@@ -53,6 +53,8 @@ DO $garda$ BEGIN
   PERFORM set_config('lock_timeout', '2000ms', true);
 END $garda$;
 SET LOCAL search_path = public, pg_temp;
+-- textul deparsat (definitii, expresii) nu depinde de setarile sesiunii: amprentele si sirurile exacte se compara pe aceeasi forma
+SET LOCAL quote_all_identifiers = off;
 
 -- L14 / L06: lock-urile tabelelor referite de cheile straine, INAINTEA verificarilor, in ordinea fixa, tinute pana la COMMIT
 LOCK TABLE public.executie_proiecte IN SHARE ROW EXCLUSIVE MODE;
@@ -100,7 +102,7 @@ END $lant$;
 -- migrarii si revenirea compara md5-ul ei cu ACEEASI valoare: o deriva oriunde aici = aplicarea pica / revenirea refuza (corpurile functiilor
 -- au amprentele lor separate).
 CREATE FUNCTION pg_temp.structura_20270328a() RETURNS text
-LANGUAGE sql STABLE SET search_path = public, pg_temp AS $str$
+LANGUAGE sql STABLE SET search_path = public, pg_temp SET quote_all_identifiers = off AS $str$
   WITH t AS (SELECT c.oid, c.relname, c.relowner, c.relrowsecurity, c.relforcerowsecurity, c.relacl FROM pg_class c
               WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
                 AND c.relname IN ('executie_plan_saptamani', 'executie_plan_echipe', 'executie_plan_echipe_zile', 'executie_plan_alocari',
@@ -143,7 +145,15 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $str$
     UNION ALL
     SELECT 'trg ' || t.relname || '.' || tg.tgname || ' tip=' || tg.tgtype::text || ' activ=' || tg.tgenabled::text || ' fn=' || tg.tgfoid::regprocedure::text
            || ' nargs=' || tg.tgnargs::text || ' cond=' || (tg.tgqual IS NOT NULL)::text || ' intern=' || tg.tgisinternal::text
+           || ' coloane=' || coalesce(tg.tgattr::text, '-')
       FROM t JOIN pg_trigger tg ON tg.tgrelid = t.oid AND NOT tg.tgisinternal
+    UNION ALL
+    -- trigger-ele interne ale cheilor straine ale planului (pe ambele capete), identificate prin constrangere + relatie + functie + eveniment
+    -- (numele lor generate contin OID-uri): activarea si coloanele evenimentului
+    SELECT 'fk ' || t.relname || '.' || k.conname || ' rel=' || tg.tgrelid::regclass::text || ' fn=' || tg.tgfoid::regprocedure::text
+           || ' tip=' || tg.tgtype::text || ' activ=' || tg.tgenabled::text || ' coloane=' || coalesce(tg.tgattr::text, '-')
+           || ' amanabil=' || tg.tgdeferrable::text || '/' || tg.tginitdeferred::text
+      FROM t JOIN pg_constraint k ON k.conrelid = t.oid AND k.contype = 'f' JOIN pg_trigger tg ON tg.tgconstraint = k.oid
     UNION ALL
     SELECT 'fn ' || fn.oid::regprocedure::text || ' owner=' || pg_get_userbyid(fn.proowner)::text
            || ' lang=' || (SELECT l.lanname::text FROM pg_language l WHERE l.oid = fn.prolang) || ' vol=' || fn.provolatile::text
@@ -1011,7 +1021,7 @@ BEGIN
   END IF;
   -- structura tabelelor: exact cea revizuita (aceeasi amprenta o cere revenirea)
   s := pg_temp.structura_20270328a();
-  IF md5(s) IS DISTINCT FROM 'f2d2a422519ddca7e3ee881ad8ab1aab' THEN
+  IF md5(s) IS DISTINCT FROM '91c1b35f58f11ea9732b46ece99b518f' THEN
     RAISE EXCEPTION '20270328a post: structura tabelelor planului difera de cea revizuita (md5 %): %', md5(s), s;
   END IF;
   -- tabelele: proprietar postgres, RLS activ (fara FORCE), drepturile exacte (SELECT doar authenticated, pe 5 tabele; operatii: nimic)

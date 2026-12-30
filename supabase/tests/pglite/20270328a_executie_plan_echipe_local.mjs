@@ -516,6 +516,13 @@ if (ruleaza('t0')) {
     ['o funcție internă făcută DEFINER', 'ALTER FUNCTION public.fn_executie_plan_valideaza(jsonb) SECURITY DEFINER', 'ALTER FUNCTION public.fn_executie_plan_valideaza(jsonb) SECURITY INVOKER'],
     ['EXECUTE cu grant option', 'GRANT EXECUTE ON FUNCTION public.fn_executie_plan_citeste(bigint, date, jsonb) TO authenticated WITH GRANT OPTION', 'REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION public.fn_executie_plan_citeste(bigint, date, jsonb) FROM authenticated'],
     ['lock_timeout scos de pe salvare', 'ALTER FUNCTION public.fn_executie_plan_salveaza_lot(jsonb) RESET lock_timeout', "ALTER FUNCTION public.fn_executie_plan_salveaza_lot(jsonb) SET lock_timeout = '1s'"],
+    // jak r3 P2-2: trigger-ul imuabil restrâns la UPDATE OF tip (tgtype / funcția / argumentele identice, doar coloanele evenimentului)
+    ['trigger-ul imuabil restrâns la UPDATE OF tip',
+      'DROP TRIGGER executie_plan_jurnal_imuabil ON public.executie_plan_jurnal; CREATE TRIGGER executie_plan_jurnal_imuabil BEFORE UPDATE OF tip OR DELETE ON public.executie_plan_jurnal FOR EACH ROW EXECUTE FUNCTION public.trg_executie_plan_doar_adaugare()',
+      'DROP TRIGGER executie_plan_jurnal_imuabil ON public.executie_plan_jurnal; CREATE TRIGGER executie_plan_jurnal_imuabil BEFORE UPDATE OR DELETE ON public.executie_plan_jurnal FOR EACH ROW EXECUTE FUNCTION public.trg_executie_plan_doar_adaugare()'],
+    // jak r3 P2-2: trigger-ele interne ale cheilor străine dezactivate (alocări nu are trigger-e utilizator)
+    ['cheile străine ale alocărilor dezactivate', 'ALTER TABLE public.executie_plan_alocari DISABLE TRIGGER ALL', 'ALTER TABLE public.executie_plan_alocari ENABLE TRIGGER ALL'],
+    ['cheia străină dezactivată pe capătul referit', 'ALTER TABLE public.executie_plan_echipe DISABLE TRIGGER ALL', 'ALTER TABLE public.executie_plan_echipe ENABLE TRIGGER ALL'],
   ]) {
     await caSuper(db, strica)
     const cs = await CATALOG(db)
@@ -537,6 +544,25 @@ if (ruleaza('t0')) {
     const fara = mGo.replace(/IF md5\(s\) IS DISTINCT FROM '[0-9a-f]{32}' THEN/, 'IF false THEN')
     ok(fara !== mGo && /20270328a post: tabelul executie_plan_alocari nu are/.test(await eroare(aplicaMig(db3, fara)) || ''), 'aplicare cu SELECT WITH GRANT OPTION, fără amprentă: refuz în verificarea drepturilor')
     db3.close()
+  }
+  // jak r3 P2-1: setarea sesiunii quote_all_identifiers nu schimbă amprenta (fixată în ambele scripturi și în funcția comună)
+  {
+    const QAI = '-- textul deparsat (definitii, expresii) nu depinde de setarile sesiunii: amprentele si sirurile exacte se compara pe aceeasi forma\nSET LOCAL quote_all_identifiers = off;\n'
+    const QAF = ' SET quote_all_identifiers = off AS $str$'
+    ok(MIG.split(QAI).length === 2 && REV.split(QAI).length === 2 && MIG.split(QAF).length === 2 && REV.split(QAF).length === 2, 'quote_all_identifiers fixat o dată în fiecare script și în funcția comună')
+    const db4 = await bazaNoua()
+    await db4.exec('SET quote_all_identifiers = on')
+    let pas = 'aplicare'
+    try { await aplicaMig(db4); pas = 'revenire'; await revino(db4); pas = 're-aplicare'; await aplicaMig(db4); pas = 'gata' } catch (e) { pas += ': ' + e.message.slice(0, 120) }
+    ok(pas === 'gata', 'sesiune cu quote_all_identifiers = on: aplicare → revenire → re-aplicare trec (' + pas + ')')
+    db4.close()
+    // mutantul: fără fixare, aplicarea cu off și revenirea cu on = refuz pe nedrept (dovada că fixarea e cea care contează)
+    const db5 = await bazaNoua()
+    const fixOff = t => t.split(QAI).join('').split(QAF).join(' AS $str$')
+    await aplicaMig(db5, fixOff(MIG))
+    await db5.exec('SET quote_all_identifiers = on')
+    ok(/structura tabelelor planului nu e cea pusa/.test(await eroare(revino(db5, fixOff(REV))) || ''), 'mutantul fără fixare: revenirea cu quote_all_identifiers = on refuză (deci fixarea e necesară)')
+    db5.close()
   }
 }
 if (ruleaza('t1')) {

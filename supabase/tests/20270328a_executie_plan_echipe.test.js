@@ -110,12 +110,18 @@ describe('20270328a: amprentele', () => {
     // politici, trigger-e, proprietatile si EXECUTE-ul functiilor
     const b = bloc(MIG)
     for (const x of ["'tab '", "' rls='", "' force='", "'seq '", "'pol '", "'trg '", "'fn '", "' vol='", "' definer='", "' cfg='",
-                     'aclexplode(a.attacl)', 'e.is_grantable::text', "acldefault('r', t.relowner)", "acldefault('s', sq.relowner)", "acldefault('f', fn.proowner)"]) {
+                     'aclexplode(a.attacl)', 'e.is_grantable::text', "acldefault('r', t.relowner)", "acldefault('s', sq.relowner)", "acldefault('f', fn.proowner)",
+                     // jak r3: coloanele evenimentului, trigger-ele interne ale cheilor straine (prin constrangere), setarea de deparsare fixata
+                     "' coloane=' || coalesce(tg.tgattr::text, '-')", "'fk '", 'JOIN pg_trigger tg ON tg.tgconstraint = k.oid', 'SET quote_all_identifiers = off AS $str$']) {
       expect(b, x).toContain(x)
     }
     // verificarile explicite de drepturi compara si grant option
     expect(MIG.split("|| '|' || a.privilege_type || '|' || a.is_grantable::text AS x").length - 1).toBe(2)
     expect(REV.split("|| '|' || a.privilege_type || '|' || a.is_grantable::text AS x").length - 1).toBe(1)
+    for (const t of [MIG, REV]) {
+      expect(t.split('\nSET LOCAL quote_all_identifiers = off;\n').length - 1).toBe(1)
+      expect(t.indexOf('\nSET LOCAL quote_all_identifiers = off;\n')).toBeLessThan(t.indexOf('-- >>> STRUCTURA_20270328a'))
+    }
     expect(MIG).not.toContain("|| '|' || a.privilege_type AS x")
     expect(REV).not.toContain("|| '|' || a.privilege_type AS x")
   })
