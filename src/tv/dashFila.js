@@ -19,6 +19,12 @@ const adunaZile = (zi, n) => { const t = Date.parse(`${zi}T00:00:00Z`); return N
 
 // ── B. Contract ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 export const MESAJ_CONTRACT_GOL = 'Termenele din contract nu sunt completate în fila Contract.'
+// Eticheta unui act adițional: „Act 2”; dacă numărul scris în fișă începe deja cu „Act” („Act adițional nr. 1”) nu se dublează cuvântul
+export function etichetaAct(numar) {
+  const n = txt(numar)
+  if (!n || n === '—') return 'Act fără număr'
+  return /^act/i.test(n) ? n : `Act ${n}`   // „Act …”, „Actul …”, „ACT …”
+}
 // acte = executie_acte_aditionale (fără valori), repere = executie_contract_repere (secțiunile „termen” și „eveniment”)
 export function sumarContract({ acte, repere }, azi) {
   // activ = false nu apare; activ lipsă (NULL) = activ (ca în Rest de decontat: coalesce(activ, true))

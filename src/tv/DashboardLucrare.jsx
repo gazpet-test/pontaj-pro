@@ -17,9 +17,9 @@ import { textSuduri, textLungime } from './tvProgres.js'
 import { fmtZiScurt } from './tvComenzi.js'
 import { culoareTermen } from './tvRotatie.js'
 import { poateDeschideTv, CHEIE_MODUL_TV } from './dashboardVizibilitate.js'
-import { MESAJ_CONTRACT_GOL, MESAJ_FARA_DATA_FACTURA, MESAJ_AUT_NEVERIFICAT, ZILE_EXPIRARE, ZILE_PREZENTA } from './dashFila.js'
+import { MESAJ_CONTRACT_GOL, MESAJ_FARA_DATA_FACTURA, MESAJ_AUT_NEVERIFICAT, ZILE_EXPIRARE, ZILE_PREZENTA, etichetaAct } from './dashFila.js'
 import {
-  citesteSuduri, calculeazaSuduri, construiesteExcelEchipe, numeFisierExcel, textAcoperire, METODA_IMPLICITA, NOTA_ECHIPA, PRAG_CONTROLATE,
+  citesteSuduri, calculeazaSuduri, construiesteExcelEchipe, numeFisierExcel, textAcoperire, textProcent, textProgres, METODA_IMPLICITA, NOTA_ECHIPA, PRAG_CONTROLATE,
 } from './dashSuduri.js'
 
 // Paleta Execuție (aceeași ca filele vecine)
@@ -216,7 +216,7 @@ function CardContract({ r, ter, onDeschideFila }) {
     </div>
     <div style={{ ...S.mic, fontWeight: 700, marginBottom: 2 }}>Acte adiționale active</div>
     {!d.acte.length ? <Gol>Niciun act adițional activ.</Gol> : d.acte.map(a => (
-      <div key={a.id} data-act={a.id} style={S.rand}><span style={S.st}><b>Act {a.numar}</b>{a.dataSemnare ? ` · semnat ${fmtZi(a.dataSemnare)}` : ' · data semnării necompletată'}</span>
+      <div key={a.id} data-act={a.id} style={S.rand}><span style={S.st}><b>{etichetaAct(a.numar)}</b>{a.dataSemnare ? ` · semnat ${fmtZi(a.dataSemnare)}` : ' · data semnării necompletată'}</span>
         <span style={{ ...S.st, color: G.muted }}>{a.prelungireLuni > 0 ? `+${a.prelungireLuni} ${a.prelungireLuni === 1 ? 'lună' : 'luni'}` : 'fără prelungire'}</span></div>
     ))}
     {d.prelungireLuni > 0 && <div style={{ ...S.mic, marginTop: 4 }}>Prelungiri din acte: +{d.prelungireLuni} luni în total (verificați dacă termenul de mai sus le include).</div>}
@@ -280,8 +280,10 @@ function CardAutorizatii({ r }) {
 
 // ---- A. Suduri și respingeri (la cerere): pe lucrare, pe tronson, pe echipă (poanson) + export Excel. NU pe televizor. ----
 const MAX_CODURI = 40
-// „1 sudură”, „5 suduri”, „20 de suduri” (româna cere „de” de la 20 în sus și la sutele rotunde)
+// „1 sudură”, „5 suduri”, „20 de suduri” (româna cere „de” de la 20 în sus și la sutele rotunde) — doar înaintea unui SUBSTANTIV
 const pl = (n, sing, plural) => (n === 1 ? `1 ${sing}` : `${n}${n >= 20 && (n % 100 === 0 || n % 100 >= 20) ? ' de' : ''} ${plural}`)
+// înaintea unui participiu / adjectiv („45 făcute”, „45 controlate”) NU se pune „de”
+const plAdj = (n, sing, plural) => `${n} ${n === 1 ? sing : plural}`
 const listaCoduri = c => (c.length > MAX_CODURI ? `${c.slice(0, MAX_CODURI).join(', ')} și încă ${c.length - MAX_CODURI}` : c.join(', '))
 const ziAzi = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 function descarca(octeti, nume) {
@@ -296,15 +298,16 @@ function CardSuduri({ proiect, client }) {
   const [st, setSt] = useState({ pentru: null, stare: 'inactiv', raw: null, eroare: null, la: null })
   const [metoda, setMetoda] = useState(METODA_IMPLICITA)
   const [mesajExport, setMesajExport] = useState(null)
+  const [progres, setProgres] = useState(null)
   const gen = useRef(0)
   // alt proiect / demontare: o citire în drum nu se mai aplică (L24)
-  useEffect(() => { gen.current++; setSt({ pentru: pid, stare: 'inactiv', raw: null, eroare: null, la: null }); setMetoda(METODA_IMPLICITA); setMesajExport(null); return () => { gen.current++ } }, [pid, client])
+  useEffect(() => { gen.current++; setSt({ pentru: pid, stare: 'inactiv', raw: null, eroare: null, la: null }); setMetoda(METODA_IMPLICITA); setMesajExport(null); setProgres(null); return () => { gen.current++ } }, [pid, client])
   const calculeaza = useCallback(async () => {
     if (pid == null || !client) return
     const g = ++gen.current
-    setSt(s => ({ ...s, pentru: pid, stare: 'incarca', eroare: null })); setMesajExport(null)
+    setSt(s => ({ ...s, pentru: pid, stare: 'incarca', eroare: null })); setMesajExport(null); setProgres(null)
     try {
-      const raw = await citesteSuduri(client, proiect)
+      const raw = await citesteSuduri(client, proiect, { onProgres: p => { if (g === gen.current) setProgres(p) } })
       if (g !== gen.current) return
       setSt({ pentru: pid, stare: 'ok', raw, eroare: null, la: Date.now() })
     } catch (e) {
@@ -333,7 +336,7 @@ function CardSuduri({ proiect, client }) {
         <div style={{ ...S.mic, marginBottom: 8 }}>Se calculează la cerere: citește toate sudurile lucrării și buletinele de control confirmate (poate dura câteva secunde).</div>
         <button type="button" data-calculeaza-suduri="1" onClick={calculeaza} style={S.btn}>Calculează</button>
       </>)}
-      {st.stare === 'incarca' && <div style={S.mic}>Se citesc sudurile și buletinele…</div>}
+      {st.stare === 'incarca' && <div data-progres-suduri="1" style={S.mic}>Se citesc sudurile și buletinele…{progres ? ` ${textProgres(progres)}` : ''}</div>}
       {st.stare === 'eroare' && (<>
         <div data-card-eroare="suduri" style={{ fontSize: 13, color: G.yellow, marginBottom: 8 }}>⚠ Nu s-a putut calcula ({st.eroare}).</div>
         <button type="button" onClick={calculeaza} style={S.btn}>Reîncearcă</button>
@@ -354,10 +357,12 @@ function CardSuduri({ proiect, client }) {
             <Cutie n={L.refacuteAcceptate} et="refăcute și acceptate" cul={G.green} />
             <Cutie n={L.nerezolvate.length} et="încă nerezolvate" cul={G.red} />
             {L.deVerificat.length > 0 && <Cutie n={L.deVerificat.length} et="de verificat în arhivă" cul={G.yellow} />}
+            {L.primNeclar.length > 0 && <Cutie n={L.primNeclar.length} et="primul control neclar" cul={G.yellow} />}
           </>)}
         </div>
         {ndtOk && L.nerezolvate.length > 0 && <div data-nerezolvate="1" style={{ fontSize: 13, color: G.red, marginBottom: 6, ...S.st }}>Nerezolvate: {listaCoduri(L.nerezolvate)}</div>}
         {ndtOk && L.deVerificat.length > 0 && <div style={{ fontSize: 12, color: G.yellow, marginBottom: 6, ...S.st }}>Rezultate care nu se pot ordona (de verificat în arhiva NDT): {listaCoduri(L.deVerificat)}</div>}
+        {ndtOk && L.primNeclar.length > 0 && <div data-prim-neclar="1" style={{ fontSize: 12, color: G.yellow, marginBottom: 6, ...S.st }}>Primul control neclar (acceptat și respins la aceeași inspecție; nu se numără nici ca respinse, nici ca acceptate): {listaCoduri(L.primNeclar)}</div>}
         {ndtOk && <div style={{ ...S.mic, marginBottom: 8 }}>
           {[L.faraInregistrare ? `${pl(L.faraInregistrare, 'sudură controlată nu este înregistrată', 'suduri controlate nu sunt înregistrate')} în Izometrie.` : null,
             L.tronsonNecunoscut ? `${pl(L.tronsonNecunoscut, 'sudură controlată este pe un tronson care nu există', 'suduri controlate sunt pe tronsoane care nu există')} în Execuție.` : null,
@@ -370,24 +375,38 @@ function CardSuduri({ proiect, client }) {
         <div style={{ fontSize: 13, fontWeight: 700, margin: '10px 0 4px' }}>Pe tronson</div>
         {rez.tronsoane.map(t => (
           <div key={t.id} data-suduri-tronson={t.id} style={S.rand}>
-            <span style={S.st}><b>{t.cod}</b> · {t.inregistrate} înregistrate</span>
-            <span style={{ ...S.st, color: G.muted }}>{!t.ndt ? (ndtOk ? 'codul tronsonului nu are număr' : '—')
-              : <>{pl(t.ndt.controlate, 'controlată', 'controlate')} · {pl(t.ndt.respinsePrim, 'respinsă', 'respinse')} la primul control · {pl(t.ndt.refacuteAcceptate, 'refăcută', 'refăcute')}{t.ndt.nerezolvate.length ? <b style={{ color: G.red }}> · nerezolvate: {listaCoduri(t.ndt.nerezolvate)}</b> : ' · 0 nerezolvate'}</>}</span>
+            <span style={S.st}><b>{t.cod}</b> · {plAdj(t.inregistrate, 'înregistrată', 'înregistrate')}</span>
+            <span style={{ ...S.st, color: G.muted }}>{!t.ndt ? (!ndtOk ? '—' : t.numarComun ? 'număr comun cu alt tronson: controlul e la „neatribuibile”' : 'codul tronsonului nu are număr')
+              : <>{plAdj(t.ndt.controlate, 'controlată', 'controlate')}
+                {t.ndt.faraInregistrare > 0 && <span data-neinregistrate={t.ndt.faraInregistrare} style={{ color: G.yellow }}> (din care {plAdj(t.ndt.faraInregistrare, 'neînregistrată', 'neînregistrate')} în Izometrie)</span>}
+                {' · '}{plAdj(t.ndt.respinsePrim, 'respinsă', 'respinse')} la primul control · {plAdj(t.ndt.refacuteAcceptate, 'refăcută', 'refăcute')}
+                {t.ndt.nerezolvate.length ? <b style={{ color: G.red }}> · nerezolvate: {listaCoduri(t.ndt.nerezolvate)}</b> : ' · 0 nerezolvate'}
+                {(t.ndt.deVerificat.length + t.ndt.primNeclar.length) > 0 && <span style={{ color: G.yellow }}> · de verificat: {listaCoduri([...new Set([...t.ndt.deVerificat, ...t.ndt.primNeclar])])}</span>}</>}</span>
           </div>
         ))}
+        {rez.tronsoaneNeatribuibile?.controlate > 0 && (() => {
+          const n = rez.tronsoaneNeatribuibile
+          return <div data-suduri-tronson="neatribuibile" style={{ ...S.rand, color: G.muted }}>
+            <span style={S.st}><b>neatribuibile</b> · {[n.motive.tronsonNecunoscut ? `${n.motive.tronsonNecunoscut} pe tronsoane care nu există în Execuție` : null, n.motive.numarComun ? `${n.motive.numarComun} pe tronsoane cu număr comun` : null].filter(Boolean).join(', ')}</span>
+            <span style={S.st}>{plAdj(n.controlate, 'controlată', 'controlate')} · {plAdj(n.respinsePrim, 'respinsă', 'respinse')} la primul control · {plAdj(n.refacuteAcceptate, 'refăcută', 'refăcute')} · {plAdj(n.nerezolvate.length, 'nerezolvată', 'nerezolvate')}{n.nerezolvate.length ? `: ${listaCoduri(n.nerezolvate)}` : ''}</span>
+          </div>
+        })()}
 
         <div style={{ fontSize: 13, fontWeight: 700, margin: '14px 0 4px' }}>Pe echipă (poanson)</div>
         <div data-acoperire="1" style={{ fontSize: 13, fontWeight: 700, color: rez.acoperire.total && rez.acoperire.cuSudor < rez.acoperire.total ? G.yellow : G.text }}>{textAcoperire(rez.acoperire)}</div>
         <div style={{ ...S.mic, marginBottom: 6 }}>{NOTA_ECHIPA} Procentul de respingere se calculează din sudurile controlate, doar de la {PRAG_CONTROLATE} în sus.
           {rez.acoperire.dinCtc ? ` Echipa vine din CTC la ${rez.acoperire.dinCtc} suduri, din Izometrie la ${rez.acoperire.dinIzo}.` : ''}</div>
-        {[...rez.echipe, rez.faraSudor].map(e => (
-          <div key={e.echipa} data-echipa={e.echipa} style={{ ...S.rand, ...(e === rez.faraSudor ? { color: G.muted } : null) }}>
-            <span style={S.st}><b>{e.echipa}</b></span>
-            <span style={S.st}>{pl(e.facute, 'făcută', 'făcute')}{e.controlate != null ? ` · ${pl(e.controlate, 'controlată', 'controlate')} · ${pl(e.respinse, 'respinsă', 'respinse')} · ` : ''}
-              {e.controlate == null ? '' : e.procent != null ? <b style={{ color: e.procent >= 10 ? G.red : e.procent >= 5 ? G.yellow : G.green }}>{fmtNr(e.procent, 1)}%</b> : <span style={S.mic}>prea puține pentru procent</span>}
-              {e.nerezolvate ? <b style={{ color: G.red }}> · {pl(e.nerezolvate, 'nerezolvată', 'nerezolvate')}</b> : ''}</span>
+        {[...rez.echipe, rez.faraSudor, ...(rez.neatribuibile?.controlate > 0 ? [rez.neatribuibile] : [])].map(e => (
+          <div key={e.echipa} data-echipa={e.echipa} style={{ ...S.rand, ...(e === rez.faraSudor || e === rez.neatribuibile ? { color: G.muted } : null) }}>
+            <span style={S.st}><b>{e.echipa}</b>{e === rez.neatribuibile ? <span style={S.mic}> · {[e.motive.neinregistrate ? `${e.motive.neinregistrate} neînregistrate în Izometrie` : null, e.motive.cheieComuna ? `${e.motive.cheieComuna} cu cod comun mai multor suduri` : null].filter(Boolean).join(', ')}</span> : null}</span>
+            <span style={S.st}>{e.facute != null ? plAdj(e.facute, 'făcută', 'făcute') : ''}{e.controlate != null ? `${e.facute != null ? ' · ' : ''}${plAdj(e.controlate, 'controlată', 'controlate')} · ${plAdj(e.respinse, 'respinsă', 'respinse')} · ` : ''}
+              {e.controlate == null || e === rez.neatribuibile ? '' : e.procent != null ? <b style={{ color: e.procent >= 10 ? G.red : e.procent >= 5 ? G.yellow : G.green }}>{fmtNr(e.procent, 1)}%</b>
+                : e.interval ? <b data-procent-interval="1" style={{ color: G.yellow }}>{textProcent(e)}</b> : <span style={S.mic}>prea puține pentru procent</span>}
+              {e.nerezolvate ? <b style={{ color: G.red }}> · {plAdj(e.nerezolvate, 'nerezolvată', 'nerezolvate')}</b> : ''}
+              {e.deVerificat ? <b data-de-verificat={e.deVerificat} style={{ color: G.yellow }}> · {e.deVerificat} de verificat</b> : ''}</span>
           </div>
         ))}
+        {rez.neatribuibile?.controlate > 0 && <div style={{ ...S.mic, marginTop: 4 }}>„Neatribuibile” = suduri controlate care nu se pot lega de o singură sudură înregistrată, deci nici de o echipă; se numără o singură dată, pe lucrare.</div>}
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10, flexWrap: 'wrap' }}>
           <button type="button" data-export-suduri="1" onClick={exporta} style={S.btn}>⬇ Excel pe echipe</button>
           {mesajExport && <span style={{ fontSize: 12, color: G.yellow }}>{mesajExport}</span>}

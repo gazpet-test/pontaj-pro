@@ -2,12 +2,23 @@
 // Fiecare regulă are proba inversă; necunoscut ≠ zero (L18); nimic din acestea nu se citește pentru televizor.
 import { describe, it, expect } from 'vitest'
 import {
-  sumarContract, citesteContract, situatiiNeincasate, autorizatiiLaOameni, citesteAutorizatii, MESAJ_CONTRACT_GOL, ZILE_EXPIRARE,
+  sumarContract, citesteContract, situatiiNeincasate, autorizatiiLaOameni, citesteAutorizatii, MESAJ_CONTRACT_GOL, ZILE_EXPIRARE, etichetaAct,
 } from './dashFila.js'
 import { citesteTot } from './tvDate.js'
 import { clientFals } from './tvClientFals.testutil.js'
 
 const AZI = '2026-12-31'
+
+describe('eticheta actului adițional (r2: fără „Act Act …”)', () => {
+  it('numărul care începe deja cu „Act” rămâne cum e; proba inversă: un număr simplu primește „Act”', () => {
+    expect(etichetaAct('Act aditional nr.1')).toBe('Act aditional nr.1')
+    expect(etichetaAct('ACT 3')).toBe('ACT 3')
+    expect(etichetaAct('Actul adițional 2')).toBe('Actul adițional 2')
+    expect(etichetaAct('2')).toBe('Act 2')
+    expect(etichetaAct('AA-1')).toBe('Act AA-1')
+    for (const v of [null, '', '  ', '—']) expect(etichetaAct(v)).toBe('Act fără număr')
+  })
+})
 
 describe('Contract: acte adiționale, termene din fișa Contract', () => {
   const ev = (id, cod, stare, termen_urmator, extra = {}) => ({ id, sectiune: 'eveniment', cod, titlu: `Eveniment ${cod}`, stare, termen_urmator, activ: true, ...extra })
