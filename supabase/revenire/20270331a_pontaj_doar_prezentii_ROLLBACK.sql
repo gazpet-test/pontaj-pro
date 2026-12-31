@@ -1,0 +1,34 @@
+-- Version 20270331100001. Revenire pentru 20270331a: vederea dinainte (numara si absentii).
+
+DO $garda$
+BEGIN
+  PERFORM set_config('lock_timeout', '2000ms', true);
+  IF to_regclass('public.v_pontaj_personal_santier') IS NULL THEN RAISE EXCEPTION 'PONTAJ_PREZENTI: vederea lipseste'; END IF;
+  IF md5(pg_get_viewdef('public.v_pontaj_personal_santier'::regclass, true)) <> '981ff5753dd718145150b7160a5fbe09' THEN
+    RAISE EXCEPTION 'PONTAJ_PREZENTI: vederea nu are forma din 20270331a; se verifica de mana';
+  END IF;
+END $garda$;
+
+CREATE OR REPLACE VIEW public.v_pontaj_personal_santier WITH (security_invoker = on) AS
+WITH cls AS (
+         SELECT pr.site_id,
+            pr.date AS data,
+            e.functie,
+            e.functie ~~* '%SUDOR%'::text OR e.functie ~~* '%SUDARE%'::text OR e.functie ~~* '%LACATUS%'::text OR e.functie ~~* '%LĂCĂTUS%'::text OR e.functie ~~* '%MASINIST%'::text OR e.functie ~~* '%OPERATOR UTILAJ%'::text OR e.functie ~~* '%MECANIC UTILAJ%'::text OR e.functie ~~* '%EXCAVATOR%'::text OR e.functie ~~* '%BULDO%'::text OR e.functie ~~* '%SOFER%'::text OR e.functie ~~* '%ȘOFER%'::text OR e.functie ~~* '%NECALIFICAT%'::text AS is_trade,
+            e.functie ~~* '%INGINER%'::text OR e.functie ~~* '%RTE%'::text OR e.functie ~~* '%DEVIZE%'::text OR e.functie ~~* '%ECONOMIST%'::text OR e.functie ~~* '%CONTABIL%'::text OR e.functie ~~* '%DIRECTOR%'::text OR e.functie ~~* '%ADMINISTRATOR%'::text OR e.functie ~~* '%REFERENT%'::text OR e.functie ~~* '%MANAGER%'::text OR e.functie ~~* '%SEF SANTIER%'::text OR e.functie ~~* '%SEF DE SANTIER%'::text OR e.functie ~~* '%ȘEF%'::text OR e.functie ~~* '%TEHNICIAN%'::text OR e.functie ~~* '%TOPOGRAF%'::text OR e.functie ~~* '%DESIGNER%'::text OR e.functie ~~* '%CONSILIER%'::text OR e.functie ~~* '%RESURSE UMANE%'::text AS is_tesa
+           FROM pontaj_records pr
+             JOIN employees e ON e.id = pr.employee_id
+          WHERE pr.site_id IS NOT NULL
+        )
+ SELECT site_id,
+    data,
+    count(*) FILTER (WHERE functie ~~* '%SUDOR%'::text OR functie ~~* '%SUDARE%'::text) AS sudori,
+    count(*) FILTER (WHERE functie ~~* '%LACATUS%'::text OR functie ~~* '%LĂCĂTUS%'::text) AS lacatusi,
+    count(*) FILTER (WHERE functie ~~* '%MASINIST%'::text OR functie ~~* '%OPERATOR UTILAJ%'::text OR functie ~~* '%MECANIC UTILAJ%'::text OR functie ~~* '%EXCAVATOR%'::text OR functie ~~* '%BULDO%'::text) AS operatori,
+    count(*) FILTER (WHERE functie ~~* '%SOFER%'::text OR functie ~~* '%ȘOFER%'::text) AS soferi,
+    count(*) FILTER (WHERE functie ~~* '%NECALIFICAT%'::text) AS necalificati,
+    count(*) FILTER (WHERE NOT is_trade AND NOT is_tesa) AS altii,
+    count(*) AS total,
+    count(*) FILTER (WHERE is_tesa AND NOT is_trade) AS tesa
+   FROM cls
+  GROUP BY site_id, data;
