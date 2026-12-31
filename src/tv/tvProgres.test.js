@@ -107,8 +107,20 @@ describe('review r1 #1565: plan parțial și lungimi lipsă', () => {
   it('tronson finalizat fără lungime → nu se spune că finalizarea lipsește; o lungime lipsă scoate procentul', () => {
     const a = progresLucrare([T(1, { lungime_planificata_km: null, status: 'finalizat' }), T(2)], { total: 9, peTronson: peT({ 1: 9 }) })
     expect(a.km).toMatchObject({ pct: null, finalizareNecompletata: false, faraLungime: 1 })
+    expect(textLungime(a.km)).toMatchObject({ valoare: '—', pct: null })
     expect(textLungime(a.km).detaliu).not.toMatch(/niciun tronson|nu e completată/)
+    const c = progresLucrare([T(1, { lungime_planificata_km: null, status: 'finalizat' }), T(2, { status: 'finalizat' }), T(3)], { total: 9, peTronson: peT({ 1: 9 }) })
+    expect(textLungime(c.km)).toMatchObject({ valoare: 'cel puțin 1 km', pct: null })
     const b = progresLucrare([T(1, { status: 'finalizat' }), T(2, { lungime_planificata_km: null })], { total: 9, peTronson: peT({ 1: 9 }) })
-    expect(b.km.pct).toBe(null); expect(textLungime(b.km).detaliu).toContain('1 tronson fără lungime')
+    expect(b.km.pct).toBe(null); expect(textLungime(b.km)).toMatchObject({ valoare: '1 km' }); expect(textLungime(b.km).detaliu).toContain('1 tronson fără lungime')
   })
+})
+
+it('invariantă: pe orice combinație de lungimi / statusuri nu apare niciodată „0 km” sau „0%”', () => {
+  const L = [null, 0, 1.5], ST = ['neinceput', 'in_lucru', 'finalizat', null]
+  const unul = L.flatMap(l => ST.map(st => [l, st]))
+  for (const a of unul) for (const b of unul) for (const total of [0, 9]) {
+    const r = progresLucrare([a, b].map(([l, status], i) => T(i + 1, { lungime_planificata_km: l, status })), { total, peTronson: peT({ 1: total }) })
+    expect(textLungime(r.km).valoare).not.toMatch(/^(cel puțin )?0( km|%)/)
+  }
 })

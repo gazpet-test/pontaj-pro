@@ -36,6 +36,7 @@ export function progresLucrare(tronsoane, numarare) {
   // necunoscut ≠ 0: lungimea lipsă și statusul „finalizat” se verifică separat
   const faraLungime = t.filter(r => !(nr(r.lungime_planificata_km) > 0)).length
   const nrFinalizate = t.filter(r => r.status === 'finalizat').length
+  const finFaraLungime = t.filter(r => r.status === 'finalizat' && !(nr(r.lungime_planificata_km) > 0)).length
   const finalizareNecompletata = nrFinalizate === 0 && (inregistrate || 0) > 0
   // procentul pe toată lucrarea are sens doar dacă planul acoperă TOATE sudurile numărate: plan pe fiecare tronson și nicio sudură fără tronson
   const faraTronson = sursa === 'izo' ? Math.max(0, totalIzo - sumaPeTronsoane) : 0
@@ -57,7 +58,7 @@ export function progresLucrare(tronsoane, numarare) {
       total: rot(kmTotal), finalizat: rot(kmFin),
       // niciun tronson „finalizat” în fișă = fișa necompletată sau lucrare la început: fără „0%” (nu se poate deosebi din date)
       pct: kmTotal > 0 && kmFin > 0 && faraLungime === 0 ? Math.round(kmFin / kmTotal * 100) : null,
-      finalizareNecompletata, faraLungime, nrFinalizate,
+      finalizareNecompletata, faraLungime, nrFinalizate, finFaraLungime,
     },
     suduri: {
       sursa, inregistrate, plan,
@@ -83,7 +84,9 @@ export function textLungime(km) {
   const lipsa = km.faraLungime > 0 ? `; ${fmt(km.faraLungime)} ${km.faraLungime === 1 ? 'tronson' : 'tronsoane'} fără lungime în fișă` : ''
   if (!(km.total > 0)) return { valoare: '—', detaliu: 'lungimea tronsoanelor nu e completată în fișă', pct: null }
   if (km.finalizareNecompletata) return { valoare: `${fmt(km.total, 2)} km`, detaliu: `lungime totală; finalizarea tronsoanelor nu e completată în fișă${lipsa}`, pct: null }
-  if (km.pct == null && km.nrFinalizate > 0) return { valoare: `${fmt(km.finalizat, 2)} km`, detaliu: `finalizați, din ${fmt(km.total, 2)} km trecuți în fișă${lipsa}`, pct: null }
+  // tronson finalizat fără lungime: cât s-a terminat e necunoscut (nu „0 km”), respectiv cel puțin suma celor cunoscute
+  if (km.pct == null && km.nrFinalizate > 0 && !(km.finalizat > 0)) return { valoare: '—', detaliu: `lungimea finalizată nu se știe${lipsa}; în fișă sunt ${fmt(km.total, 2)} km`, pct: null }
+  if (km.pct == null && km.nrFinalizate > 0) return { valoare: `${km.finFaraLungime > 0 ? 'cel puțin ' : ''}${fmt(km.finalizat, 2)} km`, detaliu: `finalizați, din ${fmt(km.total, 2)} km trecuți în fișă${lipsa}`, pct: null }
   if (km.pct == null) return { valoare: `${fmt(km.total, 2)} km`, detaliu: `lungime totală; niciun tronson trecut „finalizat” în fișă${lipsa}`, pct: null }
   return { valoare: `${km.pct}%`, detaliu: `${fmt(km.finalizat, 2)} din ${fmt(km.total, 2)} km finalizați`, pct: km.pct }
 }
