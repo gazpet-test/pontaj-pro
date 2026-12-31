@@ -157,20 +157,75 @@ export async function citesteTot(client, proiect, acum = new Date()) {
   const siteId = proiect.site_id ?? null
   const faraSite = async () => { throw Object.assign(new Error('fara_site'), { code: 'fără șantier legat' }) }
 
-  const oameni = await slide(async () => siteId == null ? faraSite() : oameniDinPersonal(
+  // citirile independente pornesc împreună (una după alta însemnau ~27 de drumuri până la server: zeci de secunde pe net slab);
+  // slide() prinde orice eroare, deci o promisiune pornită nu rămâne respinsă neprinsă
+  const oameniP = slide(async () => siteId == null ? faraSite() : oameniDinPersonal(
     await q(client.from('v_pontaj_personal_santier').select('site_id,data,sudori,lacatusi,operatori,soferi,necalificati,tesa,altii').eq('site_id', siteId).eq('data', azi).maybeSingle())))
 
-  const meteo = await slide(async () => siteId == null ? faraSite() :
+  const meteoP = slide(async () => siteId == null ? faraSite() :
     await q(client.from('meteo_cache').select('site_id,curent,prognoza,alerte,actualizat_la').eq('site_id', siteId).maybeSingle()))
 
   // raportul de ieri + ultimul raport (pentru lista de utilaje)
-  const raport = await slide(async () => siteId == null ? faraSite() :
+  const raportP = slide(async () => siteId == null ? faraSite() :
     await q(client.from('rapoarte_zilnice').select('id,data,lucrari_efectuate,probleme,plan_maine').eq('site_id', siteId).eq('data', ieri).maybeSingle()))
-  const ultimRaport = await slide(async () => siteId == null ? faraSite() :
+  const ultimRaportP = slide(async () => siteId == null ? faraSite() :
     await q(client.from('rapoarte_zilnice').select('data,utilaje_snapshot').eq('site_id', siteId).lte('data', azi).order('data', { ascending: false }).limit(1).maybeSingle()))
 
-  const alimRand = await slide(async () => siteId == null ? faraSite() :
+  const alimRandP = slide(async () => siteId == null ? faraSite() :
     await toateKeyset(dupa => { let x = client.from('logistica_alimentari').select('id,active_id,cantitate_litri,data_alimentare').eq('site_id', siteId).eq('data_alimentare', azi); if (dupa != null) x = x.gt('id', dupa); return x }, 'alimentări'))
+
+  // Progresul: tronsoanele din fișă + sudurile reale din izo_suduri, NUMĂRATE pe server (count exact, head) — un proiect are mii de suduri;
+  // întâi totalul pe proiect, apoi (doar dacă e > 0) câte o numărare pe tronson, cu concurență limitată
+  const tronsoaneP = slide(async () => {
+    const t = (await toateKeyset(dupa => { let x = client.from('executie_tronsoane')
+      .select('id,cod,denumire,status,lungime_planificata_km,nr_suduri_plan,nr_suduri_exec,ordine').eq('proiect_id', proiect.id); if (dupa != null) x = x.gt('id', dupa); return x }, 'tronsoane'))
+      .sort((a, b) => (Number(a.ordine ?? 1e9) - Number(b.ordine ?? 1e9)) || (a.id - b.id))
+    const suduri = () => client.from('izo_suduri').select('id', { count: 'exact', head: true })
+      .eq('proiect_id', proiect.id).in('tip_sudura', TIPURI_SUDURA_NUMARATE).in('stare', STARI_SUDURA_NUMARATE)
+    const total = await numara(suduri())
+    const peTronson = new Map()
+    if (total > 0 && t.length) {
+      const n = await cuConcurenta(t, CONCURENTA_NUMARARI, r => numara(suduri().eq('tronson_id', r.id)))
+      t.forEach((r, i) => peTronson.set(String(r.id), n[i]))
+    }
+    return progresLucrare(t, { total, peTronson })
+  })
+
+  // Comenzile către furnizori ale proiectului: FĂRĂ prețuri / sume / valute / note (ecranul îl vede oricine intră în container).
+  // Anulate / respinse nu se citesc; recepționatele doar se numără (emise în ultimele 30 de zile).
+  const inceput30 = inceputZiBucuresti(adunaZile(azi, -ZILE_RECENTE))
+  const comenziP = slide(async () => {
+    const r = await toateKeyset(dupa => { let x = client.from('comenzi_furnizor')
+      .select('id,numar_comanda,furnizor_id,status,data_emitere,data_livrare_estimata,este_servicii').eq('proiect_id', proiect.id).in('status', CF_CITITE)
+      if (dupa != null) x = x.gt('id', dupa); return x }, 'comenzi')
+    const receptionate30 = await numara(client.from('comenzi_furnizor').select('id', { count: 'exact', head: true })
+      .eq('proiect_id', proiect.id).in('status', CF_RECEPTIONATE).gte('data_emitere', inceput30))
+    // numele furnizorului: din logistica_furnizori (ca în Cereri interne), doar id + nume
+    const fIds = [...new Set(r.filter(x => CF_DESCHISE.includes(x.status) && x.furnizor_id != null).map(x => String(x.furnizor_id)))]
+    const furn = fIds.length ? await inBucati(fIds, buc => client.from('logistica_furnizori').select('id,nume').in('id', buc), 'furnizori') : []
+    return sumarComenziFurnizor(r, receptionate30, new Map(furn.map(f => [String(f.id), f.nume])), azi)
+  })
+
+  // Cererile de pe șantier (comenzi, tip „executie”): cele deschise cu stadiul + câte s-au finalizat (cereri din ultimele 30 de zile).
+  // Necesarul săptămânal (necesar_linii) NU intră: stadiul lui nu e ținut la zi.
+  const cereriP = slide(async () => {
+    const r = await toateKeyset(dupa => { let x = client.from('comenzi')
+      .select('id,numar_comanda,status,data_termen_estimat,created_at').eq('tip', 'executie').eq('proiect_id', proiect.id).in('status', CERERI_DESCHISE)
+      if (dupa != null) x = x.gt('id', dupa); return x }, 'cereri')
+    const finalizate30 = await numara(client.from('comenzi').select('id', { count: 'exact', head: true })
+      .eq('tip', 'executie').eq('proiect_id', proiect.id).eq('status', 'finalizata').gte('created_at', inceput30))
+    return sumarCereri(r, finalizate30, azi)
+  })
+
+  // Magazia șantierului: recepțiile confirmate din ultimele 14 zile (fără valori)
+  // se afișează ultimele 6; a 7-a citită doar ca să se spună „și altele” (nu se ascunde că există mai multe)
+  const magazieP = slide(async () => { const d = await q(client.from('izo_documente_intrare')
+    .select('id,furnizor,nr_document,data_document,total_m,total_bucati,stare').eq('proiect_id', proiect.id).eq('stare', 'confirmat')
+    .gte('data_document', adunaZile(azi, -14)).order('data_document', { ascending: false }).order('id', { ascending: false }).limit(7))
+    const r = (d || []).slice(0, 6); r.maiMulte = (d || []).length > 6; return r })
+
+  // de aici: ce depinde de alte citiri
+  const [ultimRaport, alimRand, meteo] = await Promise.all([ultimRaportP, alimRandP, meteoP])
 
   // utilajele de pe șantier = din ultimul raport + cele alimentate azi
   const ids = new Set()
@@ -189,56 +244,6 @@ export async function citesteTot(client, proiect, acum = new Date()) {
   const vechime = dinData ? zileRamase(azi, dinData) : null
   const utilaje = !ultimRaport.ok ? ultimRaport : !active.ok ? active
     : { ok: true, date: { ...stareUtilaje(ultimRaport.date?.utilaje_snapshot, activePeId), dinData, vechimeZile: vechime } }
-
-  // Progresul: tronsoanele din fișă + sudurile reale din izo_suduri, NUMĂRATE pe server (count exact, head) — un proiect are mii de suduri;
-  // întâi totalul pe proiect, apoi (doar dacă e > 0) câte o numărare pe tronson, cu concurență limitată
-  const tronsoane = await slide(async () => {
-    const t = (await toateKeyset(dupa => { let x = client.from('executie_tronsoane')
-      .select('id,cod,denumire,status,lungime_planificata_km,nr_suduri_plan,nr_suduri_exec,ordine').eq('proiect_id', proiect.id); if (dupa != null) x = x.gt('id', dupa); return x }, 'tronsoane'))
-      .sort((a, b) => (Number(a.ordine ?? 1e9) - Number(b.ordine ?? 1e9)) || (a.id - b.id))
-    const suduri = () => client.from('izo_suduri').select('id', { count: 'exact', head: true })
-      .eq('proiect_id', proiect.id).in('tip_sudura', TIPURI_SUDURA_NUMARATE).in('stare', STARI_SUDURA_NUMARATE)
-    const total = await numara(suduri())
-    const peTronson = new Map()
-    if (total > 0 && t.length) {
-      const n = await cuConcurenta(t, CONCURENTA_NUMARARI, r => numara(suduri().eq('tronson_id', r.id)))
-      t.forEach((r, i) => peTronson.set(String(r.id), n[i]))
-    }
-    return progresLucrare(t, { total, peTronson })
-  })
-
-  // Comenzile către furnizori ale proiectului: FĂRĂ prețuri / sume / valute / note (ecranul îl vede oricine intră în container).
-  // Anulate / respinse nu se citesc; recepționatele doar se numără (emise în ultimele 30 de zile).
-  const inceput30 = inceputZiBucuresti(adunaZile(azi, -ZILE_RECENTE))
-  const comenzi = await slide(async () => {
-    const r = await toateKeyset(dupa => { let x = client.from('comenzi_furnizor')
-      .select('id,numar_comanda,furnizor_id,status,data_emitere,data_livrare_estimata,este_servicii').eq('proiect_id', proiect.id).in('status', CF_CITITE)
-      if (dupa != null) x = x.gt('id', dupa); return x }, 'comenzi')
-    const receptionate30 = await numara(client.from('comenzi_furnizor').select('id', { count: 'exact', head: true })
-      .eq('proiect_id', proiect.id).in('status', CF_RECEPTIONATE).gte('data_emitere', inceput30))
-    // numele furnizorului: din logistica_furnizori (ca în Cereri interne), doar id + nume
-    const fIds = [...new Set(r.filter(x => CF_DESCHISE.includes(x.status) && x.furnizor_id != null).map(x => String(x.furnizor_id)))]
-    const furn = fIds.length ? await inBucati(fIds, buc => client.from('logistica_furnizori').select('id,nume').in('id', buc), 'furnizori') : []
-    return sumarComenziFurnizor(r, receptionate30, new Map(furn.map(f => [String(f.id), f.nume])), azi)
-  })
-
-  // Cererile de pe șantier (comenzi, tip „executie”): cele deschise cu stadiul + câte s-au finalizat (cereri din ultimele 30 de zile).
-  // Necesarul săptămânal (necesar_linii) NU intră: stadiul lui nu e ținut la zi.
-  const cereri = await slide(async () => {
-    const r = await toateKeyset(dupa => { let x = client.from('comenzi')
-      .select('id,numar_comanda,status,data_termen_estimat,created_at').eq('tip', 'executie').eq('proiect_id', proiect.id).in('status', CERERI_DESCHISE)
-      if (dupa != null) x = x.gt('id', dupa); return x }, 'cereri')
-    const finalizate30 = await numara(client.from('comenzi').select('id', { count: 'exact', head: true })
-      .eq('tip', 'executie').eq('proiect_id', proiect.id).eq('status', 'finalizata').gte('created_at', inceput30))
-    return sumarCereri(r, finalizate30, azi)
-  })
-
-  // Magazia șantierului: recepțiile confirmate din ultimele 14 zile (fără valori)
-  // se afișează ultimele 6; a 7-a citită doar ca să se spună „și altele” (nu se ascunde că există mai multe)
-  const magazie = await slide(async () => { const d = await q(client.from('izo_documente_intrare')
-    .select('id,furnizor,nr_document,data_document,total_m,total_bucati,stare').eq('proiect_id', proiect.id).eq('stare', 'confirmat')
-    .gte('data_document', adunaZile(azi, -14)).order('data_document', { ascending: false }).order('id', { ascending: false }).limit(7))
-    const r = (d || []).slice(0, 6); r.maiMulte = (d || []).length > 6; return r })
 
   // Alerte: logistică (revizii / telemetrie) + documente expirate (ITP / RCA ...) pe utilajele șantierului + meteo
   // dependențele alertelor: lista utilajelor (ultimul raport + alimentările + activele) și meteo; oricare picată = slide-ul alertelor e eroare
@@ -260,6 +265,7 @@ export async function citesteTot(client, proiect, acum = new Date()) {
     return calculeazaAlerte({ docs, active: active.ok ? active.date : [], tipuri, logistica: glob, idsSantier: idList, stauInRaport, meteo: meteoDate, azi })
   })
 
+  const [oameni, raport, tronsoane, comenzi, cereri, magazie] = await Promise.all([oameniP, raportP, tronsoaneP, comenziP, cereriP, magazieP])
   return {
     azi, ieri,
     termen: { data: proiect.data_termen || null, zile: zileRamase(proiect.data_termen ? String(proiect.data_termen).slice(0, 10) : null, azi) },
