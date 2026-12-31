@@ -8,7 +8,7 @@
 // Echipa: poansoanele din CTC (ctc_sudura_sudori pe execuția inițială, ca în CTC) dacă există, altfel izo_suduri.poanson. Poansonul e pe ECHIPĂ:
 // respingerea aparține echipei, nu unui om (ecranul o spune).
 // Citirea e COMPLETĂ (keyset până la pagina goală + numărare pe server comparată); orice lipsă = eroare, nu listă tăiată (L23, L18).
-// Runda 2: citirile pleacă în paralel (felii de id-uri / bucăți de buletine, cel mult CONCURENTA deodată), cu progres; o cheie controlată se
+// Runda 2: citirile pleacă în paralel (felii de id-uri / bucăți de buletine, cel mult LIMITA_CERERI cereri deodată), cu progres; o cheie controlată se
 // numără O dată pe lucrare și ajunge la EXACT un loc pe tronson / echipă („neatribuibile” când nu se poate lega de o singură sudură / tronson).
 // Fără nume de oameni, fără prețuri. Date sintetice în teste.
 // ════════════════════════════════════════════════════════════════
@@ -173,8 +173,8 @@ export function calculeazaSuduri(raw, metodaCeruta = METODA_IMPLICITA) {
 
   // Fiecare cheie controlată din arhivă se numără O SINGURĂ DATĂ pe lucrare și ajunge la EXACT UN loc pe tronson și pe echipă (review r1 P1):
   //   tronson: tronsonul unic cu numărul din cheie; număr necunoscut sau comun mai multor tronsoane → „neatribuibile”;
-  //   echipă: sudura unică din Izometrie cu cheia → echipa ei (sau „fără sudor trecut”); cheia la 0 suduri (neînregistrată) sau la mai
-  //   multe suduri (cheie comună) → „neatribuibile”. Deci: Σ tronsoane + neatribuibile = lucrare și Σ echipe + fără sudor + neatribuibile = lucrare.
+  //   echipă: sudura unică din Izometrie cu cheia → echipa ei (sau „fără sudor trecut”); cheia la 0 suduri (neînregistrată), la mai
+  //   multe suduri sau cu număr comun mai multor tronsoane → „neatribuibile”. Deci: Σ tronsoane + neatribuibile = lucrare și Σ echipe + fără sudor + neatribuibile = lucrare.
   const lucrare = { inregistrate: suduri.length, ...gol(), tronsonNecunoscut: 0, faraCheie, necitite }
   const peTronsonId = new Map()
   const neatribTronson = { ...gol(), motive: { tronsonNecunoscut: 0, numarComun: 0 } }
@@ -199,7 +199,8 @@ export function calculeazaSuduri(raw, metodaCeruta = METODA_IMPLICITA) {
         neatribTronson.motive[tr.length ? 'numarComun' : 'tronsonNecunoscut']++
       }
       // echipă
-      if (sud.length === 1) {
+      // numărul comun mai multor tronsoane oprește și atribuirea pe echipă: că doar unul are sudura înregistrată nu dovedește că buletinul e al ei (r2 P1)
+      if (sud.length === 1 && tr.length <= 1) {
         const e = sud[0].echipa
         let t = ndtFaraSudor
         if (e) { if (!peEchipa.has(e)) peEchipa.set(e, gol()); t = peEchipa.get(e) }
@@ -288,6 +289,23 @@ async function drept(promise) {
 const mesajEroare = e => (e?.code && e.code !== e?.message ? `cod ${e.code}` : e?.message || 'citire nereușită')
 
 // ---- Citire în paralel, cu aceeași garanție de completitudine (observația din proba pe date reale: ~20 s secvențial) ----
+// LIMITA_CERERI = plafonul COMUN pe toată citirea cardului (tabele + bucăți + felii la un loc), pus pe client, la fiecare cerere (r2 P2):
+// feliile din bucăți se înmulțeau (24 de cereri deodată). Așteptarea e doar în jurul unei cereri, deci nu se poate bloca singură.
+export const LIMITA_CERERI = 6
+export function cuLimitaCereri(client, n = LIMITA_CERERI) {
+  let active = 0
+  const coada = []
+  const cerere = async (b) => {
+    if (active >= n) await new Promise(r => coada.push(r)); else active++
+    try { return await b } finally { const u = coada.shift(); if (u) u(); else active-- }   // locul trece direct la următorul
+  }
+  const inv = b => new Proxy(b, { get(t, k) {
+    if (k === 'then') return (ok, er) => cerere(t).then(ok, er)
+    const v = t[k]
+    return typeof v === 'function' ? (...a) => inv(v.apply(t, a)) : v
+  } })
+  return { from: t => inv(client.from(t)), rpc: (...a) => inv(client.rpc(...a)) }
+}
 export const CONCURENTA = 4      // bucăți de `.in()` citite deodată
 export const MAX_FELII = 6       // felii de id-uri citite deodată dintr-un tabel (ținta: o singură pagină pe felie)
 const FELIE_TINTA = 800
@@ -300,12 +318,11 @@ export async function inParalel(lista, fn, n = CONCURENTA) {
   await Promise.all(Array.from({ length: Math.max(1, Math.min(n, lista.length)) }, lucrator))
   return out
 }
-// keyset (id crescător) într-o felie [deLa, panaLa) de id-uri; capete null = fără limită; fiecare pagină raportată.
-// Prima trecere (panaLaGol = false) se oprește și la o pagină mai scurtă decât PAS — DOAR ca prezumție: sfârșitul îl dovedește numărarea
-// de pe server (citesteToateKeyset); dacă totalul nu se potrivește, feliile oprite așa se continuă de la ultimul id până la pagina GOALĂ (L23).
-async function citesteFelie(fabrica, deLa, panaLa, laPagina, dupa = null, panaLaGol = true) {
+// keyset (id crescător) într-o felie [deLa, panaLa) de id-uri, ÎNTOTDEAUNA până la pagina goală (L23): o pagină scurtă nu dovedește sfârșitul
+// (plafon mai mic pe server sau rând apărut după numărare); capete null = fără limită; fiecare pagină raportată.
+async function citesteFelie(fabrica, deLa, panaLa, laPagina) {
   const tot = []
-  for (let ultim = dupa; ;) {
+  for (let ultim = null; ;) {
     let q = fabrica()
     if (deLa != null) q = q.gte('id', deLa)
     if (panaLa != null) q = q.lt('id', panaLa)
@@ -314,12 +331,11 @@ async function citesteFelie(fabrica, deLa, panaLa, laPagina, dupa = null, panaLa
     const { data, error } = await q
     if (error) throw error
     if (!Array.isArray(data)) throw eroare('citire: răspuns neașteptat')
-    if (!data.length) return { tot, ultim, gol: true }
+    if (!data.length) return tot
     const u = data[data.length - 1].id
     if (u == null || (ultim != null && !(u > ultim))) throw eroare('paginare: id lipsă sau neordonat')
     for (const r of data) tot.push(r)
     laPagina?.(data.length)
-    if (!panaLaGol && data.length < PAS) return { tot, ultim: u, gol: false }
     ultim = u
   }
 }
@@ -330,8 +346,7 @@ async function capatId(fabrica, crescator) {
 }
 // Toate rândurile: numărare pe server + capetele id-urilor deodată, apoi felii de id-uri citite în paralel (fiecare keyset complet; prima felie
 // fără capăt de jos, ultima fără capăt de sus, deci un rând nu poate cădea între felii). Garanția rămâne cea de dinainte: id-uri unice și
-// număr citit = număr de pe server, altfel eroare (L23, L18). O pagină scurtă singură nu încheie citirea: dacă numărul nu se potrivește,
-// feliile încheiate pe pagină scurtă se continuă până la pagina goală (ex. un server cu plafon sub PAS), apoi se compară din nou.
+// număr citit = număr de pe server, altfel eroare (L23, L18).
 export async function citesteToateKeyset(fabrica, fabricaNumar, ce, laPagina, laTotal) {
   const [n, mn, mx] = await Promise.all([numara(fabricaNumar(), ce), capatId(fabrica, true), capatId(fabrica, false)])
   laTotal?.(n)
@@ -342,19 +357,15 @@ export async function citesteToateKeyset(fabrica, fabricaNumar, ce, laPagina, la
     const lat = Math.ceil((mx - mn + 1) / felii)
     for (let k = 0; k < felii; k++) limite.push([k === 0 ? null : mn + k * lat, k === felii - 1 ? null : mn + (k + 1) * lat])
   }
-  const parti = await Promise.all(limite.map(([a, b]) => citesteFelie(fabrica, a, b, laPagina, null, false)))
-  let rows = parti.flatMap(p => p.tot)
-  if (rows.length !== n) {
-    const rest = await Promise.all(limite.map(([a, b], k) => (parti[k].gol ? { tot: [] } : citesteFelie(fabrica, a, b, laPagina, parti[k].ultim, true))))
-    rows = limite.flatMap((_, k) => [...parti[k].tot, ...rest[k].tot])
-  }
+  const rows = (await Promise.all(limite.map(([a, b]) => citesteFelie(fabrica, a, b, laPagina)))).flat()
   if (new Set(rows.map(r => r.id)).size !== rows.length) throw eroare(`citire incompletă: rânduri dublate (${ce}), reîncearcă`)
   if (rows.length !== n) throw eroare(`citire incompletă: ${rows.length} din ${n} ${ce} (datele s-au schimbat în timpul citirii, reîncearcă)`)
   return rows
 }
 
 // opt.onProgres({ suduri: { citite, total }, randuri: { citite, total } }) — total null cât nu se știe încă
-export async function citesteSuduri(client, proiect, opt = {}) {
+export async function citesteSuduri(clientBrut, proiect, opt = {}) {
+  const client = cuLimitaCereri(clientBrut)
   const pid = proiect?.id
   if (pid == null) throw eroare('proiect lipsă')
   const pr = { suduri: { citite: 0, total: null }, randuri: { citite: 0, total: null } }

@@ -5,7 +5,7 @@ import { describe, it, expect } from 'vitest'
 import * as XLSXmod from 'xlsx-js-style'
 import {
   echipaDinPoanson, calculeazaSuduri, citesteSuduri, textAcoperire, construiesteExcelEchipe, randuriExcel, numeFisierExcel, COLOANE_EXCEL, PRAG_CONTROLATE,
-  textProcent, textProgres, inParalel, citesteToateKeyset, CONCURENTA, ETICHETA_NEATRIBUIBILE,
+  textProcent, textProgres, inParalel, citesteToateKeyset, CONCURENTA, LIMITA_CERERI, ETICHETA_NEATRIBUIBILE,
 } from './dashSuduri.js'
 import { clientFals } from './tvClientFals.testutil.js'
 
@@ -427,9 +427,9 @@ describe('r2 — citirea în paralel (aceeași garanție de completitudine) + pr
     const c = clientFals({ t: plafon300, 't#count': rows.length })
     const r = await citesteToateKeyset(() => c.from('t').select('id'), () => c.from('t').select('id', { count: 'exact', head: true }), 'rânduri')
     expect(r.map(x => x.id)).toEqual(rows.map(x => x.id))
-    // a doua trecere chiar a mers până la pagina goală (cereri cu cursorul gt după prima pagină scurtă)
+    // citirea chiar a mers până la pagina goală (cereri cu cursorul gt după prima pagină scurtă)
     expect(c.apeluri.filter(a => a.tabel === 't' && a.gt).length).toBeGreaterThanOrEqual(2)
-    // proba inversă: tot nepotrivit după a doua trecere (server care numără un rând în plus) → eroare, nu listă tăiată
+    // proba inversă: tot nepotrivit la final (server care numără un rând în plus) → eroare, nu listă tăiată
     const c2 = clientFals({ t: plafon300, 't#count': 1501 })
     await expect(citesteToateKeyset(() => c2.from('t').select('id'), () => c2.from('t').select('id', { count: 'exact', head: true }), 'rânduri')).rejects.toThrow(/citire incompletă: 1500 din 1501/)
   })
@@ -470,5 +470,40 @@ describe('r2 — citirea în paralel (aceeași garanție de completitudine) + pr
     const d = await citesteSuduri(c, P)
     expect(d.ndt).toMatchObject({ stare: 'eroare' })
     expect(d.ndt.mesaj).toMatch(/citire incompletă/)
+  })
+})
+
+describe('r3 (review r2 #1566)', () => {
+  it('P1: număr comun la două tronsoane, sudura înregistrată doar la unul → tot „neatribuibile” pe echipă', () => {
+    const TA = { id: 21, cod: 'T1 A', ordine: 1 }, TB = { id: 22, cod: 'T1 B', ordine: 2 }
+    const ndt = { suduri: [sud(1, 21, 1, 'AA')], buletine: [bul(1, 'PA-UT')], randuri: [rand(1, 1, 1, 'respins', '2026-12-01')] }
+    const r = calculeazaSuduri(raw({ tronsoane: [TA, TB], ...ndt }))
+    expect(r.echipe.find(x => x.echipa === 'AA')).toMatchObject({ facute: 1, controlate: 0, respinse: 0, nerezolvate: 0 })
+    expect(r.neatribuibile).toMatchObject({ controlate: 1, respinse: 1, nerezolvate: 1 })
+    // proba inversă: fără al doilea tronson cu același număr, controlul e al echipei
+    expect(calculeazaSuduri(raw({ tronsoane: [TA], ...ndt })).echipe.find(x => x.echipa === 'AA')).toMatchObject({ controlate: 1, respinse: 1 })
+  })
+  it('P2: rând apărut după numărare, pe server cu plafon 800 → eroare, nu listă fără el', async () => {
+    const rows = Array.from({ length: 1601 }, (_, i) => ({ id: i + 1 }))
+    const srv = st => {
+      let o = st.ordineId === 'desc' ? rows.slice(0, 1600).reverse() : rows
+      for (const [op, k, v] of st.filtre) if (k === 'id') o = o.filter(x => (op === 'gte' ? x.id >= v : op === 'lt' ? x.id < v : true))
+      if (st.gt) o = o.filter(x => x.id > st.gt[1])
+      return o.slice(0, 800)
+    }
+    const c = clientFals({ t: srv, 't#count': 1600 })
+    await expect(citesteToateKeyset(() => c.from('t').select('id'), () => c.from('t').select('id', { count: 'exact', head: true }), 'rânduri')).rejects.toThrow(/citire incompletă: 1601 din 1600/)
+  })
+  it('P2: pe toată citirea cardului, cel mult LIMITA_CERERI cereri deodată (și chiar se ajunge la limită)', async () => {
+    let acum = 0, max = 0
+    const buletine = Array.from({ length: 900 }, (_, i) => bul(i + 1, 'PA-UT'))
+    const randuri = Array.from({ length: 9000 }, (_, i) => ({ id: i + 1, buletin_id: (i % 900) + 1, stare_cod: 'ok', tronson_nr: 1, nr: i + 1, sufix: '', refacuta: false, remediere: 0, rezultat: 'acceptat', data_inspectie: '2026-11-01' }))
+    const peB = st => { const ids = new Set(st.filtre.find(f => f[0] === 'in' && f[1] === 'buletin_id')[2]); return randuri.filter(r => ids.has(r.buletin_id)) }
+    const c = clientFals({ 'rpc:fn_izo_citire': true, 'rpc:fn_sud_drept': true, executie_tronsoane: [T1], izo_suduri: Array.from({ length: 4500 }, (_, i) => sud(i + 1, 11, i + 1, 'AA')), 'izo_suduri#count': 4500,
+      sud_buletine: buletine, sud_buletin_randuri: peB, 'sud_buletin_randuri#count': st => peB(st).length, sud_suduri_eliminate: [], ctc_sudura_executii: [], ctc_sudura_sudori: [], ctc_poansoane: [] },
+    { intarziere: async () => { acum++; max = Math.max(max, acum); await new Promise(r => setTimeout(r, 2)); acum-- } })
+    const d = await citesteSuduri(c, { id: 25 })
+    expect(d.suduri).toHaveLength(4500); expect(d.ndt.randuri).toHaveLength(9000)
+    expect(max).toBe(LIMITA_CERERI)
   })
 })
