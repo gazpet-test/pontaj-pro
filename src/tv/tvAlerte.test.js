@@ -100,3 +100,13 @@ describe('lucrarea cu 48 de alerte (31 roșii) din 30.12', () => {
     expect(r.grupuri.map(g => g.titlu)).toEqual(['ITP expirat', 'Revizie depășită', 'Fără date GPS recente', 'Revizie în curând', 'Rovinietă: expiră în cel mult 30 de zile'])
   })
 })
+
+describe('review r1 #1565: tipul scris în mai multe feluri', () => {
+  it('„ITP” + „I.T.P.” + „RCA” + meteo roșu → 3 ecrane, meteo nu se pierde', () => {
+    const active = [1, 2, 3].map(id => ({ id, cod_intern: `TST-${id}`, stare: 'Functional' }))
+    const d = (id, tip_id) => ({ id, active_id: id, entitate_tip: 'activ', tip_id, data_expirare: '2026-12-01' })
+    const r = calculeazaAlerte({ docs: [d(1, 71), d(2, 72), d(3, 73)], active, tipuri: [{ id: 71, nume: 'ITP' }, { id: 72, nume: 'I.T.P.' }, { id: 73, nume: 'RCA' }],
+      idsSantier: [1, 2, 3], azi: '2026-12-31', meteo: { alerte: [{ titlu: 'Viscol', nivel: 'roșu' }] } })
+    expect(r.urgente.map(u => u.titlu)).toEqual(['ITP expirat la 2 utilaje', 'RCA expirat la 1 utilaj', 'Avertizare meteo roșie'])
+  })
+})

@@ -85,3 +85,30 @@ describe('numărări cu concurență limitată', () => {
     expect(pornite).toBeLessThan(10)
   })
 })
+
+describe('review r1 #1565: plan parțial și lungimi lipsă', () => {
+  const pl = (x = {}) => T(1, { nr_suduri_plan: 100, ...x })
+  it('un tronson fără plan → fără procent pe lucrare (era 200%); procentul tronsonului cu plan rămâne', () => {
+    const r = progresLucrare([pl(), T(2)], { total: 200, peTronson: peT({ 1: 50, 2: 150 }) })
+    expect(r.suduri).toMatchObject({ pct: null, planPartial: true })
+    expect(r.tronsoane.map(t => t.pct)).toEqual([50, null])
+    expect(textSuduri(r.suduri).detaliu).toContain('nu e completat pentru toate sudurile')
+  })
+  it('suduri fără tronson → fără procent; plan complet → procent', () => {
+    expect(progresLucrare([pl()], { total: 60, peTronson: peT({ 1: 50 }) }).suduri.pct).toBe(null)
+    expect(progresLucrare([pl()], { total: 50, peTronson: peT({ 1: 50 }) }).suduri.pct).toBe(50)
+  })
+  it('toate lungimile lipsă → „necompletată”, nu „0 km”, și cu suduri, și cu tronson finalizat', () => {
+    for (const status of ['neinceput', 'finalizat']) {
+      const r = progresLucrare([T(1, { lungime_planificata_km: null, status })], { total: 9, peTronson: peT({ 1: 9 }) })
+      expect(textLungime(r.km)).toEqual({ valoare: '—', detaliu: 'lungimea tronsoanelor nu e completată în fișă', pct: null })
+    }
+  })
+  it('tronson finalizat fără lungime → nu se spune că finalizarea lipsește; o lungime lipsă scoate procentul', () => {
+    const a = progresLucrare([T(1, { lungime_planificata_km: null, status: 'finalizat' }), T(2)], { total: 9, peTronson: peT({ 1: 9 }) })
+    expect(a.km).toMatchObject({ pct: null, finalizareNecompletata: false, faraLungime: 1 })
+    expect(textLungime(a.km).detaliu).not.toMatch(/niciun tronson|nu e completată/)
+    const b = progresLucrare([T(1, { status: 'finalizat' }), T(2, { lungime_planificata_km: null })], { total: 9, peTronson: peT({ 1: 9 }) })
+    expect(b.km.pct).toBe(null); expect(textLungime(b.km).detaliu).toContain('1 tronson fără lungime')
+  })
+})

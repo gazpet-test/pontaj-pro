@@ -61,20 +61,21 @@ export function calculeazaAlerte({ docs = [], active = [], tipuri = [], logistic
     const a = activPeId.get(idActiv)
     const tip = tipPeId.get(String(doc.tip_id)) || 'Document'
     const cheie = cheieTipUrgent(tip)
+    const cheieGrup = cheie || norm(tip)   // cheia canonică: „ITP” și „I.T.P.” = un singur grup (altfel ocupau două din cele 3 ecrane)
     const zile = zileRamase(doc.data_expirare ? String(doc.data_expirare).slice(0, 10) : null, azi)
     const eticheta = numeScurtUtilaj(a)
     if (al.priority === 'critical') {
       const urgent = cheie != null && !stau.has(idActiv)
       elemente.push({
-        grup: `doc:${norm(tip)}:expirat${urgent ? '' : cheie ? ':sta' : ''}`,
+        grup: `doc:${cheieGrup}:expirat${urgent ? '' : cheie ? ':sta' : ''}`,
         titluGrup: urgent ? `${cheie.toUpperCase()} expirat` : `${tip}: expirat${cheie ? ' (utilaj trecut defect în raport)' : ''}`,
         prioritate: 'critical', urgent, eticheta, ordineUrgent: cheie === 'itp' ? 0 : 1,
       })
     } else if (al.priority === 'missing') {
-      elemente.push({ grup: `doc:${norm(tip)}:fara_data`, titluGrup: `${tip}: fără dată de expirare`, prioritate: 'attention', urgent: false, eticheta })
+      elemente.push({ grup: `doc:${cheieGrup}:fara_data`, titluGrup: `${tip}: fără dată de expirare`, prioritate: 'attention', urgent: false, eticheta })
     } else {
       const sapt = al.priority === 'week'
-      elemente.push({ grup: `doc:${norm(tip)}:${sapt ? 'saptamana' : 'luna'}`, titluGrup: sapt ? `${tip}: expiră în cel mult 7 zile` : `${tip}: expiră în cel mult 30 de zile`,
+      elemente.push({ grup: `doc:${cheieGrup}:${sapt ? 'saptamana' : 'luna'}`, titluGrup: sapt ? `${tip}: expiră în cel mult 7 zile` : `${tip}: expiră în cel mult 30 de zile`,
         prioritate: sapt ? 'week' : 'attention', urgent: false, eticheta, zile })
     }
   }

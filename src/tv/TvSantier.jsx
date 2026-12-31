@@ -193,7 +193,7 @@ function SlideComenzi({ r }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '2vh' }}>
       <div style={{ display: 'flex', gap: '1.2vw' }}>
         {box(s.in_aprobare, 'în aprobare', G.yellow)}{box(s.emisa, 'comandate, în așteptare', G.blue)}{box(s.in_tranzit, 'pe drum', G.blue)}
-        {box(s.ajunsa, 'ajunse, nerecepționate', G.yellow)}{box(s.receptionate30, 'recepționate / în stoc (30 de zile)', G.green)}
+        {box(s.ajunsa, 'ajunse, nerecepționate', G.yellow)}{box(s.receptionate30, 'recepționate / în stoc (emise în ultimele 30 de zile)', G.green)}
       </div>
       {!d.lista.length ? <Gol>Nicio comandă deschisă către furnizori.</Gol> : d.lista.slice(0, 5).map(c => (
         <div key={c.id} style={{ ...S.rand, fontSize: '3.2vh' }}>
