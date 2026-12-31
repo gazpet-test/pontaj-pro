@@ -34,6 +34,19 @@ type Config = {
   // r3 (jak F05 r2 P1): scrierea rezervării încercării de PIN pică / eliberarea ei pică
   jurnalScriereEroare?: boolean;
   eliberareEroare?: boolean;
+  // v13 (29.12.2026): cheia la Rompetrol / Alte stații — rândul cheii la căutare (înaintea INSERT-ului) și la recitirea de după un 23505;
+  // recitireEroare = recitirea pică; bonul rândului (cod_bon, căutat după id) și litrii rămași pe bon (închiderea automată)
+  randCheie?: Record<string, unknown> | null;
+  randCheieDupaInsert?: Record<string, unknown> | null;
+  recitireEroare?: boolean;
+  bonRand?: Record<string, unknown> | null;
+  bonRandEroare?: boolean;
+  bonRamasi?: number;
+  // r2 (jak #1554 r1 P2): rândul cheii la a n-a citire (0 = căutarea de după PIN, 1 = recitirea înaintea unui refuz / după 23505…; ultima
+  // valoare se repetă; "eroare" = citirea pică) — cursa: prima cerere salvează între citirile celei de-a doua. bonInchis = bonul nu mai e
+  // „deschis” (căutarea cu status = deschis întoarce nimic), ca după închiderea făcută de prima cerere.
+  randCheieSecventa?: Array<Record<string, unknown> | null | "eroare">;
+  bonInchis?: boolean;
 };
 const UTILAJ = { id: 101, marca: "MARCA_T", model: "EXCAVATOR_T", nr_inmatriculare: null, cod_intern: "UT_T_101", deep_sleep: false, vandut: false, non_motor: false };
 const AUTO = { ...UTILAJ, id: 102, model: "AUTO_T", nr_inmatriculare: "XX00AAA" };
@@ -49,6 +62,7 @@ function bazaFalsa(cfg: Config = {}) {
   let idLog = 7000;
   const ordine: string[] = [];   // r3: ordinea rezervării față de verificarea PIN-ului ("rezervare", "rpc:<nume>")
   let inserturiFacute = 0;
+  let cautariFacute = 0;
   // deno-lint-ignore no-explicit-any
   const rezultat = (op: Op, mod: "multi" | "single" | "maybe"): any => {
     if (op.tabel === "logistica_qr_submit_log" && op.tip === "select") {
@@ -80,11 +94,27 @@ function bazaFalsa(cfg: Config = {}) {
       return cfg.insertAlimEroare && (primul || !cfg.insertAlimEroareDoarPrimul) ? { data: null, error: cfg.insertAlimEroare } : { data: { id: ++idAlim }, error: null };
     }
     if (op.tabel === "logistica_alimentari" && op.tip === "select") {
-      return cfg.cautareEroare ? { data: null, error: { code: "57014", message: "timeout" } } : { data: cfg.cerereSalvata ? { id: 4242 } : null, error: null };
+      ordine.push("cautare");
+      const n = cautariFacute++;
+      if (cfg.randCheieSecventa) {
+        const v = cfg.randCheieSecventa[Math.min(n, cfg.randCheieSecventa.length - 1)];
+        return v === "eroare" ? { data: null, error: { code: "57014", message: "timeout" } } : { data: v, error: null };
+      }
+      const dupaInsert = inserturiFacute > 0;
+      if (dupaInsert && cfg.recitireEroare) return { data: null, error: { code: "57014", message: "timeout" } };
+      if (!dupaInsert && cfg.cautareEroare) return { data: null, error: { code: "57014", message: "timeout" } };
+      if (dupaInsert && "randCheieDupaInsert" in cfg) return { data: cfg.randCheieDupaInsert, error: null };
+      if ("randCheie" in cfg) return { data: cfg.randCheie, error: null };
+      return { data: cfg.cerereSalvata ? { id: 4242 } : null, error: null };
     }
     if (op.tabel === "logistica_bonuri_comune" && op.tip === "insert") return { data: { id: 77 }, error: null };
-    if (op.tabel === "logistica_bonuri_comune" && op.tip === "select") return { data: null, error: null };
-    if (op.tabel === "v_bonuri_comune_status") return { data: { id: 77, litri_ramasi: 400, total_litri_bon: 500, nr_utilaje: 1 }, error: null };
+    if (op.tabel === "logistica_bonuri_comune" && op.tip === "select") {
+      // v13: bonul rândului, căutat după id (codul lui); căutarea după cod_bon (genCodBon) = „cod liber”, ca înainte
+      if (op.filtre.some(f => f[1] === "id")) return cfg.bonRandEroare ? { data: null, error: { code: "57014", message: "timeout" } } : { data: cfg.bonRand ?? null, error: null };
+      return { data: null, error: null };
+    }
+    if (op.tabel === "v_bonuri_comune_status" && cfg.bonInchis && op.filtre.some(f => f[1] === "status" && f[2] === "deschis")) return { data: null, error: null };
+    if (op.tabel === "v_bonuri_comune_status") return { data: { id: 77, litri_ramasi: cfg.bonRamasi ?? 400, total_litri_bon: 500, nr_utilaje: 1 }, error: null };
     return { data: mod === "multi" ? [] : null, error: null };
   };
   const from = (tabel: string) => {
@@ -803,4 +833,382 @@ Deno.test({ name: "F04: mutanți — fiecare prins pe propria probă; martorul (
     prinsi.push(nume);
   }
   assertEquals(prinsi.length, 8);
+} });
+
+// ── v13 (29.12.2026): cheia cererii la Rompetrol / Alte stații („individual” / „leagă de bon”) ─────────────────────────────────────────────
+// Valorile așteptate scrise de mână (L25). Rândul cheii = ce ar fi scris prima trimitere (coloanele din COLOANE_CERERE_STATIE).
+const K2 = "9b1d4c2e-6a7f-4b3c-8d2e-0f1a2b3c4d5e";
+const DUP_CHEIE = { code: "23505", message: 'duplicate key value violates unique constraint "logistica_alimentari_qr_cerere_id_key"' };
+const st = (extra: Record<string, unknown> = {}) => ({ active_id: 101, pin: "1234", qr_sursa: "rompetrol", cantitate_litri: 50, site_id: 4, ore_la_alimentare: 1300,
+  bon_mode: "individual", qr_cerere_id: K2, ...extra });
+const RAND = (extra: Record<string, unknown> = {}) => ({ id: 4300, active_id: 101, qr_sofer_id: 500, qr_sursa: "rompetrol", cantitate_litri: 50, site_id: 4,
+  bon_comun_id: null, tronson_id: null, tronson_nu_stiu: false, ore_la_alimentare: 1300, km_la_alimentare: null, qr_status: "pending_match", ...extra });
+const cautariCheie = (ops: Op[]) => ops.filter(o => o.tabel === "logistica_alimentari" && o.tip === "select");
+const actualizariBon = (ops: Op[]) => ops.filter(o => o.tabel === "logistica_bonuri_comune" && o.tip === "update");
+
+Deno.test("v13 fără cheie: Rompetrol / Alte stații / leagă de bon = calea de dinainte (fără căutare, fără coloana cheii, fără cu_cheie)", async () => {
+  for (const corp of [st({ qr_cerere_id: undefined }), st({ qr_cerere_id: null }), st({ qr_sursa: "benzinarie", qr_cerere_id: undefined, foto_base64: POZA }),
+    st({ qr_cerere_id: undefined, bon_mode: "leaga_bon", bon_comun_id: 77 })]) {
+    const r = await trimite(corp, { randCheie: RAND() });
+    assertEquals(r.status, 200, JSON.stringify(corp));
+    assertEquals(cautariCheie(r.ops).length, 0);
+    const ins = inserturiAlim(r.ops);
+    assertEquals(ins.length, 1);
+    assertEquals("qr_cerere_id" in (ins[0].date as Record<string, unknown>), false);
+    assertEquals(["cu_cheie" in r.corp, "deja" in r.corp], [false, false]);
+    assert(r.uploaduri.every(c => /^101\/\d+_(bon|pompa)_[a-z0-9]+\.jpg$/.test(c)), r.uploaduri.join(","));
+  }
+  // eroarea INSERT-ului fără cheie: mesajul de dinainte, fără „necunoscut”
+  const e = await trimite(st({ qr_cerere_id: undefined }), { insertAlimEroare: { code: "57014", message: "timeout" } });
+  assertEquals([e.status, e.corp.error, e.corp.necunoscut], [500, "Eroare salvare. Încearcă din nou.", undefined]);
+});
+
+Deno.test("v13 cheie invalidă = 400 CERERE_INVALIDA ÎNAINTEA oricărei citiri (utilaj, PIN), nimic scris în afara jurnalului", async () => {
+  for (const k of ["nu-e-uuid", 5, "", "9b1d4c2e6a7f4b3c8d2e0f1a2b3c4d5e", true]) {
+    for (const extra of [{}, { bon_mode: "leaga_bon", bon_comun_id: 77 }, { qr_sursa: "benzinarie" }]) {
+      const r = await trimite(st({ qr_cerere_id: k, ...extra }));
+      assertEquals([r.status, r.corp.cod], [400, "CERERE_INVALIDA"], JSON.stringify([k, extra]));
+      assertEquals(r.rpcuri.length, 0);
+      assertEquals(r.ops.filter(o => o.tip === "select").length, 0);
+      assertEquals(inserturiAlim(r.ops).length, 0);
+      assertEquals(r.uploaduri.length, 0);
+      assertEquals(jurnal(r.ops).map(j => j.error_msg), ["cheie: cerere invalida"]);
+    }
+  }
+});
+
+Deno.test("v13 bon comun NOU: cheia ignorată (nici verificată, nici scrisă) — răspunsul și scrierile de dinainte", async () => {
+  for (const k of [K2, "nu-e-uuid"]) {
+    const r = await trimite(st({ bon_mode: "creeaza_bon", total_litri_bon: 500, qr_cerere_id: k }), { randCheie: RAND() });
+    assertEquals(r.status, 200, String(k));
+    assertEquals(cautariCheie(r.ops).length, 0);
+    assertEquals("qr_cerere_id" in (inserturiAlim(r.ops)[0].date as Record<string, unknown>), false);
+    assertEquals(["cu_cheie" in r.corp, r.corp.bon_mode], [false, "creeaza_bon"]);
+    assertMatch(r.corp.bon_comun_cod, /^\d{4}$/);
+  }
+});
+
+Deno.test("v13 cheie nouă: căutarea DUPĂ PIN, INSERT-ul cu cheia (litere mici), cu_cheie: true, pozele pe calea cheie + sha256", async () => {
+  const r = await trimite(st({ qr_cerere_id: K2.toUpperCase(), foto_base64: POZA, foto_pompa_base64: "data:image/png;base64," + btoa("png") }), { randCheie: null });
+  assertEquals(r.status, 200);
+  assertEquals([r.corp.success, r.corp.cu_cheie, r.corp.deja, r.corp.alimentare_id, r.corp.status], [true, true, false, 901, "pending_match"]);
+  assertEquals(r.corp.message, "✅ Alimentare 50L Rompetrol (CARD GAZPET) înregistrată.");
+  assertEquals(cautariCheie(r.ops).map(o => o.filtre), [[["eq", "qr_cerere_id", K2]]]);
+  assert(r.ordine.indexOf("rpc:fn_qr_lookup_pin") < r.ordine.indexOf("cautare"), r.ordine.join(","));
+  const d = inserturiAlim(r.ops)[0].date as Record<string, unknown>;
+  assertEquals([d.qr_cerere_id, d.qr_foto_path, d.qr_foto_pompa_path], [K2, `101/rompetrol_${K2}_bon_${SHA_POZA}.jpg`, `101/rompetrol_${K2}_pompa_${SHA_PNG}.png`]);
+  assertEquals(r.uploaduri, [`101/rompetrol_${K2}_bon_${SHA_POZA}.jpg`, `101/rompetrol_${K2}_pompa_${SHA_PNG}.png`]);
+  // fișierul există deja pe cale (prima trimitere l-a urcat, apoi rezultat necunoscut fără rând) = aceeași cale, nu fișier nou; altă eroare = fără poză
+  const ex = await trimite(st({ foto_base64: POZA }), { randCheie: null, upload: () => ({ error: { statusCode: "409", message: "The resource already exists" } }) });
+  assertEquals((inserturiAlim(ex.ops)[0].date as Record<string, unknown>).qr_foto_path, `101/rompetrol_${K2}_bon_${SHA_POZA}.jpg`);
+  const jos = await trimite(st({ foto_base64: POZA }), { randCheie: null, upload: () => ({ error: { statusCode: "500", message: "down" } }) });
+  assertEquals([jos.status, (inserturiAlim(jos.ops)[0].date as Record<string, unknown>).qr_foto_path], [200, null]);
+  // leagă de bon cu cheia: INSERT-ul cu cheia și bonul; Alte stații: aceeași regulă
+  const lb = await trimite(st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheie: null });
+  assertEquals([lb.status, lb.corp.cu_cheie], [200, true]);
+  const dl = inserturiAlim(lb.ops)[0].date as Record<string, unknown>;
+  assertEquals([dl.qr_cerere_id, dl.bon_comun_id], [K2, 77]);
+  const bz = await trimite(st({ qr_sursa: "benzinarie" }), { randCheie: null });
+  assertEquals([(inserturiAlim(bz.ops)[0].date as Record<string, unknown>).qr_cerere_id, bz.corp.status], [K2, "review_birou"]);
+});
+
+Deno.test("v13 retrimitere, aceleași date = succesul alimentării existente: fără INSERT, fără fișier, fără limita pe oră (și atinsă)", async () => {
+  const cazuri: Array<[string, Record<string, unknown>, Config]> = [
+    ["individual", st({ foto_base64: POZA, foto_pompa_base64: POZA }), { randCheie: RAND(), rateCount: 5 }],
+    ["litri la 2 zecimale", st({ cantitate_litri: 50.004 }), { randCheie: RAND(), rateCount: 5 }],
+    ["Alte stații", st({ qr_sursa: "benzinarie" }), { randCheie: RAND({ qr_sursa: "benzinarie", qr_status: "review_birou" }) }],
+    ["tronson", st({ tronson_id: 1001 }), { randCheie: RAND({ tronson_id: 1001 }) }],
+    ["nu știu", st({ tronson_nu_stiu: true }), { randCheie: RAND({ tronson_nu_stiu: true }) }],
+    ["km (mașină, kilometrajul scris la ore)", st({ active_id: 102, ore_la_alimentare: 150000 }), { utilaj: AUTO, randCheie: RAND({ active_id: 102, ore_la_alimentare: null, km_la_alimentare: 150000 }) }],
+    ["leagă de bon (id), bonul închis între timp", st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheie: RAND({ bon_comun_id: 77 }) }],
+    ["leagă de bon (cod)", st({ bon_mode: "leaga_bon", bon_cod: "4821" }), { randCheie: RAND({ bon_comun_id: 77 }), bonRand: { cod_bon: "4821" } }],
+    ["utilaj scos din uz după prima trimitere", st(), { randCheie: RAND(), utilaj: { ...UTILAJ, deep_sleep: true } }],
+  ];
+  for (const [nume, corp, cfg] of cazuri) {
+    const r = await trimite(corp, cfg);
+    assertEquals(r.status, 200, nume);
+    assertEquals([r.corp.success, r.corp.deja, r.corp.cu_cheie, r.corp.alimentare_id], [true, true, true, 4300], nume);
+    assertMatch(r.corp.message, /^✅ Alimentarea era deja înregistrată \(nu s-a dublat\): /, nume);
+    assertEquals(inserturiAlim(r.ops).length, 0, nume);
+    assertEquals(r.uploaduri.length, 0, nume);
+    assertEquals(citireLimitaOra(r.ops), false, nume);
+    assertEquals(r.rpcuri.some(x => x.nume === "fn_tronsoane_santier"), false, nume);
+    assertEquals(r.ops.some(o => o.tabel === "logistica_bonuri_comune" && o.tip === "insert"), false, nume);
+    const j = jurnal(r.ops);
+    assertEquals([j.length, j[0].rezultat, j[0].alimentare_id, j[0].error_msg], [1, "success", 4300, "deja inregistrata (aceeasi cerere)"], nume);
+  }
+});
+
+Deno.test("v13 retrimitere, date diferite = 409 CERERE_ALTA, fără nimic din rândul altei cereri, nimic scris", async () => {
+  const cazuri: Array<[string, Record<string, unknown>, Config]> = [
+    ["alt utilaj", st(), { randCheie: RAND({ active_id: 102 }) }],
+    ["alt șofer", st(), { randCheie: RAND({ qr_sofer_id: 501 }) }],
+    ["altă sursă", st(), { randCheie: RAND({ qr_sursa: "benzinarie" }) }],
+    ["cheia rezervorului", st(), { randCheie: RAND({ qr_sursa: "oscar", qr_status: "matched_oscar" }) }],
+    ["alți litri", st({ cantitate_litri: 51 }), { randCheie: RAND() }],
+    ["alt șantier", st({ site_id: 6 }), { randCheie: RAND() }],
+    ["fără șantier", st({ site_id: null }), { randCheie: RAND() }],
+    ["alte ore", st({ ore_la_alimentare: 1301 }), { randCheie: RAND() }],
+    ["km în loc de ore", st({ ore_la_alimentare: null, km_la_alimentare: 1300 }), { randCheie: RAND() }],
+    ["alt tronson", st({ tronson_id: 1002 }), { randCheie: RAND({ tronson_id: 1001 }) }],
+    ["nu știu vs tronson", st({ tronson_nu_stiu: true }), { randCheie: RAND({ tronson_id: 1001 }) }],
+    ["individual vs bon", st(), { randCheie: RAND({ bon_comun_id: 77 }) }],
+    ["bon vs individual", st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheie: RAND() }],
+    ["alt bon (id)", st({ bon_mode: "leaga_bon", bon_comun_id: 78 }), { randCheie: RAND({ bon_comun_id: 77 }) }],
+    ["alt bon (cod)", st({ bon_mode: "leaga_bon", bon_cod: "4822" }), { randCheie: RAND({ bon_comun_id: 77 }), bonRand: { cod_bon: "4821" } }],
+    ["bonul rândului negăsit", st({ bon_mode: "leaga_bon", bon_cod: "4821" }), { randCheie: RAND({ bon_comun_id: 77 }), bonRand: null }],
+  ];
+  for (const [nume, corp, cfg] of cazuri) {
+    const r = await trimite(corp, cfg);
+    assertEquals([r.status, r.corp.cod], [409, "CERERE_ALTA"], nume);
+    assertEquals(Object.keys(r.corp).sort(), ["cod", "error"], nume);   // nici id-ul, nici datele rândului
+    assertEquals(r.corp.error, "Trimiterea aceasta a fost deja înregistrată cu alte date. Întreabă biroul înainte să mai trimiți.", nume);
+    assertEquals(inserturiAlim(r.ops).length, 0, nume);
+    assertEquals(r.uploaduri.length, 0, nume);
+    assertEquals(actualizariBon(r.ops).length, 0, nume);
+    assertEquals(jurnal(r.ops).map(j => j.error_msg), ["cheie: CERERE_ALTA (retrimitere)"], nume);
+  }
+  // codul bonului rândului nu se poate citi = necunoscut (503), nu „alte date”
+  const e = await trimite(st({ bon_mode: "leaga_bon", bon_cod: "4821" }), { randCheie: RAND({ bon_comun_id: 77 }), bonRandEroare: true });
+  assertEquals([e.status, e.corp.necunoscut], [503, true]);
+});
+
+Deno.test("v13 PIN-ul ÎNAINTEA oricărui răspuns despre cererea existentă; PIN blocat / indisponibil cu cheia = necunoscut (503)", async () => {
+  const gresit = await trimite(st(), { randCheie: RAND(), sofer: null });
+  assertEquals([gresit.status, gresit.corp.error], [401, "PIN invalid sau inactiv"]);
+  assertEquals(cautariCheie(gresit.ops).length, 0);
+  // alt șofer (PIN bun, al altcuiva) pe cheia existentă: CERERE_ALTA fără datele primului
+  const altul = await trimite(st(), { randCheie: RAND(), sofer: { employee_id: 501, nume: "SOFER_T DOI" } });
+  assertEquals([altul.status, altul.corp.cod, JSON.stringify(altul.corp).includes("SOFER_T")], [409, "CERERE_ALTA", false]);
+  for (const cfg of [{ esecuriPinUtilaj: 10 }, { limitaPinEroare: true }, { pinEroare: true }, { jurnalScriereEroare: true }, { utilajEroare: true }] as Config[]) {
+    const r = await trimite(st(), { ...cfg, randCheie: RAND() });
+    assertEquals([r.status, r.corp.necunoscut], [503, true], JSON.stringify(cfg));
+    assertMatch(r.corp.error, /nu se dublează/);
+    assertEquals(cautariCheie(r.ops).length, 0);
+    assertEquals(inserturiAlim(r.ops).length, 0);
+  }
+});
+
+Deno.test("v13 citirea cheii picată = 503 necunoscut: fără INSERT orb, fără poze, fără limita pe oră", async () => {
+  const r = await trimite(st({ foto_base64: POZA }), { cautareEroare: true });
+  assertEquals([r.status, r.corp.necunoscut], [503, true]);
+  assertEquals(inserturiAlim(r.ops).length, 0);
+  assertEquals(r.uploaduri.length, 0);
+  assertEquals(citireLimitaOra(r.ops), false);
+});
+
+Deno.test("v13 cursa: 23505 PE INDEXUL CHEII → rândul celeilalte cereri recitit: aceleași date = „deja”, altele = CERERE_ALTA; alt 23505 / recitire picată = necunoscut", async () => {
+  const deja = await trimite(st({ foto_base64: POZA }), { randCheie: null, insertAlimEroare: DUP_CHEIE, randCheieDupaInsert: RAND() });
+  assertEquals([deja.status, deja.corp.deja, deja.corp.cu_cheie, deja.corp.alimentare_id], [200, true, true, 4300]);
+  assertEquals(inserturiAlim(deja.ops).length, 1);
+  assertEquals(cautariCheie(deja.ops).length, 2);
+  // poza pe calea cheii: aceeași ca a câștigătoarei (același conținut), nu un al doilea fișier aleator
+  assertEquals(deja.uploaduri, [`101/rompetrol_${K2}_bon_${SHA_POZA}.jpg`]);
+  assertEquals(jurnal(deja.ops).map(j => [j.rezultat, j.error_msg]), [["success", "deja inregistrata (aceeasi cerere)"]]);
+  const alta = await trimite(st(), { randCheie: null, insertAlimEroare: DUP_CHEIE, randCheieDupaInsert: RAND({ cantitate_litri: 60 }) });
+  assertEquals([alta.status, alta.corp.cod], [409, "CERERE_ALTA"]);
+  assertEquals(jurnal(alta.ops).map(j => j.error_msg), ["cheie: CERERE_ALTA (cursa)"]);
+  for (const cfg of [{ recitireEroare: true }, { randCheieDupaInsert: null }] as Config[]) {
+    const r = await trimite(st(), { randCheie: null, insertAlimEroare: DUP_CHEIE, ...cfg });
+    assertEquals([r.status, r.corp.necunoscut], [503, true], JSON.stringify(cfg));
+  }
+  // 23505 pe ALT index (sau alt nume care doar începe la fel) = nu e cheia: eroare, cu cheia = necunoscut (500), fără recitire
+  for (const message of ['duplicate key value violates unique constraint "logistica_alimentari_pkey"',
+    'duplicate key value violates unique constraint "logistica_alimentari_qr_cerere_id_key2"']) {
+    const r = await trimite(st(), { randCheie: null, insertAlimEroare: { code: "23505", message }, randCheieDupaInsert: RAND() });
+    assertEquals([r.status, r.corp.necunoscut, r.corp.deja], [500, true, undefined], message);
+    assertEquals(cautariCheie(r.ops).length, 1);
+  }
+});
+
+Deno.test("v13 confirmarea pierdută: eroarea INSERT-ului cu cheia = necunoscut (500, „nu se dublează”); retrimiterea găsește rândul → „deja”", async () => {
+  for (const err of [{ code: "57014", message: "timeout" }, { message: "fetch failed" }]) {
+    const r = await trimite(st(), { randCheie: null, insertAlimEroare: err as { code: string; message: string } });
+    assertEquals([r.status, r.corp.necunoscut], [500, true]);
+    assertEquals(r.corp.error, "Nu știm dacă alimentarea s-a salvat. Apasă din nou «Trimite» — nu se dublează.");
+  }
+  // a doua apăsare (aceeași cheie): rândul primei trimiteri există → succesul ei, nicio alimentare nouă
+  const doi = await trimite(st(), { randCheie: RAND() });
+  assertEquals([doi.status, doi.corp.deja, doi.corp.alimentare_id, inserturiAlim(doi.ops).length], [200, true, 4300, 0]);
+});
+
+Deno.test("v13 efectul de după INSERT (închiderea bonului ≤ 5 L): cu cheia doar pe bonul încă deschis (CAS); retrimiterea îl completează; fără cheie ca înainte", async () => {
+  const filtre = (r: { ops: Op[] }) => actualizariBon(r.ops).map(o => o.filtre.map(f => `${f[1]}=${f[2]}`));
+  // prima trimitere cu cheia: bonul ajunge la 3 L → închis, doar dacă e încă deschis
+  // (baza falsă dă aceiași litri rămași înainte și după: 3 L cer o alimentare de cel mult 3,5 L)
+  const prima = await trimite(st({ bon_mode: "leaga_bon", bon_comun_id: 77, cantitate_litri: 3 }), { randCheie: null, bonRamasi: 3 });
+  assertEquals(prima.status, 200);
+  assertEquals(filtre(prima), [["id=77", "status=deschis"]]);
+  assertEquals((actualizariBon(prima.ops)[0].date as Record<string, unknown>).status, "inchis");
+  // prima a căzut între INSERT și închidere → retrimiterea („deja”) o completează, tot cu CAS (un bon deja închis nu se rescrie)
+  const reluare = await trimite(st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheie: RAND({ bon_comun_id: 77 }), bonRamasi: 3 });
+  assertEquals([reluare.status, reluare.corp.deja], [200, true]);
+  assertEquals(filtre(reluare), [["id=77", "status=deschis"]]);
+  // cursa pierdută: la fel (o singură actualizare condiționată, nu una necondiționată)
+  const cursa = await trimite(st({ bon_mode: "leaga_bon", bon_comun_id: 77, cantitate_litri: 3 }), { randCheie: null, insertAlimEroare: DUP_CHEIE,
+    randCheieDupaInsert: RAND({ bon_comun_id: 77, cantitate_litri: 3 }), bonRamasi: 3 });
+  assertEquals([cursa.status, cursa.corp.deja], [200, true]);
+  assertEquals(filtre(cursa), [["id=77", "status=deschis"]]);
+  // peste prag: nimic; fără cheie: actualizarea de dinainte (fără condiția pe stare)
+  assertEquals(filtre(await trimite(st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheie: RAND({ bon_comun_id: 77 }), bonRamasi: 40 })), []);
+  assertEquals(filtre(await trimite(st({ bon_mode: "leaga_bon", bon_comun_id: 77, cantitate_litri: 3, qr_cerere_id: undefined }), { bonRamasi: 3 })), [["id=77"]]);
+});
+
+Deno.test("v13 rezervorul neschimbat: răspunsul fără cu_cheie, cheia nu se caută ca la stații", async () => {
+  const r = await trimite(oscar());
+  assertEquals([r.status, "cu_cheie" in r.corp], [200, false]);
+  assertEquals(cautariCheie(r.ops).map(o => o.filtre), [[["eq", "qr_cerere_id", K]]]);
+});
+
+// ── r2 (jak #1554 r1 P2): cursa a doua cerere identică — cheia citită liberă, apoi prima cerere salvează (și închide bonul / consumă litrii /
+// ultima trimitere din limita pe oră); refuzul celei de-a doua se bazează pe starea schimbată chiar de prima → recitirea cheii întâi.
+const TR_BD = { code: "23514", message: "TRONSON_INVALID: tronsonul 1003 nu este al proiectului santierului 4" };
+const MESAJ_TR_INVALID = "Tronsonul ales nu mai e în lista șantierului (nimic înregistrat). Reîncarcă pagina și alege din nou tronsonul sau «nu știu».";
+Deno.test("r2 cursa: orice refuz de după citirea cheii recitește cheia — rândul primei cereri (aceleași date) = „deja”, nu 404 / 400 / 429 / 409", async () => {
+  const cazuri: Array<[string, Record<string, unknown>, Config]> = [
+    ["bon închis (id)", st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheieSecventa: [null, RAND({ bon_comun_id: 77 })], bonInchis: true }],
+    ["bon închis (cod)", st({ bon_mode: "leaga_bon", bon_cod: "4821" }), { randCheieSecventa: [null, RAND({ bon_comun_id: 77 })], bonInchis: true, bonRand: { cod_bon: "4821" } }],
+    ["bon fără litri (id)", st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheieSecventa: [null, RAND({ bon_comun_id: 77 })], bonRamasi: 20 }],
+    ["bon fără litri (cod)", st({ bon_mode: "leaga_bon", bon_cod: "4821" }), { randCheieSecventa: [null, RAND({ bon_comun_id: 77 })], bonRamasi: 20, bonRand: { cod_bon: "4821" } }],
+    ["limita pe oră atinsă", st(), { randCheieSecventa: [null, RAND()], rateCount: 5 }],
+    ["limita pe oră indisponibilă", st(), { randCheieSecventa: [null, RAND()], limitaOraEroare: true }],
+    ["utilaj scos din uz", st(), { randCheieSecventa: [null, RAND()], utilaj: { ...UTILAJ, deep_sleep: true } }],
+    ["tronson scos din listă", st({ tronson_id: 1003 }), { randCheieSecventa: [null, RAND({ tronson_id: 1003 })] }],
+    ["tronson: lista indisponibilă", st({ tronson_id: 1001 }), { randCheieSecventa: [null, RAND({ tronson_id: 1001 })], rpcTronsoane: () => ({ data: null, error: { code: "57014", message: "timeout" } }) }],
+    ["tronson refuzat de BD la INSERT", st({ tronson_id: 1001 }), { randCheieSecventa: [null, RAND({ tronson_id: 1001 })], insertAlimEroare: TR_BD }],
+  ];
+  for (const [nume, corp, cfg] of cazuri) {
+    const r = await trimite(corp, cfg);
+    assertEquals(r.status, 200, nume);
+    assertEquals([r.corp.success, r.corp.deja, r.corp.cu_cheie, r.corp.alimentare_id], [true, true, true, 4300], nume);
+    assertMatch(r.corp.message, /^✅ Alimentarea era deja înregistrată \(nu s-a dublat\): 50L\./, nume);
+    assertEquals(cautariCheie(r.ops).length, 2, nume);
+    assertEquals(r.uploaduri.length, 0, nume);
+    assertEquals(r.ops.some(o => o.tabel === "logistica_bonuri_comune" && o.tip === "insert"), false, nume);
+    const j = jurnal(r.ops);
+    assertEquals(j.map(x => [x.rezultat, x.alimentare_id, x.error_msg]), [["success", 4300, "deja inregistrata (aceeasi cerere)"]], nume);
+  }
+  // fără INSERT pe toate căile, în afară de cea în care refuzul vine chiar de la INSERT (garda BD)
+  assertEquals(inserturiAlim((await trimite(cazuri[0][1], cazuri[0][2])).ops).length, 0);
+  // rândul găsit la recitire are ALTE date = CERERE_ALTA (fără datele lui), nu refuzul bonului
+  const alta = await trimite(st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheieSecventa: [null, RAND({ bon_comun_id: 77, cantitate_litri: 60 })], bonInchis: true });
+  assertEquals([alta.status, alta.corp.cod, Object.keys(alta.corp).sort()], [409, "CERERE_ALTA", ["cod", "error"]]);
+  assertEquals(jurnal(alta.ops).map(x => x.error_msg), ["cheie: CERERE_ALTA (recitire: bon inchis)"]);
+  // recitirea picată = necunoscut (503, „nu se dublează”), nu refuzul sigur al bonului; nimic scris
+  const pic = await trimite(st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheieSecventa: [null, "eroare"], bonInchis: true });
+  assertEquals([pic.status, pic.corp.necunoscut], [503, true]);
+  assertMatch(pic.corp.error, /nu se dublează/);
+  assertEquals(inserturiAlim(pic.ops).length, 0);
+  assertEquals(jurnal(pic.ops).map(x => x.error_msg), ["cheie: recitirea inaintea refuzului (bon inchis) a picat"]);
+});
+
+Deno.test("r2 cursa: cheia tot liberă la recitire = refuzul de dinainte (același mesaj); fără cheie = fără recitire", async () => {
+  const cazuri: Array<[string, Record<string, unknown>, Config, number, string]> = [
+    ["bon închis", st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { bonInchis: true }, 404, "Bon inexistent sau închis"],
+    ["bon închis (cod)", st({ bon_mode: "leaga_bon", bon_cod: "4821" }), { bonInchis: true }, 404, "Bon inexistent sau închis. Verifică codul."],
+    ["bon fără litri", st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { bonRamasi: 20 }, 400, "Bonul mai are doar 20L disponibili (ceri 50L)"],
+    ["bon lipsă", st({ bon_mode: "leaga_bon" }), {}, 400, "Specificați bon_comun_id sau bon_cod"],
+    ["limita pe oră", st(), { rateCount: 5 }, 429, "Prea multe submituri. Așteaptă 60 min sau contactează biroul."],
+    ["utilaj inactiv", st(), { utilaj: { ...UTILAJ, vandut: true } }, 403, "Utilajul nu mai e activ - contactează biroul"],
+    ["tronson străin", st({ tronson_id: 1003 }), {}, 409, MESAJ_TR_INVALID],
+    ["tronson refuzat de BD", st({ tronson_id: 1001 }), { insertAlimEroare: TR_BD }, 409, MESAJ_TR_INVALID],
+  ];
+  for (const [nume, corp, cfg, status, mesaj] of cazuri) {
+    const cu = await trimite(corp, { ...cfg, randCheieSecventa: [null] });
+    assertEquals([cu.status, cu.corp.error], [status, mesaj], `cu cheia: ${nume}`);
+    assertEquals(cautariCheie(cu.ops).length, 2, `cu cheia: ${nume}`);
+    assertEquals(inserturiAlim(cu.ops).length, nume === "tronson refuzat de BD" ? 1 : 0, nume);
+    const fara = await trimite({ ...corp, qr_cerere_id: undefined }, cfg);
+    assertEquals([fara.status, fara.corp.error], [status, mesaj], `fără cheie: ${nume}`);
+    assertEquals(cautariCheie(fara.ops).length, 0, `fără cheie: ${nume}`);
+  }
+});
+
+// Decizia coordonatorului (29.12.2026): pozele NU sunt în identitatea cererii — după reîncărcare șoferul refotografiază același bon.
+const POZA2 = "data:image/jpeg;base64," + btoa("alta-poza-a-aceluiasi-bon");
+Deno.test("r2 poze: altă poză, aceleași date = „deja” — poza rândului rămâne (nicio scriere pe rând), nicio urcare nouă", async () => {
+  for (const corp of [st({ foto_base64: POZA2 }), st({ foto_pompa_base64: POZA2 }), st({ foto_base64: POZA2, foto_pompa_base64: POZA })]) {
+    const r = await trimite(corp, { randCheie: RAND() });
+    assertEquals([r.status, r.corp.deja, r.corp.cu_cheie, r.corp.alimentare_id], [200, true, true, 4300]);
+    assertEquals(r.uploaduri, []);
+    assertEquals(r.ops.filter(o => o.tabel === "logistica_alimentari" && o.tip !== "select").length, 0);   // fără INSERT, fără UPDATE pe rând
+  }
+  // fără poză la retrimitere (poza primei trimiteri a urcat) = tot „deja”
+  const fara = await trimite(st(), { randCheie: RAND() });
+  assertEquals([fara.status, fara.corp.deja], [200, true]);
+});
+
+// Mutanții gărzilor v13: handler.ts cu O schimbare, încărcat dinamic; fiecare prins pe proba PROPRIE; martorul (sursa curată) = toate probele false.
+Deno.test({ name: "v13: mutanți pe gărzile cheii — fiecare prins pe propria probă; martorul curat", ignore: !PERM, fn: async () => {
+  const src = Deno.readTextFileSync(new URL("./handler.ts", import.meta.url)).replace(/\r\n/g, "\n");
+  const inl = (din: string, in_: string) => { if (src.split(din).length !== 2) throw new Error(`mutant: „${din.slice(0, 60)}” nu apare exact o dată`); return src.replace(din, () => in_); };
+  const probe: Record<string, (h: Handler) => Promise<boolean>> = {
+    cheiaScrisa: async (h) => (inserturiAlim((await trimiteCu(h, st(), { randCheie: null })).ops)[0]?.date as Record<string, unknown>)?.qr_cerere_id !== K2,
+    cheieInvalida: async (h) => (await trimiteCu(h, st({ qr_cerere_id: "nu-e-uuid" }))).status !== 400,
+    bonNouFaraCheie: async (h) => "qr_cerere_id" in ((inserturiAlim((await trimiteCu(h, st({ bon_mode: "creeaza_bon", total_litri_bon: 500 }), { randCheie: null })).ops)[0]?.date ?? {}) as Record<string, unknown>),
+    dejaFaraInsert: async (h) => inserturiAlim((await trimiteCu(h, st(), { randCheie: RAND() })).ops).length > 0,
+    // r2: refuzDupaCheie ar salva oricum răspunsul (recitire → „deja”), deci proba cere direct ca limita pe oră să NU fie citită
+    dejaPesteLimita: async (h) => { const r = await trimiteCu(h, st(), { randCheie: RAND(), rateCount: 5 }); return r.status !== 200 || citireLimitaOra(r.ops); },
+    altSofer: async (h) => (await trimiteCu(h, st(), { randCheie: RAND({ qr_sofer_id: 501 }) })).status !== 409,
+    altBon: async (h) => (await trimiteCu(h, st(), { randCheie: RAND({ bon_comun_id: 77 }) })).status !== 409,
+    altTronson: async (h) => (await trimiteCu(h, st({ tronson_id: 1002 }), { randCheie: RAND({ tronson_id: 1001 }) })).status !== 409,
+    citirePicata: async (h) => (await trimiteCu(h, st(), { cautareEroare: true })).corp.necunoscut !== true,
+    pinBlocatNecunoscut: async (h) => (await trimiteCu(h, st(), { esecuriPinUtilaj: 10, randCheie: RAND() })).corp.necunoscut !== true,
+    alt23505: async (h) => (await trimiteCu(h, st(), { randCheie: null, insertAlimEroare: { code: "23505", message: 'duplicate key value violates unique constraint "logistica_alimentari_pkey"' }, randCheieDupaInsert: RAND() })).corp.deja === true,
+    cursaDeja: async (h) => (await trimiteCu(h, st(), { randCheie: null, insertAlimEroare: DUP_CHEIE, randCheieDupaInsert: RAND() })).corp.deja !== true,
+    insertNecunoscut: async (h) => (await trimiteCu(h, st(), { randCheie: null, insertAlimEroare: { code: "57014", message: "timeout" } })).corp.necunoscut !== true,
+    bonCas: async (h) => !actualizariBon((await trimiteCu(h, st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheie: RAND({ bon_comun_id: 77 }), bonRamasi: 3 })).ops)
+      .every(o => o.filtre.some(f => f[1] === "status" && f[2] === "deschis")) ,
+    bonCompletat: async (h) => actualizariBon((await trimiteCu(h, st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheie: RAND({ bon_comun_id: 77 }), bonRamasi: 3 })).ops).length !== 1,
+    // r2: a doua cerere din cursă — refuzul bazat pe starea schimbată de prima = „deja” după recitire
+    cursaBonInchis: async (h) => (await trimiteCu(h, st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheieSecventa: [null, RAND({ bon_comun_id: 77 })], bonInchis: true })).corp.deja !== true,
+    recitireRefuzPicata: async (h) => (await trimiteCu(h, st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheieSecventa: [null, "eroare"], bonInchis: true })).corp.necunoscut !== true,
+    cursaBonLitri: async (h) => (await trimiteCu(h, st({ bon_mode: "leaga_bon", bon_comun_id: 77 }), { randCheieSecventa: [null, RAND({ bon_comun_id: 77 })], bonRamasi: 20 })).corp.deja !== true,
+    cursaLimitaOra: async (h) => (await trimiteCu(h, st(), { randCheieSecventa: [null, RAND()], rateCount: 5 })).corp.deja !== true,
+    cursaTronsonBD: async (h) => (await trimiteCu(h, st({ tronson_id: 1001 }), { randCheieSecventa: [null, RAND({ tronson_id: 1001 })], insertAlimEroare: TR_BD })).corp.deja !== true,
+    pozaNuEIdentitate: async (h) => { const r = await trimiteCu(h, st({ foto_base64: POZA2 }), { randCheie: RAND() }); return r.corp.deja !== true || r.uploaduri.length > 0; },
+  };
+  const mutanti: Array<[string, string, string]> = [
+    ["cheia nu se scrie la INSERT", inl("  if (cheieStatie) insertData.qr_cerere_id = cheieStatie;\n", ""), "cheiaScrisa"],
+    ["cheia nevalidată (orice text)", inl('if (typeof qr_cerere_id !== "string" || !RE_UUID.test(qr_cerere_id)) {', 'if (typeof qr_cerere_id !== "string") {'), "cheieInvalida"],
+    ["cheia și la bon comun nou", inl('(mode === "individual" || mode === "leaga_bon")', '(mode !== "")'), "bonNouFaraCheie"],
+    ["rândul găsit ignorat (insert orb)", inl("  if (cheieStatie && existentaStatie) return await raspunsCerereExistenta(existentaStatie, \"retrimitere\");\n", ""), "dejaFaraInsert"],
+    ["„deja” consumă limita pe oră", inl("    existentaStatie = r.ex;\n    cerereSalvata = !!r.ex;\n", "    existentaStatie = r.ex;\n"), "dejaPesteLimita"],
+    ["comparația fără șofer", inl("nrSauNull(ex.qr_sofer_id) === nrSauNull(sofer.employee_id) && ", ""), "altSofer"],
+    ["comparația fără bon (individual)", inl('if (mode === "individual") return ex.bon_comun_id == null ? "aceeasi" : "alta";', 'if (mode === "individual") return "aceeasi";'), "altBon"],
+    ["comparația fără tronson", inl("&& nrSauNull(ex.tronson_id) === tronson.id ", ""), "altTronson"],
+    ["citirea picată = nesalvată", inl("    if (r.eroare) return await necunoscutCheie(\"cautarea cererii\");\n", ""), "citirePicata"],
+    // r2 (jak #1554 r1 P2 + decizia pozelor)
+    ["refuzul fără recitirea cheii", inl("    if (!cheieStatie) return await refuz();\n", "    return await refuz();\n"), "cursaBonInchis"],
+    ["recitirea picată = cheie liberă", inl("    if (r.eroare) return await necunoscutCheie(`recitirea inaintea refuzului (${ce})`);\n", ""), "recitireRefuzPicata"],
+    ["„litri insuficienți” ocolește recitirea", inl("if (cantitate > ramasi + 0.5) return await refuzBon(400, `Bonul mai are doar ${ramasi}L",
+      "if (cantitate > ramasi + 0.5) return new Response(JSON.stringify({ error: \"x\" }), { status: 400 }); if (cantitate > ramasi + 0.5) return await refuzBon(400, `Bonul mai are doar ${ramasi}L"), "cursaBonLitri"],
+    ["429 ocolește recitirea", inl("  if (!rl.ok) {\n    return await refuzDupaCheie(async () => {", "  if (!rl.ok) {\n    return await (async (f: () => Promise<Response>, _c: string) => await f())(async () => {"), "cursaLimitaOra"],
+    ["garda BD (23514) ocolește recitirea", inl("    if (cheieStatie && !codBonNou) {", "    if (false) {"), "cursaTronsonBD"],
+    ["poza intră în identitatea cererii", inl("  if (cheieStatie && existentaStatie) return await raspunsCerereExistenta(existentaStatie, \"retrimitere\");",
+      "  if (cheieStatie && existentaStatie && !foto_base64) return await raspunsCerereExistenta(existentaStatie, \"retrimitere\");"), "pozaNuEIdentitate"],
+    ["reconcilierea doar la rezervor", inl("|| cheieStatie != null;", "|| false;"), "pinBlocatNecunoscut"],
+    ["orice 23505 = cheia", inl('.includes(`"${INDEX_CHEIE_CERERE}"`)', '.includes("duplicate key")'), "alt23505"],
+    ["23505 pe cheie tratat ca eroare", inl('alimErr && cheieStatie && alimErr.code === "23505"', 'alimErr && cheieStatie && alimErr.code === "x23505"'), "cursaDeja"],
+    ["eroarea INSERT-ului cu cheia = refuz sigur", inl("  if ((alimErr || !alim) && cheieStatie) {", "  if ((alimErr || !alim) && cheieStatie && false) {"), "insertNecunoscut"],
+    ["închiderea bonului fără CAS la reluare", inl("if (ex.bon_comun_id) await inchideBonDacaGol(Number(ex.bon_comun_id), true);", "if (ex.bon_comun_id) await inchideBonDacaGol(Number(ex.bon_comun_id), false);"), "bonCas"],
+    ["reluarea nu completează închiderea", inl("    if (ex.bon_comun_id) await inchideBonDacaGol(Number(ex.bon_comun_id), true);\n", ""), "bonCompletat"],
+  ];
+  const incarca = async (text: string) => {
+    const f = new URL(`./.mutant_v13_${crypto.randomUUID().slice(0, 8)}.ts`, import.meta.url);
+    Deno.writeTextFileSync(f, text);
+    try { return (await import(f.href)).handler as Handler; } finally { Deno.removeSync(f); }
+  };
+  const martor = await incarca(src);
+  for (const [nume, proba] of Object.entries(probe)) assertEquals(await proba(martor), false, `martorul are abatere pe ${nume}`);
+  const prinsi: string[] = [];
+  for (const [nume, text, proba] of mutanti) {
+    assert(text !== src, `${nume}: mutantul nu s-a aplicat`);
+    let prins: boolean;
+    try { prins = await probe[proba](await incarca(text)); }
+    catch (e) { throw new Error(`${nume}: probă INVALIDĂ (eroare la încărcare / rulare): ${e}`); }
+    assert(prins, `${nume}: NEPRINS pe proba ${proba}`);
+    prinsi.push(nume);
+  }
+  assertEquals(prinsi.length, 21);
 } });
