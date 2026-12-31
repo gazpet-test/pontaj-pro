@@ -4,15 +4,23 @@
 // Alt aspect: paleta Execuție, toate cardurile pe o pagină, fără rotație; coloanele se strâng pe telefon (360 px, fără derulare
 // orizontală). „Actualizat la HH:MM” + buton ↻; reîmprospătare la 5 minute DOAR cât fila e vizibilă (visibilitychange);
 // la demontare / schimbarea proiectului totul se oprește, iar un răspuns vechi e ignorat (L24). Fiecare card își arată propria eroare (L18).
-// Fără prețuri, sume, salarii, nume de oameni (aceleași citiri ca pe TV).
+// Fără prețuri, sume, salarii (aceleași citiri ca pe TV).
+// Pasul 2 (doar aici, NU pe televizor): Contract, Situații neîncasate (DOAR owner: citirea nici nu pornește pentru ceilalți), Autorizații la oamenii
+// prezenți (cu nume, doar în filă), Suduri și respingeri pe lucrare / tronson / echipă (la cerere, buton: citire completă), Aprovizionare
+// (comenzi + cereri + materiale primite, fiecare cu eroarea ei). Ordinea: Contract, Oameni, Utilaje, Alerte, Progres, Suduri, Aprovizionare,
+// Vreme, Raport, Alimentări (situațiile după Contract, autorizațiile după Oameni).
 // ════════════════════════════════════════════════════════════════
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { iconMeteo, vremeRo } from '../Meteo.jsx'
 import { citesteTot, combinaCuVechi, slideuriPicate, mesajOameniZero } from './tvDate.js'
 import { textSuduri, textLungime } from './tvProgres.js'
 import { fmtZiScurt } from './tvComenzi.js'
 import { culoareTermen } from './tvRotatie.js'
 import { poateDeschideTv, CHEIE_MODUL_TV } from './dashboardVizibilitate.js'
+import { MESAJ_CONTRACT_GOL, MESAJ_FARA_DATA_FACTURA, MESAJ_AUT_NEVERIFICAT, ZILE_EXPIRARE, ZILE_PREZENTA } from './dashFila.js'
+import {
+  citesteSuduri, calculeazaSuduri, construiesteExcelEchipe, numeFisierExcel, textAcoperire, METODA_IMPLICITA, NOTA_ECHIPA, PRAG_CONTROLATE,
+} from './dashSuduri.js'
 
 // Paleta Execuție (aceeași ca filele vecine)
 const G = {
@@ -110,8 +118,32 @@ function CardProgres({ r }) {
   })()}</Card>
 }
 
-function CardComenzi({ r }) {
-  return <Card id="comenzi" titlu="🛒 Comenzi către furnizori" r={r} lat>{d => (<>
+// Secțiune într-un card comun (Aprovizionare): aceeași regulă ca un card — se încarcă / eroarea EI / date vechi marcate (L18)
+function Sectiune({ id, titlu, r, children }) {
+  const faraSantier = r && !r.ok && r.eroare === 'cod fără șantier legat'
+  return (
+    <div data-sectiune={id} style={{ marginBottom: 14 }}>
+      <div style={{ fontSize: 13, fontWeight: 700, color: G.muted, marginBottom: 6 }}>{titlu}</div>
+      {!r ? <div style={S.mic}>Se încarcă…</div>
+        : faraSantier ? <div style={S.mic}>Proiectul nu are un șantier legat în Execuție.</div>
+        : !r.ok ? <div data-card-eroare={id} style={{ fontSize: 13, color: G.yellow }}>⚠ Nu s-a putut citi acum ({r.eroare || 'citire nereușită'}). Apăsați ↻ ca să reîncercați.</div>
+        : <>{children(r.date)}{r.vechi && <div style={{ ...S.mic, color: G.yellow, marginTop: 8 }}>⚠ Date vechi: ultima citire a eșuat ({r.eroare}).</div>}</>}
+    </div>
+  )
+}
+function CardAprovizionare({ comenzi, cereri, magazie }) {
+  return (
+    <section data-card="aprovizionare" style={{ ...S.card, gridColumn: '1 / -1' }}>
+      <div style={S.titlu}>🛒 Aprovizionare</div>
+      <Sectiune id="comenzi" titlu="Comenzi către furnizori" r={comenzi}>{d => <ContinutComenzi d={d} />}</Sectiune>
+      <Sectiune id="cereri" titlu="Cereri de pe șantier" r={cereri}>{d => <ContinutCereri d={d} />}</Sectiune>
+      <Sectiune id="magazie" titlu="Materiale primite (14 zile)" r={magazie}>{d => <ContinutMagazie d={d} />}</Sectiune>
+    </section>
+  )
+}
+
+function ContinutComenzi({ d }) {
+  return (<>
     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
       <Cutie n={d.sumar.in_aprobare} et="în aprobare" cul={G.yellow} /><Cutie n={d.sumar.emisa} et="comandate, în așteptare" cul={G.blue} />
       <Cutie n={d.sumar.in_tranzit} et="pe drum" cul={G.blue} /><Cutie n={d.sumar.ajunsa} et="ajunse, nerecepționate" cul={G.yellow} />
@@ -123,11 +155,11 @@ function CardComenzi({ r }) {
         <span style={{ ...S.st, color: c.intarziata ? G.red : G.muted }}>{c.stadiu} · {c.intarziata ? `întârziată ${c.zileIntarziere} ${c.zileIntarziere === 1 ? 'zi' : 'zile'} (livrare ${fmtZiScurt(c.livrare)})` : c.livrare ? `livrare estimată ${fmtZi(c.livrare)}` : 'fără termen de livrare'}</span>
       </div>
     ))}
-  </>)}</Card>
+  </>)
 }
 
-function CardCereri({ r }) {
-  return <Card id="cereri" titlu="📝 Cereri de pe șantier" r={r}>{d => (<>
+function ContinutCereri({ d }) {
+  return (<>
     <div style={{ ...S.mic, marginBottom: 6 }}>{d.deschise.length} deschise{d.depasite ? ` · ${d.depasite} cu termenul depășit` : ''} · {d.finalizate30} finalizate (cereri din ultimele 30 de zile)</div>
     {!d.deschise.length ? <Gol>Nicio cerere deschisă.</Gol> : d.deschise.map(c => (
       <div key={c.id} data-cerere={c.id} style={S.rand}>
@@ -135,7 +167,7 @@ function CardCereri({ r }) {
         <span style={{ ...S.st, color: c.depasit ? G.red : G.muted }}>{c.stadiu}{c.depasit ? ` · termen depășit cu ${c.zileDepasire} ${c.zileDepasire === 1 ? 'zi' : 'zile'}` : c.termen ? ` · termen ${fmtZi(c.termen)}` : ''}</span>
       </div>
     ))}
-  </>)}</Card>
+  </>)
 }
 
 function CardAlimentari({ r }) {
@@ -162,11 +194,207 @@ function CardRaport({ r, ieri }) {
   </>)}</Card>
 }
 
-function CardMagazie({ r }) {
-  return <Card id="magazie" titlu="📦 Materiale primite (14 zile)" r={r}>{d => !(d || []).length ? <Gol>Nicio recepție de materiale confirmată în ultimele 14 zile.</Gol> : (<>
+function ContinutMagazie({ d }) {
+  return !(d || []).length ? <Gol>Nicio recepție de materiale confirmată în ultimele 14 zile.</Gol> : (<>
     {d.map(x => <div key={x.id} style={S.rand}><span style={S.st}>{fmtZi(x.data_document)} · {x.furnizor || 'furnizor necompletat'}</span><b style={S.st}>{[x.total_m ? `${fmtNr(x.total_m, 1)} m` : null, x.total_bucati ? `${fmtNr(x.total_bucati)} buc` : null].filter(Boolean).join(' · ') || (x.nr_document || '')}</b></div>)}
     {d.maiMulte && <div style={{ ...S.mic, marginTop: 6 }}>Cele mai recente; există și altele.</div>}
+  </>)
+}
+
+// ---- B. Contract: termenul, actele adiționale active, termenele din fișa Contract (fără valori în lei) ----
+const CUL_URG = { depasit: G.red, azi: G.red, urgent: G.red, curand: G.yellow, ok: G.green }
+const MAX_TERMENE = 8
+function CardContract({ r, ter, onDeschideFila }) {
+  const link = onDeschideFila
+    ? <button type="button" data-deschide-contract="1" onClick={() => onDeschideFila('contract')} style={{ ...S.btn, marginTop: 8 }}>📜 Deschide fila Contract</button>
+    : null
+  return <Card id="contract" titlu="📜 Contract" r={r} lat>{d => (<>
+    <div style={{ fontSize: 13, marginBottom: 8 }}>
+      {ter?.data
+        ? <span data-contract-termen="1" style={{ color: CUL_TERMEN[culoareTermen(ter.zile)], fontWeight: 700 }}>Termen de execuție: {fmtZi(String(ter.data).slice(0, 10))}{ter.zile != null ? (ter.zile < 0 ? ` · depășit cu ${-ter.zile} zile` : ` · ${ter.zile} zile rămase`) : ''}</span>
+        : <span style={{ color: G.yellow }}>Termenul de execuție nu e completat în fișa proiectului.</span>}
+    </div>
+    <div style={{ ...S.mic, fontWeight: 700, marginBottom: 2 }}>Acte adiționale active</div>
+    {!d.acte.length ? <Gol>Niciun act adițional activ.</Gol> : d.acte.map(a => (
+      <div key={a.id} data-act={a.id} style={S.rand}><span style={S.st}><b>Act {a.numar}</b>{a.dataSemnare ? ` · semnat ${fmtZi(a.dataSemnare)}` : ' · data semnării necompletată'}</span>
+        <span style={{ ...S.st, color: G.muted }}>{a.prelungireLuni > 0 ? `+${a.prelungireLuni} ${a.prelungireLuni === 1 ? 'lună' : 'luni'}` : 'fără prelungire'}</span></div>
+    ))}
+    {d.prelungireLuni > 0 && <div style={{ ...S.mic, marginTop: 4 }}>Prelungiri din acte: +{d.prelungireLuni} luni în total (verificați dacă termenul de mai sus le include).</div>}
+    <div style={{ ...S.mic, fontWeight: 700, margin: '10px 0 2px' }}>Următoarele termene de notificare / răspuns</div>
+    {!d.completat ? <div data-contract-gol="1" style={{ fontSize: 13, color: G.yellow }}>⚠ {MESAJ_CONTRACT_GOL}</div> : (<>
+      {d.termene.slice(0, MAX_TERMENE).map(t => (
+        <div key={t.id} data-termen-contract={t.id} style={S.rand}>
+          <span style={S.st}><b style={{ color: CUL_URG[t.nivel] || G.text }}>{fmtZi(t.termen)}</b> · {t.cod} · {t.titlu}{t.ce ? <span style={S.mic}> — {t.ce}</span> : null}</span>
+          <span style={{ ...S.st, color: CUL_URG[t.nivel] || G.muted, fontWeight: t.nivel === 'depasit' ? 700 : 400 }}>{t.text} · {t.stare}</span>
+        </div>
+      ))}
+      {d.termene.length > MAX_TERMENE && <div style={S.mic}>și încă {d.termene.length - MAX_TERMENE} termene (în fila Contract).</div>}
+      {!d.termene.length && <Gol>Niciun eveniment deschis cu dată pentru următorul termen în registrul evenimentelor.</Gol>}
+      {d.faraData.length > 0 && <div style={{ fontSize: 12, color: G.yellow, marginTop: 4 }}>⚠ {d.faraData.length} {d.faraData.length === 1 ? 'eveniment deschis fără dată' : 'evenimente deschise fără dată'} pentru următorul termen: {d.faraData.map(x => x.cod).join(', ')}.</div>}
+      {d.reguli.length > 0 && (<>
+        <div style={{ ...S.mic, fontWeight: 700, margin: '10px 0 2px' }}>Termenele din contract (reguli, fără dată)</div>
+        {d.reguli.slice(0, 6).map(x => <div key={x.id} style={{ ...S.rand, fontSize: 12 }}><span style={S.st}><b>{x.cod}</b> · {x.titlu}{x.text ? `: ${x.text}` : ''}</span></div>)}
+        {d.reguli.length > 6 && <div style={S.mic}>și încă {d.reguli.length - 6} (în fila Contract).</div>}
+      </>)}
+    </>)}
+    {link}
   </>)}</Card>
+}
+
+// ---- C. Situații de plată facturate și neîncasate: DOAR owner (cardul nu există pentru ceilalți; citirea nici nu pornește) ----
+function CardSituatii({ r }) {
+  return <Card id="situatii" titlu="🧾 Situații facturate, neîncasate" r={r}>{d => !d.length ? <Gol>Nicio situație de plată facturată și neîncasată.</Gol> : (<>
+    <div style={{ ...S.mic, marginBottom: 6 }}>{d.length} {d.length === 1 ? 'situație facturată și neîncasată' : 'situații facturate și neîncasate'} (fără valori)</div>
+    {d.map(s => (
+      <div key={s.id} data-situatie={s.id} style={S.rand}>
+        <span style={S.st}><b>{s.numar}</b> · luna {s.luna}{s.factura ? ` · factura ${s.factura}` : ''}</span>
+        {s.dataFactura
+          ? <span style={{ ...S.st, color: s.zile > 60 ? G.red : s.zile > 30 ? G.yellow : G.muted }}>factură din {fmtZi(s.dataFactura)} · {s.zile} {s.zile === 1 ? 'zi' : 'zile'}</span>
+          : <span style={{ ...S.st, color: G.yellow }}>{MESAJ_FARA_DATA_FACTURA}</span>}
+      </div>
+    ))}
+  </>)}</Card>
+}
+
+// ---- D. Autorizații care expiră (≤ 45 zile) / au expirat, doar la oamenii prezenți pe șantier în ultimele 14 zile ----
+function CardAutorizatii({ r }) {
+  return <Card id="autorizatii" titlu="🪪 Autorizații de reînnoit" r={r}>{d => d.oameni === 0
+    ? <Gol>Nimeni prezent pe șantier în ultimele {ZILE_PREZENTA} zile de pontaj.</Gol>
+    : d.neverificat ? <div data-aut-neverificat="1" style={{ fontSize: 13, color: G.yellow }}>⚠ {MESAJ_AUT_NEVERIFICAT}.</div>
+    : (<>
+      <div style={{ ...S.mic, marginBottom: 6 }}>La cei {d.oameni} oameni prezenți pe șantier în ultimele {ZILE_PREZENTA} zile; expiră în {ZILE_EXPIRARE} de zile sau au expirat.</div>
+      {!d.lista.length ? <Gol>Nicio autorizație expirată sau care expiră în {ZILE_EXPIRARE} de zile.</Gol> : (<>
+        {d.peTip.map(t => <div key={t.tip} data-aut-tip={t.tip} style={S.rand}><span style={S.st}>{t.tip}</span><span style={S.st}>{t.expirate ? <b style={{ color: G.red }}>{t.expirate} expirate</b> : null}{t.expirate && t.expira ? ' · ' : ''}{t.expira ? <span style={{ color: G.yellow }}>{t.expira} expiră</span> : null}</span></div>)}
+        <div style={{ marginTop: 8 }}>
+          {d.lista.map(x => (
+            <div key={x.id} data-aut={x.id} style={{ ...S.rand, fontSize: 12 }}>
+              <span style={S.st}>{x.nume} · {x.tip}</span>
+              <span style={{ ...S.st, color: x.expirata ? G.red : G.yellow }}>{x.expirata ? `expirată din ${fmtZi(x.expirare)}` : `expiră ${fmtZi(x.expirare)} (în ${x.zile} ${x.zile === 1 ? 'zi' : 'zile'})`}</span>
+            </div>
+          ))}
+        </div>
+      </>)}
+      {d.faraData > 0 && <div style={{ fontSize: 12, color: G.yellow, marginTop: 6 }}>⚠ {d.faraData} {d.faraData === 1 ? 'autorizație fără dată' : 'autorizații fără dată'} de expirare în HR (valabilitatea nu se poate verifica).</div>}
+    </>)}</Card>
+}
+
+// ---- A. Suduri și respingeri (la cerere): pe lucrare, pe tronson, pe echipă (poanson) + export Excel. NU pe televizor. ----
+const MAX_CODURI = 40
+// „1 sudură”, „5 suduri”, „20 de suduri” (româna cere „de” de la 20 în sus și la sutele rotunde)
+const pl = (n, sing, plural) => (n === 1 ? `1 ${sing}` : `${n}${n >= 20 && (n % 100 === 0 || n % 100 >= 20) ? ' de' : ''} ${plural}`)
+const listaCoduri = c => (c.length > MAX_CODURI ? `${c.slice(0, MAX_CODURI).join(', ')} și încă ${c.length - MAX_CODURI}` : c.join(', '))
+const ziAzi = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+function descarca(octeti, nume) {
+  if (typeof URL === 'undefined' || !URL.createObjectURL || typeof document === 'undefined') return false
+  const url = URL.createObjectURL(new Blob([octeti], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }))
+  const a = document.createElement('a'); a.href = url; a.download = nume; document.body.appendChild(a); a.click(); a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 10000)
+  return true
+}
+function CardSuduri({ proiect, client }) {
+  const pid = proiect?.id ?? null
+  const [st, setSt] = useState({ pentru: null, stare: 'inactiv', raw: null, eroare: null, la: null })
+  const [metoda, setMetoda] = useState(METODA_IMPLICITA)
+  const [mesajExport, setMesajExport] = useState(null)
+  const gen = useRef(0)
+  // alt proiect / demontare: o citire în drum nu se mai aplică (L24)
+  useEffect(() => { gen.current++; setSt({ pentru: pid, stare: 'inactiv', raw: null, eroare: null, la: null }); setMetoda(METODA_IMPLICITA); setMesajExport(null); return () => { gen.current++ } }, [pid, client])
+  const calculeaza = useCallback(async () => {
+    if (pid == null || !client) return
+    const g = ++gen.current
+    setSt(s => ({ ...s, pentru: pid, stare: 'incarca', eroare: null })); setMesajExport(null)
+    try {
+      const raw = await citesteSuduri(client, proiect)
+      if (g !== gen.current) return
+      setSt({ pentru: pid, stare: 'ok', raw, eroare: null, la: Date.now() })
+    } catch (e) {
+      if (g !== gen.current) return
+      setSt({ pentru: pid, stare: 'eroare', raw: null, eroare: e?.message || (e?.code ? `cod ${e.code}` : 'citire nereușită'), la: null })
+    }
+  }, [pid, client, proiect])
+  const rez = useMemo(() => (st.stare === 'ok' && st.pentru === pid && st.raw ? calculeazaSuduri(st.raw, metoda) : null), [st, pid, metoda])
+  const exporta = async () => {
+    if (!rez) return
+    try {
+      const azi = ziAzi()
+      const octeti = await construiesteExcelEchipe(rez, { codProiect: proiect?.cod_intern, azi })
+      setMesajExport(descarca(octeti, numeFisierExcel(proiect?.cod_intern, azi)) ? null : 'Descărcarea nu e posibilă în acest browser.')
+    } catch (e) { setMesajExport(`Exportul nu s-a putut face (${e?.message || 'eroare'}).`) }
+  }
+  const metode = rez ? [...new Set([METODA_IMPLICITA, ...rez.metode])] : [METODA_IMPLICITA]
+  const L = rez?.lucrare
+  const ndtOk = rez?.ndtStare === 'ok'
+  return (
+    <section data-card="suduri" style={{ ...S.card, gridColumn: '1 / -1' }}>
+      <div style={{ ...S.titlu, flexWrap: 'wrap' }}>🔥 Suduri și respingeri
+        {st.stare === 'ok' && <span style={{ ...S.mic, fontWeight: 400 }}>· calculat la {ora(st.la)}</span>}
+      </div>
+      {st.stare === 'inactiv' && (<>
+        <div style={{ ...S.mic, marginBottom: 8 }}>Se calculează la cerere: citește toate sudurile lucrării și buletinele de control confirmate (poate dura câteva secunde).</div>
+        <button type="button" data-calculeaza-suduri="1" onClick={calculeaza} style={S.btn}>Calculează</button>
+      </>)}
+      {st.stare === 'incarca' && <div style={S.mic}>Se citesc sudurile și buletinele…</div>}
+      {st.stare === 'eroare' && (<>
+        <div data-card-eroare="suduri" style={{ fontSize: 13, color: G.yellow, marginBottom: 8 }}>⚠ Nu s-a putut calcula ({st.eroare}).</div>
+        <button type="button" onClick={calculeaza} style={S.btn}>Reîncearcă</button>
+      </>)}
+      {rez && (<>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 }}>
+          <span style={S.mic}>Metoda de control:</span>
+          {metode.map(m => <button key={m} type="button" data-metoda={m} onClick={() => setMetoda(m)} style={{ ...S.btn, padding: '3px 10px', fontSize: 12, ...(m === rez.metoda ? { borderColor: G.blue, color: G.blue } : null) }}>{m}</button>)}
+          <span style={{ flex: '1 1 auto' }} />
+          <button type="button" onClick={calculeaza} style={{ ...S.btn, padding: '3px 10px', fontSize: 12 }}>↻ Recalculează</button>
+        </div>
+        {!ndtOk && <div data-ndt-neverificat="1" style={{ fontSize: 13, color: G.yellow, marginBottom: 8 }}>⚠ Controlul NDT: neverificat ({rez.ndtMesaj || 'arhiva NDT necitită'}). Mai jos apar doar sudurile înregistrate.</div>}
+        <div data-suduri-lucrare="1" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+          <Cutie n={L.inregistrate} et="suduri înregistrate" cul={G.text} />
+          {ndtOk && (<>
+            <Cutie n={L.controlate} et={`controlate ${rez.metoda}`} cul={G.blue} />
+            <Cutie n={L.respinsePrim} et="respinse la primul control" cul={G.orange} />
+            <Cutie n={L.refacuteAcceptate} et="refăcute și acceptate" cul={G.green} />
+            <Cutie n={L.nerezolvate.length} et="încă nerezolvate" cul={G.red} />
+            {L.deVerificat.length > 0 && <Cutie n={L.deVerificat.length} et="de verificat în arhivă" cul={G.yellow} />}
+          </>)}
+        </div>
+        {ndtOk && L.nerezolvate.length > 0 && <div data-nerezolvate="1" style={{ fontSize: 13, color: G.red, marginBottom: 6, ...S.st }}>Nerezolvate: {listaCoduri(L.nerezolvate)}</div>}
+        {ndtOk && L.deVerificat.length > 0 && <div style={{ fontSize: 12, color: G.yellow, marginBottom: 6, ...S.st }}>Rezultate care nu se pot ordona (de verificat în arhiva NDT): {listaCoduri(L.deVerificat)}</div>}
+        {ndtOk && <div style={{ ...S.mic, marginBottom: 8 }}>
+          {[L.faraInregistrare ? `${pl(L.faraInregistrare, 'sudură controlată nu este înregistrată', 'suduri controlate nu sunt înregistrate')} în Izometrie.` : null,
+            L.tronsonNecunoscut ? `${pl(L.tronsonNecunoscut, 'sudură controlată este pe un tronson care nu există', 'suduri controlate sunt pe tronsoane care nu există')} în Execuție.` : null,
+            L.eliminate ? `${pl(L.eliminate, 'sudură respinsă este eliminată', 'suduri respinse sunt eliminate')} prin tăiere (nu se numără nerezolvate).` : null,
+            L.faraCheie ? `${pl(L.faraCheie, 'sudură înregistrată nu se poate lega', 'suduri înregistrate nu se pot lega')} de buletine (tronson fără număr în cod).` : null,
+            'Doar buletine confirmate; nerezolvată = respinsă fără un rezultat „acceptat” ulterior, pe aceeași sudură și aceeași metodă.'].filter(Boolean).join(' ')}
+        </div>}
+        {rez.avertismente.map((a, i) => <div key={i} style={{ fontSize: 12, color: G.yellow, marginBottom: 4 }}>⚠ {a}</div>)}
+
+        <div style={{ fontSize: 13, fontWeight: 700, margin: '10px 0 4px' }}>Pe tronson</div>
+        {rez.tronsoane.map(t => (
+          <div key={t.id} data-suduri-tronson={t.id} style={S.rand}>
+            <span style={S.st}><b>{t.cod}</b> · {t.inregistrate} înregistrate</span>
+            <span style={{ ...S.st, color: G.muted }}>{!t.ndt ? (ndtOk ? 'codul tronsonului nu are număr' : '—')
+              : <>{pl(t.ndt.controlate, 'controlată', 'controlate')} · {pl(t.ndt.respinsePrim, 'respinsă', 'respinse')} la primul control · {pl(t.ndt.refacuteAcceptate, 'refăcută', 'refăcute')}{t.ndt.nerezolvate.length ? <b style={{ color: G.red }}> · nerezolvate: {listaCoduri(t.ndt.nerezolvate)}</b> : ' · 0 nerezolvate'}</>}</span>
+          </div>
+        ))}
+
+        <div style={{ fontSize: 13, fontWeight: 700, margin: '14px 0 4px' }}>Pe echipă (poanson)</div>
+        <div data-acoperire="1" style={{ fontSize: 13, fontWeight: 700, color: rez.acoperire.total && rez.acoperire.cuSudor < rez.acoperire.total ? G.yellow : G.text }}>{textAcoperire(rez.acoperire)}</div>
+        <div style={{ ...S.mic, marginBottom: 6 }}>{NOTA_ECHIPA} Procentul de respingere se calculează din sudurile controlate, doar de la {PRAG_CONTROLATE} în sus.
+          {rez.acoperire.dinCtc ? ` Echipa vine din CTC la ${rez.acoperire.dinCtc} suduri, din Izometrie la ${rez.acoperire.dinIzo}.` : ''}</div>
+        {[...rez.echipe, rez.faraSudor].map(e => (
+          <div key={e.echipa} data-echipa={e.echipa} style={{ ...S.rand, ...(e === rez.faraSudor ? { color: G.muted } : null) }}>
+            <span style={S.st}><b>{e.echipa}</b></span>
+            <span style={S.st}>{pl(e.facute, 'făcută', 'făcute')}{e.controlate != null ? ` · ${pl(e.controlate, 'controlată', 'controlate')} · ${pl(e.respinse, 'respinsă', 'respinse')} · ` : ''}
+              {e.controlate == null ? '' : e.procent != null ? <b style={{ color: e.procent >= 10 ? G.red : e.procent >= 5 ? G.yellow : G.green }}>{fmtNr(e.procent, 1)}%</b> : <span style={S.mic}>prea puține pentru procent</span>}
+              {e.nerezolvate ? <b style={{ color: G.red }}> · {pl(e.nerezolvate, 'nerezolvată', 'nerezolvate')}</b> : ''}</span>
+          </div>
+        ))}
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10, flexWrap: 'wrap' }}>
+          <button type="button" data-export-suduri="1" onClick={exporta} style={S.btn}>⬇ Excel pe echipe</button>
+          {mesajExport && <span style={{ fontSize: 12, color: G.yellow }}>{mesajExport}</span>}
+        </div>
+      </>)}
+    </section>
+  )
 }
 
 // Butonul TV: doar pentru cine trece de garda rutei /tv/ (owner sau cheia exactă „executie”); rândurile proprii de acces se citesc
@@ -190,7 +418,8 @@ function useAccesTv(client, isOwner) {
   return poateDeschideTv({ isOwner, randuriAcces: randuri })
 }
 
-export default function DashboardLucrare({ proiect, client, isOwner = false, reimprospatareMs = REIMPROSPATARE_FILA_MS, timeoutMs = TIMEOUT_FILA_MS }) {
+export default function DashboardLucrare({ proiect, client, isOwner = false, onDeschideFila = null, reimprospatareMs = REIMPROSPATARE_FILA_MS, timeoutMs = TIMEOUT_FILA_MS }) {
+  const esteOwner = isOwner === true
   const proiectId = proiect?.id ?? null
   const proiectRef = useRef(proiect)
   proiectRef.current = proiect
@@ -218,7 +447,8 @@ export default function DashboardLucrare({ proiect, client, isOwner = false, rei
       try {
         const p = proiectRef.current
         if (!p || p.id !== proiectId) return
-        const d = await citesteTot(client, p, new Date())
+        // fila: + contract, autorizații; situațiile DOAR pentru owner (pentru ceilalți citirea nu pornește)
+        const d = await citesteTot(client, p, new Date(), { fila: true, isOwner: esteOwner })
         if (!curenta()) return
         const combinat = combinaCuVechi(d, vechi)
         vechi = combinat
@@ -242,7 +472,7 @@ export default function DashboardLucrare({ proiect, client, isOwner = false, rei
     if (vizibil()) porneste()
     document.addEventListener('visibilitychange', laVizibilitate)
     return () => { opreste(); document.removeEventListener('visibilitychange', laVizibilitate); gen.current++; incarcaRef.current = null }
-  }, [proiectId, client, reimprospatareMs, timeoutMs])
+  }, [proiectId, client, reimprospatareMs, timeoutMs, esteOwner])
 
   const reincarca = useCallback(() => { incarcaRef.current?.() }, [])
 
@@ -261,16 +491,18 @@ export default function DashboardLucrare({ proiect, client, isOwner = false, rei
         {poateTv && <a data-buton-tv="1" href={`/tv/${encodeURIComponent(proiectId)}`} target="_blank" rel="noopener noreferrer" style={S.btn}>📺 Deschide pe televizor</a>}
       </div>
       <div style={S.grila}>
+        <CardContract r={d?.contract} ter={ter} onDeschideFila={onDeschideFila} />
+        {esteOwner && <CardSituatii r={d?.situatii} />}
         <CardOameni r={d?.oameni} />
+        <CardAutorizatii r={d?.autorizatii} />
         <CardUtilaje r={d?.utilaje} />
         <CardAlerte r={d?.alerte} />
         <CardProgres r={d?.tronsoane} />
-        <CardComenzi r={d?.comenzi} />
-        <CardCereri r={d?.cereri} />
-        <CardAlimentari r={d?.alimentari} />
+        <CardSuduri proiect={proiect} client={client} />
+        <CardAprovizionare comenzi={d?.comenzi} cereri={d?.cereri} magazie={d?.magazie} />
         <CardVremea r={d?.meteo} />
         <CardRaport r={d?.raport} ieri={d?.ieri} />
-        <CardMagazie r={d?.magazie} />
+        <CardAlimentari r={d?.alimentari} />
       </div>
     </div>
   )

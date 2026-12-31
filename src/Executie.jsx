@@ -432,7 +432,7 @@ function ProiectContextView({ proiectId, tab, onBack, onSubTab, canEdit, acces, 
       {tab === 'deviz'          && <DevizVsExecutatTab proiectId={Number(proiectId)} codProiect={proiect?.cod_intern} client={supabase} />}
       {tab === 'santiere'       && <TabSantiere      proiectId={proiectId} />}
       {tab === 'echipe'         && <Suspense fallback={<div style={{ padding: '24px 28px', fontSize: 13, color: G.muted }}>Se încarcă…</div>}><EchipeTab proiect={proiect} client={supabase} isOwner={isOwner} vede={vedeFilaEchipe({ isOwner, areAccesProiect: true })} /></Suspense>}
-      {tab === 'dashboard' && vedeFilaDashboard({ isOwner, areAccesProiect: true }) && <Suspense fallback={<div style={{ padding: '24px 28px', fontSize: 13, color: G.muted }}>Se încarcă…</div>}><DashboardLucrare key={proiectId} proiect={proiect} client={supabase} isOwner={isOwner} /></Suspense>}
+      {tab === 'dashboard' && vedeFilaDashboard({ isOwner, areAccesProiect: true }) && <Suspense fallback={<div style={{ padding: '24px 28px', fontSize: 13, color: G.muted }}>Se încarcă…</div>}><DashboardLucrare key={proiectId} proiect={proiect} client={supabase} isOwner={isOwner} onDeschideFila={onSubTab} /></Suspense>}
       {tab === 'situatii_plata' && <TabSituatiiPlata proiectId={proiectId} />}
       {/* fără drept de citire tab-ul arată doar mesajul (un link vechi cu tab=rest_decontat nu deschide nimic); datele le filtrează oricum BD-ul */}
       {tab === 'rest_decontat'  && <RestDecontatTab proiectId={Number(proiectId)} codProiect={proiect?.cod_intern} proiect={proiect} client={supabase} drept={dreptRest} />}
