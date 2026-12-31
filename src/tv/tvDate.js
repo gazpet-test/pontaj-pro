@@ -8,6 +8,7 @@ import { progresLucrare, cuConcurenta, TIPURI_SUDURA_NUMARATE, STARI_SUDURA_NUMA
 import {
   sumarComenziFurnizor, sumarCereri, inceputZiBucuresti, CF_CITITE, CF_DESCHISE, CF_RECEPTIONATE, CERERI_DESCHISE, ZILE_RECENTE,
 } from './tvComenzi.js'
+import { sumarContract, citesteContract, situatiiNeincasate, citesteSituatii, autorizatiiLaOameni, citesteAutorizatii } from './dashFila.js'
 
 // 'YYYY-MM-DD' ± zile, calculat pe zi calendaristică (fără new Date('YYYY-MM-DD') local, L17)
 export function adunaZile(zi, n) {
@@ -78,7 +79,8 @@ export function stareUtilaje(snapshot, activePeId) {
 // Alertele: regula din tvAlerte.js (calculeazaAlerte) → { urgente (ecrane grupate, max. 3), grupuri (slide-ul „Alerte”), nrUrgente, nrTotal }
 
 // La o reîmprospătare cu eroare pe un slide, ecranul păstrează ultimele date bune ale slide-ului, marcate „vechi”.
-export const CHEI_SLIDE = ['oameni', 'meteo', 'raport', 'alimentari', 'utilaje', 'tronsoane', 'comenzi', 'cereri', 'magazie', 'alerte']
+// contract / situatii / autorizatii: doar în fila din Execuție (citesteTot cu { fila: true }), niciodată pe televizor
+export const CHEI_SLIDE = ['oameni', 'meteo', 'raport', 'alimentari', 'utilaje', 'tronsoane', 'comenzi', 'cereri', 'magazie', 'alerte', 'contract', 'situatii', 'autorizatii']
 export function combinaCuVechi(nou, vechi) {
   if (!vechi) return nou
   const out = { ...nou }
@@ -91,7 +93,8 @@ export function combinaCuVechi(nou, vechi) {
 }
 
 // Slide-urile citite cu eroare în această încărcare (cu numele lor): „actualizat” se afișează doar când lista e goală (review #1379)
-const NUME_SLIDE = { oameni: 'oameni', meteo: 'vremea', raport: 'raportul', alimentari: 'alimentări', utilaje: 'utilaje', tronsoane: 'progresul', comenzi: 'comenzile', cereri: 'cererile', magazie: 'magazia', alerte: 'alerte' }
+const NUME_SLIDE = { oameni: 'oameni', meteo: 'vremea', raport: 'raportul', alimentari: 'alimentări', utilaje: 'utilaje', tronsoane: 'progresul', comenzi: 'comenzile', cereri: 'cererile', magazie: 'magazia', alerte: 'alerte',
+  contract: 'contractul', situatii: 'situațiile de plată', autorizatii: 'autorizațiile' }
 export function slideuriPicate(d) {
   // „fără șantier legat” e o stare a proiectului, nu o citire eșuată
   return CHEI_SLIDE.filter(k => d?.[k] && !d[k].ok && d[k].eroare !== 'cod fără șantier legat').map(k => NUME_SLIDE[k])
@@ -152,7 +155,9 @@ export async function citesteProiect(client, proiectId) {
 }
 
 // Citește toate slide-urile pentru un proiect. `acum` permite testarea.
-export async function citesteTot(client, proiect, acum = new Date()) {
+// `fila: true` (DOAR fila „📈 Dashboard” din Execuție, nu televizorul): + contractul, autorizațiile oamenilor prezenți și — DOAR cu isOwner === true —
+// situațiile de plată neîncasate (pentru ceilalți citirea nici nu pornește). Televizorul cheamă fără opțiuni: nimic din acestea nu se citește acolo.
+export async function citesteTot(client, proiect, acum = new Date(), { fila = false, isOwner = false } = {}) {
   const azi = ziBucuresti(acum), ieri = adunaZile(azi, -1)
   const siteId = proiect.site_id ?? null
   const faraSite = async () => { throw Object.assign(new Error('fara_site'), { code: 'fără șantier legat' }) }
@@ -224,6 +229,11 @@ export async function citesteTot(client, proiect, acum = new Date()) {
     .gte('data_document', adunaZile(azi, -14)).order('data_document', { ascending: false }).order('id', { ascending: false }).limit(7))
     const r = (d || []).slice(0, 6); r.maiMulte = (d || []).length > 6; return r })
 
+  // doar în filă (NU pe televizor): contractul, autorizațiile, situațiile (doar owner); pornesc împreună cu restul
+  const contractP = fila ? slide(async () => sumarContract(await citesteContract(client, proiect.id), azi)) : null
+  const autorizatiiP = fila ? slide(async () => siteId == null ? faraSite() : autorizatiiLaOameni(await citesteAutorizatii(client, siteId, azi), azi)) : null
+  const situatiiP = fila && isOwner === true ? slide(async () => situatiiNeincasate(await citesteSituatii(client, proiect.id), azi)) : null
+
   // de aici: ce depinde de alte citiri
   const [ultimRaport, alimRand, meteo] = await Promise.all([ultimRaportP, alimRandP, meteoP])
 
@@ -265,10 +275,13 @@ export async function citesteTot(client, proiect, acum = new Date()) {
     return calculeazaAlerte({ docs, active: active.ok ? active.date : [], tipuri, logistica: glob, idsSantier: idList, stauInRaport, meteo: meteoDate, azi })
   })
 
-  const [oameni, raport, tronsoane, comenzi, cereri, magazie] = await Promise.all([oameniP, raportP, tronsoaneP, comenziP, cereriP, magazieP])
+  const [oameni, raport, tronsoane, comenzi, cereri, magazie, contract, autorizatii, situatii] =
+    await Promise.all([oameniP, raportP, tronsoaneP, comenziP, cereriP, magazieP, contractP, autorizatiiP, situatiiP])
   return {
     azi, ieri,
     termen: { data: proiect.data_termen || null, zile: zileRamase(proiect.data_termen ? String(proiect.data_termen).slice(0, 10) : null, azi) },
     oameni, meteo, raport, alimentari, utilaje, tronsoane, comenzi, cereri, magazie, alerte,
+    ...(fila ? { contract, autorizatii } : {}),
+    ...(situatii ? { situatii } : {}),
   }
 }

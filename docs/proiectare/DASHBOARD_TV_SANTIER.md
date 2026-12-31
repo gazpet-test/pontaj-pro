@@ -23,6 +23,14 @@ Aceeași sursă de date (`src/tv/tvDate.js` → `citesteTot`) pentru ecranul TV 
 - Fără date: echipamente împrumutate din magazie pe șantier, termenele jurnalelor / situațiilor de lucrări, consumul de motorină față de normă (rămân în „În curând”).
 - Contul de dispozitiv pentru televizor (drepturi doar cu „da”-ul owner-ului) și pilotul pe un container.
 
+## Pasul 2 (31.12.2026, PR draft, doar ecran / citire) — doar în fila „📈 Dashboard”, NU pe televizor
+- **Suduri și respingeri** (la cerere, buton): pe lucrare și pe tronson — suduri înregistrate, controlate (implicit PA-UT), respinse la primul control, refăcute și acceptate, nerezolvate (cu codul); pe echipă (poansonul) — făcute, controlate, respinse, procent din cele controlate (doar de la 20 de controlate), nerezolvate; acoperirea „sudorul e trecut la X din Y suduri” + rândul „fără sudor trecut”; export Excel. Starea pe sudură = aceeași logică ca arhiva NDT (`starePeSudura`, doar buletine confirmate, aceeași cheie și metodă).
+- **Contract**: termenul, actele adiționale active (număr, data semnării, prelungirea în luni), termenele din fișa Contract (evenimente deschise cu „următorul termen”, depășite cu roșu; termenele de notificare ale contractului ca text). Fără valori în lei.
+- **Situații de plată facturate și neîncasate**: doar owner-ul (citirea nici nu pornește pentru ceilalți); zile de la factură, „data facturii lipsește”.
+- **Autorizații** care expiră în 45 de zile sau au expirat, doar la oamenii prezenți pe șantier în ultimele 14 zile de pontaj; fără citire = „neverificat”, nu zero.
+- **Aprovizionare**: comenzile, cererile și materialele primite într-un singur card; alimentările la final.
+- **Runda 2 (după review)**: o sudură controlată se numără o singură dată pe lucrare și ajunge la exact un loc pe tronson și pe echipă; codul comun mai multor suduri / tronsoane, sau neînregistrat în Izometrie, merge la „neatribuibile” (sumele pe echipe / tronsoane + neatribuibile = lucrarea). Rezultatele contradictorii din arhivă apar „de verificat” pe echipă și în Excel, iar procentul devine interval („între X% și Y%”), nu o cifră sigură. Primul control cu acceptat + respins la aceeași inspecție = „primul control neclar” (nu depinde de id-ul buletinului). Citirea pleacă în paralel (felii de id-uri, cel mult 4 cereri deodată, aceeași verificare cu numărul de pe server) și arată progresul.
+
 ## Ideea
 Un ecran pe proiect, pornit tot timpul în containerul site managerului, cu mai multe file care se rotesc singure: ce se întâmplă azi pe șantier, ce lipsește, ce urmează și ce s-ar putea uita.
 

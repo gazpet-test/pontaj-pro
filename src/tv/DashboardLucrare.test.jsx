@@ -52,6 +52,7 @@ async function monteaza(props, { vizibil = { v: 'visible' } } = {}) {
   const doc = j.window.document
   return {
     text: () => doc.body.textContent, q: s => doc.querySelector(s), qa: s => [...doc.querySelectorAll(s)], asteapta, randeaza, demonteaza,
+    apasa: async s => { await act(async () => { doc.querySelector(s).click() }) },
     vizibilitate: async v => { vizibil.v = v; await act(async () => { doc.dispatchEvent(new j.window.Event('visibilitychange')) }) },
   }
 }
@@ -64,11 +65,13 @@ dom('DashboardLucrare — fila din Execuție', () => {
     const c = clientFals(raspunsuri())
     const m = await monteaza({ proiect: P25, client: c, isOwner: true, reimprospatareMs: 100000 })
     await m.asteapta(30)
-    expect(m.qa('[data-card]').map(x => x.getAttribute('data-card'))).toEqual(['oameni', 'utilaje', 'alerte', 'progres', 'comenzi', 'cereri', 'alimentari', 'vremea', 'raport', 'magazie'])
+    // ordinea din pasul 2: Contract (+ Situații pentru owner), Oameni (+ Autorizații), Utilaje, Alerte, Progres, Suduri, Aprovizionare, Vreme, Raport, Alimentări
+    expect(m.qa('[data-card]').map(x => x.getAttribute('data-card'))).toEqual(['contract', 'situatii', 'oameni', 'autorizatii', 'utilaje', 'alerte', 'progres', 'suduri', 'aprovizionare', 'vremea', 'raport', 'alimentari'])
+    expect(m.qa('[data-card="aprovizionare"] [data-sectiune]').map(x => x.getAttribute('data-sectiune'))).toEqual(['comenzi', 'cereri', 'magazie'])
     expect(m.q('[data-actualizat]').textContent).toMatch(/^Actualizat la \d\d:\d\d$/)
     expect(m.q('[data-card-eroare]')).toBe(null)
     expect(m.q('[data-tronson="1"]').textContent).toContain('12 suduri înregistrate')
-    expect(m.q('[data-card="cereri"]').textContent).toContain('Nicio cerere deschisă.')
+    expect(m.q('[data-sectiune="cereri"]').textContent).toContain('Nicio cerere deschisă.')
     expect(m.q('[data-comanda="3"]').textContent).toContain('fără termen de livrare')
     expect(c.apeluri.every(a => a.metoda === 'select')).toBe(true)
   })
@@ -77,6 +80,9 @@ dom('DashboardLucrare — fila din Execuție', () => {
     const m = await monteaza({ proiect: P25, client: c, isOwner: true, reimprospatareMs: 100000 })
     await m.asteapta(30)
     expect(m.qa('[data-card-eroare]').map(x => x.getAttribute('data-card-eroare'))).toEqual(['comenzi'])
+    // în cardul comun „Aprovizionare” doar secțiunea comenzilor are eroarea; cererile și materialele își arată datele
+    expect(m.q('[data-sectiune="cereri"]').textContent).toContain('Nicio cerere deschisă.')
+    expect(m.q('[data-sectiune="magazie"]').textContent).toContain('Nicio recepție')
     expect(m.q('[data-card="oameni"]').textContent).toContain('3')
     expect(m.q('[data-actualizat]').textContent).toContain('nu s-au putut citi: comenzile')
   })
@@ -128,5 +134,120 @@ dom('DashboardLucrare — fila din Execuție', () => {
       await m3.asteapta(20)
       expect(m3.q('[data-buton-tv]')).toBe(null)
     }
+  })
+})
+
+// ---- Pasul 2: Contract, Situații (doar owner), Autorizații, Suduri la cerere ----
+const sudIzo = (id, nr, poanson) => ({ id, tronson_id: 1, nr, sufix: '', tip_sudura: 'linie', stare: 'aprobata', poanson })
+function raspunsuriSuduri(extra = {}) {
+  const suduri = [sudIzo(1, 1, 'AA/BB'), sudIzo(2, 2, 'bb;aa'), sudIzo(3, 3, null)]
+  return raspunsuri({
+    'rpc:fn_izo_citire': true, 'rpc:fn_sud_drept': true,
+    izo_suduri: suduri, 'izo_suduri#count': st => (st.filtre.some(f => f[1] === 'tip_sudura') ? suduri.length : 12),
+    sud_buletine: [{ id: 1, proiect_id: 25, tronson_id: 1, metoda: 'PA-UT', numar: 'B1', data_buletin: '2026-11-02', stare: 'confirmat' }],
+    sud_buletin_randuri: [
+      { id: 1, buletin_id: 1, stare_cod: 'ok', tronson_nr: 1, nr: 1, sufix: '', refacuta: false, remediere: 0, rezultat: 'respins', data_inspectie: '2026-11-01' },
+      { id: 2, buletin_id: 1, stare_cod: 'ok', tronson_nr: 1, nr: 2, sufix: '', refacuta: false, remediere: 0, rezultat: 'acceptat', data_inspectie: '2026-11-01' },
+    ],
+    'sud_buletin_randuri#count': 2, sud_suduri_eliminate: [], ctc_sudura_executii: [], ctc_sudura_sudori: [], ctc_poansoane: [],
+    ...extra,
+  })
+}
+
+dom('DashboardLucrare — pasul 2 (doar în filă)', () => {
+  it('ne-owner: cardul situațiilor nu există și cererea către situații nu pornește; owner: le vede, cu zilele de la factură', async () => {
+    const sit = [{ id: 1, proiect_id: 25, nr_situatie: 'SL7', luna: 11, an: 2026, status: 'facturata', data_factura: null }]
+    const n = clientFals(raspunsuri({ executie_situatii_plata: sit }))
+    const mn = await monteaza({ proiect: P25, client: n, isOwner: false, reimprospatareMs: 100000 })
+    await mn.asteapta(30)
+    expect(mn.q('[data-card="situatii"]')).toBe(null)
+    expect(n.apeluri.some(a => a.tabel === 'executie_situatii_plata')).toBe(false)
+    const o = clientFals(raspunsuri({ executie_situatii_plata: sit }))
+    const mo = await monteaza({ proiect: P25, client: o, isOwner: true, reimprospatareMs: 100000 })
+    await mo.asteapta(30)
+    expect(mo.q('[data-situatie="1"]').textContent).toContain('data facturii lipsește')
+  })
+  it('contract necompletat: mesajul + butonul spre fila Contract (nu „0 termene”)', async () => {
+    const deschise = []
+    const m = await monteaza({ proiect: P25, client: clientFals(raspunsuri()), isOwner: true, onDeschideFila: f => deschise.push(f), reimprospatareMs: 100000 })
+    await m.asteapta(30)
+    expect(m.q('[data-contract-gol]').textContent).toContain('Termenele din contract nu sunt completate în fila Contract.')
+    expect(m.q('[data-card="contract"]').textContent).not.toMatch(/\b0 termene\b/)
+    await m.apasa('[data-deschide-contract]')
+    expect(deschise).toEqual(['contract'])
+  })
+  it('autorizații: oameni prezenți fără nicio autorizație vizibilă = „neverificat”, nu zero', async () => {
+    const m = await monteaza({ proiect: P25, client: clientFals(raspunsuri({ pontaj_records: [{ id: 1, employee_id: 5, date: '2026-12-30', site_id: 40, check_in: '07:00', norma: null }], v_hr_autorizatii_status: [] })), isOwner: true, reimprospatareMs: 100000 })
+    await m.asteapta(30)
+    expect(m.q('[data-aut-neverificat]').textContent).toContain('neverificat')
+  })
+  it('sudurile se citesc DOAR la cerere (buton), apoi: nerezolvatele cu codul, echipa unică, acoperirea, nota despre echipă', async () => {
+    const c = clientFals(raspunsuriSuduri())
+    const m = await monteaza({ proiect: P25, client: c, isOwner: true, reimprospatareMs: 100000 })
+    await m.asteapta(30)
+    const randuriIzo = () => c.apeluri.filter(a => a.tabel === 'izo_suduri' && !a.optiuni?.head).length
+    expect(randuriIzo()).toBe(0)                                     // la deschiderea filei: doar numărarea progresului, nu rândurile
+    expect(c.apeluri.some(a => a.tabel === 'sud_buletin_randuri')).toBe(false)
+    await m.apasa('[data-calculeaza-suduri]')
+    await m.asteapta(30)
+    expect(randuriIzo()).toBeGreaterThan(0)
+    expect(m.q('[data-nerezolvate]').textContent).toBe('Nerezolvate: T1S1')
+    expect(m.q('[data-acoperire]').textContent).toBe('Sudorul e trecut la 2 din 3 de suduri.')
+    expect(m.q('[data-echipa="AA / BB"]').textContent).toContain('2 făcute · 2 controlate · 1 respinsă')
+    expect(m.q('[data-echipa="AA / BB"]').textContent).toContain('prea puține pentru procent')
+    expect(m.q('[data-echipa="fără sudor trecut"]')).not.toBe(null)
+    expect(m.q('[data-card="suduri"]').textContent).toContain('respingerile sunt ale echipei, nu ale unui om anume')
+    expect(c.apeluri.every(a => a.metoda === 'select' || a.metoda === 'rpc')).toBe(true)
+  })
+  it('r2: „25 făcute · 25 controlate” (fără „de”), neînregistratele pe tronson, rândul „neatribuibile”, procentul interval, progresul la citire', async () => {
+    const suduri = Array.from({ length: 25 }, (_, i) => sudIzo(i + 1, i + 1, 'AA'))
+    const r = (id, nr, rezultat, buletin_id = 1) => ({ id, buletin_id, stare_cod: 'ok', tronson_nr: 1, nr, sufix: '', refacuta: false, remediere: 0, rezultat, data_inspectie: '2026-11-01' })
+    // 25 controlate ale echipei (sudura 1 cu acceptat + respins la aceeași inspecție) + 2 controlate neînregistrate (nr. 90, 91)
+    const randuri = [...suduri.map((s, i) => r(i + 1, s.nr, i < 3 ? 'respins' : 'acceptat')), r(100, 1, 'acceptat', 2), r(101, 90, 'respins'), r(102, 91, 'acceptat')]
+    const buletine = [1, 2].map(id => ({ id, proiect_id: 25, tronson_id: 1, metoda: 'PA-UT', numar: `B${id}`, data_buletin: '2026-11-02', stare: 'confirmat' }))
+    let lent = true
+    const c = clientFals(raspunsuriSuduri({ izo_suduri: suduri, 'izo_suduri#count': st => (st.filtre.some(f => f[1] === 'tip_sudura') ? 25 : 12),
+      sud_buletine: buletine, sud_buletin_randuri: randuri, 'sud_buletin_randuri#count': randuri.length,
+      executie_acte_aditionale: [{ id: 1, proiect_id: 25, numar_act: 'Act aditional nr.1', data_semnare: '2026-10-01', prelungire_luni: 2, activ: true }] }),
+    { intarziere: st => pauza(st.tabel === 'sud_buletin_randuri' && !st.optiuni?.head && lent ? 120 : 0) })
+    const m = await monteaza({ proiect: P25, client: c, isOwner: true, reimprospatareMs: 100000 })
+    // așteptare pe condiție (nu pe un timp fix): suita poate rula lângă altele, pe o mașină încărcată
+    const pana = async (f, max = 3000) => { for (let t = 0; t < max && !f(); t += 20) await m.asteapta(20); return f() }
+    expect(await pana(() => m.q('[data-act="1"]'))).not.toBe(null)
+    expect(m.q('[data-act="1"]').textContent).toContain('Act aditional nr.1')
+    expect(m.q('[data-act="1"]').textContent).not.toContain('Act Act')
+    await m.apasa('[data-calculeaza-suduri]')
+    expect(await pana(() => /suduri 25 din 25 · rânduri de buletin/.test(m.q('[data-progres-suduri]')?.textContent || ''))).toBe(true)
+    lent = false
+    expect(await pana(() => m.q('[data-echipa="AA"]'))).not.toBe(null)
+    const ab = m.q('[data-echipa="AA"]').textContent
+    expect(ab).toContain('25 făcute · 25 controlate · 2 respinse')
+    expect(ab).not.toMatch(/\bde (făcute|controlate|respinse)/)
+    expect(ab).toContain('între 8% și 12%')
+    expect(m.q('[data-echipa="AA"] [data-de-verificat]').textContent).toContain('1 de verificat')
+    expect(m.q('[data-suduri-tronson="1"]').textContent).toContain('27 controlate (din care 2 neînregistrate în Izometrie)')
+    expect(m.q('[data-echipa="neatribuibile"]').textContent).toContain('2 neînregistrate în Izometrie')
+    expect(m.q('[data-prim-neclar]').textContent).toContain('T1S1')
+  })
+  it('sudurile: fără drept pe Izometrie = eroare „neverificat” în card, restul cardurilor rămân', async () => {
+    const m = await monteaza({ proiect: P25, client: clientFals(raspunsuriSuduri({ 'rpc:fn_izo_citire': false })), isOwner: true, reimprospatareMs: 100000 })
+    await m.asteapta(30)
+    await m.apasa('[data-calculeaza-suduri]')
+    await m.asteapta(30)
+    expect(m.q('[data-card-eroare="suduri"]').textContent).toContain('neverificat')
+    expect(m.q('[data-card="oameni"]').textContent).toContain('3')
+  })
+  it('schimbarea proiectului cât se citesc sudurile: rezultatul vechi nu se aplică', async () => {
+    let lent = true
+    const c = clientFals(raspunsuriSuduri(), { intarziere: st => pauza(st.tabel === 'izo_suduri' && lent && !st.optiuni?.head ? 150 : 0) })
+    const m = await monteaza({ proiect: P25, client: c, isOwner: true, reimprospatareMs: 100000 })
+    await m.asteapta(20)
+    await m.apasa('[data-calculeaza-suduri]')
+    await m.asteapta(10)
+    await m.randeaza({ proiect: P26, client: c, isOwner: true, reimprospatareMs: 100000 })
+    await m.asteapta(400)
+    expect(m.q('[data-calculeaza-suduri]')).not.toBe(null)             // proiectul nou: tot „la cerere”, nimic din cel vechi
+    expect(m.q('[data-nerezolvate]')).toBe(null)
+    lent = false
   })
 })

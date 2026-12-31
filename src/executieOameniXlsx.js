@@ -34,8 +34,9 @@ const zzllaaaa = (ymd) => `${ymd.slice(8, 10)}.${ymd.slice(5, 7)}.${ymd.slice(0,
 const cheie = (v) => (v == null ? null : String(v))
 const cmpRo = (a, b) => String(a || '').localeCompare(String(b || ''), 'ro', { sensitivity: 'base', numeric: true })
 
-// Prezență = pontat cu oră de intrare, fără cod de absență și cu șantier (regula din Pontaj: check_in && !norma)
-export const estePrezenta = (r) => !!r && r.check_in != null && r.check_in !== '' && !r.norma && r.site_id != null
+// Prezență = pontat cu oră de intrare, fără cod de absență și cu șantier (regula din Pontaj: check_in && !norma) — definiția unică în lib/pontajPrezenta.js
+import { estePrezenta } from './lib/pontajPrezenta.js'
+export { estePrezenta }
 
 // Șantierele proiectului (o singură definiție, L19): sites.proiect_id = proiectul; chei text
 export function santiereProiect(proiectId, sites) {
