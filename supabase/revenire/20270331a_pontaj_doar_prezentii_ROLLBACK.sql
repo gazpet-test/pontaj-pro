@@ -4,7 +4,7 @@ DO $garda$
 BEGIN
   PERFORM set_config('lock_timeout', '2000ms', true);
   IF to_regclass('public.v_pontaj_personal_santier') IS NULL THEN RAISE EXCEPTION 'PONTAJ_PREZENTI: vederea lipseste'; END IF;
-  IF md5(pg_get_viewdef('public.v_pontaj_personal_santier'::regclass, true)) <> '981ff5753dd718145150b7160a5fbe09' THEN
+  IF md5(pg_get_viewdef('public.v_pontaj_personal_santier'::regclass, true)) <> '9529a3cae8520ae234fa0a090adf336a' THEN
     RAISE EXCEPTION 'PONTAJ_PREZENTI: vederea nu are forma din 20270331a; se verifica de mana';
   END IF;
 END $garda$;

@@ -4,7 +4,9 @@
 --   santierului si precompletarea raportului zilnic de pe telefon arata mai multi oameni decat sunt (o zi cu toti in concediu = zeci de "prezenti").
 -- Ce face: CREATE OR REPLACE pe aceeasi vedere, aceleasi coloane / tipuri / ordine; toate numaratorile (inclusiv total) iau doar randurile cu norma goala
 --   (prezent), regula din src/echipePlan/echipePlanListe.js si instruiriApi.js. O zi in care toti sunt absenti RAMANE rand, cu zerouri: raportul de pe
---   telefon nu cade pe cifrele de ieri cand azi s-a pontat.
+--   telefon nu cade pe cifrele de ieri cand azi s-a pontat. "Goala" = exact ca .trim() din JavaScript (tab, linie noua, spatiu nedespartitor etc.).
+--   Angajatii fara functie completata lipseau din toate meseriile (NULL nu e nici meserie, nici TESA) desi intrau in total; acum intra la "altii", deci
+--   suma meseriilor = total cand functia intra intr-o singura categorie.
 -- NU face: nicio scriere de date (rapoartele deja salvate raman cum sunt), nicio schimbare de drepturi; security_invoker = on pastrat.
 -- Fisa a-e: (a) fara continut extern; (b) nu scrie nimic; (c) drepturile cititorului (security_invoker); (d) cititorii de azi; (e) nimic de confirmat.
 -- Revenire: supabase/revenire/20270331a_pontaj_doar_prezentii_ROLLBACK.sql (vederea de azi, cuvant cu cuvant).
@@ -22,10 +24,10 @@ CREATE OR REPLACE VIEW public.v_pontaj_personal_santier WITH (security_invoker =
 WITH cls AS (
          SELECT pr.site_id,
             pr.date AS data,
-            e.functie,
-            (pr.norma IS NULL OR btrim(pr.norma) = '') AS prezent,
-            e.functie ~~* '%SUDOR%'::text OR e.functie ~~* '%SUDARE%'::text OR e.functie ~~* '%LACATUS%'::text OR e.functie ~~* '%LĂCĂTUS%'::text OR e.functie ~~* '%MASINIST%'::text OR e.functie ~~* '%OPERATOR UTILAJ%'::text OR e.functie ~~* '%MECANIC UTILAJ%'::text OR e.functie ~~* '%EXCAVATOR%'::text OR e.functie ~~* '%BULDO%'::text OR e.functie ~~* '%SOFER%'::text OR e.functie ~~* '%ȘOFER%'::text OR e.functie ~~* '%NECALIFICAT%'::text AS is_trade,
-            e.functie ~~* '%INGINER%'::text OR e.functie ~~* '%RTE%'::text OR e.functie ~~* '%DEVIZE%'::text OR e.functie ~~* '%ECONOMIST%'::text OR e.functie ~~* '%CONTABIL%'::text OR e.functie ~~* '%DIRECTOR%'::text OR e.functie ~~* '%ADMINISTRATOR%'::text OR e.functie ~~* '%REFERENT%'::text OR e.functie ~~* '%MANAGER%'::text OR e.functie ~~* '%SEF SANTIER%'::text OR e.functie ~~* '%SEF DE SANTIER%'::text OR e.functie ~~* '%ȘEF%'::text OR e.functie ~~* '%TEHNICIAN%'::text OR e.functie ~~* '%TOPOGRAF%'::text OR e.functie ~~* '%DESIGNER%'::text OR e.functie ~~* '%CONSILIER%'::text OR e.functie ~~* '%RESURSE UMANE%'::text AS is_tesa
+            COALESCE(e.functie, ''::text) AS functie,
+            (pr.norma IS NULL OR btrim(pr.norma, E' \t\n\x0B\f\r\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF') = '') AS prezent,
+            COALESCE(e.functie, ''::text) ~~* '%SUDOR%'::text OR COALESCE(e.functie, ''::text) ~~* '%SUDARE%'::text OR COALESCE(e.functie, ''::text) ~~* '%LACATUS%'::text OR COALESCE(e.functie, ''::text) ~~* '%LĂCĂTUS%'::text OR COALESCE(e.functie, ''::text) ~~* '%MASINIST%'::text OR COALESCE(e.functie, ''::text) ~~* '%OPERATOR UTILAJ%'::text OR COALESCE(e.functie, ''::text) ~~* '%MECANIC UTILAJ%'::text OR COALESCE(e.functie, ''::text) ~~* '%EXCAVATOR%'::text OR COALESCE(e.functie, ''::text) ~~* '%BULDO%'::text OR COALESCE(e.functie, ''::text) ~~* '%SOFER%'::text OR COALESCE(e.functie, ''::text) ~~* '%ȘOFER%'::text OR COALESCE(e.functie, ''::text) ~~* '%NECALIFICAT%'::text AS is_trade,
+            COALESCE(e.functie, ''::text) ~~* '%INGINER%'::text OR COALESCE(e.functie, ''::text) ~~* '%RTE%'::text OR COALESCE(e.functie, ''::text) ~~* '%DEVIZE%'::text OR COALESCE(e.functie, ''::text) ~~* '%ECONOMIST%'::text OR COALESCE(e.functie, ''::text) ~~* '%CONTABIL%'::text OR COALESCE(e.functie, ''::text) ~~* '%DIRECTOR%'::text OR COALESCE(e.functie, ''::text) ~~* '%ADMINISTRATOR%'::text OR COALESCE(e.functie, ''::text) ~~* '%REFERENT%'::text OR COALESCE(e.functie, ''::text) ~~* '%MANAGER%'::text OR COALESCE(e.functie, ''::text) ~~* '%SEF SANTIER%'::text OR COALESCE(e.functie, ''::text) ~~* '%SEF DE SANTIER%'::text OR COALESCE(e.functie, ''::text) ~~* '%ȘEF%'::text OR COALESCE(e.functie, ''::text) ~~* '%TEHNICIAN%'::text OR COALESCE(e.functie, ''::text) ~~* '%TOPOGRAF%'::text OR COALESCE(e.functie, ''::text) ~~* '%DESIGNER%'::text OR COALESCE(e.functie, ''::text) ~~* '%CONSILIER%'::text OR COALESCE(e.functie, ''::text) ~~* '%RESURSE UMANE%'::text AS is_tesa
            FROM pontaj_records pr
              JOIN employees e ON e.id = pr.employee_id
           WHERE pr.site_id IS NOT NULL
