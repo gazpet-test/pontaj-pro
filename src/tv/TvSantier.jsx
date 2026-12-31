@@ -2,7 +2,7 @@
 // TvSantier.jsx — Dashboard TV în containerul de șantier (MVP, DOAR citire)
 // Ruta: /tv/:proiect (id din Execuție), opțional ?interval=25 (secunde pe slide, 10–120).
 // Bară fixă sus (proiect, termen, oameni azi, vremea acum, alerte, data + ceas), dedesubt slide-uri
-// care se rotesc singure; o alertă roșie întrerupe rotația între două slide-uri cât timp e activă.
+// care se rotesc singure; după un ciclu complet vin ecranele urgente (ITP / RCA expirat, meteo roșu), grupate, cel mult 3 (tvAlerte.js).
 // Datele se reîmprospătează la 2 minute; la cădere de rețea rămân ultimele date, marcate „vechi”.
 // Specificația: docs/proiectare/DASHBOARD_TV_SANTIER.md. Logica: tvRotatie.js + tvDate.js.
 // ════════════════════════════════════════════════════════════════

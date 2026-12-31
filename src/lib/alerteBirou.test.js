@@ -7,7 +7,7 @@ import {
   expirareEfectivaPolita, zilePolita, statusDocumentPersonal, lipsaObligatorii, tipuriPrezentePeAngajat,
 } from './alerteBirou.js'
 import { alerteFlota, ultimulDocumentPeTip } from '../adminAlerte.js'
-import { alerteDinDocumente } from '../tv/tvDate.js'
+import { calculeazaAlerte } from '../tv/tvAlerte.js'
 import { marcheazaDubluri, bazaRandului, MSG_DUBLURA, MSG_DUBLURA_LOT, MSG_MARIME } from './hrImportDubluri.js'
 
 const sursa = cale => readFileSync(new URL(cale, import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
@@ -275,7 +275,7 @@ describe('D12 — documentele flotei', () => {
     expect(ultimulDocumentPeTip([vechiFlag, nouFaraData]).map(d => d.id)).toEqual([5])
     expect(ultimulDocumentPeTip([nouFaraData, vechiFlag]).map(d => d.id)).toEqual([5])
     expect(alerteFlota([vechiFlag, nouFaraData], activ, tipuri, azi).map(a => [a.id, a.priority])).toEqual([['flota:5', 'missing']])   // „valabilitatea nu poate fi stabilită”
-    // același caz pe TV (alerteDinDocumente trece prin alerteFlota): alerta apare
+    // același caz pe TV (calculeazaAlerte trece prin alerteFlota): alerta apare
     // documentul NOU cu flagul bifat de om tace, ca înainte; cel vechi fără dată nu-l contrazice
     const nouFlagOm = { id: 6, active_id: 7, tip_id: 4, data_expirare: null, fara_expirare: true }
     expect(ultimulDocumentPeTip([nouFaraData, nouFlagOm]).map(d => d.id)).toEqual([6])
@@ -295,8 +295,11 @@ describe('D12 — documentele flotei', () => {
     expect(alerteFlota([vechiValabil, nouFaraData, { ...siMaiNou, fara_expirare: true }], activ, tipuri, azi)).toEqual([])
     // reînnoirea DATATĂ a documentului nou (același RCA citit a doua oară, cu dată) îl scoate din „de stabilit”
     expect(alerteFlota([vechiValabil, nouFaraData, { id: 13, active_id: 7, tip_id: 4, data_expirare: '2027-12-01' }], activ, tipuri, azi)).toEqual([])
-    // același caz pe TV (alerteDinDocumente trece prin alerteFlota)
-    expect(alerteDinDocumente([vechiValabil, nouFaraData], activ, tipuri, azi).map(a => [a.id, a.prioritate])).toEqual([['flota:9', 'attention']])   // TV: „missing” se arată galben
+    // același caz pe TV + fila „Dashboard” (calculeazaAlerte trece prin alerteFlota, 31.12.2026): „de stabilit” apare pe slide-ul „Alerte”,
+    // grupat, galben (attention), NU pe tot ecranul
+    const tv = calculeazaAlerte({ docs: [vechiValabil, nouFaraData], active: activ, tipuri, idsSantier: [7], azi })
+    expect(tv.grupuri.map(g => [g.titlu, g.nr, g.prioritate, g.urgent])).toEqual([['RCA: fără dată de expirare', 1, 'attention', false]])
+    expect(tv.urgente).toEqual([])
   })
   it('Jakarinos r7 P2: două documente datate cu ACEEAȘI expirare → câștigă id-ul mai mare (în orice ordine), deci un document nedatat intermediar e ascuns de reînnoirea datată mai nouă', () => {
     const vechi = { id: 1, active_id: 7, tip_id: 4, data_expirare: '2027-06-01' }
