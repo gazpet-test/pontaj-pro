@@ -49,24 +49,28 @@ export function slideuriInRotatie(slideuri) {
 // Starea rotației: { tip: 'slide' | 'alerta', slide: index, alerta: index, dupaSlide: bool }
 export const STARE_INITIALA = { tip: 'slide', slide: 0, alerta: 0 }
 
-// Pasul următor. Regula: după fiecare slide normal, dacă există alerte roșii active, vine UNA dintre ele
-// (pe rând, circular); apoi rotația continuă cu slide-ul următor. O alertă rezolvată între timp dispare
-// la următoarea reîmprospătare, fără să blocheze rotația.
+// Pasul următor (regula din 31.12.2026): ecranele urgente (grupate, cel mult 3) vin DUPĂ UN CICLU COMPLET de slide-uri, fiecare
+// o singură dată, apoi rotația o ia de la primul slide: S0 S1 … S(n-1) A0 A1 A2 S0 … (înainte: o alertă după FIECARE slide —
+// 31 de alerte roșii pe o lucrare = nu se mai uita nimeni). O alertă rezolvată între timp dispare la următoarea reîmprospătare.
 export function pasUrmator(stare, nrSlideuri, nrAlerte) {
   const n = Math.max(0, nrSlideuri | 0), a = Math.max(0, nrAlerte | 0)
   const s = stare || STARE_INITIALA
   if (n === 0) return a > 0 ? { tip: 'alerta', slide: 0, alerta: ((s.tip === 'alerta' ? s.alerta + 1 : s.alerta) % a + a) % a } : STARE_INITIALA
   const slideCurent = ((s.slide | 0) % n + n) % n
-  if (s.tip === 'slide' && a > 0) return { tip: 'alerta', slide: slideCurent, alerta: ((s.alerta | 0) % a + a) % a }
-  // de pe o alertă (sau fără alerte): slide-ul următor; contorul de alerte avansează doar după ce s-a arătat una
-  return { tip: 'slide', slide: (slideCurent + 1) % n, alerta: s.tip === 'alerta' ? (s.alerta | 0) + 1 : (s.alerta | 0) }
+  if (s.tip === 'slide') {
+    if (slideCurent === n - 1 && a > 0) return { tip: 'alerta', slide: slideCurent, alerta: 0 }   // capătul ciclului → urgentele
+    return { tip: 'slide', slide: (slideCurent + 1) % n, alerta: 0 }
+  }
+  const urm = (s.alerta | 0) + 1
+  if (urm < a) return { tip: 'alerta', slide: slideCurent, alerta: urm }
+  return { tip: 'slide', slide: 0, alerta: 0 }   // toate urgentele arătate o dată → ciclul nou
 }
 
-// Normalizează starea când listele s-au schimbat (reîmprospătare): o alertă dispărută nu rămâne pe ecran.
+// Normalizează starea când listele s-au schimbat (reîmprospătare): o alertă dispărută nu rămâne pe ecran și nu se repetă.
 export function normalizeazaStare(stare, nrSlideuri, nrAlerte) {
   const s = stare || STARE_INITIALA
   const n = Math.max(0, nrSlideuri | 0), a = Math.max(0, nrAlerte | 0)
-  if (s.tip === 'alerta' && a === 0) return { tip: 'slide', slide: n ? ((s.slide | 0) + 1) % n : 0, alerta: 0 }
+  if (s.tip === 'alerta' && (a === 0 || (n > 0 && (s.alerta | 0) >= a))) return { tip: 'slide', slide: 0, alerta: 0 }
   return {
     tip: s.tip === 'alerta' ? 'alerta' : 'slide',
     slide: n ? ((s.slide | 0) % n + n) % n : 0,

@@ -67,11 +67,19 @@ describe('rotația', () => {
   it('fără alerte: slide-urile pe rând, circular', () => {
     expect(secventa(7, 3, 0)).toEqual(['S0', 'S1', 'S2', 'S0', 'S1', 'S2', 'S0'])
   })
-  it('o alertă roșie apare după FIECARE slide', () => {
-    expect(secventa(6, 3, 1)).toEqual(['S0', 'A0', 'S1', 'A0', 'S2', 'A0'])
+  // regula din 31.12.2026: urgentele vin DUPĂ UN CICLU COMPLET, fiecare o singură dată (înainte: după FIECARE slide)
+  it('o urgentă apare o singură dată pe ciclu, după ultimul slide — nu după fiecare slide', () => {
+    expect(secventa(9, 3, 1)).toEqual(['S0', 'S1', 'S2', 'A0', 'S0', 'S1', 'S2', 'A0', 'S0'])
   })
-  it('mai multe alerte se arată pe rând, una între două slide-uri', () => {
-    expect(secventa(10, 2, 3)).toEqual(['S0', 'A0', 'S1', 'A1', 'S0', 'A2', 'S1', 'A0', 'S0', 'A1'])
+  it('mai multe urgente (max. 3 ecrane) se arată una după alta la capătul ciclului, apoi rotația reia de la primul slide', () => {
+    expect(secventa(12, 2, 3)).toEqual(['S0', 'S1', 'A0', 'A1', 'A2', 'S0', 'S1', 'A0', 'A1', 'A2', 'S0', 'S1'])
+  })
+  it('proba inversă: într-un ciclu complet nicio urgentă nu apare de două ori și numărul de ecrane urgente = numărul lor', () => {
+    for (const [n, a] of [[8, 1], [8, 3], [1, 2], [5, 0]]) {
+      const s = secventa(n + a, n, a)
+      expect(s.filter(x => x.startsWith('A')).sort()).toEqual(Array.from({ length: a }, (_, i) => `A${i}`))
+      expect(s.filter(x => x.startsWith('S'))).toHaveLength(n)
+    }
   })
   it('fără niciun slide, alertele se rotesc între ele', () => {
     let s = pasUrmator(STARE_INITIALA, 0, 2)
@@ -81,16 +89,22 @@ describe('rotația', () => {
     expect(pasUrmator(s, 0, 0)).toEqual(STARE_INITIALA)
   })
   it('index în afara listei (lista s-a micșorat) nu blochează', () => {
-    expect(pasUrmator({ tip: 'slide', slide: 7, alerta: 9 }, 3, 2)).toEqual({ tip: 'alerta', slide: 1, alerta: 1 })
+    expect(pasUrmator({ tip: 'slide', slide: 7, alerta: 9 }, 3, 2)).toEqual({ tip: 'slide', slide: 2, alerta: 0 })
+    expect(pasUrmator({ tip: 'slide', slide: 8, alerta: 9 }, 3, 2)).toEqual({ tip: 'alerta', slide: 2, alerta: 0 })
+    expect(pasUrmator({ tip: 'alerta', slide: 2, alerta: 7 }, 3, 2)).toEqual({ tip: 'slide', slide: 0, alerta: 0 })
   })
 })
 
 describe('reîmprospătarea în timpul rotației', () => {
-  it('alerta rezolvată dispare imediat și rotația merge mai departe', () => {
-    expect(normalizeazaStare({ tip: 'alerta', slide: 1, alerta: 0 }, 3, 0)).toEqual({ tip: 'slide', slide: 2, alerta: 0 })
+  it('urgenta rezolvată dispare imediat și rotația reia ciclul', () => {
+    expect(normalizeazaStare({ tip: 'alerta', slide: 2, alerta: 0 }, 3, 0)).toEqual({ tip: 'slide', slide: 0, alerta: 0 })
+  })
+  it('urgentele rămase s-au arătat deja (lista s-a micșorat): nu se repetă, ciclul reia', () => {
+    expect(normalizeazaStare({ tip: 'alerta', slide: 2, alerta: 2 }, 3, 2)).toEqual({ tip: 'slide', slide: 0, alerta: 0 })
+    expect(normalizeazaStare({ tip: 'alerta', slide: 2, alerta: 1 }, 3, 2)).toEqual({ tip: 'alerta', slide: 2, alerta: 1 })
   })
   it('indexurile se aduc în plajă', () => {
-    expect(normalizeazaStare({ tip: 'alerta', slide: 5, alerta: 4 }, 3, 2)).toEqual({ tip: 'alerta', slide: 2, alerta: 0 })
+    expect(normalizeazaStare({ tip: 'slide', slide: 5, alerta: 0 }, 3, 2)).toEqual({ tip: 'slide', slide: 2, alerta: 0 })
     expect(normalizeazaStare({ tip: 'slide', slide: 5, alerta: 0 }, 0, 0)).toEqual({ tip: 'slide', slide: 0, alerta: 0 })
   })
 })

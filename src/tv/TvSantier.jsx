@@ -14,7 +14,9 @@ import {
   intervalDinParam, culoareTermen, alerteCareIntrerup, slideuriInRotatie, pasUrmator, normalizeazaStare,
   durataPas, stareDate, STARE_INITIALA, REIMPROSPATARE_MS,
 } from './tvRotatie.js'
-import { citesteProiect, citesteTot, combinaCuVechi, slideuriPicate } from './tvDate.js'
+import { citesteProiect, citesteTot, combinaCuVechi, slideuriPicate, mesajOameniZero } from './tvDate.js'
+import { TRONSOANE_PE_TV, textSuduri, textLungime } from './tvProgres.js'
+import { fmtZiScurt } from './tvComenzi.js'
 
 // Temă întunecată, contrast mare (citit de la 3–5 m)
 const G = { bg: '#0B0F14', surface: '#141A22', card: '#1B232D', border: '#2C3744', text: '#F2F6FA', muted: '#A9B6C3', dim: '#7C8A98',
@@ -65,7 +67,7 @@ function MarcajVechi({ r }) {
 function SlideOameni({ r }) {
   if (!r?.ok) return <Eroare r={r} />
   const d = r.date
-  if (!d.total) return <Gol>Nimeni pontat azi pe acest șantier (încă).</Gol>
+  if (!d.total) return <Gol>{mesajOameniZero(d)}</Gol>
   return (
     <div style={{ display: 'flex', gap: '5vw', alignItems: 'center', flex: 1 }}>
       <div style={{ textAlign: 'center' }}><div style={{ ...S.cifraUriasa, color: G.green }}>{d.total}</div><div style={{ ...S.text, ...S.muted }}>oameni azi</div></div>
@@ -152,7 +154,9 @@ function SlideUtilaje({ r }) {
       </div>
       {d.probleme.slice(0, 4).map((u, i) => <div key={i} style={S.rand}><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{u.nume}</span><span style={{ color: u.stare === 'defect' ? G.red : G.yellow, whiteSpace: 'nowrap' }}>{u.stare === 'defect' ? `defect${u.motiv ? ': ' + u.motiv.slice(0, 40) : ''}` : u.stare === 'service' ? 'în service' : u.stare === 'deep_sleep' ? 'deep sleep' : 'stare necunoscută'}</span></div>)}
       {d.probleme.length > 4 && <div data-mai-multe="utilaje" style={{ fontSize: '2.2vh', color: G.yellow }}>și încă {d.probleme.length - 4} utilaje cu probleme / stare necunoscută</div>}
-      <div style={{ fontSize: '2vh', color: G.dim }}>Din raportul de lucru din {fmtZi(d.dinData)} și starea din Logistică.</div>
+      {d.vechimeZile > 3
+        ? <div data-utilaje-vechi="1" style={{ fontSize: '2.4vh', color: G.yellow }}>⚠ Lista e din raportul din {fmtZiScurt(d.dinData)} ({d.vechimeZile} zile în urmă); poate nu mai e la zi.</div>
+        : <div style={{ fontSize: '2vh', color: G.dim }}>Din raportul de lucru din {fmtZi(d.dinData)} și starea din Logistică.</div>}
     </div>
   )
 }
@@ -164,12 +168,57 @@ function SlideTronsoane({ r }) {
   if (!r?.ok) return <Eroare r={r} />
   const d = r.date
   if (!d.nr) return <Gol>Proiectul nu are tronsoane definite în Execuție.</Gol>
+  const L = textLungime(d.km), Su = textSuduri(d.suduri)
+  // pe TV: primele câteva tronsoane nefinalizate + „încă N”; toate sunt în fila „Dashboard” din Execuție
+  const deArata = d.tronsoane.filter(t => t.status !== 'finalizat')
+  const rest = deArata.length - TRONSOANE_PE_TV
+  const linie = (et, x, cul) => (
+    <div><div style={{ ...S.rand, borderBottom: 'none' }}><span>{et}</span><b data-progres={et}>{x.valoare} <span style={{ ...S.muted, fontWeight: 400, fontSize: '3vh' }}>{x.detaliu}</span></b></div>{x.pct != null && <Bara pct={x.pct} cul={cul} />}</div>
+  )
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '2.6vh' }}>
-      <div><div style={{ ...S.rand, borderBottom: 'none' }}><span>Lungime finalizată</span><b>{d.km.pct == null ? '—' : `${d.km.pct}%`} <span style={{ ...S.muted, fontWeight: 400 }}>({fmtNr(d.km.finalizat, 2)} din {fmtNr(d.km.total, 2)} km)</span></b></div><Bara pct={d.km.pct} cul={G.green} /></div>
-      <div><div style={{ ...S.rand, borderBottom: 'none' }}><span>Suduri executate</span><b>{d.suduri.pct == null ? '—' : `${d.suduri.pct}%`} <span style={{ ...S.muted, fontWeight: 400 }}>({fmtNr(d.suduri.exec)} din {fmtNr(d.suduri.plan)})</span></b></div><Bara pct={d.suduri.pct} cul={G.blue} /></div>
-      {d.inLucru.slice(0, 4).map((t, i) => <div key={i} style={S.rand}><span>{t.cod}</span><span style={S.muted}>{t.status}{t.pct != null ? ` · suduri ${t.pct}%` : ''}</span></div>)}
-      {d.inLucru.length + (d.inLucruRest || 0) > 4 && <div data-mai-multe="tronsoane" style={{ fontSize: '2.2vh', color: G.dim }}>și încă {d.inLucru.length + (d.inLucruRest || 0) - 4} tronsoane în lucru</div>}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '2.2vh' }}>
+      {linie('Lungime finalizată', L, G.green)}
+      {linie('Suduri', Su, G.blue)}
+      {deArata.slice(0, TRONSOANE_PE_TV).map(t => <div key={t.id} style={S.rand}><span>{t.cod}</span><span style={S.muted}>{t.text}{t.pct != null ? ` · ${t.pct}% din plan` : ''}</span></div>)}
+      {rest > 0 && <div data-mai-multe="tronsoane" style={{ fontSize: '2.2vh', color: G.dim }}>și încă {rest} tronsoane nefinalizate</div>}
+    </div>
+  )
+}
+
+function SlideComenzi({ r }) {
+  if (!r?.ok) return <Eroare r={r} />
+  const d = r.date, s = d.sumar
+  const box = (n, et, cul) => <div style={{ flex: 1, textAlign: 'center', background: G.card, borderRadius: '1.4vh', padding: '1.4vh 0.6vw' }}><div style={{ fontSize: '7vh', fontWeight: 900, color: n ? cul : G.dim }}>{n}</div><div style={{ fontSize: '2.4vh', ...S.muted }}>{et}</div></div>
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '2vh' }}>
+      <div style={{ display: 'flex', gap: '1.2vw' }}>
+        {box(s.in_aprobare, 'în aprobare', G.yellow)}{box(s.emisa, 'comandate, în așteptare', G.blue)}{box(s.in_tranzit, 'pe drum', G.blue)}
+        {box(s.ajunsa, 'ajunse, nerecepționate', G.yellow)}{box(s.receptionate30, 'recepționate / în stoc (30 de zile)', G.green)}
+      </div>
+      {!d.lista.length ? <Gol>Nicio comandă deschisă către furnizori.</Gol> : d.lista.slice(0, 5).map(c => (
+        <div key={c.id} style={{ ...S.rand, fontSize: '3.2vh' }}>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.numar} · {c.furnizor}{c.data ? ` · ${fmtZiScurt(c.data)}` : ''}</span>
+          <span style={{ whiteSpace: 'nowrap', color: c.intarziata ? G.red : G.muted }}>{c.stadiu} · {c.intarziata ? `întârziată ${c.zileIntarziere} z` : c.livrare ? `livrare ${fmtZiScurt(c.livrare)}` : 'fără termen de livrare'}</span>
+        </div>
+      ))}
+      {d.lista.length > 5 && <div data-mai-multe="comenzi" style={{ fontSize: '2.2vh', color: G.dim }}>și încă {d.lista.length - 5} comenzi deschise</div>}
+    </div>
+  )
+}
+
+function SlideCereri({ r }) {
+  if (!r?.ok) return <Eroare r={r} />
+  const d = r.date
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.6vh' }}>
+      <div style={{ ...S.text, ...S.muted }}>{d.deschise.length} deschise{d.depasite ? ` · ${d.depasite} cu termenul depășit` : ''} · {d.finalizate30} finalizate (cereri din ultimele 30 de zile)</div>
+      {!d.deschise.length ? <Gol>Nicio cerere deschisă.</Gol> : d.deschise.slice(0, MAX_RANDURI).map(c => (
+        <div key={c.id} style={S.rand}>
+          <span>{c.numar}{c.creata ? ` · ${fmtZiScurt(c.creata)}` : ''}</span>
+          <span style={{ whiteSpace: 'nowrap', color: c.depasit ? G.red : G.muted }}>{c.stadiu}{c.depasit ? ` · termen depășit cu ${c.zileDepasire} z` : c.termen ? ` · termen ${fmtZiScurt(c.termen)}` : ''}</span>
+        </div>
+      ))}
+      {d.deschise.length > MAX_RANDURI && <div data-mai-multe="cereri" style={{ fontSize: '2.2vh', color: G.dim }}>și încă {d.deschise.length - MAX_RANDURI} cereri deschise</div>}
     </div>
   )
 }
@@ -192,15 +241,21 @@ function SlideMagazie({ r }) {
   )
 }
 
+// Slide-ul „Alerte”: TOATE alertele, grupate pe tip, cu numărul de utilaje (nu câte un rând pe alertă)
 function SlideAlerte({ r }) {
   if (!r?.ok) return <Eroare r={r} />
-  const d = r.date || []
-  if (!d.length) return <div style={{ ...S.text, color: G.green, fontSize: '6vh' }}>✓ Nicio alertă deschisă.</div>
+  const g = r.date?.grupuri || []
+  if (!g.length) return <div style={{ ...S.text, color: G.green, fontSize: '6vh' }}>✓ Nicio alertă deschisă.</div>
   const cul = p => p === 'critical' ? G.red : p === 'week' ? G.yellow : G.muted
   return (
     <div>
-      {d.slice(0, MAX_RANDURI).map(a => <div key={a.id} style={{ ...S.rand, justifyContent: 'flex-start' }}><span style={{ color: cul(a.prioritate) }}>●</span><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.titlu}</span></div>)}
-      {d.length > MAX_RANDURI && <div style={{ ...S.text, ...S.muted, marginTop: '1vh' }}>+ încă {d.length - MAX_RANDURI}</div>}
+      {g.slice(0, MAX_RANDURI).map(a => (
+        <div key={a.cheie} data-grup-alerta={a.cheie} style={S.rand}>
+          <span style={{ display: 'flex', gap: '1vw', minWidth: 0 }}><span style={{ color: cul(a.prioritate) }}>●</span><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.titlu}</span></span>
+          <b style={{ whiteSpace: 'nowrap' }}>{a.nr}</b>
+        </div>
+      ))}
+      {g.length > MAX_RANDURI && <div style={{ ...S.text, ...S.muted, marginTop: '1vh' }}>+ încă {g.length - MAX_RANDURI} tipuri de alerte</div>}
     </div>
   )
 }
@@ -217,18 +272,17 @@ function SlideInCurand({ elemente }) {
 function AlertaPeTotEcranul({ a, index, total }) {
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', textAlign: 'center', background: '#5A1114', padding: '4vh 5vw', gap: '3vh' }}>
-      <div style={{ fontSize: '4vh', letterSpacing: '0.2em', color: '#FFD7D5' }}>⚠ ALERTĂ{total > 1 ? ` ${index + 1} / ${total}` : ''}</div>
-      <div style={{ fontSize: '8vh', fontWeight: 900, lineHeight: 1.15, color: '#FFFFFF' }}>{a.titlu}</div>
-      {a.detaliu && <div style={{ fontSize: '3.6vh', color: '#FFD7D5', maxWidth: '80vw' }}>{a.detaliu}</div>}
+      <div style={{ fontSize: '4vh', letterSpacing: '0.2em', color: '#FFD7D5' }}>⚠ URGENT{total > 1 ? ` ${index + 1} / ${total}` : ''}</div>
+      <div data-ecran-urgent={a.id} style={{ fontSize: '8vh', fontWeight: 900, lineHeight: 1.15, color: '#FFFFFF' }}>{a.titlu}</div>
+      {(a.elemente || []).length > 0 && <div style={{ fontSize: '4.4vh', color: '#FFD7D5', maxWidth: '85vw', lineHeight: 1.35 }}>{a.elemente.join(' · ')}{a.rest > 0 ? ` · și încă ${a.rest}` : ''}</div>}
       <div style={{ fontSize: '2.4vh', color: '#FFB3AE' }}>Dispare de pe ecran după ce se rezolvă în ERP.</div>
     </div>
   )
 }
 
 // Slide-urile cerute de spec care nu au încă sursă în ERP (sau nu sunt legate de șantier)
+// (comenzile către furnizori și cererile de pe șantier au devenit slide-uri reale pe 31.12.2026)
 const IN_CURAND = [
-  'Comenzi achiziții pentru proiect',
-  'Comenzi / cereri ale managerului de proiect',
   'Echipamente din magazie împrumutate (pe șantier)',
   'Jurnale de șantier și situații de lucrări (termene)',
   'Consum de motorină față de normă',
@@ -242,6 +296,8 @@ export function construiesteSlideuri(date) {
     { id: 'raport', titlu: `📋 Raportul de lucru · ${fmtZi(date.ieri)}`, render: () => <SlideRaport r={date.raport} ieri={date.ieri} />, r: date.raport },
     { id: 'utilaje', titlu: '🚜 Utilaje', render: () => <SlideUtilaje r={date.utilaje} />, r: date.utilaje },
     { id: 'tronsoane', titlu: '📏 Progres pe tronsoane', render: () => <SlideTronsoane r={date.tronsoane} />, r: date.tronsoane },
+    { id: 'comenzi', titlu: '🛒 Comenzi către furnizori', render: () => <SlideComenzi r={date.comenzi} />, r: date.comenzi },
+    { id: 'cereri', titlu: '📝 Cereri de pe șantier', render: () => <SlideCereri r={date.cereri} />, r: date.cereri },
     { id: 'magazie', titlu: '📦 Magazia șantierului · materiale primite', render: () => <SlideMagazie r={date.magazie} />, r: date.magazie },
     { id: 'alerte', titlu: '🔔 Alerte', render: () => <SlideAlerte r={date.alerte} />, r: date.alerte },
     ...IN_CURAND.map((t, i) => ({ id: `curand_${i}`, titlu: t, inCurand: true })),
@@ -314,7 +370,8 @@ export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS, timeou
   useEffect(() => { const t = setInterval(() => setAcumMs(Date.now()), 30000); return () => clearInterval(t) }, [])
 
   const slideuri = useMemo(() => date ? construiesteSlideuri(date) : [], [date])
-  const alerteRosii = useMemo(() => alerteCareIntrerup(date?.alerte?.ok ? date.alerte.date : []), [date])
+  // ecranele urgente (grupate, cel mult 3) — doar din alerte citite ACUM (alertele nu se păstrează „vechi”)
+  const alerteRosii = useMemo(() => alerteCareIntrerup(date?.alerte?.ok ? date.alerte.date.urgente : []), [date])
 
   // listele s-au schimbat (reîmprospătare) → starea se aduce în plajă; o alertă rezolvată dispare imediat
   useEffect(() => { setStare(s => normalizeazaStare(s, slideuri.length, alerteRosii.length)) }, [slideuri.length, alerteRosii.length])
@@ -344,7 +401,8 @@ export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS, timeou
   const curent = r => r?.ok && !r.vechi
   const oameniAzi = curent(date.oameni) ? date.oameni.date.total : null
   const m = curent(date.meteo) ? date.meteo.date : null
-  const nrAlerte = curent(date.alerte) ? date.alerte.date.length : null
+  const nrUrgente = curent(date.alerte) ? date.alerte.date.nrUrgente : null
+  const nrAlerte = curent(date.alerte) ? date.alerte.date.nrTotal : null
   const peAlerta = stare.tip === 'alerta' && alerteRosii.length > 0
   const sl = slideuri[stare.slide] || slideuri[0]
 
@@ -368,9 +426,11 @@ export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS, timeou
           <div style={S.etichetaMica}>Vremea acum</div>
           <div style={S.valoareMare}>{m?.curent ? `${iconMeteo(m.curent.icon)} ${Math.round(m.curent.temp)}°` : '—'}</div>
         </div>
-        <div style={{ ...S.celula, background: alerteRosii.length ? '#5A1114' : G.card }}>
-          <div style={S.etichetaMica}>Alerte</div>
-          <div data-bara-alerte="1" style={{ ...S.valoareMare, color: alerteRosii.length ? '#FFFFFF' : nrAlerte ? G.yellow : G.green }}>{nrAlerte == null ? '—' : nrAlerte}</div>
+        {/* „N urgente”, dedesubt mic „din M”; roșu DOAR când N > 0; eroarea de citire = „—”, nu „0” */}
+        <div data-bara-rosu={nrUrgente > 0 ? '1' : '0'} style={{ ...S.celula, background: nrUrgente > 0 ? '#5A1114' : G.card }}>
+          <div style={S.etichetaMica}>Urgente</div>
+          <div data-bara-alerte="1" style={{ ...S.valoareMare, color: nrUrgente > 0 ? '#FFFFFF' : nrUrgente == null ? G.text : G.green }}>{nrUrgente == null ? '—' : nrUrgente}</div>
+          <div data-bara-alerte-total="1" style={{ fontSize: '1.8vh', color: nrUrgente > 0 ? '#FFD7D5' : G.muted }}>{nrAlerte == null ? 'alerte necitite' : `din ${nrAlerte} alerte`}</div>
         </div>
         <Ceas />
       </div>
