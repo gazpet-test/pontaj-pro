@@ -4,6 +4,25 @@ Stare: temă, cerută de Răzvan pe 10.12.2026 (televizoare mari comandate pentr
 
 MVP: PR #1379 (draft, Rocky, 11.12.2026) — ecranul `/tv/<proiect>`, slide-uri cu date pentru oameni, alimentări, vreme, raportul de ieri, utilaje, progres; dezbaterea formei luni 14.12.
 
+## Stadiu la 31.12.2026 — „Dashboard pe lucrare” (PR #1565, draft, doar ecran / citire)
+Aceeași sursă de date (`src/tv/tvDate.js` → `citesteTot`) pentru ecranul TV și pentru fila nouă „📈 Dashboard” din Execuție.
+
+**Gata:**
+- **Oameni**: „Nimeni prezent azi pe șantier (toți pontați absenți)” (rând cu zerouri) ≠ „Nimeni pontat azi (încă)” (fără rând). Corecția vederii `v_pontaj_personal_santier` (doar prezenții) se face separat, în BD.
+- **Progres din sudurile reale**: `izo_suduri` numărate pe server (linie + cuplare, declarată + aprobată), pe proiect și pe tronson; fără „0%” fals, fără „neînceput” cu suduri, „suduri neînregistrate” când nu e nimic (zero poate veni și din drepturi). Lungimea finalizată din statusul fișei, cu nota „finalizarea tronsoanelor nu e completată în fișă”. TV: primele 4 + „încă N”; fila: toate.
+- **Comenzi către furnizori** (filele 4): sumar pe stadii + lista celor deschise, cele mai vechi întâi, cu livrarea estimată / „fără termen de livrare” / „întârziată N zile”. Fără prețuri, sume, valute, note.
+- **Cereri de pe șantier** (fila 5): deschise cu stadiul + finalizate (cereri din ultimele 30 de zile). Necesarul săptămânal nu intră (stadiul lui nu e ținut la zi).
+- **Alerte, regula nouă** (`src/tv/tvAlerte.js`): pe tot ecranul doar ITP / RCA expirat la utilajele de pe șantier care nu stau + avertizarea meteo roșie (doar dacă sursa dă nivelul); grupate, cel mult 3 ecrane, o dată după un ciclu complet de slide-uri; restul grupat pe slide-ul „Alerte”. Bara: „N urgente / din M”.
+- **Fila „📈 Dashboard” în Execuție**, lângă „Echipe”: toate cardurile pe o pagină, se strânge pe telefon (360 px fără derulare orizontală), reîmprospătare la 5 minute doar cât e vizibilă, eroare pe card, „📺 Deschide pe televizor” pentru cine are acces la ruta TV. Utilajele spun data raportului din care vine lista (peste 3 zile: avertizare).
+
+**Lipsește / urmează:**
+- Vederea `v_pontaj_personal_santier` reparată în BD (coordonatoarea) — până atunci „Oameni azi” poate număra și absenții.
+- Avertizările meteo nu au încă nivel (cod galben / portocaliu / roșu) în `meteo_cache` → nicio avertizare meteo nu ajunge pe tot ecranul până nu-l scrie sincronizarea meteo.
+- Planul de suduri pe tronson (`nr_suduri_plan`) necompletat → procentul de suduri lipsește; statusul tronsoanelor („finalizat”) necompletat → lungimea finalizată lipsește.
+- Recepționate „în ultimele 30 de zile” și cereri „finalizate în ultimele 30 de zile” se numără după data emiterii / creării (nu există încă dată de recepție / finalizare citită de ecran).
+- Fără date: echipamente împrumutate din magazie pe șantier, termenele jurnalelor / situațiilor de lucrări, consumul de motorină față de normă (rămân în „În curând”).
+- Contul de dispozitiv pentru televizor (drepturi doar cu „da”-ul owner-ului) și pilotul pe un container.
+
 ## Ideea
 Un ecran pe proiect, pornit tot timpul în containerul site managerului, cu mai multe file care se rotesc singure: ce se întâmplă azi pe șantier, ce lipsește, ce urmează și ce s-ar putea uita.
 
@@ -34,7 +53,7 @@ Un ecran pe proiect, pornit tot timpul în containerul site managerului, cu mai 
 Propunerea coordonatoarei, de discutat în dezbatere:
 - **Bară fixă sus**, mereu vizibilă: zile rămase până la termen (mare, colorată: verde > 30, galben 10–30, roșu < 10), oameni pe șantier azi, vremea acum, numărul de alerte deschise, ceasul.
 - **Slide-uri care se rotesc** dedesubt (20–30 s fiecare): câte unul pe filă (oameni, alimentări, comenzi, magazie, utilaje, raport de ieri, calitate...).
-- **Alertele întrerup rotația**: o alertă roșie (ex. „azi e ultima zi pentru situația de lucrări”, „ITP expirat la utilajul X de pe șantier”, „termen de notificare a revendicării în 3 zile”) apare pe tot ecranul, între slide-uri, până se rezolvă în ERP sau până o confirmă MP-ul din ERP / telefon.
+- **Alertele întrerup rotația** (înlocuit pe 31.12.2026 de regula din „Stadiu”: doar ITP / RCA expirat + meteo roșu, grupate, o dată pe ciclu): o alertă roșie (ex. „azi e ultima zi pentru situația de lucrări”, „ITP expirat la utilajul X de pe șantier”, „termen de notificare a revendicării în 3 zile”) apare pe tot ecranul, între slide-uri, până se rezolvă în ERP sau până o confirmă MP-ul din ERP / telefon.
 - **Text mare și puțin**: maximum 5–7 rânduri pe slide, cifre mari, culori de stare (verde / galben / roșu), citibil de la 4–5 m.
 
 ## Cerințe tehnice (propunere)

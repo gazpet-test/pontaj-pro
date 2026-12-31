@@ -7,12 +7,13 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
-const fals = vi.hoisted(() => ({ proiect: { id: 25, cod_intern: 'P-25', nume: 'Proiect test', data_termen: '2026-12-31', site_id: 40 }, intarziere: 0, apeluriProiect: 0, inZbor: 0, maxInZbor: 0, erori: {}, agataPrimul: false }))
+const fals = vi.hoisted(() => ({ proiect: { id: 25, cod_intern: 'P-25', nume: 'Proiect test', data_termen: '2026-12-31', site_id: 40 }, intarziere: 0, apeluriProiect: 0, inZbor: 0, maxInZbor: 0, erori: {}, agataPrimul: false, date: {} }))
 vi.mock('../lib/supabase.js', () => {
   const from = (tabel) => {
-    const st = { single: false }
+    const st = { single: false, head: false, gt: null, filtre: [] }
     const b = {
-      select: () => b, eq: () => b, lte: () => b, gte: () => b, in: () => b, gt: () => b, order: () => b, limit: () => b,
+      select: (c, o) => { st.head = o?.head === true; return b }, eq: (k, v) => { st.filtre.push(['eq', k, v]); return b }, lte: (k, v) => { st.filtre.push(['lte', k, v]); return b },
+      gte: () => b, in: () => b, gt: (k, v) => { st.gt = [k, v]; return b }, order: () => b, limit: () => b,
       maybeSingle: () => { st.single = true; return b },
       then: async (res, rej) => {
         if (tabel === 'v_executie_dashboard') {
@@ -24,7 +25,12 @@ vi.mock('../lib/supabase.js', () => {
           return Promise.resolve({ data: fals.proiect, error: null }).then(res, rej)
         }
         if (fals.erori[tabel]) return Promise.resolve({ data: null, error: { code: fals.erori[tabel] } }).then(res, rej)
-        return Promise.resolve({ data: st.single ? null : [], error: null }).then(res, rej)
+        // numărările (count exact, head) → fals.date['<tabel>#count'] (implicit 0); restul → fals.date[tabel] (valoare sau funcție(st)), paginat pe id
+        if (st.head) return Promise.resolve({ data: null, count: fals.date[`${tabel}#count`] ?? 0, error: null }).then(res, rej)
+        const x = typeof fals.date[tabel] === 'function' ? fals.date[tabel](st) : fals.date[tabel]
+        if (st.single) return Promise.resolve({ data: Array.isArray(x) ? x[0] ?? null : x ?? null, error: null }).then(res, rej)
+        const arr = (Array.isArray(x) ? x : []).filter(r => !st.gt || r[st.gt[0]] > st.gt[1])
+        return Promise.resolve({ data: arr, error: null }).then(res, rej)
       },
     }
     return b
@@ -57,7 +63,16 @@ async function monteaza(reimprospatareMs, timeoutIncarcareMs) {
   curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
   return { text: () => j.window.document.body.textContent, q: sel => j.window.document.querySelector(sel), asteapta }
 }
-const pregateste = () => { fals.proiect = { id: 25, cod_intern: 'P-25', nume: 'Proiect test', data_termen: '2026-12-31', site_id: 40 }; fals.intarziere = 0; fals.apeluriProiect = 0; fals.inZbor = 0; fals.maxInZbor = 0; fals.erori = {}; fals.agataPrimul = false }
+const pregateste = () => { fals.proiect = { id: 25, cod_intern: 'P-25', nume: 'Proiect test', data_termen: '2026-12-31', site_id: 40 }; fals.intarziere = 0; fals.apeluriProiect = 0; fals.inZbor = 0; fals.maxInZbor = 0; fals.erori = {}; fals.agataPrimul = false; fals.date = {} }
+// un utilaj pe șantier (din ultimul raport) cu ITP expirat → o urgență
+const cuItpExpirat = () => {
+  fals.date = {
+    rapoarte_zilnice: st => st.filtre.some(f => f[0] === 'lte') ? { data: '2020-01-01', utilaje_snapshot: [{ active_id: 5, stare: 'functional' }] } : null,
+    logistica_active: [{ id: 5, nr_inmatriculare: 'TST-05', stare: 'Functional' }],
+    logistica_documente: [{ id: 1, active_id: 5, entitate_tip: 'activ', tip_id: 1, data_expirare: '2020-01-01' }],
+    logistica_tipuri_documente: [{ id: 1, nume: 'ITP' }],
+  }
+}
 
 dom('TvSantier — reîmprospătarea (review #1379)', () => {
   it('accesul revocat la reîmprospătare: datele dispar imediat, ecranul spune că proiectul nu e accesibil', async () => {
@@ -105,6 +120,44 @@ dom('TvSantier — reîmprospătarea (review #1379)', () => {
     fals.erori = { meteo_cache: '500' }                  // alertele depind de vreme → eroare
     await m.asteapta(150)
     expect(m.q('[data-bara-alerte]').textContent).toBe('—')
+    expect(m.q('[data-bara-alerte-total]').textContent).toBe('alerte necitite')
     expect(m.text()).not.toContain('Nicio alertă deschisă')
+  })
+})
+
+dom('TvSantier — dashboard pe lucrare (31.12.2026)', () => {
+  it('bara: „N urgente” + „din M”, roșu doar când N > 0 (proba inversă: fără urgențe nu e roșu)', async () => {
+    pregateste(); cuItpExpirat()
+    const m = await monteaza(10000)
+    await m.asteapta(40)
+    expect(m.q('[data-bara-alerte]').textContent).toBe('1')
+    expect(m.q('[data-bara-alerte-total]').textContent).toBe('din 1 alerte')
+    expect(m.q('[data-bara-rosu]').getAttribute('data-bara-rosu')).toBe('1')
+    // o alertă NE-urgentă (revizie depășită): „0 urgente din 1”, fără roșu
+    pregateste(); cuItpExpirat()
+    fals.date.logistica_documente = []
+    fals.date.v_logistica_alerte_globale = [{ tip: 'revizie_km', nivel: 'critic', asset_id: 5, mesaj: 'm' }]
+    const m2 = await monteaza(10000)
+    await m2.asteapta(40)
+    expect(m2.q('[data-bara-alerte]').textContent).toBe('0')
+    expect(m2.q('[data-bara-alerte-total]').textContent).toBe('din 1 alerte')
+    expect(m2.q('[data-bara-rosu]').getAttribute('data-bara-rosu')).toBe('0')
+  })
+  it('oameni: rând cu zerouri = „toți pontați absenți”; fără rând = „nimeni pontat (încă)”', async () => {
+    pregateste(); fals.date = { v_pontaj_personal_santier: { sudori: 0, lacatusi: 0, operatori: 0, soferi: 0, necalificati: 0, tesa: 0, altii: 0 } }
+    const m = await monteaza(10000)
+    await m.asteapta(40)
+    expect(m.text()).toContain('Nimeni prezent azi pe șantier (toți pontați absenți).')
+    pregateste()
+    const m2 = await monteaza(10000)
+    await m2.asteapta(40)
+    expect(m2.text()).toContain('Nimeni pontat azi (încă).')
+    expect(m2.text()).not.toContain('toți pontați absenți')
+  })
+  it('totul citit (inclusiv numărările de suduri / comenzi): „Actualizat la”, nu „incomplete”', async () => {
+    pregateste()
+    const m = await monteaza(10000)
+    await m.asteapta(40)
+    expect(m.q('[data-subsol]').textContent).toMatch(/^Actualizat la/)
   })
 })

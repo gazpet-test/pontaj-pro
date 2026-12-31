@@ -56,6 +56,11 @@ vi.mock('./echipePlan/EchipeTab.jsx', async () => {
   const R = await import('react')
   return { default: p => R.createElement('div', { 'data-ecran': 'echipe', 'data-owner': String(p.isOwner) }, 'ECRAN echipe') }
 })
+// „📈 Dashboard” (încărcată leneș): marcaj care arată ce proiect și ce isOwner primește
+vi.mock('./tv/DashboardLucrare.jsx', async () => {
+  const R = await import('react')
+  return { default: p => R.createElement('div', { 'data-ecran': 'dashboard', 'data-owner': String(p.isOwner), 'data-proiect': String(p.proiect?.id) }, 'ECRAN dashboard') }
+})
 vi.mock('./Meteo.jsx', () => ({ MeteoToggle: () => null, MeteoSantier: () => null }))
 vi.mock('./CitesteOricePanel.jsx', () => ({ default: () => null }))
 vi.mock('./DocumenteDeRepartizat.jsx', () => ({ default: () => null }))
@@ -212,6 +217,26 @@ dom(numeDom('Execuție — fila „👥 Echipe”: cei cu acces la proiect; gard
       await u.apasa(u.filaPrincipala('Dashboard · Echipă · ISC · Stadiu'))
       expect(u.url()).toBe('/executie?proiect=1&tab=proiect'); expect(intrebari).toBe(2)
     } finally { seteazaGarda(null) }
+  })
+})
+
+// „📈 Dashboard” (31.12.2026): lângă „Echipe”, pentru cei cu proiectul deschis; ecranul se încarcă leneș și primește proiectul curent
+dom(numeDom('Execuție — fila „📈 Dashboard”'), () => {
+  const TITLU = 'Oameni · utilaje · progres · comenzi · cereri · alerte, pe o pagină (aceleași date ca ecranul TV)'
+  const asteaptaEcran = async (u, n = 20) => { for (let i = 0; i < n && !u.ecrane().includes('dashboard'); i++) await u.apasa(u.d.body) }
+  it('owner și non-owner: fila apare imediat după „Echipe”, deschide ecranul cu proiectul curent', async () => {
+    for (const owner of [true, false]) {
+      const u = await monteaza('/executie?proiect=1&tab=proiect', { owner })
+      const titluri = [...u.d.querySelectorAll('button[title]')].map(b => b.getAttribute('title'))
+      expect(titluri[titluri.indexOf('Planificare pe echipe: oameni · utilaje · mașini, pe săptămână') + 1]).toBe(TITLU)
+      await u.apasa(u.filaPrincipala(TITLU))
+      expect(u.url()).toBe('/executie?proiect=1&tab=dashboard')
+      await asteaptaEcran(u)
+      expect(u.ecrane()).toEqual(['dashboard'])
+      const e = u.d.querySelector('[data-ecran="dashboard"]')
+      expect([e.getAttribute('data-owner'), e.getAttribute('data-proiect')]).toEqual([String(owner), '1'])
+      curata.pop()()
+    }
   })
 })
 
