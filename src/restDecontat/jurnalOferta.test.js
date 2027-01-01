@@ -338,7 +338,7 @@ describe('certitudinea pe articol: ce nu e sigur nu se propune la facturat', () 
   const jr = (um, e, q) => citesteJurnalFoaie(foaieJurnal({ randuri: [{ b: 'Obiect nr. ', c: '3 TRONSON FICTIV 3' }, { b: 'STADIUL FIZIC :', c: '4.1.3/1 Firul conductei' }, { b: 'QA01X1', c: 'S', d: um, e, h: e, zile: { [Z[0]]: q } }, { b: 'QB02X1', c: 'M', d: 'M', e: 10, h: 10, zile: { [Z[0]]: 4 } }] }), { azi: '2026-03-10' })
   const sit = (um, extra = {}) => ({ eticheta: 'S', complet: true, devize: [{ deviz_cod: 'ZZ0301', luna: 3, an: 2026, linii: [lin('ZZ0301', '001', 'QA01X1', um, 5)] }], ...extra })
   const cmp = (o, j, situatii, data = '2026-03-31') => comparaLaData({ oferte: [o], legare: legaJurnalOferta(j, [o]), situatii, data })
-  const CH = '0003|ZZ0301|QA01X1|001'
+  const CH = '0003|ZZ0301|QA01X1'
   const art = r => r.articole.find(a => a.cod === 'QA01X1')
   it('situație în UM fără conversie → articolul incert, nu „decontat 0” sigur; celălalt articol rămâne cert', () => {
     const r = cmp(of('M'), jr('M', 10, 5), [sit('MC')])
@@ -369,9 +369,22 @@ describe('certitudinea pe articol: ce nu e sigur nu se propune la facturat', () 
     expect(r.liste.de_facturat).toContain(art(r).cheie)
     expect(art(r).valoare_nefacturata).toBe(1)
   })
+  it('renunțare parțială: 1 × 100 MC cu NR 99,99 MC → rămâne 0,01 MC de facturat (1 leu), nu „renunțat”', () => {
+    const o = ofertaDinRanduri(randuriOferta({ articole: [['001', 'QA01X1', 'SAPATURA', 1, '100 MC.', [10000, 0, 0, 0]]] }), { fisier: 'ZZ0301.xls' })
+    const r = comparaLaData({ oferte: [o], legare: legaJurnalOferta(jr('MC', 100, 0.01), [o]), data: '2026-03-31', modificari: [{ obiect_cod: '0003', deviz_cod: 'ZZ0301', cod: 'QA01X1', nr: '001', cantitate: -99.99, tip: 'NR', um: 'MC' }] })
+    expect(art(r)).toMatchObject({ renuntat_lucrat: false, valoare_nefacturata: 1 })
+  })
+  it('0,001 MP pe „HA” (0,0000001) nu dispare la rotunjire', () => {
+    if (factorUm('MP', 'HA') == null) throw new Error('UM de test fără factor')
+    const r = cmp(of('HA', 100000), jr('MP', 100000, 0.001), [])
+    expect(art(r).valoare_nefacturata).toBe(0.01)
+    expect(r.liste.de_facturat).toContain(CH)
+  })
   it('rotunjirea situației (3 zecimale × 100 MC) nu devine rest de facturat', () => {
     const s = sit('100 MC.'); s.devize[0].linii[0].cantitate = 0.123
-    expect(cmp(of('100 MC.'), jr('MC', 1000, 12.34), [s]).liste.de_facturat).not.toContain(CH) // 0,1234 − 0,123 = 0,0004 < 0,0005
+    const r = cmp(of('100 MC.'), jr('MC', 1000, 12.34), [s])
+    expect(art(r)).toMatchObject({ cheie: CH, lucrat: 0.1234, decontat: 0.123 })
+    expect(r.liste.de_facturat).not.toContain(CH) // 0,1234 − 0,123 = 0,0004 < 0,0005
   })
 })
 

@@ -41,7 +41,7 @@ export const NIVELURI_LEGARE = ['pozitie', 'cod_cantitate', 'de_verificat']
 /** toleranța pe cantități (3 zecimale, ca în fișiere), în UM-ul ofertei */
 export const TOL_CANTITATE = 0.0005
 /** rotunjirea cantităților: 6 zecimale (după conversia UM, 1 KG = 0,001 T nu trebuie să devină 0) */
-const rotQ = x => Math.round(x * 1e6) / 1e6
+const rotQ = x => Math.round(x * 1e10) / 1e10 // 10 zecimale: 0,001 MP = 0,0000001 HA trebuie să rămână
 const rot2 = x => Math.round(x * 100) / 100
 
 /** codul pentru comparația jurnal ↔ ofertă: cheia (parteCheie) fără spații și fără „%” (calibrat: jurnalul scrie uneori simbolul fără „%”) */
@@ -283,7 +283,8 @@ export function comparaLaData({ oferte, legare, situatii = [], modificari = null
       const f = x ? (m.um == null || m.um === '' ? 1 : factorUm(m.um, x.a.um)) : null
       const deCe = !x ? 'fără articol în ofertă' : !Number.isFinite(m.cantitate) ? 'fără cantitate' : !['NR', 'NCS', 'AA'].includes(tip) ? `tip necunoscut („${m.tip ?? ''}”)` : f == null ? `UM fără conversie sigură („${m.um}” → „${x.a.um}”)` : null
       if (deCe) { mod_nelegate.push({ ...m, motiv: deCe }); if (x) adauga(modNecunoscut, x.a.cheie, `modificare din ERP ${deCe}`); continue }
-      const v = mod.get(x.a.cheie) || { nr: 0, ncs: 0, aa: 0 }
+      const v = mod.get(x.a.cheie) || { nr: 0, ncs: 0, aa: 0, f: 1 }
+      v.f = Math.min(v.f, f)
       const q = m.cantitate * f
       if (tip === 'NR') v.nr += q; else if (tip === 'NCS') v.ncs += q; else v.aa += q
       mod.set(x.a.cheie, v)
@@ -321,7 +322,9 @@ export function comparaLaData({ oferte, legare, situatii = [], modificari = null
       for (const x of necitJ) r.revizuit_incert.push(`celulă necitibilă în jurnal: ${x}`)
     } else r.revizuit_sursa = 'oferta'
     if (a.cantitate != null && !r.revizuit_incert.length) r.revizuit = rotQ(a.cantitate + r.nr_cant + r.ncs_cant + r.aa_cant)
-    const renuntatPrinNr = r.nr_cant < -TOL_CANTITATE && r.revizuit != null && r.revizuit <= TOL_CANTITATE
+    // renunțat TOT: restul e sub precizia celei mai fine UM în care s-au scris modificările (ofertă 1 × 100 MC, NR 99,99 MC → rămân 0,01 MC reali)
+    const tolNr = TOL_CANTITATE * Math.min(1, mod ? (mod.get(a.cheie)?.f ?? 1) : (fj || 1))
+    const renuntatPrinNr = r.nr_cant < -tolNr && r.revizuit != null && r.revizuit <= tolNr
     // lucrat la dată (în UM-ul jurnalului, apoi în UM-ul ofertei)
     if (j) {
       r.lucrat_um_jurnal = rotQ(j.zile.filter(z => z[0] <= data).reduce((s, z) => s + z[1], 0))
