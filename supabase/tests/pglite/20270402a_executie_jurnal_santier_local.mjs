@@ -121,14 +121,41 @@ const MIG_A_LOCAL = (() => {
 })()
 // r3 (#1570): garda de acces pe proiect a lui 20261209a pe proiect_articole, ca în producție (lista citită de coordonatoare 02.01.2027):
 // funcția VERBATIM din migrare (amprenta corpului = cea de pe producție) + trigger-ul pus de blocul $pol$ pentru clasa 'proiect'
+// r4 (#1570): + legăturile graficului, ca în producție (brief r4, 02.01.2027): proiect_activitate_coduri.articol_id → proiect_articole ON DELETE
+// CASCADE (ON UPDATE NO ACTION), cu garda de acces 'copil' (activitate, activitate_id) și predicatul părintelui, VERBATIM din 20261209a; tabelele
+// părinților citite de predicat (SQL, validat la creare) = cioturi minime, ca în scheletul 20261209a
 const GARDA_ACCES = (() => {
   const t = citeste('supabase/migrations/20261209a_executie_acces_proiect.sql')
-  const a = t.indexOf('CREATE FUNCTION public.fn_executie_acces_garda() RETURNS trigger'), b = t.indexOf('END $f$;', a)
-  if (a < 0 || b < 0) throw new Error('fn_executie_acces_garda lipsește din 20261209a: proba trebuie actualizată')
-  return t.slice(a, b + 'END $f$;'.length) + `
+  const felie = (inceput, sfarsit) => {
+    const a = t.indexOf(inceput), b = t.indexOf(sfarsit, a)
+    if (a < 0 || b < 0) throw new Error(inceput.slice(0, 60) + ' lipsește din 20261209a: proba trebuie actualizată')
+    return t.slice(a, b + sfarsit.length)
+  }
+  return felie('CREATE FUNCTION public.fn_executie_acces_garda() RETURNS trigger', 'END $f$;') + `
 REVOKE ALL ON FUNCTION public.fn_executie_acces_garda() FROM PUBLIC, anon, authenticated, service_role;
-CREATE TRIGGER trg_executie_acces_garda BEFORE INSERT OR UPDATE OR DELETE ON public.proiect_articole FOR EACH ROW EXECUTE FUNCTION public.fn_executie_acces_garda('proiect_id');`
+CREATE TRIGGER trg_executie_acces_garda BEFORE INSERT OR UPDATE OR DELETE ON public.proiect_articole FOR EACH ROW EXECUTE FUNCTION public.fn_executie_acces_garda('proiect_id');
+CREATE TABLE public.executie_bonuri_consum (id bigserial PRIMARY KEY, proiect_id bigint NOT NULL REFERENCES public.executie_proiecte(id));
+CREATE TABLE public.executie_pachete_lansare (id bigserial PRIMARY KEY, proiect_id bigint NOT NULL REFERENCES public.executie_proiecte(id));
+CREATE TABLE public.executie_pachete_cumulat_final (id bigserial PRIMARY KEY, proiect_id bigint NOT NULL REFERENCES public.executie_proiecte(id));
+CREATE TABLE public.rapoarte_zilnice (id bigserial PRIMARY KEY, site_id integer NOT NULL REFERENCES public.sites(id));
+CREATE TABLE public.proiect_activitati (id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY, proiect_id bigint NOT NULL REFERENCES public.executie_proiecte(id),
+  nume text NOT NULL, um text, activ boolean DEFAULT true, ordine integer DEFAULT 0);
+CREATE TABLE public.proiect_activitate_coduri (id bigserial PRIMARY KEY, activitate_id integer NOT NULL REFERENCES public.proiect_activitati(id) ON DELETE CASCADE,
+  articol_id bigint REFERENCES public.proiect_articole(id) ON DELETE CASCADE, cod text NOT NULL);
+` + felie('CREATE FUNCTION public.fn_executie_acces_parinte_permis(p_tip text, p_id bigint, p_scriere boolean) RETURNS boolean', '\n$f$;') + `
+REVOKE ALL ON FUNCTION public.fn_executie_acces_parinte_permis(text, bigint, boolean) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.fn_executie_acces_parinte_permis(text, bigint, boolean) TO authenticated;
+` + felie('CREATE FUNCTION public.fn_executie_acces_garda_copil() RETURNS trigger', 'END $f$;') + `
+REVOKE ALL ON FUNCTION public.fn_executie_acces_garda_copil() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER trg_executie_acces_garda BEFORE INSERT OR UPDATE OR DELETE ON public.proiect_activitate_coduri FOR EACH ROW EXECUTE FUNCTION public.fn_executie_acces_garda_copil('activitate', 'activitate_id');`
 })()
+// o legătură din grafic pe articolul dat (ca proprietar, fără identitate = calea server); întoarce id-ul activității
+async function leaga(db, proiect, articolId, nume = 'Activitate test') {
+  await db.exec(`RESET ROLE; SELECT set_config('request.jwt.claim.sub', '', false), set_config('request.jwt.claims', '', false)`)
+  const act = await val(db, 'INSERT INTO public.proiect_activitati (proiect_id, nume) VALUES ($1, $2) RETURNING id', [proiect, nume])
+  await db.query('INSERT INTO public.proiect_activitate_coduri (activitate_id, articol_id, cod) VALUES ($1, $2, $3)', [act, articolId, 'X'])
+  return act
+}
 async function bazaA() {
   const db = await PGlite.create()
   await db.exec(SCHELET)
@@ -238,8 +265,9 @@ async function main() {
     // r2 (#1570, pct. 5): FIECARE dependență din închiderea LANT schimbată (corpul cu un spațiu în plus) = refuz, cu numele ei; apoi corpul
     // se pune la loc (aplicarea refuzată nu schimbă nimic); la fel EXECUTE dat clienților pe o funcție internă și trigger-ele porții oprite
     const lant = [...bloc(MIG, 'LANT_20270402a').matchAll(/\('public\.([a-z_]+\([^)]*\))', '[0-9a-f]{32}'/g)].map(m => m[1])
-    ok(lant.length === 20 && lant.includes('fn_rest_decontat_um(text)') && lant.includes('fn_rest_decontat_chei_referite(bigint)') && lant.includes('fn_executie_acces_garda()'),
-      `închiderea LANT are 20 de funcții, inclusiv fn_rest_decontat_um, fn_rest_decontat_chei_referite și fn_executie_acces_garda (${lant.length})`)
+    ok(lant.length === 22 && lant.includes('fn_rest_decontat_um(text)') && lant.includes('fn_rest_decontat_chei_referite(bigint)') && lant.includes('fn_executie_acces_garda()')
+      && lant.includes('fn_executie_acces_garda_copil()') && lant.includes('fn_executie_acces_parinte_permis(text, bigint, boolean)'),
+      `închiderea LANT are 22 de funcții, inclusiv fn_rest_decontat_um, fn_rest_decontat_chei_referite, fn_executie_acces_garda, garda copil și predicatul părintelui (r4) (${lant.length})`)
     const refuzate = []
     for (const s of lant) {
       await db.query(`UPDATE pg_catalog.pg_proc SET prosrc = prosrc || ' ' WHERE oid = to_regprocedure($1)`, ['public.' + s])
@@ -254,9 +282,10 @@ async function main() {
     await db.exec('REVOKE EXECUTE ON FUNCTION public.fn_rest_decontat_chei_referite(bigint) FROM authenticated')
     const reTrg = n => new RegExp(`declansatoarele tabelelor scrise de RPC-ul bazei \\(inainte\\).*${n}`)
     for (const [t, tg] of [['proiect_articole', 'trg_rest_decontat_articole_garda'], ['proiect_articole_istoric', 'trg_rest_decontat_istoric_garda'],
-      ['proiect_articole', 'trg_executie_acces_garda']]) {
+      ['proiect_articole', 'trg_executie_acces_garda'], ['proiect_activitate_coduri', 'trg_executie_acces_garda']]) {
       await db.exec(`ALTER TABLE public.${t} DISABLE TRIGGER ${tg}`)
-      ok(reTrg(tg).test(String(await eroare(aplicaMig(db)))), `trigger-ul ${tg} oprit = refuz`)
+      const e = String(await eroare(aplicaMig(db)))
+      ok(reTrg(tg).test(e) && e.includes(`public.${t}.${tg}`), `trigger-ul ${t}.${tg} oprit = refuz`)
       await db.exec(`ALTER TABLE public.${t} ENABLE TRIGGER ${tg}`)
     }
     // r3 (#1570, pct. 2): MULȚIMEA EXACTĂ — un declanșator în plus (pe o funcție listată sau nelistată, BEFORE / AFTER, pe rând / instrucțiune),
@@ -289,9 +318,57 @@ async function main() {
       ok(reTrg(tg).test(e), `${nume} = refuz (${e.slice(0, 140)})`)
       await db.exec('RESET ROLE; ' + repara)
     }
-    await db.exec(`RESET ROLE; CREATE TABLE public.test_cascada (id bigint PRIMARY KEY, articol_id bigint REFERENCES public.proiect_articole(id) ON DELETE CASCADE)`)
-    ok(/chei straine cu actiune in cascada.*test_cascada/.test(String(await eroare(aplicaMig(db)))), 'cheie străină ON DELETE CASCADE spre proiect_articole = refuz')
-    await db.exec('RESET ROLE; DROP TABLE public.test_cascada')
+    // r4 (#1570): garda 'copil' de pe legăturile graficului — lipsă / alte argumente = refuz
+    const cazuriCopil = [
+      ['garda copil a legăturilor scoasă (lipsă)', `DROP TRIGGER trg_executie_acces_garda ON public.proiect_activitate_coduri`],
+      ['garda copil cu alt părinte (argumente)', `DROP TRIGGER trg_executie_acces_garda ON public.proiect_activitate_coduri;
+         CREATE TRIGGER trg_executie_acces_garda BEFORE INSERT OR UPDATE OR DELETE ON public.proiect_activitate_coduri FOR EACH ROW EXECUTE FUNCTION public.fn_executie_acces_garda_copil('sl', 'activitate_id')`],
+      ['declanșator suplimentar pe legăturile graficului', `CREATE TRIGGER zz_legaturi AFTER DELETE ON public.proiect_activitate_coduri FOR EACH ROW EXECUTE FUNCTION public.fn_executie_acces_garda_copil('activitate', 'activitate_id')`],
+    ]
+    const reparaCopil = `DROP TRIGGER IF EXISTS zz_legaturi ON public.proiect_activitate_coduri; DROP TRIGGER IF EXISTS trg_executie_acces_garda ON public.proiect_activitate_coduri;
+      CREATE TRIGGER trg_executie_acces_garda BEFORE INSERT OR UPDATE OR DELETE ON public.proiect_activitate_coduri FOR EACH ROW EXECUTE FUNCTION public.fn_executie_acces_garda_copil('activitate', 'activitate_id')`
+    for (const [nume, strica] of cazuriCopil) {
+      await db.exec('RESET ROLE; ' + strica)
+      const e = String(await eroare(aplicaMig(db)))
+      ok(/declansatoarele tabelelor scrise de RPC-ul bazei \(inainte\).*public\.proiect_activitate_coduri\./.test(e), `${nume} = refuz (${e.slice(0, 140)})`)
+      await db.exec('RESET ROLE; ' + reparaCopil)
+    }
+    // r4: MULȚIMEA EXACTĂ a cheilor în cascadă — cheia legitimă a producției (în baza de probă) e ACCEPTATĂ (aplicarea de mai jos trece);
+    // o cheie în plus, cheia legitimă lipsă / cu altă acțiune / pe altă coloană, o cascadă spre legături = refuz; o cheie NO ACTION în plus = acceptată
+    const reCas = n => new RegExp(`cheile straine cu actiune in cascada spre tabelele scrise de RPC-ul bazei \\(inainte\\).*${n}`)
+    const FK_LEGIT = `ALTER TABLE public.proiect_activitate_coduri DROP CONSTRAINT IF EXISTS proiect_activitate_coduri_articol_id_fkey;
+      ALTER TABLE public.proiect_activitate_coduri ADD CONSTRAINT proiect_activitate_coduri_articol_id_fkey FOREIGN KEY (articol_id) REFERENCES public.proiect_articole(id) ON DELETE CASCADE`
+    const cazuriCas = [
+      ['cheie străină ON DELETE CASCADE în plus spre proiect_articole', 'test_cascada',
+        `CREATE TABLE public.test_cascada (id bigint PRIMARY KEY, articol_id bigint REFERENCES public.proiect_articole(id) ON DELETE CASCADE)`, 'DROP TABLE public.test_cascada'],
+      ['cheie ON DELETE SET NULL în plus spre istoric', 'test_setnull',
+        `CREATE TABLE public.test_setnull (id bigint PRIMARY KEY, istoric_id bigint REFERENCES public.proiect_articole_istoric(id) ON DELETE SET NULL)`, 'DROP TABLE public.test_setnull'],
+      ['cascadă mai departe, spre legăturile graficului', 'test_dupa_legaturi',
+        `CREATE TABLE public.test_dupa_legaturi (id bigint PRIMARY KEY, cod_id bigint REFERENCES public.proiect_activitate_coduri(id) ON DELETE CASCADE)`, 'DROP TABLE public.test_dupa_legaturi'],
+      ['cheia legitimă lipsă', 'proiect_activitate_coduri_articol_id_fkey',
+        'ALTER TABLE public.proiect_activitate_coduri DROP CONSTRAINT proiect_activitate_coduri_articol_id_fkey', FK_LEGIT],
+      ['cheia legitimă cu ON DELETE SET NULL', 'proiect_activitate_coduri_articol_id_fkey',
+        FK_LEGIT.replace('ON DELETE CASCADE', 'ON DELETE SET NULL'), FK_LEGIT],
+      ['cheia legitimă cu ON UPDATE CASCADE', 'proiect_activitate_coduri_articol_id_fkey',
+        FK_LEGIT.replace('ON DELETE CASCADE', 'ON DELETE CASCADE ON UPDATE CASCADE'), FK_LEGIT],
+      ['cheia legitimă fără acțiune (NO ACTION)', 'proiect_activitate_coduri_articol_id_fkey',
+        FK_LEGIT.replace(' ON DELETE CASCADE', ''), FK_LEGIT],
+      ['numele legitim pe altă coloană', 'proiect_activitate_coduri_articol_id_fkey',
+        `ALTER TABLE public.proiect_activitate_coduri ADD COLUMN alt_articol bigint; ALTER TABLE public.proiect_activitate_coduri DROP CONSTRAINT proiect_activitate_coduri_articol_id_fkey;
+         ALTER TABLE public.proiect_activitate_coduri ADD CONSTRAINT proiect_activitate_coduri_articol_id_fkey FOREIGN KEY (alt_articol) REFERENCES public.proiect_articole(id) ON DELETE CASCADE`,
+        FK_LEGIT + '; ALTER TABLE public.proiect_activitate_coduri DROP COLUMN alt_articol'],
+    ]
+    for (const [nume, cheie, strica, repara] of cazuriCas) {
+      await db.exec('RESET ROLE; ' + strica)
+      const e = String(await eroare(aplicaMig(db)))
+      ok(reCas(cheie).test(e), `${nume} = refuz (${e.slice(0, 160)})`)
+      await db.exec('RESET ROLE; ' + repara)
+    }
+    await db.exec(`RESET ROLE; CREATE TABLE public.test_fara_actiune (id bigint PRIMARY KEY, articol_id bigint REFERENCES public.proiect_articole(id))`)
+    const eNo = await eroare(aplicaMig(db))
+    ok(eNo === null, 'cheie NO ACTION în plus spre proiect_articole (nu scrie alt tabel) = acceptată' + (eNo ? ': ' + eNo : ''))
+    await db.close()
+    db = await bazaA()
     const inainte = await CATALOG(db)
     const j = await eroare(aplicaMig(db))
     ok(j === null, 'aplicarea trece (dependențele puse la loc)' + (j ? ': ' + j : ''))
@@ -454,8 +531,34 @@ async function main() {
     x = await oferta(db, U.editor, 1, { ...L, motiv: 'alt motiv' }); ok(x.hint === 'lot_alt_continut', 'aceeași amprentă, alt conținut = 23505')
     const LR = lotOferta({ obiect: '0002', sare: 'r2', devize: [['D01', 2]] })
     x = await oferta(db, U.editor, 1, LR); ok(x.err === '23505', 'reconfirmarea obiectului fără „înlocuiește” = refuzată de RPC-ul bazei')
+    // r4 (#1570): legăturile graficului. Două articole ale obiectului 0002 legate de două activități (una cu două legături) + o legătură pe
+    // obiectul 0001 (alt tronson): reconfirmarea lui 0002 = refuz 'activitati_legate' (2 activități, 3 legături, 3 articole), NIMIC șters sau scris
+    const art2 = (await db.query(`SELECT id FROM public.proiect_articole WHERE proiect_id = 1 AND fisier_amprenta = $1 AND activ ORDER BY id`, [L.amprenta])).rows.map(r => r.id)
+    const art1 = await val(db, `SELECT min(id) FROM public.proiect_articole WHERE proiect_id = 1 AND activ AND obiect_cod = '0001'`)
+    const actA = await leaga(db, 1, art2[0], 'Săpătură'), actB = await leaga(db, 1, art2[1], 'Montaj')
+    await db.query('INSERT INTO public.proiect_activitate_coduri (activitate_id, articol_id, cod) VALUES ($1, $2, $3)', [actB, art2[2], 'Y'])
+    const actAlt = await leaga(db, 1, art1, 'Alt tronson')
+    const urme = () => val(db, `SELECT jsonb_build_object('leg', (SELECT count(*) FROM public.proiect_activitate_coduri),
+      'art', (SELECT count(*) FROM public.proiect_articole WHERE proiect_id = 1 AND fisier_amprenta = $1 AND activ),
+      'ist', (SELECT count(*) FROM public.proiect_articole_istoric), 'lot', (SELECT count(*) FROM public.executie_oferta_lot),
+      'dev', (SELECT count(*) FROM public.executie_oferta_deviz WHERE activ))::text`, [L.amprenta])
+    const u0 = await urme()
+    x = await oferta(db, U.editor, 1, { ...LR, inlocuieste: true })
+    let det = null; try { det = JSON.parse(x.detail) } catch { /* fără detaliu */ }
+    ok(x.err === '22023' && x.hint === 'activitati_legate' && det?.activitati === 2 && det.legaturi === 3 && det.articole === 3
+      && /^2 activitati din grafic sunt legate de articolele acestui tronson/.test(x.msg),
+      'articole legate de activități din grafic: reconfirmarea = refuz activitati_legate (2 activități, 3 legături, 3 articole)' + (x.err ? ` [${x.err} ${x.hint}] ${x.msg}` : ''))
+    ok(await urme() === u0 && JSON.parse(u0).leg === 4, 'refuzul nu șterge / nu scrie nimic (legături, articole, istoric, loturi, devize neschimbate): ' + u0)
+    x = await oferta(db, U.editor, 1, LR)
+    ok(x.hint === 'activitati_legate', 'fără „înlocuiește”: tot refuzul legăturilor (vine înaintea RPC-ului bazei)')
+    x = await oferta(db, U.viewer, 1, { ...LR, inlocuieste: true }); ok(x.err === '42501' && x.hint === 'drept', 'viewer: refuzul de drept vine înaintea legăturilor (nu află nimic despre ele)')
+    // legăturile scoase (pe calea server): reconfirmarea trece prin cheia în cascadă (legătura de pe alt tronson rămâne)
+    await db.exec(`RESET ROLE; DELETE FROM public.proiect_activitati WHERE id IN (${actA}, ${actB})`)
+    ok(await val(db, 'SELECT count(*) FROM public.proiect_activitate_coduri') == 1, '(legăturile lui 0002 scoase odată cu activitățile; rămâne cea de pe 0001)')
     x = await oferta(db, U.editor, 1, { ...LR, inlocuieste: true })
     ok(x.r?.deja === false && x.r.baza?.inlocuite === 5, 'reconfirmarea cu „înlocuiește”: 5 rânduri mutate în istoric' + (x.err ? ': ' + x.msg : ''))
+    ok(await val(db, `SELECT count(*) FROM public.proiect_activitate_coduri WHERE activitate_id = $1 AND articol_id = $2`, [actAlt, art1]) == 1,
+      'cheia legitimă în cascadă acceptată: după reconfirmare legătura de pe alt tronson (0001) e neatinsă')
     ok(await val(db, `SELECT string_agg(l.activ::text || '/' || l.devize, ',' ORDER BY l.id) FROM public.executie_oferta_lot l WHERE obiect_k = public.fn_rest_decontat_cheie('0002', NULL, NULL, NULL)`) === 'false/2,true/1', 'lotul vechi retras, cel nou activ')
     const LI2 = lotOferta({ obiect: '0003', complet: false, motiv: 'Devizul D02 are o diferenta de rotunjire acceptata', sare: 'i2' })
     x = await oferta(db, U.editor, 1, LI2)
@@ -703,6 +806,27 @@ async function main() {
           return Number(m?.articol?.pret_unitar) === 50 && Number(m.ncs) === 200
         }],
       // r3 pct. 1: prețul ales din alt rând decât cel al bazei (ordinea inversată) → paritatea cu baza îl face necunoscut, nu greșit
+      // r4 (#1570): refuzul legăturilor scos → cascada șterge în tăcere legătura din grafic; prins (refuzul lipsește / legătura dispare)
+      ['refuzul legăturilor graficului scos', [['  IF v_leg > 0 THEN\n    PERFORM public.fn_executie_jurnal_refuz', '  IF false THEN\n    PERFORM public.fn_executie_jurnal_refuz']],
+        async d => {
+          const l = lotOferta({ obiect: '0009', devize: [['D01', 2]], sare: 'ml' })
+          await oferta(d, U.owner, 1, l)
+          const a = await val(d, `SELECT min(id) FROM public.proiect_articole WHERE proiect_id = 1 AND fisier_amprenta = $1`, [l.amprenta])
+          const act = await leaga(d, 1, a)
+          const x = await oferta(d, U.owner, 1, { ...lotOferta({ obiect: '0009', devize: [['D01', 1]], sare: 'ml2' }), inlocuieste: true })
+          return x.hint === 'activitati_legate' && await val(d, 'SELECT count(*) FROM public.proiect_activitate_coduri WHERE activitate_id = $1', [act]) == 1
+        }],
+      // r4: refuzul legăturilor pe ALT obiect decât cel înlocuit (predicatul greșit) → legătura obiectului înlocuit se pierde; prins
+      ['legăturile numărate pe alt obiect', [["     AND public.fn_rest_decontat_cheie(a.obiect_cod::text, NULL, NULL, NULL) = v_ob[1];\n  IF v_leg > 0 THEN",
+        "     AND public.fn_rest_decontat_cheie(a.obiect_cod::text, NULL, NULL, NULL) <> v_ob[1];\n  IF v_leg > 0 THEN"]],
+        async d => {
+          const l = lotOferta({ obiect: '0009', devize: [['D01', 2]], sare: 'mo2' })
+          await oferta(d, U.owner, 1, l)
+          const a = await val(d, `SELECT min(id) FROM public.proiect_articole WHERE proiect_id = 1 AND fisier_amprenta = $1`, [l.amprenta])
+          const act = await leaga(d, 1, a)
+          const x = await oferta(d, U.owner, 1, { ...lotOferta({ obiect: '0009', devize: [['D01', 1]], sare: 'mo3' }), inlocuieste: true })
+          return x.hint === 'activitati_legate' && await val(d, 'SELECT count(*) FROM public.proiect_activitate_coduri WHERE activitate_id = $1', [act]) == 1
+        }],
       ['rândul prețului ales invers față de bază', [['(array_agg(r2.pret_unitar / f.factor ORDER BY r2.data_doc DESC, r2.moment DESC, r2.id DESC)', '(array_agg(r2.pret_unitar / f.factor ORDER BY r2.data_doc, r2.moment, r2.id)'],
         ['(array_agg(r2.pret_unitar ORDER BY r2.data_doc DESC, r2.moment DESC, r2.id DESC)', '(array_agg(r2.pret_unitar ORDER BY r2.data_doc, r2.moment, r2.id)']],
         async d => {
@@ -741,7 +865,8 @@ async function main() {
     const m = /^BEGIN;/m.exec(CLONA)
     const TEXT = CLONA.slice(0, m.index + 6) + '\n' + CONSTR + '\n' + CLONA.slice(m.index + 6)
     const BLOCURI = ['fixturi ok', 't_catalog ok', 't_poarta_0e ok', 't_declansatoare ok', 't_sesiune ok', 't_stare (1/6) ok', 't_stare (2/6) ok', 't_stare (3/6) ok', 't_stare (4/6) ok', 't_stare (5/6) ok',
-      't_stare (6/6) ok', 't_oferta (1/4) ok', 't_oferta (2/4) ok', 't_oferta (3/4) ok', 't_oferta (4/4) ok', 't_oferta (restrans viewer) ok', 't_jurnal (1/4) ok',
+      't_stare (6/6) ok', 't_oferta (1/4) ok', 't_oferta (2/4) ok', 't_oferta (3/4) ok', 't_oferta (4/4) ok', 't_oferta (restrans viewer) ok',
+      't_oferta_legaturi fixtura', 't_oferta_legaturi ok', 't_jurnal (1/4) ok',
       't_jurnal (2/4) ok', 't_jurnal (3/4) ok', 't_jurnal (4/4) ok', 't_citire (1/4) ok', 't_citire (2/4) ok', 't_citire (3/4) ok', 't_citire (4/4) ok',
       't_fara_identitate ok', 't_anon_service (1/2) ok', 't_anon_service (2/2) ok', 't_scriere_directa (1/2) ok', 't_scriere_directa (2/2) ok']
     // baza: scheletul + 20270105a + 20270402a, FĂRĂ datele sintetice ale celorlalte secțiuni (proba clonei își face fixturile)
@@ -780,6 +905,8 @@ async function main() {
         "                              <> '';"]],
       // #4: sursele fără numărul rândurilor „alte directe” (ecranul nu mai poate reface reconcilierea) = t_citire pică
       ['sursele fără alte_randuri', ["'alte_directe', d.alte_directe, 'alte_randuri', d.alte_randuri,", "'alte_directe', d.alte_directe,"]],
+      // r4: refuzul legăturilor graficului scos = t_oferta_legaturi pică (reconfirmarea trece și cascada șterge legătura)
+      ['refuzul legăturilor graficului scos', ['  IF v_leg > 0 THEN\n    PERFORM public.fn_executie_jurnal_refuz', '  IF false THEN\n    PERFORM public.fn_executie_jurnal_refuz']],
     ]
     for (const [nume, ...lista] of MUT) {
       let dm
@@ -796,6 +923,12 @@ async function main() {
       ['declanșator suplimentar pe proiect_articole', `CREATE TRIGGER zz_suplimentar BEFORE UPDATE ON public.proiect_articole FOR EACH ROW EXECUTE FUNCTION public.fn_rest_decontat_articole_garda()`],
       ['corpul gărzii de acces schimbat', `UPDATE pg_catalog.pg_proc SET prosrc = prosrc || ' ' WHERE oid = 'public.fn_executie_acces_garda()'::regprocedure`],
       ['garda de acces oprită', `ALTER TABLE public.proiect_articole DISABLE TRIGGER trg_executie_acces_garda`],
+      // r4: garda copil a legăturilor oprită / corpul ei schimbat / cheia legitimă cu altă acțiune / o cascadă în plus
+      ['garda copil a legăturilor oprită', `ALTER TABLE public.proiect_activitate_coduri DISABLE TRIGGER trg_executie_acces_garda`],
+      ['corpul gărzii copil schimbat', `UPDATE pg_catalog.pg_proc SET prosrc = prosrc || ' ' WHERE oid = 'public.fn_executie_acces_garda_copil()'::regprocedure`],
+      ['cheia legăturilor cu ON DELETE SET NULL', `ALTER TABLE public.proiect_activitate_coduri DROP CONSTRAINT proiect_activitate_coduri_articol_id_fkey;
+        ALTER TABLE public.proiect_activitate_coduri ADD CONSTRAINT proiect_activitate_coduri_articol_id_fkey FOREIGN KEY (articol_id) REFERENCES public.proiect_articole(id) ON DELETE SET NULL`],
+      ['cascadă în plus spre proiect_articole', `CREATE TABLE public.test_cascada (id bigint PRIMARY KEY, articol_id bigint REFERENCES public.proiect_articole(id) ON DELETE CASCADE)`],
     ]
     for (const [nume, sql] of DUPA) {
       const dm = await bazaClona()

@@ -12,11 +12,12 @@
 --   t_catalog          DEFINER + search_path pe cele 11 functii, EXECUTE doar authenticated pe cele 4 RPC-uri (fiecare drept verificat separat),
 --                      RLS + doar SELECT pentru authenticated pe cele 5 tabele, nimic pentru anon / service_role, secventele inchise;
 --   t_poarta_0e        interogarea portii 0e a runner-ului (copie IDENTICA a scripts/control_0e.sql, verificata de testul static) = 0 randuri;
---   t_declansatoare    multimea EXACTA a declansatoarelor de pe proiect_articole / proiect_articole_istoric (lista productiei) + amprentele
---                      functiilor lor; nicio cheie straina in cascada spre ele (r3);
+--   t_declansatoare    multimea EXACTA a declansatoarelor de pe proiect_articole / proiect_articole_istoric / proiect_activitate_coduri (lista
+--                      productiei) + amprentele functiilor lor; multimea EXACTA a cheilor in cascada spre ele (r4: doar legaturile graficului);
 --   t_sesiune          marcajul de scriere al RPC-urilor lipseste la inceput (sesiune noua);
 --   t_stare            sonda ecranului pentru fiecare cont (42501 „drept” acolo unde Rest de decontat nu da citire; poate_confirma = dreptul de confirmare);
 --   t_oferta           b confirma oferta P1 (un obiect, un deviz), retrimiterea identica = „deja”; c, e, g, h (P1) refuzati; i confirma pe P2;
+--   t_oferta_legaturi  (r4) un articol al ofertei P1 legat de o activitate din grafic: reconfirmarea = 22023 activitati_legate, nimic sters;
 --   t_jurnal           b confirma jurnalul P1; a doua versiune cu versiunea activa gresita = PT409; c, e, g, i (P1) refuzati; i confirma pe P2;
 --   t_citire           c citeste P1 si P2 (tabele + surse, devizul reconciliat, loturile, modificarile pe surse); h doar P2; e si g nimic (0 randuri, surse = 42501);
 --   t_fara_identitate  fara auth.uid(): sonda / sursele = 42501 „drept”, confirmarile = 42501 „autentificare”;
@@ -237,30 +238,46 @@ END $t$;
 -- ── t_declansatoare (r3 #1570): MULTIMEA EXACTA a declansatoarelor ne-interne de pe tabelele scrise de RPC-uri (prin fn_rest_decontat_confirma_baza:
 -- proiect_articole, proiect_articole_istoric) = lista citita de pe productie (02.01.2027): nume, tabel, functie, activ, evenimente, argumente, fara
 -- conditie; amprenta corpului fiecarei functii (fara CR) = cea de pe productie. In plus / lipsa / oprit / alta functie / alt corp = FAIL.
--- Nicio cheie straina spre aceste tabele cu actiune in cascada (ar scrie alt tabel, cu declansatoarele lui). Valorile asteptate vin din lista
--- productiei (L25), nu din migrare; aceeasi verificare o face si garda LANT a migrarii inainte si dupa aplicare.
+-- r4: si proiect_activitate_coduri (scris prin cheia in cascada spre proiect_articole): garda de acces 'copil' a lui 20261209a.
+-- Cheile straine cu actiune care scrie alt tabel (CASCADE / SET NULL / SET DEFAULT) spre aceste tabele = EXACT cea de pe productie
+-- (proiect_activitate_coduri.articol_id -> proiect_articole.id, ON DELETE CASCADE, ON UPDATE NO ACTION); in plus / lipsa / schimbata = FAIL.
+-- Valorile asteptate vin din lista productiei (L25), nu din migrare; aceeasi verificare o face si garda LANT a migrarii inainte si dupa aplicare.
 DO $t$
 DECLARE v text;
 BEGIN
   SELECT string_agg(coalesce(a.rel, r.rel) || '.' || coalesce(a.nume, r.nume), '; ' ORDER BY coalesce(a.rel, r.rel), coalesce(a.nume, r.nume)) INTO v
-    FROM (VALUES ('proiect_articole', 'trg_executie_acces_garda', 'public.fn_executie_acces_garda()', '35998e83e164102f8eb7dcfde6cc432b', 'proiect_id\000'),
+    FROM (VALUES ('proiect_activitate_coduri', 'trg_executie_acces_garda', 'public.fn_executie_acces_garda_copil()', '2b9d0d117b6692976d32ab2475f03ede', 'activitate\000activitate_id\000'),
+                 ('proiect_articole', 'trg_executie_acces_garda', 'public.fn_executie_acces_garda()', '35998e83e164102f8eb7dcfde6cc432b', 'proiect_id\000'),
                  ('proiect_articole', 'trg_rest_decontat_articole_garda', 'public.fn_rest_decontat_articole_garda()', '727178374ca47159157274d7aafc339b', ''),
                  ('proiect_articole_istoric', 'trg_rest_decontat_istoric_garda', 'public.fn_rest_decontat_istoric_garda()', 'a83b31a1864cf1c9939be89d255af3f8', '')
          ) a(rel, nume, fn, amprenta, argumente)
     FULL JOIN (SELECT c.relname::text AS rel, g.tgname::text AS nume, g.* FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
-                WHERE g.tgrelid IN (to_regclass('public.proiect_articole'), to_regclass('public.proiect_articole_istoric')) AND NOT g.tgisinternal) r
+                WHERE g.tgrelid IN (to_regclass('public.proiect_activitate_coduri'), to_regclass('public.proiect_articole'),
+                                    to_regclass('public.proiect_articole_istoric')) AND NOT g.tgisinternal) r
       ON r.rel = a.rel AND r.nume = a.nume
    WHERE a.nume IS NULL OR r.nume IS NULL
       OR r.tgfoid IS DISTINCT FROM to_regprocedure(a.fn) OR r.tgtype IS DISTINCT FROM 31::int2 OR r.tgenabled IS DISTINCT FROM 'O'
       OR encode(r.tgargs, 'escape') IS DISTINCT FROM a.argumente OR r.tgqual IS NOT NULL OR r.tgattr IS DISTINCT FROM ''::int2vector
       OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = r.tgfoid) IS DISTINCT FROM a.amprenta;
   IF v IS NOT NULL THEN RAISE EXCEPTION 't_declansatoare FAIL: declansatoarele tabelelor scrise nu sunt exact cele revizuite: %', v; END IF;
-  SELECT string_agg(k.conrelid::regclass::text || '.' || k.conname, '; ' ORDER BY k.conname) INTO v
-    FROM pg_constraint k
-   WHERE k.contype = 'f' AND k.confrelid IN (to_regclass('public.proiect_articole'), to_regclass('public.proiect_articole_istoric'))
-     AND (k.confdeltype NOT IN ('a', 'r') OR k.confupdtype NOT IN ('a', 'r'));
-  IF v IS NOT NULL THEN RAISE EXCEPTION 't_declansatoare FAIL: chei straine in cascada spre tabelele scrise: %', v; END IF;
-  RAISE NOTICE 't_declansatoare ok: exact 3 declansatoare (acces proiect + cele doua porti Rest de decontat), active, cu functiile revizuite; nicio cheie in cascada';
+  SELECT string_agg(coalesce(a.rel, r.rel) || '.' || coalesce(a.nume, r.nume), '; ' ORDER BY coalesce(a.rel, r.rel), coalesce(a.nume, r.nume)) INTO v
+    FROM (VALUES ('public.proiect_activitate_coduri', 'proiect_activitate_coduri_articol_id_fkey', 'public.proiect_articole', 'articol_id', 'id', 'c', 'a')
+         ) a(rel, nume, tinta, coloana, coloana_tinta, la_stergere, la_modificare)
+    FULL JOIN (SELECT format('%I.%I', n.nspname, c.relname) AS rel, k.conname::text AS nume, k.*,
+                      (SELECT string_agg(x.attname::text, ',' ORDER BY u.i) FROM unnest(k.conkey) WITH ORDINALITY u(n, i)
+                         JOIN pg_attribute x ON x.attrelid = k.conrelid AND x.attnum = u.n) AS coloane,
+                      (SELECT string_agg(x.attname::text, ',' ORDER BY u.i) FROM unnest(k.confkey) WITH ORDINALITY u(n, i)
+                         JOIN pg_attribute x ON x.attrelid = k.confrelid AND x.attnum = u.n) AS coloane_tinta
+                 FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE k.contype = 'f' AND k.confrelid IN (to_regclass('public.proiect_activitate_coduri'), to_regclass('public.proiect_articole'),
+                                                          to_regclass('public.proiect_articole_istoric'))) r
+      ON r.rel = a.rel AND r.nume = a.nume
+   WHERE (a.nume IS NULL AND (r.confdeltype NOT IN ('a', 'r') OR r.confupdtype NOT IN ('a', 'r')))
+      OR (r.nume IS NULL AND a.nume IS NOT NULL)
+      OR (a.nume IS NOT NULL AND (r.confrelid IS DISTINCT FROM to_regclass(a.tinta) OR r.coloane IS DISTINCT FROM a.coloana
+          OR r.coloane_tinta IS DISTINCT FROM a.coloana_tinta OR r.confdeltype IS DISTINCT FROM a.la_stergere OR r.confupdtype IS DISTINCT FROM a.la_modificare));
+  IF v IS NOT NULL THEN RAISE EXCEPTION 't_declansatoare FAIL: cheile in cascada spre tabelele scrise nu sunt exact cele revizuite: %', v; END IF;
+  RAISE NOTICE 't_declansatoare ok: exact 4 declansatoare (acces proiect, acces copil pe legaturile graficului, cele doua porti Rest de decontat), active, cu functiile revizuite; exact cheia in cascada a legaturilor graficului';
 END $t$;
 
 -- ── t_sesiune: marcajul RPC lipseste la inceput (NULL sau '' dupa o tranzactie anterioara in aceeasi sesiune) ─────────────────────────────────
@@ -405,6 +422,60 @@ BEGIN
   RAISE NOTICE 't_oferta (restrans viewer) ok: h nu confirma pe P2';
 END $t$;
 RESET ROLE;
+
+-- ── t_oferta_legaturi (r4 #1570): articolele obiectului legate de o activitate din grafic (proiect_activitate_coduri, cheie in cascada) ─────
+-- Fixtura ca proprietar, fara identitate (calea server): o activitate pe P1 + legatura ei cu un articol al ofertei P1 (obiectul 0001, din
+-- t_oferta 3/4). Apoi MP-ul P1 reconfirma obiectul cu „inlocuieste” = refuz 22023 'activitati_legate' (1 activitate, 1 legatura, 1 articol),
+-- iar legatura, articolele, istoricul si loturile raman neschimbate (nicio stergere). La final fixtura se scoate (restul probei o ignora).
+-- Coloana cod a legaturii se completeaza doar daca exista pe clona; daca tabelele cer alte coloane NOT NULL, se completeaza DOAR acest bloc.
+SELECT set_config('request.jwt.claim.sub', '', true), set_config('request.jwt.claims', '', true);
+DO $t$
+DECLARE v_act bigint; v_art bigint;
+BEGIN
+  IF auth.uid() IS NOT NULL THEN RAISE EXCEPTION 't_oferta_legaturi PRECONDITIE: fixtura se scrie fara identitate'; END IF;
+  SELECT a.id INTO v_art FROM public.proiect_articole a
+   WHERE a.proiect_id = pg_temp.jr_id('p1') AND a.sursa = 'contract_initial' AND a.activ AND a.cod = 'TSA01A1';
+  IF v_art IS NULL THEN RAISE EXCEPTION 't_oferta_legaturi PRECONDITIE: articolul TSA01A1 al ofertei P1 lipseste'; END IF;
+  INSERT INTO public.proiect_activitati (proiect_id, nume) VALUES (pg_temp.jr_id('p1'), 'Proba jurnal activitate legata') RETURNING id INTO v_act;
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'proiect_activitate_coduri' AND column_name = 'cod') THEN
+    EXECUTE 'INSERT INTO public.proiect_activitate_coduri (activitate_id, articol_id, cod) VALUES ($1, $2, $3)' USING v_act, v_art, 'TSA01A1';
+  ELSE
+    EXECUTE 'INSERT INTO public.proiect_activitate_coduri (activitate_id, articol_id) VALUES ($1, $2)' USING v_act, v_art;
+  END IF;
+  INSERT INTO jr_fix VALUES ('activitate', v_act), ('articol_legat', v_art);
+  RAISE NOTICE 't_oferta_legaturi fixtura: activitatea % legata de articolul %', v_act, v_art;
+END $t$;
+SELECT set_config('request.jwt.claim.sub', 'f1000000-0000-4000-8000-00000000000b', true), set_config('request.jwt.claims', '{"sub":"f1000000-0000-4000-8000-00000000000b","role":"authenticated"}', true);
+SET LOCAL ROLE authenticated;
+DO $t$
+DECLARE h text; d text;
+BEGIN
+  PERFORM pg_temp.jr_identitate('f1000000-0000-4000-8000-00000000000b');
+  <<reconfirmare>> BEGIN
+    EXECUTE replace(pg_temp.jr_oferta_sql(pg_temp.jr_id('p1'), repeat('b4', 32)), ', false, NULL)', ', true, NULL)');
+    RAISE EXCEPTION 't_oferta_legaturi FAIL: reconfirmarea obiectului cu articole legate a trecut';
+  EXCEPTION WHEN SQLSTATE '22023' THEN
+    GET STACKED DIAGNOSTICS h = PG_EXCEPTION_HINT, d = PG_EXCEPTION_DETAIL;
+  END reconfirmare;
+  IF h IS DISTINCT FROM 'activitati_legate' OR d::jsonb IS DISTINCT FROM '{"activitati": 1, "legaturi": 1, "articole": 1}'::jsonb THEN
+    RAISE EXCEPTION 't_oferta_legaturi FAIL: refuzul asteptat activitati_legate {1,1,1}, primit % %', h, d;
+  END IF;
+END $t$;
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '', true), set_config('request.jwt.claims', '', true);
+DO $t$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.proiect_activitate_coduri c WHERE c.activitate_id = pg_temp.jr_id('activitate') AND c.articol_id = pg_temp.jr_id('articol_legat'))
+     OR (SELECT count(*) FROM public.proiect_articole a WHERE a.proiect_id = pg_temp.jr_id('p1') AND a.sursa = 'contract_initial' AND a.activ
+           AND a.fisier_amprenta = encode(sha256(convert_to(repeat('b1', 32), 'UTF8')), 'hex')) <> 2
+     OR EXISTS (SELECT 1 FROM public.proiect_articole_istoric h WHERE h.proiect_id = pg_temp.jr_id('p1'))
+     OR (SELECT count(*) FROM public.executie_oferta_lot l WHERE l.proiect_id = pg_temp.jr_id('p1')) <> 1 THEN
+    RAISE EXCEPTION 't_oferta_legaturi FAIL: refuzul a lasat urme (legatura / articole / istoric / loturi schimbate)';
+  END IF;
+  DELETE FROM public.proiect_activitate_coduri c WHERE c.activitate_id = pg_temp.jr_id('activitate');
+  DELETE FROM public.proiect_activitati x WHERE x.id = pg_temp.jr_id('activitate');
+  RAISE NOTICE 't_oferta_legaturi ok: articolele legate de o activitate din grafic = refuz activitati_legate (1/1/1), nimic sters sau scris';
+END $t$;
 
 -- ── t_jurnal: confirmarea unei versiuni ─────────────────────────────────────────────────────────────────────────────────────────────────────
 SELECT set_config('request.jwt.claim.sub', 'f1000000-0000-4000-8000-00000000000c', true), set_config('request.jwt.claims', '{"sub":"f1000000-0000-4000-8000-00000000000c","role":"authenticated"}', true);

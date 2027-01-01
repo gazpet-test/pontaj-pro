@@ -589,6 +589,10 @@ export function mesajRefuzJurnal(err) {
     incomplet_fara_motiv: 'Un deviz nu e reconciliat (citire cu probleme sau totaluri care nu se leagă): scrieți motivul pentru care îl acceptați.',
     amprenta_lot: 'Fișierele trimise nu corespund lotului — alegeți din nou fișierele.',
     deviz_linii: 'Articolele nu corespund totalurilor devizelor — reîncărcați fișierele.',
+    // r4 (#1570): articolele tronsonului au legături cu activități din grafic; înlocuirea lor le-ar pierde → refuz, nimic scris
+    activitati_legate: `${d?.activitati != null ? `${d.activitati} ${Number(d.activitati) === 1 ? 'activitate' : 'activități'}` : 'Unele activități'} din grafic `
+      + `${Number(d?.activitati) === 1 ? 'este legată' : 'sunt legate'} de articolele acestui tronson: oferta lui nu se poate reconfirma cât timp există `
+      + 'aceste legături (s-ar pierde). Nimic nu s-a scris. Legăturile se scot întâi (cereți ajutorul administratorului), apoi confirmați din nou.',
   }
   return M[h] || err?.message || 'Refuz'
 }

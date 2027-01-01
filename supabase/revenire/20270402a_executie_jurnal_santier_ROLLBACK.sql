@@ -30,10 +30,12 @@ LOCK TABLE public.executie_jurnal_cantitate, public.executie_jurnal_articol, pub
 -- >>> LANT_20270402a (identic in migrare si in revenire; test: supabase/tests/20270402a_executie_jurnal_santier.test.js)
 -- INCHIDEREA TRANZITIVA COMPLETA a functiilor folosite de RPC-urile si politicile modulului: chemate direct, chemate de acestea, si
 -- functiile trigger-elor de pe tabelele pe care le scriu (proiect_articole, proiect_articole_istoric, prin fn_rest_decontat_confirma_baza),
--- inclusiv cele puse dinamic (trg_executie_acces_garda din inventarul 20261209a).
+-- inclusiv cele puse dinamic (trg_executie_acces_garda din inventarul 20261209a) si cele ale tabelelor atinse prin cheile straine in cascada
+-- (r4: proiect_activitate_coduri, ON DELETE CASCADE spre proiect_articole; garda ei de acces 'copil' + predicatul parintelui).
 -- Lista e calculata din textul migrarilor (ultima definitie) si verificata de testul static (dependenta noua nelistata = test picat).
 -- Amprenta corpului (fara CR) + limbaj / volatilitate / DEFINER / proconfig / proprietar / EXECUTE; MULTIMEA EXACTA a declansatoarelor
--- ne-interne de pe tabelele scrise (r3: in plus / lipsa / oprit / alta functie / alte argumente = refuz) + nicio cheie straina in cascada spre ele.
+-- ne-interne de pe tabelele scrise (r3: in plus / lipsa / oprit / alta functie / alte argumente = refuz) + MULTIMEA EXACTA a cheilor straine
+-- cu actiune care scrie alt tabel (CASCADE / SET NULL / SET DEFAULT) spre tabelele scrise (r4: lista productiei, 02.01.2027).
 -- O lista explicita si nu o amprenta globala a schemei: aceasta ar citi toate functiile si obiectele din public la fiecare aplicare (peste
 -- plafonul de timp al migrarilor in productie), iar ce poate schimba comportamentul RPC-urilor e exact aceasta inchidere.
 CREATE FUNCTION pg_temp.lant_20270402a(p_moment text) RETURNS void
@@ -57,6 +59,8 @@ BEGIN
       ('public.fn_rest_decontat_articole_garda()', '727178374ca47159157274d7aafc339b', 'plpgsql', 'v', false, false),
       ('public.fn_rest_decontat_istoric_garda()', 'a83b31a1864cf1c9939be89d255af3f8', 'plpgsql', 'v', false, false),
       ('public.fn_executie_acces_garda()', '35998e83e164102f8eb7dcfde6cc432b', 'plpgsql', 'v', false, false),
+      ('public.fn_executie_acces_garda_copil()', '2b9d0d117b6692976d32ab2475f03ede', 'plpgsql', 'v', false, false),
+      ('public.fn_executie_acces_parinte_permis(text, bigint, boolean)', '112454c743c8116ef76003b2f92e7e00', 'sql', 's', false, true),
       ('public.fn_executie_proiect_permis(bigint, boolean)', 'bd4320f76e9f36f492c7186c0a982155', 'sql', 's', true, true),
       ('public.fn_executie_acces_nerestrans()', 'b863c5324684dbf4eb9af81474fbc4e1', 'sql', 's', true, true),
       ('public.fn_executie_acces_nerestrans_cont(uuid)', '9a07e0089139e54ba5c6a0cfaaf093cc', 'sql', 's', false, false),
@@ -77,17 +81,21 @@ BEGIN
     RAISE EXCEPTION '20270402a: functiile de care depinde (%) difera de amprenta revizuita sau lipsesc (20270105a neaplicata?): %', p_moment, v_rau;
   END IF;
   -- r3 (#1570): MULTIMEA EXACTA a declansatoarelor ne-interne de pe tabelele scrise prin RPC-ul bazei (proiect_articole,
-  -- proiect_articole_istoric; fn_rest_decontat_confirma_baza e singura functie din inchidere care scrie tabele existente): numele, functia
-  -- (cu amprenta corpului in lista de mai sus, impreuna cu dependentele ei), BEFORE INSERT / UPDATE / DELETE pe rand, activ, argumentele
-  -- exacte, fara conditie si fara coloane. Un declansator in plus, lipsa, oprit sau schimbat = refuz (lista de pe productie, 02.01.2027).
-  -- trg_executie_acces_garda e pus de 20261209a din inventar (argumentul = coloana proiectului).
+  -- proiect_articole_istoric; fn_rest_decontat_confirma_baza e singura functie din inchidere care scrie tabele existente) si, r4, de pe
+  -- tabelul scris prin cheia in cascada (proiect_activitate_coduri, la DELETE pe proiect_articole): numele, functia (cu amprenta corpului in
+  -- lista de mai sus, impreuna cu dependentele ei), BEFORE INSERT / UPDATE / DELETE pe rand, activ, argumentele exacte, fara conditie si
+  -- fara coloane. Un declansator in plus, lipsa, oprit sau schimbat = refuz (lista de pe productie, 02.01.2027).
+  -- trg_executie_acces_garda e pus de 20261209a din inventar: clasa 'proiect' (argumentul = coloana proiectului) pe proiect_articole, clasa
+  -- 'copil' (tipul parintelui + coloana spre el) pe proiect_activitate_coduri.
   SELECT string_agg(coalesce(a.rel, r.rel) || '.' || coalesce(a.nume, r.nume), ', ' ORDER BY coalesce(a.rel, r.rel), coalesce(a.nume, r.nume)) INTO v_rau
-    FROM (VALUES ('public.proiect_articole', 'trg_executie_acces_garda', 'public.fn_executie_acces_garda()', 1, 'proiect_id\000'),
+    FROM (VALUES ('public.proiect_activitate_coduri', 'trg_executie_acces_garda', 'public.fn_executie_acces_garda_copil()', 2, 'activitate\000activitate_id\000'),
+                 ('public.proiect_articole', 'trg_executie_acces_garda', 'public.fn_executie_acces_garda()', 1, 'proiect_id\000'),
                  ('public.proiect_articole', 'trg_rest_decontat_articole_garda', 'public.fn_rest_decontat_articole_garda()', 0, ''),
                  ('public.proiect_articole_istoric', 'trg_rest_decontat_istoric_garda', 'public.fn_rest_decontat_istoric_garda()', 0, '')
          ) a(rel, nume, fn, nargs, argumente)
     FULL JOIN (SELECT 'public.' || c.relname AS rel, t.tgname::text AS nume, t.* FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
-                WHERE t.tgrelid IN (to_regclass('public.proiect_articole'), to_regclass('public.proiect_articole_istoric')) AND NOT t.tgisinternal) r
+                WHERE t.tgrelid IN (to_regclass('public.proiect_activitate_coduri'), to_regclass('public.proiect_articole'),
+                                    to_regclass('public.proiect_articole_istoric')) AND NOT t.tgisinternal) r
       ON r.rel = a.rel AND r.nume = a.nume
    WHERE a.nume IS NULL OR r.nume IS NULL
       OR r.tgfoid IS DISTINCT FROM to_regprocedure(a.fn) OR r.tgtype IS DISTINCT FROM 31::int2 OR r.tgenabled IS DISTINCT FROM 'O'
@@ -96,13 +104,29 @@ BEGIN
   IF v_rau IS NOT NULL THEN
     RAISE EXCEPTION '20270402a: declansatoarele tabelelor scrise de RPC-ul bazei (%) nu sunt exact cele revizuite (in plus / lipsa / oprite / schimbate): %', p_moment, v_rau;
   END IF;
-  -- nicio cheie straina spre aceste tabele cu actiune care scrie ALT tabel (CASCADE / SET NULL / SET DEFAULT: declansatoarele lui ar rula neverificate)
-  SELECT string_agg(k.conrelid::regclass::text || '.' || k.conname, ', ' ORDER BY k.conname) INTO v_rau
-    FROM pg_constraint k
-   WHERE k.contype = 'f' AND k.confrelid IN (to_regclass('public.proiect_articole'), to_regclass('public.proiect_articole_istoric'))
-     AND (k.confdeltype NOT IN ('a', 'r') OR k.confupdtype NOT IN ('a', 'r'));
+  -- r4 (#1570): MULTIMEA EXACTA a cheilor straine cu actiune care scrie ALT tabel (CASCADE / SET NULL / SET DEFAULT: declansatoarele lui
+  -- ruleaza in aceeasi tranzactie) spre tabelele scrise, inclusiv spre cel atins prin cascada = lista de pe productie (02.01.2027): exact
+  -- proiect_activitate_coduri.articol_id -> proiect_articole.id, ON DELETE CASCADE, ON UPDATE NO ACTION. Cheie in plus (cu actiune care
+  -- scrie), lipsa, alt tabel / alta coloana / alta actiune = refuz. Cheile NO ACTION / RESTRICT in plus nu scriu nimic (refuza stergerea).
+  -- fn_executie_jurnal_oferta_confirma refuza inlocuirea cand articolele obiectului au legaturi aici: cascada nu sterge nimic prin ecran.
+  SELECT string_agg(coalesce(a.rel, r.rel) || '.' || coalesce(a.nume, r.nume), ', ' ORDER BY coalesce(a.rel, r.rel), coalesce(a.nume, r.nume)) INTO v_rau
+    FROM (VALUES ('public.proiect_activitate_coduri', 'proiect_activitate_coduri_articol_id_fkey', 'public.proiect_articole', 'articol_id', 'id', 'c', 'a')
+         ) a(rel, nume, tinta, coloana, coloana_tinta, la_stergere, la_modificare)
+    FULL JOIN (SELECT format('%I.%I', n.nspname, c.relname) AS rel, k.conname::text AS nume, k.*,
+                      (SELECT string_agg(x.attname::text, ',' ORDER BY u.i) FROM unnest(k.conkey) WITH ORDINALITY u(n, i)
+                         JOIN pg_attribute x ON x.attrelid = k.conrelid AND x.attnum = u.n) AS coloane,
+                      (SELECT string_agg(x.attname::text, ',' ORDER BY u.i) FROM unnest(k.confkey) WITH ORDINALITY u(n, i)
+                         JOIN pg_attribute x ON x.attrelid = k.confrelid AND x.attnum = u.n) AS coloane_tinta
+                 FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE k.contype = 'f' AND k.confrelid IN (to_regclass('public.proiect_activitate_coduri'), to_regclass('public.proiect_articole'),
+                                                          to_regclass('public.proiect_articole_istoric'))) r
+      ON r.rel = a.rel AND r.nume = a.nume
+   WHERE (a.nume IS NULL AND (r.confdeltype NOT IN ('a', 'r') OR r.confupdtype NOT IN ('a', 'r')))
+      OR (r.nume IS NULL AND a.nume IS NOT NULL)
+      OR (a.nume IS NOT NULL AND (r.confrelid IS DISTINCT FROM to_regclass(a.tinta) OR r.coloane IS DISTINCT FROM a.coloana
+          OR r.coloane_tinta IS DISTINCT FROM a.coloana_tinta OR r.confdeltype IS DISTINCT FROM a.la_stergere OR r.confupdtype IS DISTINCT FROM a.la_modificare));
   IF v_rau IS NOT NULL THEN
-    RAISE EXCEPTION '20270402a: chei straine cu actiune in cascada spre tabelele scrise de RPC-ul bazei (%): %', p_moment, v_rau;
+    RAISE EXCEPTION '20270402a: cheile straine cu actiune in cascada spre tabelele scrise de RPC-ul bazei (%) nu sunt exact cele revizuite (in plus / lipsa / schimbate): %', p_moment, v_rau;
   END IF;
 END $lant$;
 -- <<< LANT_20270402a
@@ -220,7 +244,7 @@ BEGIN
       ('public.fn_executie_jurnal_deviz_reconciliat(jsonb,numeric)', 'ae71c88446e34b06cf2c95d45533e562'),
       ('public.fn_executie_jurnal_modificari(bigint)', '3727e5bb5751421b1ce670cde1b2df11'),
       ('public.fn_executie_jurnal_numar(jsonb,numeric)', '3f379d271c6b71ea40a29ca054f78a4c'),
-      ('public.fn_executie_jurnal_oferta_confirma(bigint,text,jsonb,jsonb,boolean,text)', '03b54fb453f69e6c9934253183bbf40b'),
+      ('public.fn_executie_jurnal_oferta_confirma(bigint,text,jsonb,jsonb,boolean,text)', '3e35dc35bb3673ceed1b6a6810d80312'),
       ('public.fn_executie_jurnal_refuz(text,text,text,jsonb)', '821af67ff6290ae0246bb1b401a9186a'),
       ('public.fn_executie_jurnal_stare(bigint)', '3219d5c4ccd048b2af3fb426ca595116'),
       ('public.fn_executie_jurnal_surse(bigint)', '542cf9e4ac92d6f9d6b60aca020ebfe9'),

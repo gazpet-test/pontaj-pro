@@ -11,6 +11,8 @@
 // (4) contractul cu ecranul: cheile trimise de payloadJurnal / articolePentruServer / payloadOfertaObiect (src/restDecontat/jurnalEcranLogica.js)
 //     sunt exact cele acceptate de RPC-uri; refuzurile pe care ecranul le citeste „inainte de cheie” sunt chiar cele verificate inaintea cheii;
 // (5) probele: clona (ROLLBACK la final, blocurile), PGlite (fara shebang, sectiunea t6 ruleaza proba clonei).
+// r4 (#1570): cheia in cascada a legaturilor graficului (proiect_activitate_coduri -> proiect_articole) intra in inchidere (tabelul scris prin
+// cascada + garda lui), lista ei e verificata fata de harta BD si migrari, iar atributele fiecarei functii din LANT fata de textul migrarilor.
 // Comportamentul pe BD: supabase/tests/pglite/20270402a_executie_jurnal_santier_local.mjs (PGlite, t0..t6) si proba pe clona (coordonatoarea).
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -42,6 +44,11 @@ function corpuri(text) {
 // in public nu exista supraincarcari ale acestor functii (semnatura exacta o verifica garda LANT pe BD).
 // r3 (#1570): trigger-ele puse DINAMIC (EXECUTE format, nevazute de regex) intra si ele: cele ale portii de acces 20261209a, din inventarul
 // ei (fn_executie_acces_inventar, ultima definitie), cu argumentele exacte; `scrise` = tabelele EXISTENTE scrise de inchidere cu trigger-ele lor.
+// r4 (#1570): cheile straine cu actiune care scrie alt tabel (CASCADE / SET NULL / SET DEFAULT) spre tabelele scrise. proiect_activitate_coduri
+// NU e creat in migrari (tabel vechi, creat direct in BD): cheia vine din lista citita de coordonatoare pe productie (02.01.2027) si e
+// verificata mai jos fata de harta BD din repo (docs/harta-bd.html) si fata de migrari (nicio alta cheie spre aceste tabele in migrari).
+// [tabelul copil, numele cheii, tabelul tinta, coloana, coloana tinta, la stergere, la modificare]
+const CASCADA_PROD = [['proiect_activitate_coduri', 'proiect_activitate_coduri_articol_id_fkey', 'proiect_articole', 'articol_id', 'id', 'c', 'a']]
 const argumente = s => s.trim() === '' ? [] : s.split(',').map(x => x.trim().replace(/^'(.*)'$/, '$1'))
 function inchidere() {
   const DIR = new URL('../migrations/', import.meta.url)
@@ -53,8 +60,8 @@ function inchidere() {
   for (const f of readdirSync(DIR).filter(x => x.endsWith('.sql')).sort()) {
     const t = readFileSync(new URL(f, DIR), 'utf8').split(CR).join('')
     let m
-    const re = /CREATE (?:OR REPLACE )?FUNCTION (?:public\.)?"?(\w+)"?\s*\(([^)]*)\)[\s\S]*?AS\s+(\$\w*\$)([\s\S]*?)\3/gi
-    while ((m = re.exec(t))) fn.set(m[1].toLowerCase(), { fisier: f, corp: m[4] })
+    const re = /CREATE (?:OR REPLACE )?FUNCTION (?:public\.)?"?(\w+)"?\s*\(([^)]*)\)([\s\S]*?)AS\s+(\$\w*\$)([\s\S]*?)\4/gi
+    while ((m = re.exec(t))) fn.set(m[1].toLowerCase(), { fisier: f, antet: m[3], corp: m[5] })
     for (const x of t.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(?:public\.)?"?(\w+)"?/gi)) tabele.add(x[1].toLowerCase())
     const rt = /CREATE (?:OR REPLACE )?(?:CONSTRAINT )?TRIGGER\s+"?(\w+)"?[\s\S]*?ON\s+(?:public\.)?"?(\w+)"?[\s\S]*?EXECUTE (?:FUNCTION|PROCEDURE)\s+(?:public\.)?"?(\w+)"?\s*\(([^)]*)\)/gi
     while ((m = rt.exec(t))) pune(m[2].toLowerCase(), m[1].toLowerCase(), m[3].toLowerCase(), argumente(m[4]))
@@ -72,6 +79,13 @@ function inchidere() {
   }
   const start = [...fn.keys()].filter(n => /^(fn_executie_jurnal_|trg_executie_jurnal_)/.test(n))
   const vazut = new Set(), coada = [...start], scrise = new Set()
+  // un tabel scris: trigger-ele lui intra in coada; r4: tabelele copil ale cheilor in cascada spre el sunt si ele scrise (cu trigger-ele lor)
+  const scrie = tb => {
+    if (scrise.has(tb)) return
+    scrise.add(tb)
+    for (const x of (trg.get(tb) || new Map()).values()) coada.push(x.fn)
+    for (const k of CASCADA_PROD) if (k[2] === tb) scrie(k[0])
+  }
   while (coada.length) {
     const n = coada.shift()
     if (vazut.has(n)) continue
@@ -84,8 +98,8 @@ function inchidere() {
       const tb = m[1].toLowerCase()
       // doar nume de tabele reale (create in migrari sau cu trigger-e in migrari); cuvintele dupa „FOR UPDATE” nu sunt tabele
       if (!tabele.has(tb) && !trg.has(tb)) continue
-      if (!/^executie_(jurnal|oferta)_/.test(tb)) scrise.add(tb) // tabelele 20270402a: trigger-ele lor le verifica postconditiile
-      for (const x of (trg.get(tb) || new Map()).values()) coada.push(x.fn)
+      if (!/^executie_(jurnal|oferta)_/.test(tb)) scrie(tb) // tabelele 20270402a: trigger-ele lor le verifica postconditiile
+      else for (const x of (trg.get(tb) || new Map()).values()) coada.push(x.fn)
     }
   }
   const trgScrise = [...scrise].sort().flatMap(tb => [...(trg.get(tb) || new Map()).entries()].map(([nume, x]) => [tb, nume, x.fn, x.args.length, x.args.map(a => a + '\\000').join('')]))
@@ -130,15 +144,22 @@ describe('20270402a: amprentele si blocurile comune', () => {
     const B = bloc(MIG, 'LANT_20270402a')
     const lant = [...B.matchAll(/\('public\.(\w+)\([^)]*\)', '([0-9a-f]{32})'/g)].map(m => [m[1], m[2]])
     expect(lant.map(l => l[0]).sort()).toEqual(externe) // o dependenta noua nelistata (sau una listata fara sens) = test picat
-    expect(externe.length).toBe(20)
+    expect(externe.length).toBe(22)
     expect(externe).toContain('fn_executie_acces_garda') // r3: functia trigger-ului portii de acces (pus dinamic de 20261209a)
+    // r4: garda 'copil' de pe proiect_activitate_coduri (scris prin cascada) + predicatul parintelui chemat de ea
+    expect(externe).toEqual(expect.arrayContaining(['fn_executie_acces_garda_copil', 'fn_executie_acces_parinte_permis']))
     for (const [n, h] of lant) expect([n, md5(fn.get(n).corp)]).toEqual([n, h]) // corpul revizuit = ultima definitie din migrari
     // r3: declansatoarele verificate pe BD = EXACT trigger-ele tabelelor existente scrise de inchidere (inclusiv cele dinamice), cu argumentele
-    expect(scrise).toEqual(['proiect_articole', 'proiect_articole_istoric'])
+    expect(scrise).toEqual(['proiect_activitate_coduri', 'proiect_articole', 'proiect_articole_istoric'])
     const trgLant = [...B.matchAll(/\('public\.(\w+)', '(\w+)', 'public\.(\w+)\(\)', (\d+), '([^']*)'\)/g)].map(m => [m[1], m[2], m[3], Number(m[4]), m[5]])
     expect(trgLant).toEqual(trgScrise)
-    expect(trgScrise.map(t => t.slice(0, 3).join('.'))).toEqual(['proiect_articole.trg_executie_acces_garda.fn_executie_acces_garda',
+    expect(trgScrise.map(t => t.slice(0, 3).join('.'))).toEqual(['proiect_activitate_coduri.trg_executie_acces_garda.fn_executie_acces_garda_copil',
+      'proiect_articole.trg_executie_acces_garda.fn_executie_acces_garda',
       'proiect_articole.trg_rest_decontat_articole_garda.fn_rest_decontat_articole_garda', 'proiect_articole_istoric.trg_rest_decontat_istoric_garda.fn_rest_decontat_istoric_garda'])
+    expect(trgScrise[0][4]).toBe('activitate\\000activitate_id\\000') // tgargs de pe productie (brief r4)
+    // r4: cheile in cascada verificate pe BD = EXACT CASCADA_PROD (tabel, nume, tinta, coloane, actiuni)
+    const casLant = [...B.matchAll(/\('public\.(\w+)', '(\w+)', 'public\.(\w+)', '(\w+)', '(\w+)', '([a-z])', '([a-z])'\)/g)].map(m => m.slice(1))
+    expect(casLant).toEqual(CASCADA_PROD)
     // tabelele interogate in pg_trigger (si la cheile straine in cascada) = exact tabelele scrise
     const intrebate = [...new Set([...B.matchAll(/to_regclass\('public\.(\w+)'\)/g)].map(m => m[1]))].sort()
     expect(intrebate).toEqual(scrise)
@@ -146,8 +167,10 @@ describe('20270402a: amprentele si blocurile comune', () => {
     expect(/FULL JOIN \(SELECT 'public\.' \|\| c\.relname AS rel/.test(B) && /WHERE a\.nume IS NULL OR r\.nume IS NULL/.test(B)).toBe(true)
   })
   it('lista de pe productie (02.01.2027, citita de coordonatoare) = lista LANT pe tabelele scrise; amprentele functiilor lor sunt cele din LANT', () => {
-    // tabel|declansator|activ|functie|md5 — copiat din raportul coordonatoarei (trig_prod_rest.txt); executie_sl_detaliu* NU sunt scrise de inchidere
-    const PROD = `proiect_articole|trg_executie_acces_garda|O|fn_executie_acces_garda|35998e83e164102f8eb7dcfde6cc432b
+    // tabel|declansator|activ|functie|md5 — copiat din raportul coordonatoarei (trig_prod_rest.txt); executie_sl_detaliu* NU sunt scrise de inchidere.
+    // r4: proiect_activitate_coduri din brief-ul r4 (02.01.2027: 0 randuri, un singur declansator ne-intern, tgtype 31, activ O, 2 argumente)
+    const PROD = `proiect_activitate_coduri|trg_executie_acces_garda|O|fn_executie_acces_garda_copil|2b9d0d117b6692976d32ab2475f03ede
+proiect_articole|trg_executie_acces_garda|O|fn_executie_acces_garda|35998e83e164102f8eb7dcfde6cc432b
 proiect_articole|trg_rest_decontat_articole_garda|O|fn_rest_decontat_articole_garda|727178374ca47159157274d7aafc339b
 proiect_articole_istoric|trg_rest_decontat_istoric_garda|O|fn_rest_decontat_istoric_garda|a83b31a1864cf1c9939be89d255af3f8
 executie_sl_detaliu|trg_rest_decontat_sl_garda|O|fn_rest_decontat_sl_garda|c65b5cd5f342df4c17f4805d8d1b5246
@@ -160,6 +183,56 @@ executie_sl_detaliu_linii|trg_rest_decontat_sl_linii_garda|O|fn_rest_decontat_sl
       expect(activ).toBe('O')
       expect(md5(fn.get(f).corp)).toBe(h)                             // corpul din repo = cel de pe productie
       expect(B.includes(`('public.${f}()', '${h}'`)).toBe(true)      // si e in lista cu amprente a LANT
+    }
+  })
+  it('r4: cheile in cascada din LANT = toate cheile cunoscute spre tabelele scrise (harta BD din repo + migrari), nimic presupus in plus', () => {
+    // harta BD (docs/harta-bd.html, randuri „copil|coloana|parinte”): cheile spre proiect_articole / istoric / proiect_activitate_coduri
+    const HARTA = brut('docs/harta-bd.html').split(CR).join('').split(NL).filter(l => /^\w+\|\w+\|\w+$/.test(l)).map(l => l.split('|'))
+    expect(HARTA.length).toBeGreaterThan(100)
+    const tinte = ['proiect_articole', 'proiect_articole_istoric', 'proiect_activitate_coduri']
+    expect(HARTA.filter(h => tinte.includes(h[2]))).toEqual(CASCADA_PROD.map(k => [k[0], k[3], k[2]]))
+    // migrarile: nicio cheie straina declarata spre aceste tabele (o cheie noua intr-o migrare = lista de aici se revizuieste)
+    const DIR = new URL('../migrations/', import.meta.url)
+    const gasite = readdirSync(DIR).filter(f => f.endsWith('.sql')).flatMap(f => [...readFileSync(new URL(f, DIR), 'utf8')
+      .matchAll(/REFERENCES\s+(?:public\.)?"?(proiect_articole|proiect_articole_istoric|proiect_activitate_coduri)"?\s*[(\s]/gi)].map(m => f + ':' + m[1]))
+    expect(gasite).toEqual([])
+    // tabelul copil nu e creat in migrari (de aceea lista vine de pe productie); garda lui din inventar e clasa 'copil' pe activitate_id
+    expect(inchidere().fn.get('fn_executie_acces_inventar').corp).toMatch(/\('tabel', 'proiect_activitate_coduri', 'copil', 'activitate_id', 'activitate',/)
+  })
+  it('r4: atributele verificate de LANT (limbaj, volatilitate, DEFINER, proconfig, EXECUTE) = cele din textul migrarilor, pentru fiecare functie', () => {
+    const { fn } = inchidere()
+    // EXECUTE pentru authenticated / anon, in ordinea migrarilor: functia creata = ambele (privilegiile implicite Supabase pe functii),
+    // apoi fiecare GRANT / REVOKE (ALL / EXECUTE) care o numeste; DROP FUNCTION o scoate
+    const DIR = new URL('../migrations/', import.meta.url)
+    const drept = new Map()
+    for (const f of readdirSync(DIR).filter(x => x.endsWith('.sql')).sort()) {
+      const t = readFileSync(new URL(f, DIR), 'utf8').split(CR).join('').replace(/--[^\n]*/g, ' ')
+      const ev = []
+      for (const m of t.matchAll(/CREATE (OR REPLACE )?FUNCTION (?:public\.)?"?(\w+)"?\s*\(/gi)) ev.push([m.index, 'c', m[2].toLowerCase(), !!m[1]])
+      for (const m of t.matchAll(/DROP FUNCTION (?:IF EXISTS )?(?:public\.)?"?(\w+)"?/gi)) ev.push([m.index, 'd', m[1].toLowerCase()])
+      for (const m of t.matchAll(/\b(GRANT|REVOKE)\s+(?:ALL(?:\s+PRIVILEGES)?|EXECUTE)\s+ON\s+FUNCTION\s+([\s\S]*?)\s+(?:TO|FROM)\s+([^;]*);/gi)) {
+        const roluri = m[3].replace(/WITH GRANT OPTION|CASCADE|RESTRICT/gi, '').split(',').map(r => r.trim().toLowerCase())
+        for (const x of m[2].matchAll(/(?:public\.)?"?(\w+)"?\s*\(/g)) ev.push([m.index, m[1].toUpperCase() === 'GRANT' ? 'g' : 'r', x[1].toLowerCase(), roluri])
+      }
+      for (const [, tip, n, x] of ev.sort((a, b) => a[0] - b[0])) {
+        if (tip === 'c') { if (!x || !drept.has(n)) drept.set(n, { authenticated: true, anon: true }) } else if (tip === 'd') drept.delete(n)
+        else if (drept.has(n)) for (const r of x) if (r === 'authenticated' || r === 'anon') drept.get(n)[r] = tip === 'g'
+      }
+    }
+    const ALIAS = { timestamptz: 'timestamp with time zone', int: 'integer', int4: 'integer', int8: 'bigint', bool: 'boolean' }
+    const tipuri = s => s.trim() === '' ? '' : s.split(',').map(p => p.trim().replace(/\s+DEFAULT\s+.*$/i, '').split(/\s+/).slice(1).join(' ').toLowerCase())
+      .map(x => ALIAS[x] || x).join(', ')
+    const B = bloc(MIG, 'LANT_20270402a')
+    const randuri = [...B.matchAll(/\('public\.(\w+)\(([^)]*)\)', '[0-9a-f]{32}', '(\w+)', '([a-z])', (true|false), (true|false)\)/g)]
+    expect(randuri.length).toBe(22)
+    for (const [, n, args, limbaj, volatil, definer, cuAuth] of randuri) {
+      const d = fn.get(n), a = d.antet.replace(/\s+/g, ' ')
+      const argsMig = /CREATE (?:OR REPLACE )?FUNCTION (?:public\.)?"?(\w+)"?\s*\(([^)]*)\)/i
+      const sem = [...readFileSync(new URL(d.fisier, DIR), 'utf8').split(CR).join('').matchAll(new RegExp(argsMig.source, 'gi'))].filter(m => m[1].toLowerCase() === n).pop()
+      const real = [n, tipuri(sem[2]), (/LANGUAGE\s+(\w+)/i.exec(a) || [])[1]?.toLowerCase(), /\bIMMUTABLE\b/i.test(a) ? 'i' : /\bSTABLE\b/i.test(a) ? 's' : 'v',
+        /SECURITY DEFINER/i.test(a), (a.match(/\bSET\s+\w+\s*(=|TO)\s/gi) || []).length === 1 && /\bSET search_path = public, pg_temp\b/.test(a),
+        drept.get(n)?.authenticated, drept.get(n)?.anon]
+      expect(real).toEqual([n, args, limbaj, volatil, definer === 'true', true, cuAuth === 'true', false])
     }
   })
   it('blocurile LANT / STRUCTURA sunt identice in migrare si revenire', () => {
@@ -294,6 +367,24 @@ describe('20270402a: contractul cu ecranul', () => {
     const hinturi = [...new Set([...inainte.matchAll(/fn_executie_jurnal_refuz\('[0-9A-Z]{5}', '(\w+)'/g)].map(m => m[1]))].sort()
     expect(hinturi).toEqual([...L.REFUZ_INAINTE_DE_CHEIE].sort())
   })
+  it('r4: refuzul „activitati_legate” al ofertei: dupa cautarea lotului, dupa blocarea articolelor, INAINTEA RPC-ului bazei; ecranul il explica', () => {
+    const corp = /CREATE FUNCTION public\.fn_executie_jurnal_oferta_confirma[\s\S]*?\$fn\$([\s\S]*?)\$fn\$/.exec(MIG)[1]
+    const iLot = corp.indexOf('WHERE l.proiect_id = p_proiect AND l.amprenta = p_amprenta'), iAdv = corp.indexOf('pg_advisory_xact_lock(')
+    const iBloc = corp.indexOf('ORDER BY a.id FOR UPDATE;'), iNum = corp.indexOf('FROM public.proiect_activitate_coduri c JOIN public.proiect_articole a ON a.id = c.articol_id')
+    const iRef = corp.indexOf("fn_executie_jurnal_refuz('22023', 'activitati_legate',"), iBaza = corp.indexOf('public.fn_rest_decontat_confirma_baza(')
+    expect([iAdv, iLot, iBloc, iNum, iRef].every(i => i > 0)).toBe(true)
+    expect(iAdv < iLot && iLot < iBloc && iBloc < iNum && iNum < iRef && iRef < iBaza).toBe(true)
+    // aceeasi multime de articole ca stergerea din RPC-ul bazei (contract_initial ale obiectului, pe cheia canonica a obiectului)
+    const pred = "a.proiect_id::bigint = p_proiect AND a.sursa = 'contract_initial'\n     AND public.fn_rest_decontat_cheie(a.obiect_cod::text, NULL, NULL, NULL) = v_ob[1]"
+    expect(corp.split(pred).length - 1).toBe(2)
+    expect(L.REFUZ_INAINTE_DE_CHEIE.has('activitati_legate')).toBe(false) // vine dupa cautarea lotului: nimic scris cu acest lot (dovedit)
+    const r = L.rezultatTrimitere({ error: { code: '22023', hint: 'activitati_legate', message: 'm', details: '{"activitati": 3, "legaturi": 4, "articole": 2}' }, status: 400 },
+      () => ({ tip: 'refuz' }))
+    expect(r.stare).toBe('refuz')
+    expect(r.mesaj).toMatch(/^3 activități din grafic sunt legate de articolele acestui tronson/)
+    expect(r.mesaj).toMatch(/Nimic nu s-a scris/)
+    expect(L.mesajRefuzJurnal({ hint: 'activitati_legate', details: '{"activitati": 1}' })).toMatch(/^1 activitate din grafic este legată/)
+  })
   it('schema sondei si limitele = cele din migrare', () => {
     expect(MIG.includes(`'schema', '${L.SCHEMA_JURNAL}'`)).toBe(true)
     expect(MIG.includes(`jsonb_array_length(p_date->'articole') NOT BETWEEN 1 AND ${L.MAX_ARTICOLE}`)).toBe(true)
@@ -311,7 +402,7 @@ describe('20270402a: probele', () => {
     expect(cod.endsWith('ROLLBACK;')).toBe(true)
     expect(/^\s*(COMMIT|END)\s*;/im.test(cod)).toBe(false) // („ON COMMIT DROP” al tabelului temporar nu e o instructiune)
     expect(CLONA.includes(CR)).toBe(false)
-    for (const b of ['t_catalog ok', 't_poarta_0e ok', 't_declansatoare ok', 't_stare (6/6) ok', 't_oferta (4/4) ok', 't_jurnal (4/4) ok', 't_citire (4/4) ok', 't_fara_identitate ok',
+    for (const b of ['t_catalog ok', 't_poarta_0e ok', 't_declansatoare ok', 't_stare (6/6) ok', 't_oferta (4/4) ok', 't_oferta_legaturi ok', 't_jurnal (4/4) ok', 't_citire (4/4) ok', 't_fara_identitate ok',
       't_anon_service (2/2) ok', 't_scriere_directa (2/2) ok']) expect(CLONA.includes(b)).toBe(true)
     // fiecare SET LOCAL ROLE authenticated e urmat de verificarea identitatii in blocul urmator
     const n = (CLONA.match(/SET LOCAL ROLE authenticated;\nDO \$t\$\n(DECLARE[^\n]*\n)?BEGIN\n  (PERFORM pg_temp\.jr_identitate|IF auth\.uid\(\) IS NOT NULL)/g) || []).length
