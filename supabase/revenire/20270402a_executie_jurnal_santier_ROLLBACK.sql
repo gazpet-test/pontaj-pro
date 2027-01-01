@@ -29,9 +29,11 @@ LOCK TABLE public.executie_jurnal_cantitate, public.executie_jurnal_articol, pub
 
 -- >>> LANT_20270402a (identic in migrare si in revenire; test: supabase/tests/20270402a_executie_jurnal_santier.test.js)
 -- INCHIDEREA TRANZITIVA COMPLETA a functiilor folosite de RPC-urile si politicile modulului: chemate direct, chemate de acestea, si
--- functiile trigger-elor de pe tabelele pe care le scriu (proiect_articole, proiect_articole_istoric, prin fn_rest_decontat_confirma_baza).
+-- functiile trigger-elor de pe tabelele pe care le scriu (proiect_articole, proiect_articole_istoric, prin fn_rest_decontat_confirma_baza),
+-- inclusiv cele puse dinamic (trg_executie_acces_garda din inventarul 20261209a).
 -- Lista e calculata din textul migrarilor (ultima definitie) si verificata de testul static (dependenta noua nelistata = test picat).
--- Amprenta corpului (fara CR) + limbaj / volatilitate / DEFINER / proconfig / proprietar / EXECUTE; trigger-ele portii cu definitia exacta.
+-- Amprenta corpului (fara CR) + limbaj / volatilitate / DEFINER / proconfig / proprietar / EXECUTE; MULTIMEA EXACTA a declansatoarelor
+-- ne-interne de pe tabelele scrise (r3: in plus / lipsa / oprit / alta functie / alte argumente = refuz) + nicio cheie straina in cascada spre ele.
 -- O lista explicita si nu o amprenta globala a schemei: aceasta ar citi toate functiile si obiectele din public la fiecare aplicare (peste
 -- plafonul de timp al migrarilor in productie), iar ce poate schimba comportamentul RPC-urilor e exact aceasta inchidere.
 CREATE FUNCTION pg_temp.lant_20270402a(p_moment text) RETURNS void
@@ -54,6 +56,7 @@ BEGIN
       ('public.fn_rest_decontat_server()', '8de3a77b9c3984544a84b9ee3dfdd219', 'sql', 's', false, true),
       ('public.fn_rest_decontat_articole_garda()', '727178374ca47159157274d7aafc339b', 'plpgsql', 'v', false, false),
       ('public.fn_rest_decontat_istoric_garda()', 'a83b31a1864cf1c9939be89d255af3f8', 'plpgsql', 'v', false, false),
+      ('public.fn_executie_acces_garda()', '35998e83e164102f8eb7dcfde6cc432b', 'plpgsql', 'v', false, false),
       ('public.fn_executie_proiect_permis(bigint, boolean)', 'bd4320f76e9f36f492c7186c0a982155', 'sql', 's', true, true),
       ('public.fn_executie_acces_nerestrans()', 'b863c5324684dbf4eb9af81474fbc4e1', 'sql', 's', true, true),
       ('public.fn_executie_acces_nerestrans_cont(uuid)', '9a07e0089139e54ba5c6a0cfaaf093cc', 'sql', 's', false, false),
@@ -73,16 +76,33 @@ BEGIN
   IF v_rau IS NOT NULL THEN
     RAISE EXCEPTION '20270402a: functiile de care depinde (%) difera de amprenta revizuita sau lipsesc (20270105a neaplicata?): %', p_moment, v_rau;
   END IF;
-  -- trigger-ele portii pe tabelele scrise prin RPC-ul bazei: exact cele puse de 20270105a (activ, BEFORE INSERT / UPDATE / DELETE pe rand,
-  -- fara conditie si fara argumente, pe functia din lista de mai sus)
-  SELECT string_agg(a.rel || '.' || a.nume, ', ' ORDER BY a.rel) INTO v_rau
-    FROM (VALUES ('public.proiect_articole', 'trg_rest_decontat_articole_garda', 'public.fn_rest_decontat_articole_garda()'),
-                 ('public.proiect_articole_istoric', 'trg_rest_decontat_istoric_garda', 'public.fn_rest_decontat_istoric_garda()')) a(rel, nume, fn)
-   WHERE NOT EXISTS (SELECT 1 FROM pg_trigger t
-                      WHERE t.tgrelid = to_regclass(a.rel) AND t.tgname = a.nume AND NOT t.tgisinternal AND t.tgfoid = to_regprocedure(a.fn)
-                        AND t.tgtype = 31 AND t.tgenabled = 'O' AND t.tgnargs = 0 AND t.tgqual IS NULL AND t.tgattr = ''::int2vector);
+  -- r3 (#1570): MULTIMEA EXACTA a declansatoarelor ne-interne de pe tabelele scrise prin RPC-ul bazei (proiect_articole,
+  -- proiect_articole_istoric; fn_rest_decontat_confirma_baza e singura functie din inchidere care scrie tabele existente): numele, functia
+  -- (cu amprenta corpului in lista de mai sus, impreuna cu dependentele ei), BEFORE INSERT / UPDATE / DELETE pe rand, activ, argumentele
+  -- exacte, fara conditie si fara coloane. Un declansator in plus, lipsa, oprit sau schimbat = refuz (lista de pe productie, 02.01.2027).
+  -- trg_executie_acces_garda e pus de 20261209a din inventar (argumentul = coloana proiectului).
+  SELECT string_agg(coalesce(a.rel, r.rel) || '.' || coalesce(a.nume, r.nume), ', ' ORDER BY coalesce(a.rel, r.rel), coalesce(a.nume, r.nume)) INTO v_rau
+    FROM (VALUES ('public.proiect_articole', 'trg_executie_acces_garda', 'public.fn_executie_acces_garda()', 1, 'proiect_id\000'),
+                 ('public.proiect_articole', 'trg_rest_decontat_articole_garda', 'public.fn_rest_decontat_articole_garda()', 0, ''),
+                 ('public.proiect_articole_istoric', 'trg_rest_decontat_istoric_garda', 'public.fn_rest_decontat_istoric_garda()', 0, '')
+         ) a(rel, nume, fn, nargs, argumente)
+    FULL JOIN (SELECT 'public.' || c.relname AS rel, t.tgname::text AS nume, t.* FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+                WHERE t.tgrelid IN (to_regclass('public.proiect_articole'), to_regclass('public.proiect_articole_istoric')) AND NOT t.tgisinternal) r
+      ON r.rel = a.rel AND r.nume = a.nume
+   WHERE a.nume IS NULL OR r.nume IS NULL
+      OR r.tgfoid IS DISTINCT FROM to_regprocedure(a.fn) OR r.tgtype IS DISTINCT FROM 31::int2 OR r.tgenabled IS DISTINCT FROM 'O'
+      OR r.tgnargs IS DISTINCT FROM a.nargs::int2 OR encode(r.tgargs, 'escape') IS DISTINCT FROM a.argumente
+      OR r.tgqual IS NOT NULL OR r.tgattr IS DISTINCT FROM ''::int2vector;
   IF v_rau IS NOT NULL THEN
-    RAISE EXCEPTION '20270402a: trigger-ele portii Rest de decontat (%) lipsesc sau difera: %', p_moment, v_rau;
+    RAISE EXCEPTION '20270402a: declansatoarele tabelelor scrise de RPC-ul bazei (%) nu sunt exact cele revizuite (in plus / lipsa / oprite / schimbate): %', p_moment, v_rau;
+  END IF;
+  -- nicio cheie straina spre aceste tabele cu actiune care scrie ALT tabel (CASCADE / SET NULL / SET DEFAULT: declansatoarele lui ar rula neverificate)
+  SELECT string_agg(k.conrelid::regclass::text || '.' || k.conname, ', ' ORDER BY k.conname) INTO v_rau
+    FROM pg_constraint k
+   WHERE k.contype = 'f' AND k.confrelid IN (to_regclass('public.proiect_articole'), to_regclass('public.proiect_articole_istoric'))
+     AND (k.confdeltype NOT IN ('a', 'r') OR k.confupdtype NOT IN ('a', 'r'));
+  IF v_rau IS NOT NULL THEN
+    RAISE EXCEPTION '20270402a: chei straine cu actiune in cascada spre tabelele scrise de RPC-ul bazei (%): %', p_moment, v_rau;
   END IF;
 END $lant$;
 -- <<< LANT_20270402a
@@ -198,7 +218,7 @@ BEGIN
       ('public.fn_executie_jurnal_cod(text)', '0bc423166848e73664f0006ea9f97613'),
       ('public.fn_executie_jurnal_confirma(bigint,uuid,bigint,jsonb)', '371432731856d99def1092c0856b1e7f'),
       ('public.fn_executie_jurnal_deviz_reconciliat(jsonb,numeric)', 'ae71c88446e34b06cf2c95d45533e562'),
-      ('public.fn_executie_jurnal_modificari(bigint)', 'dbdc7b96fbb55fb7348ef98b52c9a329'),
+      ('public.fn_executie_jurnal_modificari(bigint)', '3727e5bb5751421b1ce670cde1b2df11'),
       ('public.fn_executie_jurnal_numar(jsonb,numeric)', '3f379d271c6b71ea40a29ca054f78a4c'),
       ('public.fn_executie_jurnal_oferta_confirma(bigint,text,jsonb,jsonb,boolean,text)', '03b54fb453f69e6c9934253183bbf40b'),
       ('public.fn_executie_jurnal_refuz(text,text,text,jsonb)', '821af67ff6290ae0246bb1b401a9186a'),

@@ -9,6 +9,7 @@ import { parteCheie, cheieClient } from './potrivire.js'
 import { articolOfertaPentruRpcBaza, capitolDin } from './ofertaDoclib.js'
 import { VERSIUNE_JURNAL } from './jurnalSantier.js'
 import { cheieTip, bani, diferenteRotunjire } from './jurnalOferta.js'
+import { normalizeUm } from './um.js'
 
 // jurnal2 (PR #1570 r2): sursele poartă NR / NCS / AA separate (modificari), loturile ofertei (loturi), devizele cu `reconciliat`
 export const SCHEMA_JURNAL = 'jurnal2'
@@ -395,14 +396,18 @@ export function sursePentruComparatie(s) {
     if (!peDeviz.has(k)) peDeviz.set(k, [])
     peDeviz.get(k).push(r)
   }
-  // articolele noi (din NCS / AA): în devizul lor (existent sau nou), cu cantitatea de ofertă 0
+  // articolele noi (din NCS / AA): în devizul lor (existent sau nou), cu cantitatea de ofertă 0. Cantitățile lor (NR / NCS / AA) vin de la
+  // server în UM-ul NORMALIZAT al bazei, iar prețul în ACELAȘI UM (r3 #1570: 2 × „100 MC” la 5.000 = 200 MC × 50). Un UM care nu e cel
+  // normalizat (factor ≠ 1, ex. „100 MC”) ar face prețul ambiguu → preț necunoscut (null), nu o valoare de 100 de ori mai mare (L18).
   const cheiOferta = new Set((s?.oferta || []).map(r => r.cheie))
   for (const m of s?.modificari || []) {
     const a = m?.articol
     if (m?.nou !== true || !a || cheiOferta.has(m.cheie)) continue
     const k = cheieClient(a.obiect_cod, a.deviz_cod, '', null)
     if (!peDeviz.has(k)) peDeviz.set(k, [])
-    peDeviz.get(k).push({ ...a, cheie: m.cheie, um: a.um ?? m.um, cantitate: 0, valoare: 0, nou: true })
+    const um = a.um ?? m.um
+    const pret = normalizeUm(um).factor === 1 ? a.pret_unitar : null
+    peDeviz.get(k).push({ ...a, cheie: m.cheie, um, pret_unitar: pret, cantitate: 0, valoare: 0, nou: true })
   }
   const oferte = [...peDeviz.entries()].map(([k, rs]) => {
     const d = devizInfo.get(k)

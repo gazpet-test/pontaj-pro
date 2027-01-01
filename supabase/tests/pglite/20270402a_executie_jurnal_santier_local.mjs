@@ -30,7 +30,8 @@ const PGLITE_DIR = arg('--pglite') ? resolve(arg('--pglite')) : process.env.PGLI
 const { PGlite } = await import(pathToFileURL(join(PGLITE_DIR, 'node_modules/@electric-sql/pglite/dist/index.js')).href)
 const { diferenteTrecut, zileJurnal, potrivireCod, reconciliereDeviz, modificariDinBaza, sursePentruComparatie, SCHEMA_JURNAL } =
   await import(pathToFileURL(join(ROOT, 'src/restDecontat/jurnalEcranLogica.js')).href)
-const { comparaLaData } = await import(pathToFileURL(join(ROOT, 'src/restDecontat/jurnalOferta.js')).href)
+const { comparaLaData, legaJurnalOferta } = await import(pathToFileURL(join(ROOT, 'src/restDecontat/jurnalOferta.js')).href)
+const { randArticol } = await import(pathToFileURL(join(ROOT, 'src/restDecontat/comparatieExport.js')).href)
 const citeste = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r/g, '')
 const A = '20270105a_executie_rest_decontat'
 const NUME = '20270402a_executie_jurnal_santier', NUME_REV = NUME + '_ROLLBACK'
@@ -118,10 +119,21 @@ const MIG_A_LOCAL = (() => {
   if (MIG_A.split(din).length !== 2) throw new Error('garda L15 din 20270105a s-a schimbat: proba trebuie actualizată')
   return MIG_A.split(din).join('                    ) THEN')
 })()
+// r3 (#1570): garda de acces pe proiect a lui 20261209a pe proiect_articole, ca în producție (lista citită de coordonatoare 02.01.2027):
+// funcția VERBATIM din migrare (amprenta corpului = cea de pe producție) + trigger-ul pus de blocul $pol$ pentru clasa 'proiect'
+const GARDA_ACCES = (() => {
+  const t = citeste('supabase/migrations/20261209a_executie_acces_proiect.sql')
+  const a = t.indexOf('CREATE FUNCTION public.fn_executie_acces_garda() RETURNS trigger'), b = t.indexOf('END $f$;', a)
+  if (a < 0 || b < 0) throw new Error('fn_executie_acces_garda lipsește din 20261209a: proba trebuie actualizată')
+  return t.slice(a, b + 'END $f$;'.length) + `
+REVOKE ALL ON FUNCTION public.fn_executie_acces_garda() FROM PUBLIC, anon, authenticated, service_role;
+CREATE TRIGGER trg_executie_acces_garda BEFORE INSERT OR UPDATE OR DELETE ON public.proiect_articole FOR EACH ROW EXECUTE FUNCTION public.fn_executie_acces_garda('proiect_id');`
+})()
 async function bazaA() {
   const db = await PGlite.create()
   await db.exec(SCHELET)
   await caRunner(db, A, MIG_A_LOCAL, { plafon: true })
+  await db.exec(GARDA_ACCES)
   await db.exec(DATE)
   return db
 }
@@ -226,8 +238,8 @@ async function main() {
     // r2 (#1570, pct. 5): FIECARE dependență din închiderea LANT schimbată (corpul cu un spațiu în plus) = refuz, cu numele ei; apoi corpul
     // se pune la loc (aplicarea refuzată nu schimbă nimic); la fel EXECUTE dat clienților pe o funcție internă și trigger-ele porții oprite
     const lant = [...bloc(MIG, 'LANT_20270402a').matchAll(/\('public\.([a-z_]+\([^)]*\))', '[0-9a-f]{32}'/g)].map(m => m[1])
-    ok(lant.length === 19 && lant.includes('fn_rest_decontat_um(text)') && lant.includes('fn_rest_decontat_chei_referite(bigint)'),
-      `închiderea LANT are 19 funcții, inclusiv fn_rest_decontat_um și fn_rest_decontat_chei_referite (${lant.length})`)
+    ok(lant.length === 20 && lant.includes('fn_rest_decontat_um(text)') && lant.includes('fn_rest_decontat_chei_referite(bigint)') && lant.includes('fn_executie_acces_garda()'),
+      `închiderea LANT are 20 de funcții, inclusiv fn_rest_decontat_um, fn_rest_decontat_chei_referite și fn_executie_acces_garda (${lant.length})`)
     const refuzate = []
     for (const s of lant) {
       await db.query(`UPDATE pg_catalog.pg_proc SET prosrc = prosrc || ' ' WHERE oid = to_regprocedure($1)`, ['public.' + s])
@@ -240,11 +252,46 @@ async function main() {
     await db.exec('GRANT EXECUTE ON FUNCTION public.fn_rest_decontat_chei_referite(bigint) TO authenticated')
     ok(/fn_rest_decontat_chei_referite/.test(String(await eroare(aplicaMig(db)))), 'EXECUTE dat clienților pe o dependență internă = refuz')
     await db.exec('REVOKE EXECUTE ON FUNCTION public.fn_rest_decontat_chei_referite(bigint) FROM authenticated')
-    for (const [t, tg] of [['proiect_articole', 'trg_rest_decontat_articole_garda'], ['proiect_articole_istoric', 'trg_rest_decontat_istoric_garda']]) {
+    const reTrg = n => new RegExp(`declansatoarele tabelelor scrise de RPC-ul bazei \\(inainte\\).*${n}`)
+    for (const [t, tg] of [['proiect_articole', 'trg_rest_decontat_articole_garda'], ['proiect_articole_istoric', 'trg_rest_decontat_istoric_garda'],
+      ['proiect_articole', 'trg_executie_acces_garda']]) {
       await db.exec(`ALTER TABLE public.${t} DISABLE TRIGGER ${tg}`)
-      ok(new RegExp(`trigger-ele portii.*${tg}`).test(String(await eroare(aplicaMig(db)))), `trigger-ul porții ${tg} oprit = refuz`)
+      ok(reTrg(tg).test(String(await eroare(aplicaMig(db)))), `trigger-ul ${tg} oprit = refuz`)
       await db.exec(`ALTER TABLE public.${t} ENABLE TRIGGER ${tg}`)
     }
+    // r3 (#1570, pct. 2): MULȚIMEA EXACTĂ — un declanșator în plus (pe o funcție listată sau nelistată, BEFORE / AFTER, pe rând / instrucțiune),
+    // unul lipsă, argumentele schimbate, o cheie străină în cascadă spre tabelele scrise = refuz; după fiecare caz starea se pune la loc
+    const cazuriTrg = [
+      ['declanșator suplimentar pe proiect_articole (funcție listată)', 'zz_suplimentar',
+        `CREATE TRIGGER zz_suplimentar BEFORE UPDATE ON public.proiect_articole FOR EACH ROW EXECUTE FUNCTION public.fn_rest_decontat_articole_garda()`,
+        `DROP TRIGGER zz_suplimentar ON public.proiect_articole`],
+      ['declanșator suplimentar AFTER pe istoric, cu funcție nelistată', 'a_strain',
+        `CREATE FUNCTION public.fn_test_strain() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NULL; END $f$;
+         CREATE TRIGGER a_strain AFTER INSERT ON public.proiect_articole_istoric FOR EACH STATEMENT EXECUTE FUNCTION public.fn_test_strain()`,
+        `DROP TRIGGER a_strain ON public.proiect_articole_istoric; DROP FUNCTION public.fn_test_strain()`],
+      ['garda de acces scoasă (lipsă)', 'trg_executie_acces_garda',
+        `DROP TRIGGER trg_executie_acces_garda ON public.proiect_articole`,
+        `CREATE TRIGGER trg_executie_acces_garda BEFORE INSERT OR UPDATE OR DELETE ON public.proiect_articole FOR EACH ROW EXECUTE FUNCTION public.fn_executie_acces_garda('proiect_id')`],
+      ['garda de acces cu alte argumente (proiect_optional)', 'trg_executie_acces_garda',
+        `DROP TRIGGER trg_executie_acces_garda ON public.proiect_articole;
+         CREATE TRIGGER trg_executie_acces_garda BEFORE INSERT OR UPDATE OR DELETE ON public.proiect_articole FOR EACH ROW EXECUTE FUNCTION public.fn_executie_acces_garda('proiect_id', 'nul')`,
+        `DROP TRIGGER trg_executie_acces_garda ON public.proiect_articole;
+         CREATE TRIGGER trg_executie_acces_garda BEFORE INSERT OR UPDATE OR DELETE ON public.proiect_articole FOR EACH ROW EXECUTE FUNCTION public.fn_executie_acces_garda('proiect_id')`],
+      ['garda de acces cu condiție WHEN', 'trg_executie_acces_garda',
+        `DROP TRIGGER trg_executie_acces_garda ON public.proiect_articole;
+         CREATE TRIGGER trg_executie_acces_garda BEFORE UPDATE ON public.proiect_articole FOR EACH ROW WHEN (OLD.proiect_id IS DISTINCT FROM NEW.proiect_id) EXECUTE FUNCTION public.fn_executie_acces_garda('proiect_id')`,
+        `DROP TRIGGER trg_executie_acces_garda ON public.proiect_articole;
+         CREATE TRIGGER trg_executie_acces_garda BEFORE INSERT OR UPDATE OR DELETE ON public.proiect_articole FOR EACH ROW EXECUTE FUNCTION public.fn_executie_acces_garda('proiect_id')`],
+    ]
+    for (const [nume, tg, strica, repara] of cazuriTrg) {
+      await db.exec('RESET ROLE; ' + strica)
+      const e = String(await eroare(aplicaMig(db)))
+      ok(reTrg(tg).test(e), `${nume} = refuz (${e.slice(0, 140)})`)
+      await db.exec('RESET ROLE; ' + repara)
+    }
+    await db.exec(`RESET ROLE; CREATE TABLE public.test_cascada (id bigint PRIMARY KEY, articol_id bigint REFERENCES public.proiect_articole(id) ON DELETE CASCADE)`)
+    ok(/chei straine cu actiune in cascada.*test_cascada/.test(String(await eroare(aplicaMig(db)))), 'cheie străină ON DELETE CASCADE spre proiect_articole = refuz')
+    await db.exec('RESET ROLE; DROP TABLE public.test_cascada')
     const inainte = await CATALOG(db)
     const j = await eroare(aplicaMig(db))
     ok(j === null, 'aplicarea trece (dependențele puse la loc)' + (j ? ': ' + j : ''))
@@ -506,6 +553,47 @@ async function main() {
       'comparația: revizuitul obiectului 0005 necunoscut (incert, cu motivul), nu dedus: ' + JSON.stringify(a5.map(a => [a.cheie, a.revizuit, a.revizuit_incert])))
     // nota neaprobată nu intră (nici în bază, nici în modificări)
     ok(!JSON.stringify(x.r.modificari).includes('NR-NEAPROBAT'), '(nota neaprobată nu apare)')
+
+    // ── r3 (#1570, pct. 1): PREȚUL articolului nou în același UM cu cantitățile, cap-coadă (BD → ecran → export). NCS aprobată cu articolul
+    // nou N2 scris ca 2 × „100 MC” la 5.000 lei = 10.000 lei. Așteptat (de mână): în bază 200 MC; serverul dă NCS 200 și prețul 50 lei / MC
+    // (5.000 / 100), deci revizuit 200 × 50 = 10.000 lei (nu 200 × 5.000 = 1.000.000). Lucrat în jurnal în MC (100 + 50 = 150), decontat în
+    // situație în „100 MC” (1 × 100 MC = 100 MC): decontat 5.000 lei, de facturat 50 MC = 2.500 lei.
+    const L8 = lotOferta({ obiect: '0008', devize: [['D01', 1]], sare: 'pret' })
+    x = await oferta(db, U.owner, 1, L8); ok(x.r?.deja === false, 'oferta obiectului 0008' + (x.err ? ': ' + x.msg : ''))
+    await db.exec(`RESET ROLE; INSERT INTO public.executie_note_modificare (proiect_id, tip, numar, data_aprobare) VALUES (1, 'NCS', 'NCS-PRET', DATE '2026-10-02')`)
+    const ncsId = await val(db, `SELECT id FROM public.executie_note_modificare WHERE numar = 'NCS-PRET'`)
+    const N2 = { obiect_cod: '0008', obiect_nume: 'TRONSON 0008', deviz_cod: 'D01', deviz_nume: '4.1.1/1 Lucrari D01', nr: '002', cod: 'N2', denumire: 'Sapatura noua',
+      um: '100 MC', cantitate: 2, pret_unitar: 5000, valoare: 10000, tip_rand: 'articol' }
+    x = await rpc(db, U.owner, `public.fn_rest_decontat_confirma_baza(1, 'nota_comanda_suplimentara', NULL, $1::bigint, 'diferente', NULL, $2, $3::jsonb, false)`,
+      [ncsId, sha('ncs-pret'), JSON.stringify([N2])])
+    ok(!x.err, 'NCS-PRET (articol nou N2: 2 × 100 MC la 5.000) confirmată în bază' + (x.err ? ': ' + x.msg : ''))
+    const bz = await q1(db, `SELECT um, cantitate, pret_unitar FROM public.fn_rest_decontat_baza_proiect(1) WHERE cheie LIKE '0008|%N2%'`)
+    ok(bz?.um === 'MC' && Number(bz.cantitate) === 200 && Number(bz.pret_unitar) === 5000,
+      `(baza 20270105a: 200 MC, dar prețul brut 5.000 / „100 MC” — de aceea nu se folosește direct: ${JSON.stringify(bz)})`)
+    x = await surse(db, U.viewer, 1)
+    const mN2 = (x.r?.modificari || []).find(m => m.cheie.startsWith('0008|') && /N2/.test(m.cheie))
+    ok(mN2?.nou === true && mN2.separat === true && Number(mN2.ncs) === 200 && mN2.articol?.um === 'MC' && Number(mN2.articol?.pret_unitar) === 50
+      && Number(mN2.ncs) * Number(mN2.articol.pret_unitar) === 10000,
+      'surse.modificari: articolul nou N2 în MC — NCS 200, prețul 50 lei / MC, 200 × 50 = 10.000 lei (valoarea actului): ' + JSON.stringify(mN2))
+    const s8 = sursePentruComparatie(x.r)
+    const jr8 = { id: 1, fisier: 'j.xlsx', complet: true, probleme: [], grupuri: [{ id: 1, rand: 1, obiect_text: 'TRONSON 0008', obiect_nr: 8, stadiu_text: 'D01 Lucrari', deviz_cod: 'D01', capitol: null }],
+      articole: [{ rand: 2, grup: 1, obiect_text: 'TRONSON 0008', obiect_nr: 8, stadiu_text: 'D01 Lucrari', deviz_cod: 'D01', capitol: null, pozitie: 2, cod: 'N2', faza: null,
+        denumire: 'Sapatura noua', um: 'MC', cantitate_oferta: 0, nr_renuntare: null, ncs: null, revizuit: null, realizat_excel: null, context_incert: false, incert: [], necitite: {},
+        zile: [['2026-10-05', 100], ['2026-10-20', 50]] }] }
+    const of8 = s8.oferte.filter(o => o.obiect_cod === '0008')
+    const sit8 = [{ eticheta: 'situația 1', complet: true, devize: [{ deviz_cod: 'D01', luna: 10, an: 2026,
+      linii: [{ obiect_cod: '0008', deviz_cod: 'D01', nr: '002', cod: 'N2', um: '100 MC', cantitate: 1, cheie: mN2?.cheie, tip_rand: 'articol' }] }] }]
+    const rez8 = comparaLaData({ oferte: of8, legare: legaJurnalOferta(jr8, of8), situatii: sit8,
+      modificari: (s8.modificari || []).filter(m => m.cheie.startsWith('0008|')), data: '2026-10-31' })
+    const aN2 = rez8.articole.find(a => a.cheie === mN2?.cheie)
+    const totN2 = aN2 ? [aN2.um, aN2.pret_unitar, aN2.revizuit, aN2.lucrat, aN2.decontat, aN2.nefacturat, aN2.valoare_nefacturata] : null
+    ok(JSON.stringify(totN2) === JSON.stringify(['MC', 50, 200, 150, 100, 50, 2500]),
+      'comparația: N2 revizuit 200 MC × 50, lucrat 150 MC (jurnal în MC), decontat 100 MC (situație în 100 MC), de facturat 50 MC = 2.500 lei: ' + JSON.stringify(totN2))
+    const vN2 = [rez8.totaluri.proiect.valoare_revizuita + rez8.totaluri.proiect.valoare_revizuita_incert, rez8.totaluri.proiect.valoare_decontata + rez8.totaluri.proiect.valoare_decontata_incert]
+    // articolele ofertei 0008: TSA01A1 10 MC × 10 = 100 lei revizuit, nedecontat; N2: 10.000 / 5.000
+    ok(JSON.stringify(vN2) === JSON.stringify([10100, 5000]), 'totalurile obiectului: revizuit 10.000 + 100 = 10.100 lei, decontat 5.000 lei (nu 1.000.000): ' + JSON.stringify(vN2))
+    const rx = randArticol(aN2 || {})
+    ok(rx[6] === 'MC' && rx[7] === 50, 'exportul .xlsx: UM „MC” și prețul 50 pe rândul articolului nou: ' + JSON.stringify(rx.slice(6, 8)))
   }
 
   // ── t3: volumul ──
@@ -603,6 +691,31 @@ async function main() {
           // fără ramura lista_completa, verificarea sumelor le prinde tot ca neseparate (apărare dublă), dar cu motivul greșit pentru om
           return m.length === 2 && m.every(x => x.separat === false && x.motiv === 'lista_completa')
         }],
+      // r3 pct. 1: prețul brut al bazei (UM-ul actului) lângă cantitatea normalizată = 200 MC × 5.000 → prins
+      ['prețul articolului nou luat brut din bază', [['THEN (m.s).pret_n END,', 'THEN (m.b).pret_unitar END,']],
+        async d => {
+          await oferta(d, U.owner, 1, lotOferta({ obiect: '0008', devize: [['D01', 1]], sare: 'mp' }))
+          await d.exec(`RESET ROLE; INSERT INTO public.executie_note_modificare (proiect_id, tip, numar, data_aprobare) VALUES (1, 'NCS', 'NCS-M', DATE '2026-10-02')`)
+          const n = await val(d, `SELECT id FROM public.executie_note_modificare WHERE numar = 'NCS-M'`)
+          await rpc(d, U.owner, `public.fn_rest_decontat_confirma_baza(1, 'nota_comanda_suplimentara', NULL, $1::bigint, 'diferente', NULL, $2, $3::jsonb, false)`,
+            [n, sha('ncs-m'), JSON.stringify([{ obiect_cod: '0008', deviz_cod: 'D01', nr: '002', cod: 'N2', denumire: 'x', um: '100 MC', cantitate: 2, pret_unitar: 5000, valoare: 10000, tip_rand: 'articol' }])])
+          const m = ((await surse(d, U.owner, 1)).r?.modificari || []).find(x => /N2/.test(x.cheie))
+          return Number(m?.articol?.pret_unitar) === 50 && Number(m.ncs) === 200
+        }],
+      // r3 pct. 1: prețul ales din alt rând decât cel al bazei (ordinea inversată) → paritatea cu baza îl face necunoscut, nu greșit
+      ['rândul prețului ales invers față de bază', [['(array_agg(r2.pret_unitar / f.factor ORDER BY r2.data_doc DESC, r2.moment DESC, r2.id DESC)', '(array_agg(r2.pret_unitar / f.factor ORDER BY r2.data_doc, r2.moment, r2.id)'],
+        ['(array_agg(r2.pret_unitar ORDER BY r2.data_doc DESC, r2.moment DESC, r2.id DESC)', '(array_agg(r2.pret_unitar ORDER BY r2.data_doc, r2.moment, r2.id)']],
+        async d => {
+          await oferta(d, U.owner, 1, lotOferta({ obiect: '0008', devize: [['D01', 1]], sare: 'mo' }))
+          await d.exec(`RESET ROLE; INSERT INTO public.executie_note_modificare (proiect_id, tip, numar, data_aprobare) VALUES (1, 'NCS', 'NCS-A', DATE '2026-10-02'), (1, 'NCS', 'NCS-B', DATE '2026-10-09')`)
+          const lin = (pret) => [{ obiect_cod: '0008', deviz_cod: 'D01', nr: '002', cod: 'N2', denumire: 'x', um: '100 MC', cantitate: 1, pret_unitar: pret, valoare: pret, tip_rand: 'articol' }]
+          for (const [nr, pret] of [['NCS-A', 5000], ['NCS-B', 6000]]) {
+            const n = await val(d, `SELECT id FROM public.executie_note_modificare WHERE numar = $1`, [nr])
+            await rpc(d, U.owner, `public.fn_rest_decontat_confirma_baza(1, 'nota_comanda_suplimentara', NULL, $1::bigint, 'diferente', NULL, $2, $3::jsonb, false)`, [n, sha(nr), JSON.stringify(lin(pret))])
+          }
+          const m = ((await surse(d, U.owner, 1)).r?.modificari || []).find(x => /N2/.test(x.cheie))
+          return Number(m?.articol?.pret_unitar) === 60 // ultimul act (NCS-B, 6.000 / 100 MC), ca baza
+        }],
     ]
     for (const [nume, lista, prinde] of B) {
       const d = await bazaA()
@@ -633,7 +746,7 @@ async function main() {
       't_fara_identitate ok', 't_anon_service (1/2) ok', 't_anon_service (2/2) ok', 't_scriere_directa (1/2) ok', 't_scriere_directa (2/2) ok']
     // baza: scheletul + 20270105a + 20270402a, FĂRĂ datele sintetice ale celorlalte secțiuni (proba clonei își face fixturile)
     const bazaClona = async (mig = MIG) => {
-      const d = await PGlite.create(); await d.exec(SCHELET); await caRunner(d, A, MIG_A_LOCAL, { plafon: true }); await aplicaMig(d, mig); return d
+      const d = await PGlite.create(); await d.exec(SCHELET); await caRunner(d, A, MIG_A_LOCAL, { plafon: true }); await d.exec(GARDA_ACCES); await aplicaMig(d, mig); return d
     }
     const ruleazaClona = async d => {
       const j = []
@@ -677,6 +790,19 @@ async function main() {
         ok(x.e !== null, `t6 mutant „${nume}”: proba clonei pică` + (x.e ? ` (${x.e.slice(0, 120)})` : ' — NU a picat'))
       } catch (e) { ok(false, `t6 mutant „${nume}”: ${e.message}`) }
       if (dm) await dm.close()
+    }
+    // r3 (#1570, pct. 2): baza schimbată DUPĂ migrare (un declanșator în plus / corpul gărzii de acces schimbat / oprit) → t_declansatoare pică
+    const DUPA = [
+      ['declanșator suplimentar pe proiect_articole', `CREATE TRIGGER zz_suplimentar BEFORE UPDATE ON public.proiect_articole FOR EACH ROW EXECUTE FUNCTION public.fn_rest_decontat_articole_garda()`],
+      ['corpul gărzii de acces schimbat', `UPDATE pg_catalog.pg_proc SET prosrc = prosrc || ' ' WHERE oid = 'public.fn_executie_acces_garda()'::regprocedure`],
+      ['garda de acces oprită', `ALTER TABLE public.proiect_articole DISABLE TRIGGER trg_executie_acces_garda`],
+    ]
+    for (const [nume, sql] of DUPA) {
+      const dm = await bazaClona()
+      await dm.exec('RESET ROLE; ' + sql)
+      const x = await ruleazaClona(dm)
+      ok(/t_declansatoare FAIL/.test(String(x.e)), `t6 „${nume}” după migrare: proba clonei pică în t_declansatoare (${String(x.e).slice(0, 120)})`)
+      await dm.close()
     }
   }
 

@@ -11,6 +11,7 @@ import {
 } from './jurnalEcranLogica.js'
 import { clasificaEroare, sha256Hex } from './incarcareLogica.js'
 import { comparaLaData, legaJurnalOferta } from './jurnalOferta.js'
+import { randArticol } from './comparatieExport.js'
 
 const art = (rand, cod, zile, extra = {}) => ({ rand, grup: 1, obiect_text: 'TRONSON 1', obiect_nr: 1, stadiu_text: '4.1.1/1 Sapaturi', deviz_cod: 'D01', capitol: '4.1.1/1',
   pozitie: rand, cod, faza: null, denumire: 'Articol ' + cod, um: 'MC', cantitate_oferta: 100, nr_renuntare: null, ncs: null, revizuit: null, realizat_excel: null,
@@ -261,6 +262,33 @@ describe('sursele comparației', () => {
     expect(a1.decontat_incert.join()).toMatch(/nu mai există în oferta curentă/)
     expect(rez.liste.de_facturat).not.toContain('0001|D01|A1') // nimic „de facturat” cert pe un articol cu decontat necunoscut
     expect(rez.liste.decontat_nelegat.map(l => [l.cod, l.cantitate])).toEqual([['A1', 4]])
+  })
+  // r3 #1570 (pct. 1): articol NOU din NCS, scris în act ca 2 × „100 MC” la 5.000 lei = 10.000 lei. Serverul îl dă în UM-ul normalizat:
+  // NCS 200 MC și prețul 5.000 / 100 = 50 lei / MC (fn_executie_jurnal_modificari). Lucrat în jurnal în MC (100 + 50), decontat în situație
+  // în „100 MC” (1 × 100 MC). Așteptările, numărate de mână: revizuit 200 MC × 50 = 10.000 lei (= valoarea actului, nu 1.000.000);
+  // lucrat 150 MC (în limita revizuitului) = 7.500; decontat 100 MC = 5.000; de facturat 150 − 100 = 50 MC = 2.500 lei.
+  it('articol nou din NCS în „100 MC”: prețul în același UM cu cantitățile → revizuit = valoarea actului; lucrat în MC, decontat în 100 MC', () => {
+    const O = [{ obiect_cod: '0001', obiect_nume: 'T1', deviz_cod: 'D01', deviz_nume: '4.1.1/1 Sapaturi', nr: '001', cod: 'A1', denumire: 'a', um: 'MC', cantitate: 10, pret_unitar: 5, valoare: 50, tip_rand: 'articol', cheie: '0001|D01|A1', confirmat: true }]
+    const nou = { cheie: '0001|D01|N2', um: 'MC', nr: 0, ncs: 200, aa: 0, separat: true, motiv: null, nou: true,
+      articol: { obiect_cod: '0001', obiect_nume: 'T1', deviz_cod: 'D01', deviz_nume: '4.1.1/1 Sapaturi', nr: '002', cod: 'N2', denumire: 'sapatura noua', um: 'MC', pret_unitar: 50, tip_rand: 'articol' } }
+    const jr = { ...S.jurnal, articole: [
+      { ...art(1, 'A1', [['2026-10-01', 4]]), zile: [['2026-10-01', 4]] },
+      { ...art(2, 'N2', [['2026-10-05', 100], ['2026-10-20', 50]], { cantitate_oferta: 0 }), zile: [['2026-10-05', 100], ['2026-10-20', 50]] }] }
+    const sit = [{ nr_situatie: '1', luna: 10, an: 2026, linii: [{ obiect_cod: '0001', deviz_cod: 'D01', nr: '002', cod: 'N2', um: '100 MC', cantitate: 1, cheie: '0001|D01|N2', tip_rand: 'articol' }] }]
+    const s = sursePentruComparatie({ oferta: O, devize: [], situatii: sit, jurnal: jr, modificari: [nou] })
+    const rez = comparaLaData({ oferte: s.oferte, legare: legaJurnalOferta(s.jurnal, s.oferte), situatii: s.situatii, modificari: s.modificari, data: '2026-10-31' })
+    const a = rez.articole.find(x => x.cheie === '0001|D01|N2')
+    expect([a.um, a.pret_unitar, a.cantitate_oferta, a.revizuit, a.lucrat, a.decontat, a.nefacturat]).toEqual(['MC', 50, 0, 200, 150, 100, 50])
+    expect([a.valoare_nefacturata, a.incert]).toEqual([2500, false])
+    // A1: revizuit 10 × 5 = 50, lucrat 4 × 5 = 20, decontat 0 → totalurile proiectului = N2 + A1
+    expect([rez.totaluri.proiect.valoare_revizuita, rez.totaluri.proiect.valoare_lucrata_in_limita, rez.totaluri.proiect.valoare_decontata]).toEqual([10050, 7520, 5000])
+    // exportul .xlsx: rândul articolului are UM-ul și prețul în aceeași unitate cu cantitățile
+    const rand = randArticol(a)
+    expect(rand.slice(6, 8)).toEqual(['MC', 50])
+    // un server vechi care ar trimite prețul în UM-ul brut („100 MC”) → preț necunoscut, nu × 100
+    const vechi = sursePentruComparatie({ oferta: O, devize: [], situatii: [], jurnal: null,
+      modificari: [{ ...nou, articol: { ...nou.articol, um: '100 MC', pret_unitar: 5000 } }] })
+    expect(vechi.oferte[0].articole.find(x => x.cheie === '0001|D01|N2').pret_unitar).toBe(null)
   })
   // pct. 6: aceeași cheie de grupare pe tipul lucrării pentru totalurile directe și pentru cele cu indirecte
   it('tipul lucrării scris diferit („Sapaturi” / „SAPATURI ”) = un singur grup, găsit în totalurile cu indirecte', () => {

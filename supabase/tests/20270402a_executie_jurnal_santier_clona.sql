@@ -12,7 +12,8 @@
 --   t_catalog          DEFINER + search_path pe cele 11 functii, EXECUTE doar authenticated pe cele 4 RPC-uri (fiecare drept verificat separat),
 --                      RLS + doar SELECT pentru authenticated pe cele 5 tabele, nimic pentru anon / service_role, secventele inchise;
 --   t_poarta_0e        interogarea portii 0e a runner-ului (copie IDENTICA a scripts/control_0e.sql, verificata de testul static) = 0 randuri;
---                      + declanșatoarele de pe proiect_articole / proiect_articole_istoric care nu sunt ale lantului (NOTICE, in afara perimetrului);
+--   t_declansatoare    multimea EXACTA a declansatoarelor de pe proiect_articole / proiect_articole_istoric (lista productiei) + amprentele
+--                      functiilor lor; nicio cheie straina in cascada spre ele (r3);
 --   t_sesiune          marcajul de scriere al RPC-urilor lipseste la inceput (sesiune noua);
 --   t_stare            sonda ecranului pentru fiecare cont (42501 „drept” acolo unde Rest de decontat nu da citire; poate_confirma = dreptul de confirmare);
 --   t_oferta           b confirma oferta P1 (un obiect, un deviz), retrimiterea identica = „deja”; c, e, g, h (P1) refuzati; i confirma pe P2;
@@ -233,15 +234,33 @@ SELECT m.functie, m.prosecdef, array_to_string(m.motive, ',') AS motive
   RAISE NOTICE 't_poarta_0e ok: interogarea portii 0e intoarce 0 randuri';
 END $t$;
 
--- ── t_declansatoare: ce alte declansatoare scriu pe tabelele lantului Rest de decontat (informativ; in afara perimetrului garzii LANT) ─────
+-- ── t_declansatoare (r3 #1570): MULTIMEA EXACTA a declansatoarelor ne-interne de pe tabelele scrise de RPC-uri (prin fn_rest_decontat_confirma_baza:
+-- proiect_articole, proiect_articole_istoric) = lista citita de pe productie (02.01.2027): nume, tabel, functie, activ, evenimente, argumente, fara
+-- conditie; amprenta corpului fiecarei functii (fara CR) = cea de pe productie. In plus / lipsa / oprit / alta functie / alt corp = FAIL.
+-- Nicio cheie straina spre aceste tabele cu actiune in cascada (ar scrie alt tabel, cu declansatoarele lui). Valorile asteptate vin din lista
+-- productiei (L25), nu din migrare; aceeasi verificare o face si garda LANT a migrarii inainte si dupa aplicare.
 DO $t$
 DECLARE v text;
 BEGIN
-  SELECT string_agg(c.relname || '.' || g.tgname || ' -> ' || g.tgfoid::regprocedure::text, '; ' ORDER BY c.relname, g.tgname) INTO v
-    FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
-   WHERE c.oid IN (to_regclass('public.proiect_articole'), to_regclass('public.proiect_articole_istoric')) AND NOT g.tgisinternal
-     AND g.tgfoid NOT IN (coalesce(to_regprocedure('public.fn_rest_decontat_articole_garda()'), 0), coalesce(to_regprocedure('public.fn_rest_decontat_istoric_garda()'), 0));
-  RAISE NOTICE 't_declansatoare ok: alte declansatoare pe proiect_articole / istoric (in afara perimetrului, de citit de om): %', coalesce(v, 'niciunul');
+  SELECT string_agg(coalesce(a.rel, r.rel) || '.' || coalesce(a.nume, r.nume), '; ' ORDER BY coalesce(a.rel, r.rel), coalesce(a.nume, r.nume)) INTO v
+    FROM (VALUES ('proiect_articole', 'trg_executie_acces_garda', 'public.fn_executie_acces_garda()', '35998e83e164102f8eb7dcfde6cc432b', 'proiect_id\000'),
+                 ('proiect_articole', 'trg_rest_decontat_articole_garda', 'public.fn_rest_decontat_articole_garda()', '727178374ca47159157274d7aafc339b', ''),
+                 ('proiect_articole_istoric', 'trg_rest_decontat_istoric_garda', 'public.fn_rest_decontat_istoric_garda()', 'a83b31a1864cf1c9939be89d255af3f8', '')
+         ) a(rel, nume, fn, amprenta, argumente)
+    FULL JOIN (SELECT c.relname::text AS rel, g.tgname::text AS nume, g.* FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
+                WHERE g.tgrelid IN (to_regclass('public.proiect_articole'), to_regclass('public.proiect_articole_istoric')) AND NOT g.tgisinternal) r
+      ON r.rel = a.rel AND r.nume = a.nume
+   WHERE a.nume IS NULL OR r.nume IS NULL
+      OR r.tgfoid IS DISTINCT FROM to_regprocedure(a.fn) OR r.tgtype IS DISTINCT FROM 31::int2 OR r.tgenabled IS DISTINCT FROM 'O'
+      OR encode(r.tgargs, 'escape') IS DISTINCT FROM a.argumente OR r.tgqual IS NOT NULL OR r.tgattr IS DISTINCT FROM ''::int2vector
+      OR (SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = r.tgfoid) IS DISTINCT FROM a.amprenta;
+  IF v IS NOT NULL THEN RAISE EXCEPTION 't_declansatoare FAIL: declansatoarele tabelelor scrise nu sunt exact cele revizuite: %', v; END IF;
+  SELECT string_agg(k.conrelid::regclass::text || '.' || k.conname, '; ' ORDER BY k.conname) INTO v
+    FROM pg_constraint k
+   WHERE k.contype = 'f' AND k.confrelid IN (to_regclass('public.proiect_articole'), to_regclass('public.proiect_articole_istoric'))
+     AND (k.confdeltype NOT IN ('a', 'r') OR k.confupdtype NOT IN ('a', 'r'));
+  IF v IS NOT NULL THEN RAISE EXCEPTION 't_declansatoare FAIL: chei straine in cascada spre tabelele scrise: %', v; END IF;
+  RAISE NOTICE 't_declansatoare ok: exact 3 declansatoare (acces proiect + cele doua porti Rest de decontat), active, cu functiile revizuite; nicio cheie in cascada';
 END $t$;
 
 -- ── t_sesiune: marcajul RPC lipseste la inceput (NULL sau '' dupa o tranzactie anterioara in aceeasi sesiune) ─────────────────────────────────
