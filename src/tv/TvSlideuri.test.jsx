@@ -83,6 +83,21 @@ describe('slide-urile noi și cele reparate', () => {
     expect(text(baza({ utilaje: ok(u) }), 'utilaje')).toContain('Lista e din raportul din 20.12')
     expect(text(baza({ utilaje: ok({ ...u, dinData: '2026-12-29', vechimeZile: 2 }) }), 'utilaje')).not.toContain('Lista e din raportul')
   })
+  it('urgențe de șantier (20270401a, #1569 r1): numărul + tip / tronson / termen, FĂRĂ titlu / descriere / nume; tabel lipsă = slide ascuns; citire picată = eroare, nu „0”', () => {
+    // chiar dacă datele ar conține titlul / descrierea / responsabilul (ex. un client vechi), slide-ul nu le afișează
+    const u = i => ({ tip: 'drum_blocat', tronson: `T${i + 1}`, termen: '2027-01-01', titlu: `Ion Popescu ${i}`, descriere: 'Vasile', responsabil_nume: 'IONESCU ANA' })
+    const t = ok({ instalat: true, nr: 8, urgente: Array.from({ length: 8 }, (_, i) => u(i)) })
+    const s = renderToStaticMarkup(construiesteSlideuri(baza({ tichete: t }), Date.parse('2026-12-31T10:00:00+02:00')).find(x => x.id === 'tichete').render())
+      .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+    expect(s).toContain('8 urgențe deschise'); expect(s).toContain('Drum blocat / inundat - T1 - până mâine'); expect(s).toContain('Drum blocat / inundat - T6 - până mâine')
+    expect(s).not.toContain('T7'); expect(s).toContain('și încă 2')
+    expect(s).not.toMatch(/Popescu|Vasile|IONESCU/)
+    expect(text(baza({ tichete: ok({ instalat: true, nr: 0, urgente: [] }) }), 'tichete')).toContain('Nicio urgență de șantier deschisă.')
+    expect(construiesteSlideuri(baza({ tichete: ok({ instalat: false, nr: 0, urgente: [] }) })).map(x => x.id)).not.toContain('tichete')
+    expect(construiesteSlideuri(baza()).map(x => x.id)).not.toContain('tichete')
+    const e = text(baza({ tichete: { ok: false, eroare: 'cod 57014' } }), 'tichete')
+    expect(e).toContain('nu s-au putut citi'); expect(e).not.toMatch(/\b0\b/)
+  })
   it('„În curând” nu mai conține comenzile / cererile (au devenit slide-uri reale)', () => {
     const s = text(baza(), 'in_curand')
     expect(s).not.toMatch(/Comenzi|cereri/i)

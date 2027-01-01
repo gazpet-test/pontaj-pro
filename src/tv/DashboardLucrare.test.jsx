@@ -73,7 +73,10 @@ dom('DashboardLucrare — fila din Execuție', () => {
     expect(m.q('[data-tronson="1"]').textContent).toContain('12 suduri înregistrate')
     expect(m.q('[data-sectiune="cereri"]').textContent).toContain('Nicio cerere deschisă.')
     expect(m.q('[data-comanda="3"]').textContent).toContain('fără termen de livrare')
-    expect(c.apeluri.every(a => a.metoda === 'select')).toBe(true)
+    // doar citiri: select-uri + RPC-ul de citire al tichetelor (aici lipsă = migrarea neinstalată → cardul tichetelor nu apare, fără eroare)
+    expect(c.apeluri.every(a => a.metoda === 'select' || a.tabel === 'rpc:fn_executie_tichete_lista')).toBe(true)
+    expect(c.apeluri.filter(a => a.metoda === 'rpc').map(a => a.tabel)).toEqual(['rpc:fn_executie_tichete_lista'])
+    expect(m.q('[data-card="tichete"]')).toBe(null)
   })
   it('eroare pe UN card (comenzile): doar cardul acela arată eroarea, restul au datele; antetul spune ce lipsește', async () => {
     const c = clientFals(raspunsuri({ comenzi_furnizor: { error: { code: '42501' } } }))
@@ -203,7 +206,8 @@ dom('DashboardLucrare — pasul 3 (ploaie, materiale, date vechi)', () => {
     expect(m.q('[data-materiale="3"]').textContent).toContain('3 repere · 1 primit complet · 1 fără termen de livrare')
     await m.apasa('[data-deschide-materiale="3"]')                                 // închis la loc
     expect(m.q('[data-material]')).toBe(null)
-    expect(c.apeluri.every(a => a.metoda === 'select')).toBe(true)
+    // doar citiri (+ RPC-ul de citire al tichetelor de șantier, 20270401a)
+    expect(c.apeluri.every(a => a.metoda === 'select' || a.tabel === 'rpc:fn_executie_tichete_lista')).toBe(true)
   })
   it('materialele: eroarea rămâne la comanda ei (cu Reîncearcă), restul filei e neatins; un răspuns venit după închidere nu se aplică', async () => {
     let lent = true, eroare = true

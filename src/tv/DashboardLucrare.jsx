@@ -1,5 +1,5 @@
 // ════════════════════════════════════════════════════════════════
-// DashboardLucrare.jsx — fila „📈 Dashboard” din Execuție (DOAR citire)
+// DashboardLucrare.jsx — fila „📈 Dashboard” din Execuție (citire; excepție: cardul tichetelor de șantier, prin RPC-urile lui)
 // Aceeași sursă și aceeași logică ca ecranul TV (/tv/:proiect): citesteTot din tvDate.js (+ tvAlerte / tvProgres / tvComenzi).
 // Alt aspect: paleta Execuție, toate cardurile pe o pagină, fără rotație; coloanele se strâng pe telefon (360 px, fără derulare
 // orizontală). „Actualizat la HH:MM” + buton ↻; reîmprospătare la 5 minute DOAR cât fila e vizibilă (visibilitychange);
@@ -12,6 +12,7 @@
 // Pasul 3: sus un singur rând „Date vechi” (raport / utilaje / vreme peste prag, cu data ultimei actualizări) și avertizarea de ploaie pe 3 zile
 // (tvVreme.js; prognoza lipsă / veche / incompletă nu devine „fără ploaie”); la fiecare comandă deschisă, materialele comandate
 // (pliate, citite complet doar la deschidere, primit din comandat, fără prețuri). Pe televizor ajunge doar avertizarea de ploaie.
+// Primul card: „🚧 Tichete de șantier” (CardTichete.jsx) — singurul care SCRIE (prin RPC-urile lui, cu drepturile verificate pe server).
 // ════════════════════════════════════════════════════════════════
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { iconMeteo, vremeRo } from '../Meteo.jsx'
@@ -26,6 +27,7 @@ import { MESAJ_CONTRACT_GOL, MESAJ_FARA_DATA_FACTURA, MESAJ_AUT_NEVERIFICAT, ZIL
 import {
   citesteSuduri, calculeazaSuduri, construiesteExcelEchipe, numeFisierExcel, textAcoperire, textProcent, textProgres, METODA_IMPLICITA, NOTA_ECHIPA, PRAG_CONTROLATE,
 } from './dashSuduri.js'
+import CardTichete from './CardTichete.jsx'
 
 // Paleta Execuție (aceeași ca filele vecine)
 const G = {
@@ -615,6 +617,8 @@ export default function DashboardLucrare({ proiect, client, isOwner = false, onD
       {vechi && <div data-date-vechi="1" style={{ fontSize: 13, color: G.yellow, background: '#2A2108', border: `1px solid ${G.yellow}55`, borderRadius: 8, padding: '6px 12px', marginBottom: 10, overflowWrap: 'anywhere' }}>⚠ {vechi.text}</div>}
       <AvertizarePloaie r={d?.meteo} acumMs={acumCeas} />
       <div style={S.grila}>
+        {/* tichetele de șantier (urgențe): citire și scriere prin RPC-urile lor; ascuns până la instalarea migrării 20270401a */}
+        <CardTichete proiect={proiect} client={client} />
         <CardContract r={d?.contract} ter={ter} onDeschideFila={onDeschideFila} />
         {esteOwner && <CardSituatii r={d?.situatii} />}
         <CardOameni r={d?.oameni} />
