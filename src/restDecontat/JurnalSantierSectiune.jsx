@@ -33,17 +33,21 @@ export default function JurnalSantierSectiune({ proiectId, codProiect = null, cl
   const [blocat, setBlocat] = useState(false)       // o trimitere are rezultat nelămurit: panoul nu se închide
   const gen = useRef(0), genSurse = useRef(0)
 
+  // L05 / L24: la RECITIRE (după o confirmare, inclusiv cu rezultat necunoscut) starea veche a ACELUIAȘI proiect rămâne afișată până vin
+  // datele noi — secțiunea și panoul deschis (cu cererea în curs și progresul pe tronsoane) NU se demontează; o eroare a recitirii se arată
+  // lângă datele vechi. Doar la schimbarea proiectului (sau la prima citire) se pornește de la zero.
   useEffect(() => {
     const g = ++gen.current
-    setStare(null)
+    setStare(s => (s?.ok && s.pid === pid ? { ...s, recitire: true, eroareRecitire: null } : null))
     ;(async () => {
       let r
       try { r = await client.rpc('fn_executie_jurnal_stare', { p_proiect: pid }) } catch (e) { r = { error: { message: e?.message || String(e) } } }
       if (g !== gen.current) return
-      if (faraMigrare(r)) { setStare({ absent: true }); return }
-      if (r?.error) { setStare({ eroare: r.error.message || String(r.error.code || 'eroare') }); return }
-      if (!r?.data || r.data.schema !== SCHEMA_JURNAL) { setStare({ absent: true }); return }
-      setStare({ ok: r.data })
+      const pastreaza = m => setStare(s => (s?.ok && s.pid === pid ? { ...s, recitire: false, eroareRecitire: m } : null))
+      if (faraMigrare(r)) { setStare(s => (s?.ok && s.pid === pid ? { ...s, recitire: false, eroareRecitire: 'funcția nu mai răspunde' } : { absent: true })); return }
+      if (r?.error) { const m = r.error.message || String(r.error.code || 'eroare'); setStare(s => (s?.ok && s.pid === pid ? { ...s, recitire: false, eroareRecitire: m } : { eroare: m })); return }
+      if (!r?.data || r.data.schema !== SCHEMA_JURNAL) { pastreaza('răspuns necunoscut de la server'); setStare(s => s || { absent: true }); return }
+      setStare({ ok: r.data, pid })
     })()
     return () => { gen.current++ }
   }, [pid, client, reload])
@@ -99,7 +103,9 @@ export default function JurnalSantierSectiune({ proiectId, codProiect = null, cl
           ? <>Versiunea activă: <strong style={{ color: G.text }}>{ja.fisier_nume}</strong> · zile {fmtZi(ja.prima_zi)} – {fmtZi(ja.ultima_zi)} · raport {fmtZi(ja.data_raport)} · {ja.articole} articole, {ja.celule} cantități pe zile · confirmată {fmtZi(ja.confirmat_la)}</>
           : 'Niciun jurnal confirmat pe acest proiect.'}
         {' '}· {st.versiuni || 0} versiuni în istoric · {st.oferta_loturi || 0} obiecte cu oferta din Doclib
+        {stare.recitire && <span style={{ color: G.dim }} data-recitire="1"> · se recitește…</span>}
       </div>
+      {stare.eroareRecitire && <div style={S.err} data-eroare-recitire="1">Recitirea stării n-a reușit — se arată cea de dinainte: {stare.eroareRecitire} <button style={S.btn} onClick={() => setReload(x => x + 1)}>Reîncearcă</button></div>}
       {panou && surse?.citire && <div style={{ color: G.dim, fontSize: 13, padding: '8px 0' }}>Se citesc datele proiectului…</div>}
       {panou && surse?.eroare && <div style={S.err}>{surse.date ? 'Recitirea datelor n-a reușit — se arată cele de dinainte' : 'Datele proiectului nu s-au putut citi'}: {surse.eroare} <button style={S.btn} onClick={() => setReload(x => x + 1)}>Reîncearcă</button></div>}
       {panou === 'jurnal' && surse?.date && (

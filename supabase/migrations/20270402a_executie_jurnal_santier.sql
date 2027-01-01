@@ -3,7 +3,8 @@
 --   devize (totalurile fiecarui deviz: cheltuieli directe, indirecte, profit, total general), plus citirea lor pentru comparatia pe data aleasa.
 --   Contractul cu ecranul: src/restDecontat/jurnalEcranLogica.js (payload-urile), IncarcareJurnal.jsx, IncarcareOfertaDoclib.jsx, ComparatieJurnal.jsx.
 -- Depinde de 20270105a (Rest de decontat: fn_rest_decontat_drept, fn_rest_decontat_confirma_baza, fn_rest_decontat_baza_proiect) si de lantul de
---   drept 20261209a; amprentele lor sunt verificate inainte si dupa (LANT_20270402a). Fara 20270105a aplicata, migrarea refuza (nimic schimbat).
+--   drept 20261209a; amprentele lor (inchiderea tranzitiva completa, inclusiv trigger-ele tabelelor scrise) sunt verificate inainte si dupa
+--   (LANT_20270402a). Fara 20270105a aplicata, migrarea refuza (nimic schimbat).
 -- Ce face (DOAR obiecte noi; nicio schimbare pe tabele / functii existente; niciun drept pe module; nicio data scrisa):
 --   * executie_oferta_lot (un apel de confirmare a ofertei pe UN obiect: amprenta lotului = sha256 peste amprentele fisierelor .xls, sortate)
 --     si executie_oferta_deviz (cate un rand pe deviz: fisierul, numarul articolelor, suma lor, totalurile din blocul de control, factorul
@@ -18,8 +19,9 @@
 --     DELETE acordate; garda trigger-ului cere marcajul tranzactiei pus de RPC-uri; DELETE si TRUNCATE refuzate mereu).
 --   * RPC-uri (SECURITY DEFINER, search_path fix, EXECUTE doar authenticated):
 --       fn_executie_jurnal_stare(proiect)             - sonda ecranului + versiunea activa (citire);
---       fn_executie_jurnal_surse(proiect)             - intr-un singur instantaneu: oferta din baza, devizele ofertei, baza, situatiile active,
---                                                       jurnalul activ cu cantitatile, lista versiunilor (citire);
+--       fn_executie_jurnal_surse(proiect)             - intr-un singur instantaneu: oferta din baza, devizele ofertei, modificarile NR / NCS / AA
+--                                                       separate pe surse, loturile ofertei, situatiile active, jurnalul activ cu cantitatile,
+--                                                       lista versiunilor (citire);
 --       fn_executie_jurnal_oferta_confirma(...)       - un obiect al ofertei Doclib: liniile prin fn_rest_decontat_confirma_baza + devizele,
 --                                                       idempotent pe amprenta lotului (confirmare);
 --       fn_executie_jurnal_confirma(...)              - o versiune a jurnalului, idempotenta pe cheia cererii, CAS pe versiunea activa,
@@ -53,8 +55,12 @@ SET LOCAL quote_all_identifiers = off;
 LOCK TABLE public.executie_proiecte IN SHARE ROW EXCLUSIVE MODE;
 
 -- >>> LANT_20270402a (identic in migrare si in revenire; test: supabase/tests/20270402a_executie_jurnal_santier.test.js)
--- Functiile chemate de politici si RPC-uri: dreptul Rest de decontat (20270105a) si lantul lui (20261209a), RPC-ul bazei si calculul ei,
--- cheia. Amprenta corpului (fara CR) + limbaj / volatilitate / DEFINER / proconfig / proprietar / EXECUTE.
+-- INCHIDEREA TRANZITIVA COMPLETA a functiilor folosite de RPC-urile si politicile modulului: chemate direct, chemate de acestea, si
+-- functiile trigger-elor de pe tabelele pe care le scriu (proiect_articole, proiect_articole_istoric, prin fn_rest_decontat_confirma_baza).
+-- Lista e calculata din textul migrarilor (ultima definitie) si verificata de testul static (dependenta noua nelistata = test picat).
+-- Amprenta corpului (fara CR) + limbaj / volatilitate / DEFINER / proconfig / proprietar / EXECUTE; trigger-ele portii cu definitia exacta.
+-- O lista explicita si nu o amprenta globala a schemei: aceasta ar citi toate functiile si obiectele din public la fiecare aplicare (peste
+-- plafonul de timp al migrarilor in productie), iar ce poate schimba comportamentul RPC-urilor e exact aceasta inchidere.
 CREATE FUNCTION pg_temp.lant_20270402a(p_moment text) RETURNS void
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $lant$
 DECLARE v_rau text;
@@ -66,6 +72,15 @@ BEGIN
       ('public.fn_rest_decontat_baza_proiect(bigint)', 'af44417aa4f55946e8d913bd63f95620', 'sql', 's', true, false),
       ('public.fn_rest_decontat_obiect_confirmat(bigint, text)', '426b8b58a846df89740eb78a9323e882', 'sql', 's', true, true),
       ('public.fn_rest_decontat_cheie(text, text, text, text)', 'e53c34c70470e9722984a90b1ef2089a', 'sql', 'i', false, true),
+      ('public.fn_rest_decontat_um(text)', '698a822e5c807439391c69c3bb85f202', 'sql', 'i', false, true),
+      ('public.fn_rest_decontat_sursa_autorizata(text, bigint, bigint, timestamp with time zone)', 'f80653591b20e4fe4077b0d2cf2bd2a4', 'sql', 'i', false, true),
+      ('public.fn_rest_decontat_chei_referite(bigint)', 'fb9cd78a6fdcd66be02ee04cf31e7df6', 'sql', 's', false, false),
+      ('public.fn_rest_decontat_um_decontat_diferit(bigint, text, text)', 'eca5b9ecb9ba692547bbb872eed32163', 'sql', 's', true, true),
+      ('public.fn_rest_decontat_cheie_document(bigint, text, text, text)', 'f5af3232aed00c9c4b234d8d3b742106', 'plpgsql', 'v', true, true),
+      ('public.fn_rest_decontat_cheie_situatii(bigint, text)', 'af9593bcc88d3d7116c8cdf79115c45f', 'sql', 's', true, true),
+      ('public.fn_rest_decontat_server()', '8de3a77b9c3984544a84b9ee3dfdd219', 'sql', 's', false, true),
+      ('public.fn_rest_decontat_articole_garda()', '727178374ca47159157274d7aafc339b', 'plpgsql', 'v', false, false),
+      ('public.fn_rest_decontat_istoric_garda()', 'a83b31a1864cf1c9939be89d255af3f8', 'plpgsql', 'v', false, false),
       ('public.fn_executie_proiect_permis(bigint, boolean)', 'bd4320f76e9f36f492c7186c0a982155', 'sql', 's', true, true),
       ('public.fn_executie_acces_nerestrans()', 'b863c5324684dbf4eb9af81474fbc4e1', 'sql', 's', true, true),
       ('public.fn_executie_acces_nerestrans_cont(uuid)', '9a07e0089139e54ba5c6a0cfaaf093cc', 'sql', 's', false, false),
@@ -84,6 +99,17 @@ BEGIN
       OR has_function_privilege('authenticated', p.oid, 'EXECUTE') IS DISTINCT FROM a.cu_auth;
   IF v_rau IS NOT NULL THEN
     RAISE EXCEPTION '20270402a: functiile de care depinde (%) difera de amprenta revizuita sau lipsesc (20270105a neaplicata?): %', p_moment, v_rau;
+  END IF;
+  -- trigger-ele portii pe tabelele scrise prin RPC-ul bazei: exact cele puse de 20270105a (activ, BEFORE INSERT / UPDATE / DELETE pe rand,
+  -- fara conditie si fara argumente, pe functia din lista de mai sus)
+  SELECT string_agg(a.rel || '.' || a.nume, ', ' ORDER BY a.rel) INTO v_rau
+    FROM (VALUES ('public.proiect_articole', 'trg_rest_decontat_articole_garda', 'public.fn_rest_decontat_articole_garda()'),
+                 ('public.proiect_articole_istoric', 'trg_rest_decontat_istoric_garda', 'public.fn_rest_decontat_istoric_garda()')) a(rel, nume, fn)
+   WHERE NOT EXISTS (SELECT 1 FROM pg_trigger t
+                      WHERE t.tgrelid = to_regclass(a.rel) AND t.tgname = a.nume AND NOT t.tgisinternal AND t.tgfoid = to_regprocedure(a.fn)
+                        AND t.tgtype = 31 AND t.tgenabled = 'O' AND t.tgnargs = 0 AND t.tgqual IS NULL AND t.tgattr = ''::int2vector);
+  IF v_rau IS NOT NULL THEN
+    RAISE EXCEPTION '20270402a: trigger-ele portii Rest de decontat (%) lipsesc sau difera: %', p_moment, v_rau;
   END IF;
 END $lant$;
 -- <<< LANT_20270402a
@@ -265,6 +291,27 @@ LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $fn$
   SELECT upper(regexp_replace(coalesce(p, ''), '[[:space:]%]+', '', 'g'))
 $fn$;
 
+-- devizul e RECONCILIAT (serverul decide; oglinda: reconciliereDeviz din jurnalEcranLogica.js, paritatea testata pe PGlite pe acelasi tabel de
+-- cazuri) DOAR daca: citirea e completa, fara probleme; suma articolelor (p_suma, calculata de server din linii) > 0; total directe, indirecte,
+-- profit, total general sunt numere, total general > 0; alte cheltuieli directe sunt prezente exact cand devizul are randuri „alte” (altfel 0
+-- sau lipsa); |total directe - (suma articolelor + alte directe)| <= min(1 leu, 1 ban x (articole + randuri alte + 1)) si
+-- |total general - (total directe + indirecte + profit)| <= 3 bani. Altfel: motiv obligatoriu la confirmare si factor NULL.
+CREATE FUNCTION public.fn_executie_jurnal_deviz_reconciliat(p jsonb, p_suma numeric) RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $fn$
+  SELECT coalesce((
+    SELECT (p->>'complet')::boolean IS TRUE AND (p->>'probleme')::integer = 0
+           AND p_suma > 0 AND x.td IS NOT NULL AND x.ind IS NOT NULL AND x.prof IS NOT NULL AND x.tg IS NOT NULL AND x.tg > 0
+           AND (CASE WHEN x.na > 0 THEN x.alte IS NOT NULL ELSE coalesce(x.alte, 0) = 0 END)
+           AND abs(x.td - (p_suma + coalesce(x.alte, 0))) <= least(1, round(0.01 * (x.art + x.na + 1), 2))
+           AND abs(x.tg - (x.td + x.ind + x.prof)) <= 0.03
+      FROM (SELECT public.fn_executie_jurnal_numar(p->'total_directe', 1000000000000) AS td,
+                   public.fn_executie_jurnal_numar(p->'indirecte', 1000000000000) AS ind,
+                   public.fn_executie_jurnal_numar(p->'profit', 1000000000000) AS prof,
+                   public.fn_executie_jurnal_numar(p->'total_general', 1000000000000) AS tg,
+                   public.fn_executie_jurnal_numar(p->'alte_directe', 1000000000000) AS alte,
+                   coalesce((p->>'alte_randuri')::integer, 0) AS na, (p->>'articole')::integer AS art) x), false)
+$fn$;
+
 -- ── 2. Tabelele ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 CREATE TABLE public.executie_oferta_lot (
   id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
@@ -308,22 +355,25 @@ CREATE TABLE public.executie_oferta_deviz (
   suma_articole numeric NOT NULL,
   total_directe numeric,
   alte_directe numeric,
+  alte_randuri integer NOT NULL,
   indirecte numeric,
   profit numeric,
   total_general numeric,
   factor numeric,
   complet boolean NOT NULL,
   probleme integer NOT NULL,
+  reconciliat boolean NOT NULL,
   activ boolean NOT NULL DEFAULT true,
   CONSTRAINT executie_oferta_deviz_lot_fk FOREIGN KEY (lot_id, proiect_id) REFERENCES public.executie_oferta_lot (id, proiect_id),
   CONSTRAINT executie_oferta_deviz_amprenta_ck CHECK (fisier_amprenta ~ '^[0-9a-f]{64}$'),
   CONSTRAINT executie_oferta_deviz_fisier_ck CHECK (length(fisier_nume) BETWEEN 1 AND 300),
-  CONSTRAINT executie_oferta_deviz_numere_ck CHECK (articole BETWEEN 1 AND 5000 AND probleme >= 0 AND (factor IS NULL OR factor > 0)),
+  CONSTRAINT executie_oferta_deviz_numere_ck CHECK (articole BETWEEN 1 AND 5000 AND alte_randuri BETWEEN 0 AND 9999 AND probleme >= 0
+                                                    AND (factor IS NULL OR factor > 0) AND (factor IS NULL OR reconciliat)),
   CONSTRAINT executie_oferta_deviz_uq UNIQUE (lot_id, deviz_k)
 );
 CREATE UNIQUE INDEX executie_oferta_deviz_activ_uq ON public.executie_oferta_deviz (proiect_id, deviz_k) WHERE activ;
 COMMENT ON TABLE public.executie_oferta_deviz IS
-  'Rest de decontat (20270402a): totalurile unui deviz Doclib confirmat (cheltuieli directe din articole = suma_articole, alte directe, indirecte, profit, total general); factor = total_general / suma_articole (calculat de server, NULL cand devizul nu e complet). Valorile din comparatie sunt cheltuieli directe; factorul le duce la pretul ofertei.';
+  'Rest de decontat (20270402a): totalurile unui deviz Doclib confirmat (cheltuieli directe din articole = suma_articole, alte directe, indirecte, profit, total general); reconciliat = egalitatile financiare verificate de server (fn_executie_jurnal_deviz_reconciliat); factor = total_general / suma_articole (calculat de server, NULL cand devizul nu e reconciliat). Valorile din comparatie sunt cheltuieli directe; factorul le duce la pretul ofertei.';
 
 CREATE TABLE public.executie_jurnal_versiune (
   id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
@@ -419,9 +469,13 @@ COMMENT ON TABLE public.executie_jurnal_cantitate IS
 -- ── 3. Garda pe tabele: scrierea doar din RPC-urile modulului (marcajul tranzactiei), doar adaugare + retragere ─────────────────────────────
 -- INSERT: doar cu marcajul pus de RPC in tranzactia curenta. UPDATE: doar cu marcajul, doar activ true -> false (+ momentul retragerii), restul
 -- coloanelor neschimbate. DELETE / TRUNCATE: refuzate mereu (istoricul nu se sterge; revenirea refuza daca exista randuri).
+-- Marcajul = numele RPC-ului care scrie, pus STATIC in corpul lui cu SET LOCAL (modelul 20270105b: o valoare fixa, nu una construita din
+-- parametri) si golit imediat dupa scrieri; SET LOCAL tine doar pana la finalul tranzactiei. Un client nu poate pune marcajul: nu are nicio
+-- functie expusa care sa-l seteze, iar scrierea directa pe tabele nu ii e acordata (RLS fara politici de scriere, fara INSERT / UPDATE).
 CREATE FUNCTION public.trg_executie_jurnal_garda() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
-DECLARE v_marcaj boolean := current_setting('gazpet.executie_jurnal_scriere', true) IS NOT DISTINCT FROM 'jurnal:' || txid_current();
+DECLARE v_marcaj boolean := coalesce(current_setting('gazpet.executie_jurnal_scriere', true), '')
+                              IN ('fn_executie_jurnal_confirma', 'fn_executie_jurnal_oferta_confirma');
 BEGIN
   IF TG_OP IN ('DELETE', 'TRUNCATE') THEN
     RAISE EXCEPTION 'executie_jurnal: randurile jurnalului / ofertei nu se sterg (istoric)' USING ERRCODE = '42501', HINT = 'fara_stergere';
@@ -474,7 +528,7 @@ CREATE POLICY executie_jurnal_cantitate_citire ON public.executie_jurnal_cantita
   USING (EXISTS (SELECT 1 FROM public.executie_jurnal_versiune v WHERE v.id = versiune_id AND fn_rest_decontat_drept(v.proiect_id, 'citire'::text)));
 
 -- ── 5. Sonda ecranului + starea (citire) ───────────────────────────────────────────────────────────────────────────────────────────────────
--- {schema:'jurnal1', poate_confirma, jurnal_activ:{id, fisier_nume, prima_zi, ultima_zi, data_raport, confirmat_la, articole, celule} | null,
+-- {schema:'jurnal2', poate_confirma, jurnal_activ:{id, fisier_nume, prima_zi, ultima_zi, data_raport, confirmat_la, articole, celule} | null,
 --  versiuni, oferta_loturi}. Fara drept de citire = 42501 (nu „nu exista”).
 CREATE FUNCTION public.fn_executie_jurnal_stare(p_proiect bigint) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$
@@ -483,7 +537,7 @@ BEGIN
     PERFORM public.fn_executie_jurnal_refuz('42501', 'drept', 'nu ai drept de citire pe Rest de decontat pentru acest proiect');
   END IF;
   RETURN jsonb_build_object(
-    'schema', 'jurnal1',
+    'schema', 'jurnal2',
     'poate_confirma', public.fn_rest_decontat_drept(p_proiect, 'confirmare'),
     'jurnal_activ', (SELECT jsonb_build_object('id', v.id, 'fisier_nume', v.fisier_nume, 'prima_zi', v.prima_zi, 'ultima_zi', v.ultima_zi,
                                                'data_raport', v.data_raport, 'confirmat_la', v.confirmat_la, 'articole', v.articole, 'celule', v.celule,
@@ -493,12 +547,94 @@ BEGIN
     'oferta_loturi', (SELECT count(*) FROM public.executie_oferta_lot l WHERE l.proiect_id = p_proiect AND l.activ));
 END $fn$;
 
+-- ── 5b. Modificarile (NR / NCS / AA) pe cheie, citite SEPARAT din sursele lor (interna, fara EXECUTE pentru clienti) ─────────────────────────
+-- Randurile care intra in baza sunt EXACT cele ale lui fn_rest_decontat_baza_proiect (aceeasi selectie r0 / r1 / r2, copiata: sursa autorizata,
+-- obiectul confirmat, notele aprobate si active, iesite din baza cand AA-ul lor activ are deviz, AA-urile active, AA „lista completa”), in UM-ul
+-- normalizat (fn_rest_decontat_um). Pe fiecare cheie: cantitatea din notele de renuntare (NR), din comenzile suplimentare (NCS), din actele
+-- aditionale (AA), cu semnul din BD. SEPARAT = ecranul poate reface EXACT baza: oferta aratata ecranului (aceleasi randuri ca 'oferta' din
+-- fn_executie_jurnal_surse, normalizate) + NR + NCS + AA = cantitatea din fn_rest_decontat_baza_proiect (toleranta 0,000001). Altfel revizuitul
+-- cheii e NECUNOSCUT, cu motivul: lista_completa (un AA „lista completa” pe obiect inlocuieste randurile anterioare: nu sunt delte),
+-- um_incert (baza are UM-uri diferite pe cheie), cantitate_lipsa (un rand fara cantitate / cu UM neconvertibil), lipsa_din_baza (cheia e in
+-- oferta ecranului, dar nu in baza), sume_diferite. nou = cheia e in baza fara rand de oferta (articol adus de NCS / AA), cu datele lui.
+-- Se intorc doar cheile cu modificari sau neseparate; nimic nu se deduce din diferenta neta baza - oferta.
+CREATE FUNCTION public.fn_executie_jurnal_modificari(p_proiect bigint) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
+  WITH r0 AS (
+    SELECT a.id::bigint AS id, a.proiect_id::bigint AS proiect_id, a.cheie, a.obiect_cod::text AS obiect_cod, a.um::text AS um,
+           a.cantitate::numeric AS cantitate, a.sursa::text AS sursa, a.nota_id, a.act_aditional_id, a.mod_import,
+           public.fn_rest_decontat_cheie(a.obiect_cod::text, NULL, NULL, NULL) AS obiect_k,
+           coalesce(a.confirmat_la, a.created_at::timestamptz, '-infinity'::timestamptz) AS moment
+      FROM public.proiect_articole a
+     WHERE a.proiect_id::bigint = p_proiect AND a.activ AND a.sursa IN ('contract_initial', 'act_aditional', 'nota_renuntare', 'nota_comanda_suplimentara')
+       AND public.fn_rest_decontat_sursa_autorizata(a.sursa::text, a.nota_id, a.act_aditional_id, a.confirmat_la)
+       AND (a.sursa <> 'contract_initial' OR a.confirmat_la IS NOT NULL OR NOT public.fn_rest_decontat_obiect_confirmat(p_proiect, a.obiect_cod::text))),
+  aa AS (SELECT x.id::bigint AS id, coalesce(x.activ, true) AS activ, x.data_semnare::date AS data_doc,
+                EXISTS (SELECT 1 FROM r0 WHERE r0.act_aditional_id = x.id::bigint) AS are_deviz
+           FROM public.executie_acte_aditionale x),
+  nt AS (SELECT n.id, n.activ, n.data_aprobare, n.act_aditional_id FROM public.executie_note_modificare n),
+  r1 AS (
+    SELECT r0.*, coalesce(aa.data_doc, nt.data_aprobare, DATE '-infinity') AS data_doc FROM r0
+      LEFT JOIN aa ON aa.id = r0.act_aditional_id
+      LEFT JOIN nt ON nt.id = r0.nota_id
+      LEFT JOIN aa aan ON aan.id = nt.act_aditional_id
+     WHERE (r0.sursa = 'contract_initial')
+        OR (r0.sursa = 'act_aditional' AND coalesce(aa.activ, false))
+        OR (r0.sursa IN ('nota_renuntare', 'nota_comanda_suplimentara') AND coalesce(nt.activ, false) AND nt.data_aprobare IS NOT NULL
+            AND NOT (coalesce(aan.activ, false) AND coalesce(aan.are_deviz, false)))),
+  lc AS (SELECT r1.proiect_id, r1.obiect_k, r1.act_aditional_id AS aa_id, min(r1.data_doc) AS data_doc, min(r1.moment) AS moment, min(r1.id) AS id
+           FROM r1 WHERE r1.sursa = 'act_aditional' AND r1.mod_import = 'lista_completa' AND r1.act_aditional_id IS NOT NULL
+          GROUP BY 1, 2, 3),
+  r2 AS (
+    SELECT r1.* FROM r1
+     WHERE NOT EXISTS (SELECT 1 FROM lc WHERE lc.proiect_id = r1.proiect_id AND lc.obiect_k = r1.obiect_k
+                         AND lc.aa_id IS DISTINCT FROM r1.act_aditional_id AND (r1.data_doc, r1.moment, r1.id) < (lc.data_doc, lc.moment, lc.id))),
+  s AS (SELECT r2.cheie, min(r2.obiect_k) AS obiect_k,
+               sum(r2.cantitate * f.factor) FILTER (WHERE r2.sursa = 'nota_renuntare') AS nr,
+               sum(r2.cantitate * f.factor) FILTER (WHERE r2.sursa = 'nota_comanda_suplimentara') AS ncs,
+               sum(r2.cantitate * f.factor) FILTER (WHERE r2.sursa = 'act_aditional') AS aa,
+               count(*) FILTER (WHERE r2.cantitate IS NULL OR f.factor IS NULL) AS fara_q
+          FROM r2 LEFT JOIN LATERAL (SELECT x.factor FROM public.fn_rest_decontat_um(r2.um) x) f ON true
+         GROUP BY r2.cheie),
+  -- oferta EXACT cum o primeste ecranul ('oferta' din fn_executie_jurnal_surse), normalizata
+  o AS (SELECT a.cheie, min(public.fn_rest_decontat_cheie(a.obiect_cod::text, NULL, NULL, NULL)) AS obiect_k, sum(a.cantitate::numeric * f.factor) AS q,
+               count(*) FILTER (WHERE a.cantitate IS NULL OR f.factor IS NULL) AS fara_q
+          FROM public.proiect_articole a LEFT JOIN LATERAL (SELECT x.factor FROM public.fn_rest_decontat_um(a.um::text) x) f ON true
+         WHERE a.proiect_id::bigint = p_proiect AND a.activ AND a.sursa = 'contract_initial'
+           AND (a.confirmat_la IS NOT NULL OR NOT public.fn_rest_decontat_obiect_confirmat(p_proiect, a.obiect_cod::text))
+         GROUP BY a.cheie),
+  b AS (SELECT * FROM public.fn_rest_decontat_baza_proiect(p_proiect)),
+  k AS (SELECT coalesce(b.cheie, s.cheie, o.cheie) AS cheie, b, s, o,
+               coalesce(s.obiect_k, o.obiect_k, public.fn_rest_decontat_cheie(b.obiect_cod, NULL, NULL, NULL)) AS obiect_k
+          FROM b FULL JOIN s ON s.cheie = b.cheie FULL JOIN o ON o.cheie = coalesce(b.cheie, s.cheie)),
+  m AS (SELECT k.*, CASE
+               WHEN EXISTS (SELECT 1 FROM lc WHERE lc.obiect_k = k.obiect_k) THEN 'lista_completa'
+               WHEN (k.b).cheie IS NULL THEN 'lipsa_din_baza'
+               WHEN (k.b).um_incert THEN 'um_incert'
+               WHEN coalesce((k.s).fara_q, 0) > 0 OR coalesce((k.o).fara_q, 0) > 0 THEN 'cantitate_lipsa'
+               WHEN abs(coalesce((k.o).q, 0) + coalesce((k.s).nr, 0) + coalesce((k.s).ncs, 0) + coalesce((k.s).aa, 0) - (k.b).cantitate) > 0.000001
+                 THEN 'sume_diferite' END AS motiv
+          FROM k)
+  SELECT coalesce(jsonb_agg(jsonb_build_object(
+           'cheie', m.cheie, 'um', (m.b).um, 'nr', coalesce((m.s).nr, 0), 'ncs', coalesce((m.s).ncs, 0), 'aa', coalesce((m.s).aa, 0),
+           'separat', m.motiv IS NULL, 'motiv', m.motiv, 'nou', (m.o).cheie IS NULL AND (m.b).cheie IS NOT NULL,
+           'articol', CASE WHEN (m.o).cheie IS NULL AND (m.b).cheie IS NOT NULL THEN jsonb_build_object(
+                        'obiect_cod', (m.b).obiect_cod, 'obiect_nume', (m.b).obiect_nume, 'deviz_cod', (m.b).deviz_cod, 'deviz_nume', (m.b).deviz_nume,
+                        'nr', (m.b).nr, 'cod', (m.b).cod, 'denumire', (m.b).denumire, 'um', (m.b).um, 'pret_unitar', (m.b).pret_unitar,
+                        'tip_rand', (m.b).tip_rand) END)
+           ORDER BY m.cheie), '[]'::jsonb)
+    FROM m
+   WHERE m.motiv IS NOT NULL OR (m.s).nr IS NOT NULL OR (m.s).ncs IS NOT NULL OR (m.s).aa IS NOT NULL
+$fn$;
+
 -- ── 6. Sursele comparatiei, intr-un singur instantaneu (o instructiune) ───────────────────────────────────────────────────────────────────
 -- oferta   = randurile contract_initial care intra in baza (aceeasi conditie ca fn_rest_decontat_baza_proiect: confirmate, sau vechi pe obiect
 --            neconfirmat), in UM-ul lor brut;
 -- devize   = devizele Doclib ale loturilor ACTIVE ale caror randuri sunt inca in proiect_articole (aceeasi amprenta): un obiect reconfirmat pe
 --            alta cale nu mai poarta totalurile vechi;
--- baza     = fn_rest_decontat_baza_proiect (cantitatea in UM-ul normalizat, sursele) — modificarile (NR / NCS / AA) = baza - oferta, in ecran;
+-- modificari = NR / NCS / AA pe cheie, citite SEPARAT din sursele lor si verificate fata de baza (fn_executie_jurnal_modificari; neseparat =
+--            necunoscut, cu motivul; articolele noi cu datele lor) — nimic dedus din diferenta neta;
+-- loturi   = toate loturile ofertei Doclib ale proiectului (amprenta, obiectul, activ / retras): reconcilierea ecranului dupa un rezultat
+--            necunoscut sau o reincarcare a paginii (ce obiecte au intrat deja);
 -- situatii = situatiile detaliate active cu liniile lor (cheia articolului din baza, cand exista);
 -- jurnal   = versiunea activa cu articolele si cantitatile [zi, cantitate]; versiuni = toate versiunile (cine / cand / ultima zi / activa).
 CREATE FUNCTION public.fn_executie_jurnal_surse(p_proiect bigint) RETURNS jsonb
@@ -510,7 +646,7 @@ BEGIN
   END IF;
   WITH jv AS (SELECT * FROM public.executie_jurnal_versiune x WHERE x.proiect_id = p_proiect AND x.activ)
   SELECT jsonb_build_object(
-    'schema', 'jurnal1',
+    'schema', 'jurnal2',
     'oferta', coalesce((SELECT jsonb_agg(jsonb_build_object('obiect_cod', a.obiect_cod::text, 'obiect_nume', a.obiect_nume::text, 'deviz_cod', a.deviz_cod::text,
                                                           'deviz_nume', a.deviz_nume::text, 'nr', a.nr::text, 'cod', a.cod::text, 'denumire', a.denumire::text,
                                                           'um', a.um::text, 'cantitate', a.cantitate::numeric, 'pret_unitar', a.pret_unitar::numeric,
@@ -522,18 +658,20 @@ BEGIN
                            AND (a.confirmat_la IS NOT NULL OR NOT public.fn_rest_decontat_obiect_confirmat(p_proiect, a.obiect_cod::text))), '[]'::jsonb),
     'devize', coalesce((SELECT jsonb_agg(jsonb_build_object('lot_id', d.lot_id, 'obiect_cod', d.obiect_cod, 'deviz_cod', d.deviz_cod, 'deviz_nume', d.deviz_nume,
                                                           'fisier_nume', d.fisier_nume, 'articole', d.articole, 'suma_articole', d.suma_articole,
-                                                          'total_directe', d.total_directe, 'alte_directe', d.alte_directe, 'indirecte', d.indirecte,
-                                                          'profit', d.profit, 'total_general', d.total_general, 'factor', d.factor, 'complet', d.complet,
-                                                          'probleme', d.probleme, 'incomplet_acceptat', l.incomplet, 'accept_motiv', l.accept_motiv,
-                                                          'confirmat_la', l.confirmat_la)
+                                                          'total_directe', d.total_directe, 'alte_directe', d.alte_directe, 'alte_randuri', d.alte_randuri,
+                                                          'indirecte', d.indirecte, 'profit', d.profit, 'total_general', d.total_general, 'factor', d.factor,
+                                                          'complet', d.complet, 'probleme', d.probleme, 'reconciliat', d.reconciliat,
+                                                          'incomplet_acceptat', l.incomplet, 'accept_motiv', l.accept_motiv, 'confirmat_la', l.confirmat_la)
                                        ORDER BY d.obiect_cod, d.deviz_cod)
                           FROM public.executie_oferta_deviz d JOIN public.executie_oferta_lot l ON l.id = d.lot_id AND l.proiect_id = d.proiect_id
                          WHERE d.proiect_id = p_proiect AND d.activ AND l.activ
                            AND EXISTS (SELECT 1 FROM public.proiect_articole a WHERE a.proiect_id::bigint = p_proiect AND a.activ
                                          AND a.sursa = 'contract_initial' AND a.fisier_amprenta = l.amprenta)), '[]'::jsonb),
-    'baza', coalesce((SELECT jsonb_agg(jsonb_build_object('cheie', b.cheie, 'um', b.um, 'um_incert', b.um_incert, 'cantitate', b.cantitate,
-                                                        'surse', to_jsonb(b.surse)) ORDER BY b.cheie)
-                        FROM public.fn_rest_decontat_baza_proiect(p_proiect) b), '[]'::jsonb),
+    'modificari', public.fn_executie_jurnal_modificari(p_proiect),
+    'loturi', coalesce((SELECT jsonb_agg(jsonb_build_object('id', l.id, 'obiect_k', l.obiect_k, 'amprenta', l.amprenta, 'activ', l.activ,
+                                                          'incomplet', l.incomplet, 'confirmat_la', l.confirmat_la, 'retras_la', l.retras_la)
+                                         ORDER BY l.id)
+                          FROM public.executie_oferta_lot l WHERE l.proiect_id = p_proiect), '[]'::jsonb),
     'situatii', coalesce((SELECT jsonb_agg(jsonb_build_object('id', s.id, 'nr_situatie', s.nr_situatie, 'luna', s.luna, 'an', s.an,
                                                             'confirmat_la', s.confirmat_la,
                                                             'linii', coalesce((SELECT jsonb_agg(jsonb_build_object('obiect_cod', l.obiect_cod, 'deviz_cod', l.deviz_cod,
@@ -570,8 +708,9 @@ END $fn$;
 -- ── 7. Confirmarea ofertei Doclib, pe UN obiect ───────────────────────────────────────────────────────────────────────────────────────────
 -- p_amprenta = sha256(amprentele fisierelor .xls ale obiectului, sortate, unite cu "\n") — reverificata aici; p_linii = liniile pentru
 -- fn_rest_decontat_confirma_baza (articolOfertaPentruRpcBaza); p_devize = [{obiect_cod, deviz_cod, deviz_nume, fisier_nume, fisier_amprenta,
--- articole, valoare_articole, total_directe, alte_directe, indirecte, profit, total_general, complet, probleme}] (numere JSON);
--- p_inlocuieste = ca la fn_rest_decontat_confirma_baza; p_motiv = obligatoriu cand un deviz nu e citit complet / reconciliat (accept explicit).
+-- articole, valoare_articole, total_directe, alte_directe, alte_randuri, indirecte, profit, total_general, complet, probleme}] (numere JSON);
+-- p_inlocuieste = ca la fn_rest_decontat_confirma_baza; p_motiv = obligatoriu cand un deviz e nereconciliat (fn_executie_jurnal_deviz_reconciliat:
+-- citire incompleta SAU egalitatile financiare care nu se leaga; accept explicit). Factorul se scrie DOAR pentru devizele reconciliate.
 -- Idempotenta (L04): acelasi lot cu acelasi continut = {deja:true}; alt continut pe aceeasi amprenta = 23505.
 -- Ordinea: validari -> advisory + proiect FOR SHARE + dreptul reverificat -> liniile prin RPC-ul bazei (aceleasi reguli) -> retragerea lotului
 -- vechi al obiectului -> lotul + devizele. Orice refuz anuleaza tot (o tranzactie).
@@ -612,7 +751,9 @@ BEGIN
   IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_devize) d
               WHERE jsonb_typeof(d) IS DISTINCT FROM 'object'
                  OR EXISTS (SELECT 1 FROM jsonb_object_keys(d) k WHERE k NOT IN ('obiect_cod', 'deviz_cod', 'deviz_nume', 'fisier_nume', 'fisier_amprenta',
-                              'articole', 'valoare_articole', 'total_directe', 'alte_directe', 'indirecte', 'profit', 'total_general', 'complet', 'probleme'))
+                              'articole', 'valoare_articole', 'total_directe', 'alte_directe', 'alte_randuri', 'indirecte', 'profit', 'total_general',
+                              'complet', 'probleme'))
+                 OR jsonb_typeof(d->'alte_randuri') IS DISTINCT FROM 'number' OR (d->>'alte_randuri') !~ '^[0-9]{1,4}$'
                  OR jsonb_typeof(d->'obiect_cod') IS DISTINCT FROM 'string' OR jsonb_typeof(d->'deviz_cod') IS DISTINCT FROM 'string'
                  OR (d->>'deviz_cod') !~ '[^[:space:]]' OR length(d->>'deviz_cod') > 200 OR length(d->>'obiect_cod') > 200
                  OR coalesce(jsonb_typeof(d->'deviz_nume'), 'null') NOT IN ('string', 'null') OR length(coalesce(d->>'deviz_nume', '')) > 1000
@@ -669,15 +810,21 @@ BEGIN
               WHERE k NOT IN (SELECT public.fn_rest_decontat_cheie(d->>'obiect_cod', d->>'deviz_cod', NULL, NULL) FROM jsonb_array_elements(p_devize) d)) THEN
     PERFORM public.fn_executie_jurnal_refuz('22023', 'linii_fara_deviz', 'exista linii care nu apartin niciunui deviz declarat');
   END IF;
-  -- baza incompleta: doar cu accept explicit, cu motiv
-  v_incomplet := EXISTS (SELECT 1 FROM jsonb_array_elements(p_devize) d WHERE (d->>'complet')::boolean IS NOT TRUE OR (d->>'probleme')::integer > 0);
+  -- baza incompleta (un deviz NERECONCILIAT: citire cu probleme SAU egalitatile financiare nu se leaga, verificate AICI pe suma calculata din
+  -- linii, nu pe ce declara ecranul): doar cu accept explicit, cu motiv
+  v_incomplet := EXISTS (SELECT 1 FROM jsonb_array_elements(p_devize) d
+                          WHERE NOT public.fn_executie_jurnal_deviz_reconciliat(d,
+                                  (v_sume->public.fn_rest_decontat_cheie(d->>'obiect_cod', d->>'deviz_cod', NULL, NULL)->>'s')::numeric));
   IF v_incomplet AND v_motiv IS NULL THEN
-    PERFORM public.fn_executie_jurnal_refuz('22023', 'incomplet_fara_motiv', 'un deviz nu e citit complet / reconciliat: confirmarea cere acceptul explicit cu motiv');
+    PERFORM public.fn_executie_jurnal_refuz('22023', 'incomplet_fara_motiv', 'un deviz nu e citit complet sau totalurile lui nu se leaga (nereconciliat): confirmarea cere acceptul explicit cu motiv',
+      jsonb_build_object('devize', (SELECT jsonb_agg(d->>'deviz_cod' ORDER BY d->>'deviz_cod') FROM jsonb_array_elements(p_devize) d
+                                      WHERE NOT public.fn_executie_jurnal_deviz_reconciliat(d,
+                                              (v_sume->public.fn_rest_decontat_cheie(d->>'obiect_cod', d->>'deviz_cod', NULL, NULL)->>'s')::numeric))));
   END IF;
   -- liniile: prin RPC-ul bazei (aceleasi reguli, acelasi istoric; dreptul lui e acelasi, 'confirmare')
   v_baza := public.fn_rest_decontat_confirma_baza(p_proiect, 'contract_initial', NULL, NULL, 'lista_completa', NULL, p_amprenta, p_linii, p_inlocuieste);
   -- lotul vechi al obiectului (si devizele lui) iese din starea activa; apoi lotul nou + devizele
-  PERFORM set_config('gazpet.executie_jurnal_scriere', 'jurnal:' || txid_current(), true);
+  SET LOCAL gazpet.executie_jurnal_scriere = 'fn_executie_jurnal_oferta_confirma';
   UPDATE public.executie_oferta_deviz d SET activ = false
    WHERE d.proiect_id = p_proiect AND d.activ AND d.lot_id IN (SELECT l.id FROM public.executie_oferta_lot l WHERE l.proiect_id = p_proiect AND l.activ AND l.obiect_k = v_ob[1]);
   UPDATE public.executie_oferta_lot l SET activ = false, retras_la = now() WHERE l.proiect_id = p_proiect AND l.activ AND l.obiect_k = v_ob[1];
@@ -687,21 +834,22 @@ BEGIN
           CASE WHEN v_incomplet THEN v_motiv END, p_inlocuieste, v_uid)
   RETURNING id INTO v_lot_id;
   INSERT INTO public.executie_oferta_deviz (lot_id, proiect_id, obiect_k, deviz_k, obiect_cod, deviz_cod, deviz_nume, fisier_nume, fisier_amprenta, articole,
-                                            suma_articole, total_directe, alte_directe, indirecte, profit, total_general, factor, complet, probleme)
+                                            suma_articole, total_directe, alte_directe, alte_randuri, indirecte, profit, total_general, factor, complet,
+                                            probleme, reconciliat)
   SELECT v_lot_id, p_proiect, v_ob[1], public.fn_rest_decontat_cheie(d->>'obiect_cod', d->>'deviz_cod', NULL, NULL), d->>'obiect_cod', d->>'deviz_cod',
          d->>'deviz_nume', d->>'fisier_nume', d->>'fisier_amprenta', (d->>'articole')::integer, q.s,
          public.fn_executie_jurnal_numar(d->'total_directe', 1000000000000), public.fn_executie_jurnal_numar(d->'alte_directe', 1000000000000),
+         (d->>'alte_randuri')::integer,
          public.fn_executie_jurnal_numar(d->'indirecte', 1000000000000), public.fn_executie_jurnal_numar(d->'profit', 1000000000000),
          public.fn_executie_jurnal_numar(d->'total_general', 1000000000000),
-         -- factorul (indirecte + profit peste cheltuielile directe din articole): doar pentru un deviz complet, cu total general si suma pozitive
-         CASE WHEN (d->>'complet')::boolean AND (d->>'probleme')::integer = 0 AND q.s > 0
-                   AND public.fn_executie_jurnal_numar(d->'total_general', 1000000000000) > 0
-              THEN round(public.fn_executie_jurnal_numar(d->'total_general', 1000000000000) / q.s, 6) END,
-         (d->>'complet')::boolean, (d->>'probleme')::integer
+         -- factorul (indirecte + profit peste cheltuielile directe din articole): DOAR pentru un deviz reconciliat (egalitatile verificate aici)
+         CASE WHEN q.rec THEN round(public.fn_executie_jurnal_numar(d->'total_general', 1000000000000) / q.s, 6) END,
+         (d->>'complet')::boolean, (d->>'probleme')::integer, q.rec
     FROM jsonb_array_elements(p_devize) d
-    CROSS JOIN LATERAL (SELECT (v_sume->public.fn_rest_decontat_cheie(d->>'obiect_cod', d->>'deviz_cod', NULL, NULL)->>'s')::numeric AS s) q;
+    CROSS JOIN LATERAL (SELECT (v_sume->public.fn_rest_decontat_cheie(d->>'obiect_cod', d->>'deviz_cod', NULL, NULL)->>'s')::numeric AS s) q0
+    CROSS JOIN LATERAL (SELECT q0.s, public.fn_executie_jurnal_deviz_reconciliat(d, q0.s) AS rec) q;
   GET DIAGNOSTICS v_n = ROW_COUNT;
-  PERFORM set_config('gazpet.executie_jurnal_scriere', '', true);
+  SET LOCAL gazpet.executie_jurnal_scriere = '';
   IF v_n <> jsonb_array_length(p_devize) THEN
     PERFORM public.fn_executie_jurnal_refuz('P0001', 'scriere', 'devizele scrise nu corespund celor trimise');
   END IF;
@@ -877,7 +1025,7 @@ BEGIN
     PERFORM public.fn_executie_jurnal_refuz('22023', 'probleme', 'jurnalul nu e citit complet; confirmarea cere acceptul explicit');
   END IF;
   -- scrierea: versiunea veche iese din starea activa, apoi versiunea, articolele, cantitatile
-  PERFORM set_config('gazpet.executie_jurnal_scriere', 'jurnal:' || txid_current(), true);
+  SET LOCAL gazpet.executie_jurnal_scriere = 'fn_executie_jurnal_confirma';
   IF v_act.id IS NOT NULL THEN
     UPDATE public.executie_jurnal_versiune x SET activ = false, retrasa_la = now() WHERE x.id = v_act.id AND x.activ;
   END IF;
@@ -903,7 +1051,7 @@ BEGIN
   SELECT v_id, a.id, t.zi, t.cantitate, t.sursa
     FROM pg_temp.jurnal_celule_tmp t JOIN public.executie_jurnal_articol a ON a.versiune_id = v_id AND a.cheie_jurnal = t.cheie_jurnal;
   GET DIAGNOSTICS v_n = ROW_COUNT;
-  PERFORM set_config('gazpet.executie_jurnal_scriere', '', true);
+  SET LOCAL gazpet.executie_jurnal_scriere = '';
   IF v_n <> v_celule THEN
     PERFORM public.fn_executie_jurnal_refuz('P0001', 'scriere', 'cantitatile scrise nu corespund celor trimise');
   END IF;
@@ -915,6 +1063,7 @@ END $fn$;
 -- ── 9. Drepturile pe functii ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
 REVOKE ALL ON FUNCTION public.fn_executie_jurnal_refuz(text, text, text, jsonb), public.fn_executie_jurnal_zi(text),
   public.fn_executie_jurnal_numar(jsonb, numeric), public.fn_executie_jurnal_cod(text), public.trg_executie_jurnal_garda(),
+  public.fn_executie_jurnal_deviz_reconciliat(jsonb, numeric), public.fn_executie_jurnal_modificari(bigint),
   public.fn_executie_jurnal_stare(bigint), public.fn_executie_jurnal_surse(bigint),
   public.fn_executie_jurnal_oferta_confirma(bigint, text, jsonb, jsonb, boolean, text),
   public.fn_executie_jurnal_confirma(bigint, uuid, bigint, jsonb) FROM PUBLIC, anon, authenticated, service_role;
@@ -930,7 +1079,7 @@ BEGIN
     RAISE EXCEPTION '20270402a post: garda final invalida';
   END IF;
   s := pg_temp.structura_20270402a();
-  IF md5(s) IS DISTINCT FROM '25cb404a04707d9ea021d9654bd938ed' THEN
+  IF md5(s) IS DISTINCT FROM '0ad0b79d2c7fe6e54b6e73f178c02a66' THEN
     RAISE EXCEPTION '20270402a post: structura jurnalului difera de cea revizuita (md5 %): %', md5(s), s;
   END IF;
   -- tabelele: proprietar postgres, RLS activ (fara FORCE), SELECT doar pentru authenticated, fara drepturi pe coloane
@@ -991,6 +1140,8 @@ BEGIN
       ('public.fn_executie_jurnal_zi(text)', 'sql', 'i', 'date', false, false, false),
       ('public.fn_executie_jurnal_numar(jsonb, numeric)', 'sql', 'i', 'numeric', false, false, false),
       ('public.fn_executie_jurnal_cod(text)', 'sql', 'i', 'text', false, false, false),
+      ('public.fn_executie_jurnal_deviz_reconciliat(jsonb, numeric)', 'sql', 'i', 'boolean', false, false, false),
+      ('public.fn_executie_jurnal_modificari(bigint)', 'sql', 's', 'jsonb', false, false, false),
       ('public.trg_executie_jurnal_garda()', 'plpgsql', 'v', 'trigger', false, false, false),
       ('public.fn_executie_jurnal_stare(bigint)', 'plpgsql', 's', 'jsonb', true, true, false),
       ('public.fn_executie_jurnal_surse(bigint)', 'plpgsql', 's', 'jsonb', true, true, false),
@@ -1015,8 +1166,16 @@ BEGIN
     END IF;
   END LOOP;
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
-        AND (p.proname LIKE 'fn\_executie\_jurnal%' OR p.proname LIKE 'trg\_executie\_jurnal%')) <> 9 THEN
-    RAISE EXCEPTION '20270402a post: numarul functiilor jurnalului difera de cel declarat (9)';
+        AND (p.proname LIKE 'fn\_executie\_jurnal%' OR p.proname LIKE 'trg\_executie\_jurnal%')) <> 11 THEN
+    RAISE EXCEPTION '20270402a post: numarul functiilor jurnalului difera de cel declarat (11)';
+  END IF;
+  -- poarta 0e (scripts/control_0e.sql): nicio functie expusa a modulului nu scrie GUC-uri prin set_config, nu citeste request.jwt si nu
+  -- interpreteaza SQL (corpul cu si fara comentarii); marcajul scrierii e un SET LOCAL static
+  IF EXISTS (SELECT 1 FROM pg_proc p
+              WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fn\_executie\_jurnal%'
+                AND (has_function_privilege('authenticated', p.oid, 'EXECUTE') OR has_function_privilege('anon', p.oid, 'EXECUTE'))
+                AND lower(p.prosrc) ~ '(set_config|request[[:space:]]*\.[[:space:]]*jwt|\mexecute\M|\mu&|session.authorization)') THEN
+    RAISE EXCEPTION '20270402a post: o functie expusa a jurnalului contine constructii refuzate de poarta 0e';
   END IF;
   -- tabelele sunt goale (nicio data scrisa de migrare)
   IF EXISTS (SELECT 1 FROM public.executie_oferta_lot) OR EXISTS (SELECT 1 FROM public.executie_oferta_deviz)

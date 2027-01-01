@@ -6,11 +6,12 @@
 //   arată omului, ÎNAINTE de confirmare, exact ce va cere serverul (aceleași reguli, aceleași praguri — paritatea e testată pe PGlite).
 // ═══════════════════════════════════════════════════════════════════════════
 import { parteCheie, cheieClient } from './potrivire.js'
-import { factorUm } from './um.js'
 import { articolOfertaPentruRpcBaza, capitolDin } from './ofertaDoclib.js'
 import { VERSIUNE_JURNAL } from './jurnalSantier.js'
+import { cheieTip, bani, diferenteRotunjire } from './jurnalOferta.js'
 
-export const SCHEMA_JURNAL = 'jurnal1'
+// jurnal2 (PR #1570 r2): sursele poartă NR / NCS / AA separate (modificari), loturile ofertei (loturi), devizele cu `reconciliat`
+export const SCHEMA_JURNAL = 'jurnal2'
 /** sub acest procent de coduri ale jurnalului găsite în ofertă, jurnalul poate fi de la altă lucrare (serverul cere motiv) */
 export const PRAG_POTRIVIRE = 0.6
 /** diferența minimă (în UM-ul jurnalului) care contează la cantitățile din trecut — aceeași ca pe server */
@@ -179,6 +180,101 @@ export function payloadJurnal(prev, acc, jurnal) {
 
 // ───────────────────────────── OFERTA DOCLIB ─────────────────────────────
 
+/** toleranța egalităților financiare ale unui deviz (aceeași în fn_executie_jurnal_deviz_reconciliat): directe ≤ 1 leu, general 3 bani */
+export const TOL_GENERAL = 0.03
+export const tolDirecte = (articole, alteRanduri) => Math.min(1, Math.round(0.01 * (articole + alteRanduri + 1) * 100) / 100)
+
+/**
+ * reconciliereDeviz(rpc) — OGLINDA fn_executie_jurnal_deviz_reconciliat (serverul decide; ecranul arată înainte ce va cere serverul, paritatea
+ * e testată pe PGlite pe același tabel de cazuri). rpc = devizul trimis (valoare_articole = suma liniilor). Reconciliat DOAR dacă:
+ *   citirea e completă, fără probleme; suma articolelor > 0; total directe, indirecte, profit, total general sunt numere, total general > 0;
+ *   alte cheltuieli directe prezente exact când devizul are rânduri de „alte” (altfel 0);
+ *   |total directe − (suma articolelor + alte directe)| ≤ min(1 leu, 1 ban × (articole + rânduri „alte” + 1));
+ *   |total general − (total directe + indirecte + profit)| ≤ 3 bani.
+ * Altfel: motiv obligatoriu la confirmare și factor necunoscut (nicio valoare „cu indirecte” pe devizul lui).
+ */
+export function reconciliereDeviz(d) {
+  const motive = []
+  if (d?.complet !== true || !(d?.probleme === 0)) motive.push('devizul nu e citit complet (probleme la citire)')
+  const lipsa = ['total_directe', 'indirecte', 'profit', 'total_general'].filter(k => !eNumar(d?.[k]))
+  if (lipsa.length) motive.push(`lipsesc din deviz: ${lipsa.join(', ')}`)
+  if (!(eNumar(d?.valoare_articole) && d.valoare_articole > 0)) motive.push('suma articolelor nu e pozitivă')
+  if (eNumar(d?.total_general) && !(d.total_general > 0)) motive.push('totalul general nu e pozitiv')
+  const nAlte = Number.isSafeInteger(d?.alte_randuri) ? d.alte_randuri : 0
+  if (nAlte > 0 ? !eNumar(d?.alte_directe) : (d?.alte_directe != null && d.alte_directe !== 0)) motive.push('„Alte cheltuieli directe” nu corespund rândurilor lor')
+  if (!lipsa.length && eNumar(d?.valoare_articole)) {
+    const alte = eNumar(d.alte_directe) ? d.alte_directe : 0
+    const difD = r6(d.total_directe - (d.valoare_articole + alte))
+    const tolD = tolDirecte(Number(d.articole) || 0, nAlte)
+    if (Math.abs(difD) > tolD) motive.push(`total cheltuieli directe (${d.total_directe}) ≠ articole (${d.valoare_articole}) + alte directe (${alte}): diferență ${difD} lei, toleranță ${tolD}`)
+    const difG = r6(d.total_general - (d.total_directe + d.indirecte + d.profit))
+    if (Math.abs(difG) > TOL_GENERAL) motive.push(`total general (${d.total_general}) ≠ directe + indirecte + profit (${r6(d.total_directe + d.indirecte + d.profit)}): diferență ${difG} lei`)
+  }
+  return { reconciliat: motive.length === 0, motive }
+}
+
+/**
+ * Registrul intenției pentru OFERTĂ (L05), în browser: o intrare pe cheia (proiect, amprenta lotului) — nu o listă comună — scrisă și
+ * recitită ÎNAINTE de trimiterea obiectului (eșec = nu se trimite); iese doar la un rezultat dovedit. După o reîncărcare a paginii,
+ * intrările rămase se reconciliază cu SERVERUL (loturile confirmate din fn_executie_jurnal_surse), nu cu markerul local.
+ */
+export const prefixRegistruOferta = pid => `gazpet.rd.oferta.intentie.${pid}.`
+export const cheieRegistruOferta = (pid, amprentaLot) => `${prefixRegistruOferta(pid)}${amprentaLot}`
+const intentieOfertaValida = (v, amprenta) => !!v && typeof v === 'object' && typeof v.obiect_k === 'string' && v.obiect_k.length > 0
+  && /^[0-9a-f]{64}$/.test(String(v.amprenta || '')) && v.amprenta === amprenta && typeof v.inlocuieste === 'boolean'
+  && (v.motiv === null || typeof v.motiv === 'string')
+export function citesteIntentiiOferta(storage, pid) {
+  const pre = prefixRegistruOferta(pid), out = []
+  try {
+    const n = Number(storage?.length) || 0
+    const chei = []
+    for (let i = 0; i < n; i++) { const k = storage.key(i); if (typeof k === 'string' && k.startsWith(pre)) chei.push(k) }
+    for (const k of chei.sort()) {
+      let v = null
+      try { v = JSON.parse(storage.getItem(k) || 'null') } catch { v = null }
+      if (intentieOfertaValida(v, k.slice(pre.length))) out.push(v)
+    }
+  } catch { /* spațiul local indisponibil: nicio intrare citită (trimiterea oricum nu pornește fără scriere reușită) */ }
+  return out
+}
+export function scrieIntentieOferta(storage, pid, v) {
+  try {
+    const k = cheieRegistruOferta(pid, v.amprenta)
+    storage.setItem(k, JSON.stringify(v))
+    const x = JSON.parse(storage.getItem(k) || 'null')
+    return intentieOfertaValida(x, v.amprenta) && x.obiect_k === v.obiect_k && x.inlocuieste === v.inlocuieste && x.motiv === v.motiv
+  } catch { return false }
+}
+export const stergeIntentieOferta = (storage, pid, amprenta) => stergeIntentie(storage, cheieRegistruOferta(pid, amprenta))
+
+/**
+ * stareObiecteOferta({ obiecte, amprente, loturi, intentii }) — reconcilierea cu serverul, pe fiecare obiect al selecției:
+ *   server    = 'activ' | 'retras' | null: lotul cu ACEEAȘI amprentă e deja pe server (intrat), activ sau înlocuit între timp;
+ *   intentie  = intrarea din registru pentru aceeași amprentă (o trimitere anterioară cu rezultat necunoscut) — dacă serverul n-o are:
+ *               se retrimite IDENTIC (aceleași opțiuni „înlocuiește” / motiv, citite din registru);
+ *   alta      = intrare pentru același obiect, dar ALTE fișiere, pe care serverul n-o are: obiectul e blocat până omul alege acele fișiere
+ *               sau renunță explicit la ea (serverul nu o arată scrisă).
+ * + intrate: intrările din registru găsite pe server (de șters), orfane: cele fără obiect în selecție și fără lot pe server.
+ */
+export function stareObiecteOferta({ obiecte = [], amprente = {}, loturi = [], intentii = [] }) {
+  const peAmprenta = new Map((loturi || []).map(l => [l.amprenta, l]))
+  const rez = {}
+  for (const o of obiecte) {
+    const a = amprente[o.obiect_k] || null
+    const l = a ? peAmprenta.get(a) : null
+    const intentie = a && !l ? intentii.find(i => i.amprenta === a) || null : null
+    // (cât amprenta lotului nu e încă calculată nu se decide nimic: fără „alta” trecător)
+    const alta = a ? intentii.find(i => i.obiect_k === o.obiect_k && i.amprenta !== a && !peAmprenta.has(i.amprenta)) || null : null
+    rez[o.obiect_k] = { amprenta: a, server: l ? (l.activ ? 'activ' : 'retras') : null, intentie, alta }
+  }
+  const obiecteSel = new Set(obiecte.map(o => o.obiect_k))
+  return {
+    pe_obiect: rez,
+    intrate: intentii.filter(i => peAmprenta.has(i.amprenta)),
+    orfane: intentii.filter(i => !peAmprenta.has(i.amprenta) && !obiecteSel.has(i.obiect_k)),
+  }
+}
+
 /**
  * previzualizareOferta(fisiere, { ofertaExistenta, devizeExistente }) — fisiere = [{ nume, amprenta, oferta | eroare }] (un .xls pe deviz);
  * ofertaExistenta / devizeExistente = surse.oferta / surse.devize (fn_executie_jurnal_surse).
@@ -228,28 +324,29 @@ export function previzualizareOferta(fisiere, { ofertaExistenta = [], devizeExis
       const suma = r6(linii.reduce((s, l) => s + (l.valoare ?? 0), 0))
       const c = of.control || {}
       const complet = of.complet === true
-      if (!complet) nereconciliate.push({ fisier: f.nume, deviz_cod: of.deviz_cod, probleme: (of.probleme || []).length, prima: of.probleme?.[0]?.motiv || null })
       nrDevize++
       totalArticole += suma
       if (eNumar(c.total_general)) totalGeneral += c.total_general; else generalComplet = false
       if (eNumar(c.total_directe?.total)) totalDirecte += c.total_directe.total; else generalComplet = false
       const alte = (c.alte || []).reduce((s, x) => s + (eNumar(x.valoare) ? x.valoare : 0), 0)
-      return {
-        fisier: f.nume, deviz_cod: of.deviz_cod, deviz_nume: of.deviz_nume, capitol: of.capitol, linii, suma,
-        rpc: {
-          obiect_cod: of.obiect_cod, deviz_cod: of.deviz_cod, deviz_nume: of.deviz_nume || null, fisier_nume: String(f.nume).slice(0, 300), fisier_amprenta: f.amprenta,
-          articole: linii.length, valoare_articole: suma,
-          total_directe: eNumar(c.total_directe?.total) ? r6(c.total_directe.total) : null, alte_directe: (c.alte || []).length ? r6(alte) : null,
-          indirecte: eNumar(c.indirecte?.valoare) ? r6(c.indirecte.valoare) : null, profit: eNumar(c.profit?.valoare) ? r6(c.profit.valoare) : null,
-          total_general: eNumar(c.total_general) ? r6(c.total_general) : null, complet, probleme: (of.probleme || []).length,
-        },
+      const rpc = {
+        obiect_cod: of.obiect_cod, deviz_cod: of.deviz_cod, deviz_nume: of.deviz_nume || null, fisier_nume: String(f.nume).slice(0, 300), fisier_amprenta: f.amprenta,
+        articole: linii.length, valoare_articole: suma,
+        total_directe: eNumar(c.total_directe?.total) ? r6(c.total_directe.total) : null, alte_directe: (c.alte || []).length ? r6(alte) : null,
+        alte_randuri: (c.alte || []).length,
+        indirecte: eNumar(c.indirecte?.valoare) ? r6(c.indirecte.valoare) : null, profit: eNumar(c.profit?.valoare) ? r6(c.profit.valoare) : null,
+        total_general: eNumar(c.total_general) ? r6(c.total_general) : null, complet, probleme: (of.probleme || []).length,
       }
+      // regula SERVERULUI (fn_executie_jurnal_deviz_reconciliat): citirea fără probleme ȘI egalitățile financiare; altfel motiv obligatoriu
+      const rec = reconciliereDeviz(rpc)
+      if (!rec.reconciliat) nereconciliate.push({ fisier: f.nume, deviz_cod: of.deviz_cod, probleme: (of.probleme || []).length, prima: of.probleme?.[0]?.motiv || rec.motive[0] || null })
+      return { fisier: f.nume, deviz_cod: of.deviz_cod, deviz_nume: of.deviz_nume, capitol: of.capitol, linii, suma, rpc, reconciliat: rec.reconciliat, motive: rec.motive }
     })
     const linii = devize.flatMap(d => d.linii)
     if (linii.length > MAX_LINII_OBIECT) bl.push(`obiectul ${o.obiect_cod} are ${linii.length} articole (cel mult ${MAX_LINII_OBIECT} într-o confirmare)`)
     return {
       obiect_cod: o.obiect_cod, obiect_nume: o.obiect_nume, obiect_k: o.obiect_k, devize, linii: linii.length,
-      amprente: devize.map(d => d.rpc.fisier_amprenta), incomplet: devize.some(d => !d.rpc.complet || d.rpc.probleme > 0),
+      amprente: devize.map(d => d.rpc.fisier_amprenta), incomplet: devize.some(d => !d.reconciliat),
       // obiectul are deja ofertă CONFIRMATĂ → RPC-ul bazei cere „înlocuiește” explicit (și îl refuză fără ofertă confirmată); rândurile vechi
       // neconfirmate (calea veche) se mută în istoric fără „înlocuiește”
       confirmat_deja: confirmate.has(o.obiect_k), are_oferta_veche: existente.has(o.obiect_k) && !confirmate.has(o.obiect_k),
@@ -285,8 +382,10 @@ export const payloadOfertaObiect = (o, { amprenta, inlocuieste, motiv }) => ({
  *   oferte   = rândurile ofertei din bază, grupate pe deviz (cheia = cea din BD); totalurile devizului (factorul) când oferta a venit din Doclib;
  *              oferta încărcată pe calea veche (.docx) nu are totalurile → factor necunoscut, devizul considerat citit (nu avem alt semnal);
  *   jurnal   = versiunea activă, în forma cititorului (grupurile refăcute din articole);
- *   situatii = situațiile detaliate active, pe deviz și lună (liniile cu cheia articolului din bază se leagă direct pe cheie);
- *   modificari = baza − oferta pe cheie (NR / NCS / AA), în UM-ul bazei; tipul: AA dacă baza are un act adițional, altfel semnul (− NR, + NCS).
+ *   situatii = situațiile detaliate active, pe deviz și lună (liniile cu cheia articolului din bază se leagă DOAR pe cheie);
+ *   modificari = NR / NCS / AA citite SEPARAT de server din sursele lor reale (rândurile notelor aprobate și ale actelor active care intră
+ *              în bază, pe cheie), verificate acolo față de baza ERP; cheia pe care sursele nu se pot separa = revizuit NECUNOSCUT, cu motivul;
+ *   articolele NOI (cheie în bază fără rând de ofertă: NCS / AA) intră în comparație ca articole cu cantitatea de ofertă 0.
  */
 export function sursePentruComparatie(s) {
   const devizInfo = new Map((s?.devize || []).map(d => [cheieClient(d.obiect_cod, d.deviz_cod, '', null), d]))
@@ -296,6 +395,15 @@ export function sursePentruComparatie(s) {
     if (!peDeviz.has(k)) peDeviz.set(k, [])
     peDeviz.get(k).push(r)
   }
+  // articolele noi (din NCS / AA): în devizul lor (existent sau nou), cu cantitatea de ofertă 0
+  const cheiOferta = new Set((s?.oferta || []).map(r => r.cheie))
+  for (const m of s?.modificari || []) {
+    const a = m?.articol
+    if (m?.nou !== true || !a || cheiOferta.has(m.cheie)) continue
+    const k = cheieClient(a.obiect_cod, a.deviz_cod, '', null)
+    if (!peDeviz.has(k)) peDeviz.set(k, [])
+    peDeviz.get(k).push({ ...a, cheie: m.cheie, um: a.um ?? m.um, cantitate: 0, valoare: 0, nou: true })
+  }
   const oferte = [...peDeviz.entries()].map(([k, rs]) => {
     const d = devizInfo.get(k)
     const f = rs[0]
@@ -304,9 +412,11 @@ export function sursePentruComparatie(s) {
       fisier: d?.fisier_nume || null, sursa_totaluri: d ? 'doclib' : 'fara',
       articole: rs.map(r => ({ cheie: r.cheie, obiect_cod: r.obiect_cod, obiect_nume: r.obiect_nume, deviz_cod: r.deviz_cod, deviz_nume: r.deviz_nume, nr: r.nr,
         cod: r.cod, denumire: r.denumire, um: r.um, cantitate: eNumar(Number(r.cantitate)) && r.cantitate != null ? Number(r.cantitate) : null,
-        pret_unitar: r.pret_unitar != null ? Number(r.pret_unitar) : null, valoare: r.valoare != null ? Number(r.valoare) : null, tip_rand: r.tip_rand })),
-      complet: d ? d.complet === true && Number(d.probleme) === 0 : true,
-      factor: d && d.factor != null ? Number(d.factor) : null,
+        pret_unitar: r.pret_unitar != null ? Number(r.pret_unitar) : null, valoare: r.valoare != null ? Number(r.valoare) : null, tip_rand: r.tip_rand,
+        ...(r.nou ? { nou: true } : {}) })),
+      // devizul din Doclib: complet = citit fără probleme ȘI egalitățile financiare verificate de server (reconciliat)
+      complet: d ? d.complet === true && Number(d.probleme) === 0 && d.reconciliat === true : true,
+      factor: d && d.factor != null && d.reconciliat === true ? Number(d.factor) : null,
       control: d && d.factor != null ? { total_general: Number(d.total_general), articole: { total: Number(d.suma_articole) } } : null,
     }
     return o
@@ -334,39 +444,41 @@ export function sursePentruComparatie(s) {
     }
     return { eticheta: `situația ${x.nr_situatie}`, complet: true, devize: [...pd.values()] }
   })
-  return { oferte, jurnal, situatii, modificari: modificariDinBaza(s?.baza, s?.oferta) }
+  return { oferte, jurnal, situatii, modificari: Array.isArray(s?.modificari) ? modificariDinBaza(s.modificari) : null }
 }
 
-/** modificările (bază − ofertă) pe cheie, în UM-ul bazei; cheile bazei fără rând în ofertă = articole noi (le arată comparația, fără articol) */
-export function modificariDinBaza(baza, oferta) {
-  const peCheie = new Map()
-  for (const r of oferta || []) {
-    if (!peCheie.has(r.cheie)) peCheie.set(r.cheie, [])
-    peCheie.get(r.cheie).push(r)
-  }
+/** motivele serverului pentru o cheie ale cărei surse nu se pot separa (fn_executie_jurnal_surse → modificari[].motiv) */
+export const MOTIV_NESEPARAT = {
+  um_incert: 'UM ambiguu în baza ERP (rânduri în UM-uri diferite)',
+  lista_completa: 'un act adițional „listă completă” pe obiect înlocuiește rândurile anterioare — NR / NCS / AA nu se pot separa',
+  cantitate_lipsa: 'un rând al articolului (în ofertă sau într-un act) nu are cantitate sau are un UM necunoscut',
+  sume_diferite: 'suma surselor (ofertă + NR + NCS + AA) nu dă cantitatea din baza ERP',
+  lipsa_din_baza: 'articolul are rânduri în surse, dar nu apare în baza ERP',
+}
+
+/**
+ * modificariDinBaza(modificariServer) → intrările `modificari` ale lui comparaLaData: pe fiecare cheie SEPARATĂ de server, câte o intrare
+ * pentru NR, NCS și AA (cu semnul din BD, în UM-ul normalizat al bazei); o cheie neseparată = o intrare fără cantitate, cu motivul (revizuitul
+ * articolului devine necunoscut, spus pe ecran). Nimic nu se deduce din diferența netă bază − ofertă (ofertă 10, NR −15, AA +5 ≠ „AA −10”).
+ */
+export function modificariDinBaza(mods) {
   const out = []
-  for (const b of baza || []) {
-    const rs = peCheie.get(b.cheie) || []
-    const surse = b.surse || []
-    if (b.um_incert) { out.push({ cheie: b.cheie, cantitate: null, tip: '?', um: b.um, motiv: 'UM ambiguu în bază' }); continue }
-    let of = 0, sigur = true
-    for (const r of rs) {
-      const f = factorUm(r.um, b.um)
-      if (f == null || r.cantitate == null) { sigur = false; break }
-      of += Number(r.cantitate) * f
+  for (const m of mods || []) {
+    const vals = [['NR', m?.nr], ['NCS', m?.ncs], ['AA', m?.aa]].map(([t, v]) => [t, v == null ? 0 : Number(v)])
+    if (m?.separat !== true || vals.some(([, v]) => !Number.isFinite(v))) {
+      out.push({ cheie: m?.cheie, cantitate: null, tip: '?', um: m?.um, motiv: MOTIV_NESEPARAT[m?.motiv] || m?.motiv || 'sursele nu se pot separa' })
+      continue
     }
-    if (!sigur) { out.push({ cheie: b.cheie, cantitate: null, tip: '?', um: b.um, motiv: 'UM fără conversie sigură între ofertă și bază' }); continue }
-    const delta = r6(Number(b.cantitate) - of)
-    if (Math.abs(delta) <= 1e-9) continue
-    const tip = surse.includes('act_aditional') ? 'AA' : delta < 0 ? 'NR' : 'NCS'
-    out.push({ cheie: b.cheie, cantitate: delta, tip, um: b.um, fara_oferta: rs.length === 0 })
+    for (const [tip, q] of vals) if (Math.abs(q) > 1e-9) out.push({ cheie: m.cheie, cantitate: r6(q), tip, um: m.um, fara_oferta: m.nou === true })
   }
   return out
 }
 
 /**
  * Valorile cu indirecte + profit: fiecare valoare directă × factorul devizului ei (total general / cheltuieli directe din articole). Un total
- * cu cel puțin un articol fără factor = null (necunoscut), nu o sumă parțială.
+ * cu cel puțin un articol fără factor = null (necunoscut), nu o sumă parțială. Aceleași chei de grupare ca totalurile directe din
+ * comparaLaData (tronson = parteCheie(obiect), tip = cheieTip(tip_lucrare)) și aceeași regulă de rotunjire: fiecare articol la bani, totalul =
+ * suma lor (diferențele față de suma nerotunjită în `diferente_rotunjire`).
  */
 export function totaluriCuIndirecte(rez, oferte) {
   const fac = new Map((oferte || []).map(o => [parteCheie(o.deviz_cod), o.factor]))
@@ -378,23 +490,26 @@ export function totaluriCuIndirecte(rez, oferte) {
     valoare_lucrata_in_limita: r.lucrat != null && !r.renuntat_lucrat && r.revizuit != null ? val(Math.min(r.lucrat, Math.max(0, r.revizuit)), r.pret_unitar) : 0,
     valoare_nefacturata: r.lucrat != null ? (r.valoare_nefacturata || 0) : 0,
   })
+  const zero = () => Object.fromEntries(CAMPURI.map(c => [c, 0]))
   const grup = cheie => {
     const m = new Map()
     for (const r of rez?.articole || []) {
       const id = cheie(r)
-      if (!m.has(id)) m.set(id, { id, cunoscut: true, ...Object.fromEntries(CAMPURI.map(c => [c, 0])) })
+      if (!m.has(id)) m.set(id, { id, cunoscut: true, b: zero(), x: zero() })
       const t = m.get(id)
       if (r.incert) continue // aceleași reguli ca totalurile certe din comparație: articolele incerte nu intră
       const f = fac.get(parteCheie(r.deviz_cod))
       if (f == null) { t.cunoscut = false; continue }
       const d = directe(r)
-      for (const c of CAMPURI) t[c] += d[c] * f
+      for (const c of CAMPURI) { t.b[c] += bani(d[c] * f); t.x[c] += d[c] * f }
     }
-    return new Map([...m.entries()].map(([k, t]) => [k, t.cunoscut ? { ...t, ...Object.fromEntries(CAMPURI.map(c => [c, rot2(t[c])])) } : { id: k, cunoscut: false }]))
+    return new Map([...m.entries()].map(([k, t]) => [k, t.cunoscut
+      ? { id: k, cunoscut: true, ...Object.fromEntries(CAMPURI.map(c => [c, t.b[c] / 100])), diferente_rotunjire: diferenteRotunjire(t.b, t.x) }
+      : { id: k, cunoscut: false }]))
   }
   return {
     pe_tronson: grup(r => parteCheie(r.obiect_cod)),
-    pe_tip_lucrare: grup(r => String(r.tip_lucrare || '')),
+    pe_tip_lucrare: grup(r => cheieTip(r.tip_lucrare)),
     proiect: grup(() => 'proiect').get('proiect') || null,
     devize_fara_factor: [...new Set((rez?.articole || []).filter(r => fac.get(parteCheie(r.deviz_cod)) == null).map(r => r.deviz_cod))],
   }
@@ -466,7 +581,7 @@ export function mesajRefuzJurnal(err) {
     probleme: 'Jurnalul nu a fost citit complet: confirmați explicit că îl acceptați așa.',
     zile_declarate: 'Zilele calculate nu corespund — reîncărcați fișierul.',
     lot_alt_continut: 'Aceleași fișiere au fost deja confirmate cu alt conținut.',
-    incomplet_fara_motiv: 'Un deviz nu e reconciliat: scrieți motivul pentru care îl acceptați.',
+    incomplet_fara_motiv: 'Un deviz nu e reconciliat (citire cu probleme sau totaluri care nu se leagă): scrieți motivul pentru care îl acceptați.',
     amprenta_lot: 'Fișierele trimise nu corespund lotului — alegeți din nou fișierele.',
     deviz_linii: 'Articolele nu corespund totalurilor devizelor — reîncărcați fișierele.',
   }

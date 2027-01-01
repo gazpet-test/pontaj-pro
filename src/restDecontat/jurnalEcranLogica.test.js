@@ -6,7 +6,8 @@ import { createHash } from 'node:crypto'
 import {
   codPotrivire, cheiJurnal, zileJurnal, articolePentruServer, diferenteTrecut, potrivireCod, potrivireSlaba, previzualizareJurnal, lipsaAcceptari,
   payloadJurnal, previzualizareOferta, amprentaLot, payloadOfertaObiect, sursePentruComparatie, modificariDinBaza, totaluriCuIndirecte, rezultatTrimitere,
-  citesteIntentie, scrieIntentie, stergeIntentie, cheieRegistruJurnal, mesajRefuzJurnal, MAX_LINII_OBIECT,
+  citesteIntentie, scrieIntentie, stergeIntentie, cheieRegistruJurnal, mesajRefuzJurnal, MAX_LINII_OBIECT, reconciliereDeviz,
+  citesteIntentiiOferta, scrieIntentieOferta, stergeIntentieOferta, cheieRegistruOferta, stareObiecteOferta,
 } from './jurnalEcranLogica.js'
 import { clasificaEroare, sha256Hex } from './incarcareLogica.js'
 import { comparaLaData, legaJurnalOferta } from './jurnalOferta.js'
@@ -101,11 +102,15 @@ describe('previzualizareJurnal / lipsaAcceptari / payloadJurnal', () => {
 })
 
 // ── oferta ──
-const of = (obiect, deviz, articole, extra = {}) => ({
-  obiect_cod: obiect, obiect_nume: 'TRONSON ' + obiect, deviz_cod: deviz, deviz_nume: `4.1.1/1 Lucrari ${deviz}`, capitol: '4.1.1/1',
-  articole: articole.map(([nr, cod, q, pu]) => ({ nr, cod, faza: null, denumire: 'Art ' + cod, um: 'MC', cantitate: q, pret_unitar: pu, valoare: q * pu, tip_rand: 'articol', cheie: null })),
-  control: { total_general: 999, total_directe: { total: 900 }, alte: [{ valoare: 10 }], indirecte: { valoare: 50 }, profit: { valoare: 49 } }, probleme: [], complet: true, ...extra,
-})
+// devizul sintetic se leagă financiar: directe = articole + 10 (un rând „alte”), general = directe + 50 + 49
+const of = (obiect, deviz, articole, extra = {}) => {
+  const suma = articole.reduce((s, [, , q, pu]) => s + q * pu, 0)
+  return {
+    obiect_cod: obiect, obiect_nume: 'TRONSON ' + obiect, deviz_cod: deviz, deviz_nume: `4.1.1/1 Lucrari ${deviz}`, capitol: '4.1.1/1',
+    articole: articole.map(([nr, cod, q, pu]) => ({ nr, cod, faza: null, denumire: 'Art ' + cod, um: 'MC', cantitate: q, pret_unitar: pu, valoare: q * pu, tip_rand: 'articol', cheie: null })),
+    control: { total_general: suma + 10 + 99, total_directe: { total: suma + 10 }, alte: [{ valoare: 10 }], indirecte: { valoare: 50 }, profit: { valoare: 49 } }, probleme: [], complet: true, ...extra,
+  }
+}
 describe('previzualizareOferta', () => {
   const F = [
     { nume: 'a.xls', amprenta: '1'.repeat(64), oferta: of('0001', 'D01', [['001', 'A1', 10, 5], ['002', 'A2', 2, 50]]) },
@@ -117,8 +122,8 @@ describe('previzualizareOferta', () => {
   it('totaluri, dubluri (același conținut = o dată), necitite, nereconciliate, pe obiect', () => {
     const p = previzualizareOferta(F, { ofertaExistenta: [{ obiect_cod: '0002', confirmat: true }], devizeExistente: [{ obiect_cod: '0002' }] })
     expect(p.devize).toBe(3)                         // a, b, c (copia lui b sărită)
-    expect(p.total_general).toBe(2997)               // 3 × 999
-    expect(p.total_directe).toBe(2700)
+    expect(p.total_general).toBe(607)                // 259 + 209 + 139
+    expect(p.total_directe).toBe(310)                // 160 + 110 + 40
     expect(p.total_articole).toBe(280)               // 50 + 100 + 100 + 30
     expect(p.erori).toEqual([{ fisier: 'stricat.xls', motiv: 'format necunoscut' }])
     expect(p.dubluri.map(d => [d.fisier, !!d.blocheaza])).toEqual([['b_copie.xls', false]])
@@ -128,7 +133,22 @@ describe('previzualizareOferta', () => {
     expect(p.blocaje).toEqual(['1 fișiere nu au putut fi citite — scoateți-le din selecție sau corectați-le'])
     const d = p.obiecte[0].devize[0].rpc
     expect(d).toEqual({ obiect_cod: '0001', deviz_cod: 'D01', deviz_nume: '4.1.1/1 Lucrari D01', fisier_nume: 'a.xls', fisier_amprenta: '1'.repeat(64), articole: 2,
-      valoare_articole: 150, total_directe: 900, alte_directe: 10, indirecte: 50, profit: 49, total_general: 999, complet: true, probleme: 0 })
+      valoare_articole: 150, total_directe: 160, alte_directe: 10, alte_randuri: 1, indirecte: 50, profit: 49, total_general: 259, complet: true, probleme: 0 })
+    expect(p.obiecte[0].devize.map(d => [d.deviz_cod, d.reconciliat])).toEqual([['D01', true], ['D02', false]])
+  })
+  // pct. 4: egalitățile financiare (aceeași regulă ca fn_executie_jurnal_deviz_reconciliat; paritatea pe 14 cazuri o verifică proba PGlite)
+  it('reconciliereDeviz: directe = articole + alte (toleranță pe rânduri, max 1 leu); general = directe + indirecte + profit (± 0,03)', () => {
+    const B = { complet: true, probleme: 0, articole: 3, valoare_articole: 600, total_directe: 610, alte_directe: 10, alte_randuri: 1, indirecte: 20, profit: 30, total_general: 660 }
+    expect(reconciliereDeviz(B)).toEqual({ reconciliat: true, motive: [] })
+    expect(reconciliereDeviz({ ...B, total_general: 1000000 }).reconciliat).toBe(false)          // totalul general citit greșit (în vechea regulă: factor 1.666,67)
+    expect(reconciliereDeviz({ ...B, total_general: 660.03 }).reconciliat).toBe(true)
+    expect(reconciliereDeviz({ ...B, total_general: 660.04 }).reconciliat).toBe(false)
+    expect(reconciliereDeviz({ ...B, total_directe: 610.05, total_general: 660.05 }).reconciliat).toBe(true) // toleranța 0,01 × (3 articole + 1 rând + 1) = 0,05
+    expect(reconciliereDeviz({ ...B, total_directe: 610.06, total_general: 660.06 }).reconciliat).toBe(false)
+    expect(reconciliereDeviz({ ...B, alte_directe: null }).reconciliat).toBe(false)                 // un rând „alte” fără valoare
+    expect(reconciliereDeviz({ ...B, alte_randuri: 0 }).reconciliat).toBe(false)                    // alte directe fără rânduri
+    expect(reconciliereDeviz({ ...B, indirecte: null }).motive.join()).toMatch(/indirecte/)
+    expect(reconciliereDeviz({ ...B, complet: false }).reconciliat).toBe(false)
   })
   it('același deviz în două fișiere diferite = blocaj; articol fără cantitate = blocaj', () => {
     const p = previzualizareOferta([F[0], { nume: 'a2.xls', amprenta: '9'.repeat(64), oferta: of('0001', 'D01', [['001', 'A1', 1, 1]]) }])
@@ -156,32 +176,65 @@ describe('previzualizareOferta', () => {
 })
 
 describe('sursele comparației', () => {
+  // modificările vin de la server SEPARAT pe surse (fn_executie_jurnal_modificari): NR / NCS / AA pe cheie, în UM-ul bazei
   const S = {
     oferta: [
       { obiect_cod: '0001', obiect_nume: 'T1', deviz_cod: 'D01', deviz_nume: '4.1.1/1 Sapaturi', nr: '001', cod: 'A1', denumire: 'a', um: 'MC', cantitate: 10, pret_unitar: 5, valoare: 50, tip_rand: 'articol', cheie: '0001|D01|A1', confirmat: true },
       { obiect_cod: '0001', obiect_nume: 'T1', deviz_cod: 'D02', deviz_nume: '4.1.2/1 Montaj', nr: '001', cod: 'B1', denumire: 'b', um: 'HM', cantitate: 2, pret_unitar: 100, valoare: 200, tip_rand: 'articol', cheie: '0001|D02|B1', confirmat: true },
     ],
-    devize: [{ obiect_cod: '0001', deviz_cod: 'D01', fisier_nume: 'D01.xls', suma_articole: 50, total_general: 60, factor: 1.2, complet: true, probleme: 0 }],
-    baza: [{ cheie: '0001|D01|A1', um: 'MC', um_incert: false, cantitate: 8, surse: ['contract_initial', 'nota_renuntare'] },
-      { cheie: '0001|D02|B1', um: 'M', um_incert: false, cantitate: 250, surse: ['contract_initial', 'act_aditional'] },
-      { cheie: '0001|D09|N1', um: 'BUC', um_incert: false, cantitate: 3, surse: ['act_aditional'] }],
+    devize: [{ obiect_cod: '0001', deviz_cod: 'D01', fisier_nume: 'D01.xls', suma_articole: 50, total_general: 60, factor: 1.2, complet: true, probleme: 0, reconciliat: true, alte_randuri: 0 }],
+    modificari: [
+      { cheie: '0001|D01|A1', um: 'MC', nr: -2, ncs: 0, aa: 0, separat: true, motiv: null, nou: false, articol: null },
+      { cheie: '0001|D02|B1', um: 'M', nr: 0, ncs: 0, aa: 50, separat: true, motiv: null, nou: false, articol: null },
+      { cheie: '0001|D09|N1', um: 'BUC', nr: 0, ncs: 0, aa: 3, separat: true, motiv: null, nou: true,
+        articol: { obiect_cod: '0001', obiect_nume: 'T1', deviz_cod: 'D09', deviz_nume: '4.1.9/1 Diverse', nr: '001', cod: 'N1', denumire: 'n', um: 'BUC', pret_unitar: 10, tip_rand: 'articol' } },
+    ],
     situatii: [{ nr_situatie: '1', luna: 10, an: 2026, linii: [{ obiect_cod: '0001', deviz_cod: 'D01', nr: '009', cod: 'ALT', um: 'MC', cantitate: 4, cheie: '0001|D01|A1', tip_rand: 'articol' }] }],
     jurnal: { id: 3, fisier_nume: 'j.xlsx', complet: true, probleme: 0, prima_zi: '2026-10-01', ultima_zi: '2026-10-09', articole: [
       { ...art(1, 'A1', [['2026-10-01', 3], ['2026-10-09', 2]]), zile: [['2026-10-01', 3], ['2026-10-09', 2]] }] },
   }
-  it('factorul doar pentru devizele din Doclib; devizul fără totaluri = factor necunoscut', () => {
+  it('factorul doar pentru devizele din Doclib RECONCILIATE pe server; devizul fără totaluri = factor necunoscut; articolul nou în devizul lui', () => {
     const s = sursePentruComparatie(S)
-    expect(s.oferte.map(o => [o.deviz_cod, o.factor, o.sursa_totaluri, o.complet])).toEqual([['D01', 1.2, 'doclib', true], ['D02', null, 'fara', true]])
+    expect(s.oferte.map(o => [o.deviz_cod, o.factor, o.sursa_totaluri, o.complet])).toEqual([['D01', 1.2, 'doclib', true], ['D02', null, 'fara', true], ['D09', null, 'fara', true]])
+    expect(s.oferte[2].articole).toEqual([{ cheie: '0001|D09|N1', obiect_cod: '0001', obiect_nume: 'T1', deviz_cod: 'D09', deviz_nume: '4.1.9/1 Diverse', nr: '001', cod: 'N1',
+      denumire: 'n', um: 'BUC', cantitate: 0, pret_unitar: 10, valoare: 0, tip_rand: 'articol', nou: true }])
     expect(s.jurnal.grupuri).toHaveLength(1)
     expect(s.situatii[0].devize[0].linii[0].cheie).toBe('0001|D01|A1')
+    // pct. 4: devizul pe care serverul nu l-a reconciliat (total general care nu se leagă) = fără factor și necitit complet, chiar dacă are totaluri
+    const n = sursePentruComparatie({ ...S, devize: [{ ...S.devize[0], total_general: 1000000, factor: 20000, reconciliat: false }] })
+    expect([n.oferte[0].factor, n.oferte[0].complet]).toEqual([null, false])
   })
-  it('modificările = bază − ofertă în UM-ul bazei: NR (−2 MC), AA (HM → M: 250 − 200 = +50), articol nou doar în bază', () => {
-    expect(modificariDinBaza(S.baza, S.oferta)).toEqual([
+  it('modificările: NR / NCS / AA pe SURSE (nu diferența netă); cheia neseparată = cantitate necunoscută, cu motivul serverului', () => {
+    expect(modificariDinBaza(S.modificari)).toEqual([
       { cheie: '0001|D01|A1', cantitate: -2, tip: 'NR', um: 'MC', fara_oferta: false },
       { cheie: '0001|D02|B1', cantitate: 50, tip: 'AA', um: 'M', fara_oferta: false },
       { cheie: '0001|D09|N1', cantitate: 3, tip: 'AA', um: 'BUC', fara_oferta: true },
     ])
-    expect(modificariDinBaza([{ cheie: 'k', um: 'MC', um_incert: true, cantitate: 1, surse: [] }], [])[0].cantitate).toBe(null)
+    // oferta 10, NR −15, AA +5: net 0 — dar sunt DOUĂ modificări (diferența netă ar fi pierdut renunțarea)
+    expect(modificariDinBaza([{ cheie: 'k', um: 'MC', nr: -15, ncs: 0, aa: 5, separat: true, motiv: null, nou: false }]).map(m => [m.tip, m.cantitate])).toEqual([['NR', -15], ['AA', 5]])
+    for (const motiv of ['um_incert', 'lista_completa', 'cantitate_lipsa', 'sume_diferite', 'lipsa_din_baza']) {
+      const [m] = modificariDinBaza([{ cheie: 'k', um: 'MC', nr: 0, ncs: 0, aa: 0, separat: false, motiv, nou: false }])
+      expect(m.cantitate).toBe(null)
+      expect(m.motiv).not.toBe(motiv)          // textul pentru om, nu codul
+      expect(m.motiv.length).toBeGreaterThan(20)
+    }
+  })
+  it('comparația: oferta 10, NR −15, AA +5 = renunțat (revizuit 0), nu „nemodificat”; cheia neseparată = revizuit necunoscut, spus', () => {
+    const O = [{ obiect_cod: '0001', obiect_nume: 'T1', deviz_cod: 'D01', deviz_nume: '4.1.1/1 Sapaturi', nr: '001', cod: 'A1', denumire: 'a', um: 'MC', cantitate: 10, pret_unitar: 5, valoare: 50, tip_rand: 'articol', cheie: '0001|D01|A1', confirmat: true }]
+    const jr = { ...S.jurnal, articole: [{ ...art(1, 'A1', [['2026-10-01', 4]]), zile: [['2026-10-01', 4]] }] }
+    const s = sursePentruComparatie({ oferta: O, devize: [], situatii: [], jurnal: jr,
+      modificari: [{ cheie: '0001|D01|A1', um: 'MC', nr: -15, ncs: 0, aa: 5, separat: true, motiv: null, nou: false, articol: null }] })
+    const rez = comparaLaData({ oferte: s.oferte, legare: legaJurnalOferta(s.jurnal, s.oferte), situatii: [], modificari: s.modificari, data: '2026-10-31' })
+    const a = rez.articole[0]
+    expect([a.revizuit, a.nr_cant, a.aa_cant, a.renuntat_lucrat]).toEqual([0, -15, 5, true])     // lucrat 4 peste o renunțare totală
+    expect(rez.liste.renuntat_lucrat).toEqual(['0001|D01|A1'])
+    const sn = sursePentruComparatie({ oferta: O, devize: [], situatii: [], jurnal: jr,
+      modificari: [{ cheie: '0001|D01|A1', um: 'MC', nr: 0, ncs: 0, aa: 0, separat: false, motiv: 'lista_completa', nou: false, articol: null }] })
+    const rn = comparaLaData({ oferte: sn.oferte, legare: legaJurnalOferta(sn.jurnal, sn.oferte), situatii: [], modificari: sn.modificari, data: '2026-10-31' })
+    expect(rn.articole[0].revizuit).toBe(null)
+    expect(rn.articole[0].incert).toBe(true)
+    expect(rn.articole[0].revizuit_incert.join()).toMatch(/nu se poate separa pe surse: .*listă completă/)
+    expect(rn.liste.modificari_nelegate).toHaveLength(1)
   })
   it('comparația: linia de situație cu cheia articolului se leagă pe cheie (codul ei diferă); cu indirecte doar unde factorul e cunoscut', () => {
     const s = sursePentruComparatie(S)
@@ -189,10 +242,96 @@ describe('sursele comparației', () => {
     const a1 = rez.articole.find(a => a.cheie === '0001|D01|A1')
     // revizuit 10 − 2 = 8; lucrat 3 + 2 = 5; decontat 4 (legat pe cheie, deși codul liniei e ALT); de facturat min(5, 8) − 4 = 1 → 5 lei
     expect([a1.revizuit, a1.lucrat, a1.decontat, a1.nefacturat, a1.valoare_nefacturata]).toEqual([8, 5, 4, 1, 5])
+    // B1: 2 HM + AA 50 M (= 0,5 HM) = 2,5 HM; N1 (articol nou din AA): 0 + 3 = 3 BUC
+    expect(rez.articole.find(a => a.cheie === '0001|D02|B1').revizuit).toBe(2.5)
+    expect(rez.articole.find(a => a.cheie === '0001|D09|N1').revizuit).toBe(3)
     expect(rez.liste.decontat_nelegat).toEqual([])
     const cu = totaluriCuIndirecte(rez, s.oferte)
-    expect(cu.devize_fara_factor).toEqual(['D02'])
+    expect(cu.devize_fara_factor).toEqual(['D02', 'D09'])
     expect(cu.pe_tronson.get('0001').cunoscut).toBe(false)   // D02 fără factor în același tronson → necunoscut, nu sumă parțială
+  })
+  // pct. 1: cheia explicită a liniei de situație, absentă din oferta curentă = linie NELEGATĂ; nu trece pe alt articol cu același cod
+  it('linia de situație cu o cheie care nu mai există în ofertă rămâne nelegată; articolul cu același cod devine incert (decontat necunoscut)', () => {
+    const s = sursePentruComparatie({ ...S, situatii: [{ nr_situatie: '1', luna: 10, an: 2026,
+      linii: [{ obiect_cod: '0001', deviz_cod: 'D01', nr: '001', cod: 'A1', um: 'MC', cantitate: 4, cheie: '0001|D01|A1|VECHE', tip_rand: 'articol' }] }] })
+    const rez = comparaLaData({ oferte: s.oferte, legare: legaJurnalOferta(s.jurnal, s.oferte), situatii: s.situatii, modificari: s.modificari, data: '2026-10-31' })
+    const a1 = rez.articole.find(a => a.cheie === '0001|D01|A1')
+    expect(a1.decontat).toBe(0)                               // nu 4: linia nu s-a mutat pe A1 după cod
+    expect(a1.incert).toBe(true)
+    expect(a1.decontat_incert.join()).toMatch(/nu mai există în oferta curentă/)
+    expect(rez.liste.de_facturat).not.toContain('0001|D01|A1') // nimic „de facturat” cert pe un articol cu decontat necunoscut
+    expect(rez.liste.decontat_nelegat.map(l => [l.cod, l.cantitate])).toEqual([['A1', 4]])
+  })
+  // pct. 6: aceeași cheie de grupare pe tipul lucrării pentru totalurile directe și pentru cele cu indirecte
+  it('tipul lucrării scris diferit („Sapaturi” / „SAPATURI ”) = un singur grup, găsit în totalurile cu indirecte', () => {
+    const O = [
+      { obiect_cod: '0001', obiect_nume: 'T1', deviz_cod: 'D01', deviz_nume: '4.1.1/1 Sapaturi', nr: '001', cod: 'A1', denumire: 'a', um: 'MC', cantitate: 10, pret_unitar: 5, valoare: 50, tip_rand: 'articol', cheie: '0001|D01|A1', confirmat: true },
+      { obiect_cod: '0002', obiect_nume: 'T2', deviz_cod: 'D11', deviz_nume: '4.2.1/1 SAPATURI ', nr: '001', cod: 'A1', denumire: 'a', um: 'MC', cantitate: 10, pret_unitar: 5, valoare: 50, tip_rand: 'articol', cheie: '0002|D11|A1', confirmat: true },
+    ]
+    const dv = (o, d) => ({ obiect_cod: o, deviz_cod: d, fisier_nume: d + '.xls', suma_articole: 50, total_general: 60, factor: 1.2, complet: true, probleme: 0, reconciliat: true, alte_randuri: 0 })
+    const s = sursePentruComparatie({ oferta: O, devize: [dv('0001', 'D01'), dv('0002', 'D11')], situatii: [], modificari: [], jurnal: null })
+    const rez = comparaLaData({ oferte: s.oferte, legare: null, situatii: [], modificari: s.modificari, data: '2026-10-31' })
+    expect(rez.totaluri.pe_tip_lucrare).toHaveLength(1)
+    const cu = totaluriCuIndirecte(rez, s.oferte)
+    expect(cu.pe_tip_lucrare.size).toBe(1)
+    const g = cu.pe_tip_lucrare.get(rez.totaluri.pe_tip_lucrare[0].id)
+    expect([g.cunoscut, g.valoare_revizuita]).toEqual([true, 120])   // 2 × 50 × 1,2
+  })
+  // pct. 7: o singură regulă de rotunjire — totalul = suma valorilor afișate; abaterea față de suma nerotunjită e listată, nu ascunsă
+  it('rotunjirea: totalul = suma valorilor rotunjite pe articol; diferența față de suma nerotunjită apare în diferente_rotunjire', () => {
+    const O = [1, 2].map(i => ({ obiect_cod: '0001', obiect_nume: 'T1', deviz_cod: 'D01', deviz_nume: '4.1.1/1 Sapaturi', nr: '00' + i, cod: 'A' + i, denumire: 'a', um: 'MC',
+      cantitate: 1, pret_unitar: 0.006, valoare: 0.006, tip_rand: 'articol', cheie: '0001|D01|A' + i, confirmat: true }))
+    const s = sursePentruComparatie({ oferta: O, devize: [{ obiect_cod: '0001', deviz_cod: 'D01', fisier_nume: 'D01.xls', suma_articole: 0.012, total_general: 0.012, factor: 1,
+      complet: true, probleme: 0, reconciliat: true, alte_randuri: 0 }], situatii: [], modificari: [], jurnal: null })
+    const rez = comparaLaData({ oferte: s.oferte, legare: null, situatii: [], modificari: s.modificari, data: '2026-10-31' })
+    const p = rez.totaluri.proiect
+    // fiecare articol afișează 0,01 (0,006 rotunjit) → totalul 0,02 = suma rândurilor, deși 0,012 nerotunjit ar da 0,01
+    expect(p.valoare_revizuita_incert + p.valoare_revizuita).toBe(0.02)
+    const camp = p.valoare_revizuita ? 'valoare_revizuita' : 'valoare_revizuita_incert'
+    expect(p.diferente_rotunjire).toEqual([{ camp, afisat: 0.02, nerotunjit: 0.01 }])
+    const cu = totaluriCuIndirecte({ articole: rez.articole.map(a => ({ ...a, incert: false })) }, s.oferte)
+    expect(cu.proiect.valoare_revizuita).toBe(0.02)
+    expect(cu.proiect.diferente_rotunjire).toEqual([{ camp: 'valoare_revizuita', afisat: 0.02, nerotunjit: 0.01 }])
+  })
+})
+
+// pct. 2: registrul intenției pentru ofertă + reconcilierea cu serverul (după timeout / reîncărcarea paginii)
+describe('oferta: registrul intenției și reconcilierea cu loturile de pe server', () => {
+  const memL = () => { const m = new Map(); return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k),
+    key: i => [...m.keys()][i] ?? null, get length() { return m.size }, m } }
+  const A = 'a'.repeat(64), B = 'b'.repeat(64), C = 'c'.repeat(64)
+  it('scrisă și recitită pe cheia (proiect, amprenta lotului); citirea ia doar proiectul cerut; intrarea stricată = ignorată', () => {
+    const s = memL()
+    expect(scrieIntentieOferta(s, 7, { obiect_k: '0001', amprenta: A, inlocuieste: false, motiv: null })).toBe(true)
+    expect(scrieIntentieOferta(s, 7, { obiect_k: '0002', amprenta: B, inlocuieste: true, motiv: 'rotunjire' })).toBe(true)
+    expect(scrieIntentieOferta(s, 8, { obiect_k: '0001', amprenta: C, inlocuieste: false, motiv: null })).toBe(true)
+    expect(citesteIntentiiOferta(s, 7).map(i => [i.obiect_k, i.amprenta, i.inlocuieste, i.motiv])).toEqual([['0001', A, false, null], ['0002', B, true, 'rotunjire']])
+    s.setItem(cheieRegistruOferta(7, C), JSON.stringify({ obiect_k: '0003', amprenta: A, inlocuieste: false, motiv: null }))  // amprenta ≠ cheia
+    expect(citesteIntentiiOferta(s, 7)).toHaveLength(2)
+    stergeIntentieOferta(s, 7, A)
+    expect(citesteIntentiiOferta(s, 7).map(i => i.amprenta)).toEqual([B])
+    expect(scrieIntentieOferta({ setItem: () => { throw new Error('QuotaExceeded') }, getItem: () => null }, 7, { obiect_k: '0001', amprenta: A, inlocuieste: false, motiv: null })).toBe(false)
+  })
+  it('stareObiecteOferta: lotul cu aceeași amprentă pe server = intrat; intenție fără lot = de retrimis identic; alte fișiere pe obiect = blocat', () => {
+    const intentii = [
+      { obiect_k: '0001', amprenta: A, inlocuieste: false, motiv: null },     // intrat pe server (de șters din registru)
+      { obiect_k: '0002', amprenta: B, inlocuieste: true, motiv: 'm' },       // rezultat necunoscut, serverul nu-l are
+      { obiect_k: '0003', amprenta: C, inlocuieste: false, motiv: null },     // pentru 0003 omul a ales acum ALTE fișiere
+    ]
+    const r = stareObiecteOferta({
+      obiecte: [{ obiect_k: '0001' }, { obiect_k: '0002' }, { obiect_k: '0003' }],
+      amprente: { '0001': A, '0002': B, '0003': 'd'.repeat(64) },
+      loturi: [{ id: 1, amprenta: A, activ: true, obiect_k: '0001||' }], intentii,
+    })
+    expect(r.pe_obiect['0001']).toEqual({ amprenta: A, server: 'activ', intentie: null, alta: null })
+    expect(r.pe_obiect['0002']).toEqual({ amprenta: B, server: null, intentie: intentii[1], alta: null })
+    expect(r.pe_obiect['0003'].alta).toEqual(intentii[2])
+    expect(r.intrate).toEqual([intentii[0]])
+    expect(r.orfane).toEqual([])
+    // după reîncărcare, fără fișierele selectate: intenția rămasă fără lot pe server = orfană (spusă omului), cea intrată = de șters
+    const r2 = stareObiecteOferta({ obiecte: [], amprente: {}, loturi: [{ id: 1, amprenta: A, activ: false }], intentii })
+    expect(r2.intrate).toEqual([intentii[0]])
+    expect(r2.orfane).toEqual([intentii[1], intentii[2]])
   })
 })
 

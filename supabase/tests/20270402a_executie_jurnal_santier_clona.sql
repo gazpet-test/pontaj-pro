@@ -9,17 +9,19 @@
 -- nu confirma), d = editor pe sub-modul, e = sef de santier pe P1 (executie viewer + santierul P1, FARA sub-modul), g = fara drepturi,
 -- h = editor pe sub-modul RESTRANS (20261209a) la P2 ca viewer, i = editor pe sub-modul RESTRANS la P2 ca editor.
 -- Proiecte: P1 (MP b), P2 (alt MP). Blocuri:
---   t_catalog          DEFINER + search_path pe cele 9 functii, EXECUTE doar authenticated pe cele 4 RPC-uri (fiecare drept verificat separat),
+--   t_catalog          DEFINER + search_path pe cele 11 functii, EXECUTE doar authenticated pe cele 4 RPC-uri (fiecare drept verificat separat),
 --                      RLS + doar SELECT pentru authenticated pe cele 5 tabele, nimic pentru anon / service_role, secventele inchise;
+--   t_poarta_0e        interogarea portii 0e a runner-ului (copie IDENTICA a scripts/control_0e.sql, verificata de testul static) = 0 randuri;
+--                      + declanșatoarele de pe proiect_articole / proiect_articole_istoric care nu sunt ale lantului (NOTICE, in afara perimetrului);
 --   t_sesiune          marcajul de scriere al RPC-urilor lipseste la inceput (sesiune noua);
 --   t_stare            sonda ecranului pentru fiecare cont (42501 „drept” acolo unde Rest de decontat nu da citire; poate_confirma = dreptul de confirmare);
 --   t_oferta           b confirma oferta P1 (un obiect, un deviz), retrimiterea identica = „deja”; c, e, g, h (P1) refuzati; i confirma pe P2;
 --   t_jurnal           b confirma jurnalul P1; a doua versiune cu versiunea activa gresita = PT409; c, e, g, i (P1) refuzati; i confirma pe P2;
---   t_citire           c citeste P1 si P2 (tabele + surse); h doar P2; e si g nimic (0 randuri, surse = 42501);
+--   t_citire           c citeste P1 si P2 (tabele + surse, devizul reconciliat, loturile, modificarile pe surse); h doar P2; e si g nimic (0 randuri, surse = 42501);
 --   t_fara_identitate  fara auth.uid(): sonda / sursele = 42501 „drept”, confirmarile = 42501 „autentificare”;
 --   t_anon_service     anon si service_role: EXECUTE si SELECT refuzate;
 --   t_scriere_directa  owner-ul (authenticated) nu scrie direct nici cu marcajul pus de el; serverul fara marcaj: UPDATE = doar_rpc,
---                      DELETE / TRUNCATE = fara_stergere.
+--                      DELETE / TRUNCATE = fara_stergere; marcajul vechi ('jurnal:' || txid) = doar_rpc; marcajul static al RPC-ului = doar retragerea.
 -- FIXTURI: respecta constrangerile productiei (employees.department NOT NULL; profiles.role explicit; o fisa de angajat = un cont;
 -- user_module_access.module -> app_modules(key); cheia 'executie_rest_decontat' se creeaza aici daca lipseste, anulata la ROLLBACK).
 -- Daca pe clona profiles / employees cer alte coloane NOT NULL, se completeaza DOAR blocul FIXTURI.
@@ -104,7 +106,7 @@ CREATE FUNCTION pg_temp.jr_oferta_sql(p bigint, p_fa text) RETURNS text LANGUAGE
     '[{"obiect_cod":"0001","obiect_nume":"TRONSON 0001","deviz_cod":"D01","deviz_nume":"Lucrari D01","nr":"001","cod":"TSA01A1","denumire":"Articol 1","um":"MC","cantitate":10,"pret_unitar":10,"valoare":100,"tip_rand":"articol"},'
     '{"obiect_cod":"0001","obiect_nume":"TRONSON 0001","deviz_cod":"D01","deviz_nume":"Lucrari D01","nr":"002","cod":"GC01","denumire":"Articol 2","um":"MC","cantitate":20,"pret_unitar":10,"valoare":200,"tip_rand":"articol"}]',
     jsonb_build_array(jsonb_build_object('obiect_cod', '0001', 'deviz_cod', 'D01', 'deviz_nume', 'Lucrari D01', 'fisier_nume', 'D01.xls', 'fisier_amprenta', p_fa,
-      'articole', 2, 'valoare_articole', 300, 'total_directe', 310, 'alte_directe', 10, 'indirecte', 20, 'profit', 30, 'total_general', 360,
+      'articole', 2, 'valoare_articole', 300, 'total_directe', 310, 'alte_directe', 10, 'alte_randuri', 1, 'indirecte', 20, 'profit', 30, 'total_general', 360,
       'complet', true, 'probleme', 0))::text)
 $f$;
 -- jurnal sintetic: doua articole cu codurile ofertei (potrivire 100%), trei celule in 2026-10; p_fa = amprenta fisierului
@@ -131,12 +133,15 @@ DO $t$
 DECLARE r record; v_rpc text[] := ARRAY['public.fn_executie_jurnal_stare(bigint)', 'public.fn_executie_jurnal_surse(bigint)',
     'public.fn_executie_jurnal_oferta_confirma(bigint, text, jsonb, jsonb, boolean, text)', 'public.fn_executie_jurnal_confirma(bigint, uuid, bigint, jsonb)'];
   v_int text[] := ARRAY['public.fn_executie_jurnal_refuz(text, text, text, jsonb)', 'public.fn_executie_jurnal_zi(text)', 'public.fn_executie_jurnal_numar(jsonb, numeric)',
-    'public.fn_executie_jurnal_cod(text)', 'public.trg_executie_jurnal_garda()'];
+    'public.fn_executie_jurnal_cod(text)', 'public.fn_executie_jurnal_deviz_reconciliat(jsonb, numeric)', 'public.fn_executie_jurnal_modificari(bigint)',
+    'public.trg_executie_jurnal_garda()'];
+  -- functiile interne fara DEFINER (calcul pur / citire chemata din RPC-ul DEFINER)
+  v_invoker text[] := ARRAY['public.fn_executie_jurnal_deviz_reconciliat(jsonb, numeric)', 'public.fn_executie_jurnal_modificari(bigint)'];
   v_tab text[] := ARRAY['executie_oferta_lot', 'executie_oferta_deviz', 'executie_jurnal_versiune', 'executie_jurnal_articol', 'executie_jurnal_cantitate'];
   f text; t text; d text; rol text;
 BEGIN
-  IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND (proname LIKE 'fn\_executie\_jurnal\_%' OR proname = 'trg_executie_jurnal_garda')) <> 9 THEN
-    RAISE EXCEPTION 't_catalog FAIL: astept 9 functii fn_executie_jurnal_* + garda';
+  IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND (proname LIKE 'fn\_executie\_jurnal\_%' OR proname = 'trg_executie_jurnal_garda')) <> 11 THEN
+    RAISE EXCEPTION 't_catalog FAIL: astept 11 functii fn_executie_jurnal_* + garda';
   END IF;
   FOREACH f IN ARRAY v_rpc || v_int LOOP
     SELECT p.prosecdef, p.proconfig, p.proacl INTO r FROM pg_proc p WHERE p.oid = to_regprocedure(f);
@@ -150,6 +155,7 @@ BEGIN
       RAISE EXCEPTION 't_catalog FAIL: EXECUTE authenticated pe % (astept %)', f, f = ANY (v_rpc);
     END IF;
     IF f = ANY (v_rpc) AND NOT r.prosecdef THEN RAISE EXCEPTION 't_catalog FAIL: % nu e SECURITY DEFINER', f; END IF;
+    IF f = ANY (v_invoker) AND r.prosecdef THEN RAISE EXCEPTION 't_catalog FAIL: % e SECURITY DEFINER (astept INVOKER)', f; END IF;
   END LOOP;
   FOREACH t IN ARRAY v_tab LOOP
     IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = ('public.' || t)::regclass) THEN RAISE EXCEPTION 't_catalog FAIL: RLS oprit pe %', t; END IF;
@@ -173,7 +179,69 @@ BEGIN
       END LOOP;
     END LOOP;
   END LOOP;
-  RAISE NOTICE 't_catalog ok: 9 functii cu search_path fix, fara PUBLIC / anon / service_role; EXECUTE authenticated doar pe cele 4 RPC-uri (DEFINER); 5 tabele cu RLS, o politica SELECT, fara scrieri; secventele inchise';
+  RAISE NOTICE 't_catalog ok: 11 functii cu search_path fix, fara PUBLIC / anon / service_role; EXECUTE authenticated doar pe cele 4 RPC-uri (DEFINER); 5 tabele cu RLS, o politica SELECT, fara scrieri; secventele inchise';
+END $t$;
+
+-- ── t_poarta_0e: interogarea portii 0e a runner-ului, copiata IDENTIC din scripts/control_0e.sql (testul static compara textul) ─────────────
+-- Dupa migrare trebuie sa intoarca 0 randuri pe TOATA baza (exact ce verifica runner-ul). Daca intoarce randuri din afara lantului
+-- executie_jurnal, proba spune care (o baza care pica deja poarta inaintea migrarii nu se livreaza oricum).
+DO $t$
+DECLARE v text; v_jr text;
+BEGIN
+  SELECT string_agg(q.functie || ' [' || q.motive || ']', '; '), string_agg(q.functie, '; ') FILTER (WHERE q.functie LIKE '%executie\_jurnal%')
+    INTO v, v_jr
+    FROM (
+-- POARTA_0E_INCEPUT
+WITH f AS (
+  SELECT p.oid, p.oid::regprocedure::text AS functie, p.prosecdef, md5(p.prosrc) AS md5_src,
+         EXISTS (SELECT 1 FROM unnest(p.proconfig) c WHERE c ~* '^(role|session_authorization|request\.jwt[^=]*)=') AS cfg,
+         CASE WHEN p.prosqlbody IS NULL THEN p.prosrc ELSE pg_get_function_sqlbody(p.oid) END
+           || E'\n ; ' || pg_get_function_arguments(p.oid) AS def
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname IN ('public', 'graphql_public') AND p.prokind IN ('f', 'p', 'w')
+     AND (has_function_privilege('authenticated', p.oid, 'EXECUTE') OR has_function_privilege('anon', p.oid, 'EXECUTE'))
+), t AS (
+  SELECT f.*,
+         lower(replace(regexp_replace(regexp_replace(regexp_replace(f.def, '/\*.*?\*/', ' ', 'g'), '/\*.*?\*/', ' ', 'g'), '--[^\n]*', ' ', 'g'), '"', ''))
+           || ' ; ' || lower(replace(f.def, '"', '')) AS txt
+    FROM f
+), m AS (
+  SELECT t.functie, t.prosecdef, array_remove(ARRAY[
+           CASE WHEN t.def IS NULL THEN 'corp necitibil' END,
+           CASE WHEN t.cfg THEN 'proconfig' END,
+           CASE WHEN t.txt ~ 'set_config' THEN 'set_config' END,
+           CASE WHEN t.txt ~ 'request(\s|/\*([^*]|\*+[^*/])*\*+/|--[^\n]*\n)*\.(\s|/\*([^*]|\*+[^*/])*\*+/|--[^\n]*\n)*jwt' THEN 'request.jwt' END,
+           CASE WHEN t.txt ~ 'session(_|\s|/\*([^*]|\*+[^*/])*\*+/|--[^\n]*\n)+authorization' THEN 'session_authorization' END,
+           CASE WHEN t.txt ~ '(^|;|>>|\m(begin|then|else|loop|atomic)\M)(\s|/\*([^*]|\*+[^*/])*\*+/|--[^\n]*\n)*(set|reset)\M(\s|/\*([^*]|\*+[^*/])*\*+/|--[^\n]*\n)*((session|local)\M(\s|/\*([^*]|\*+[^*/])*\*+/|--[^\n]*\n)*)?role\M' THEN 'set/reset role' END,
+           CASE WHEN t.txt ~ '\mu&' THEN 'u&' END,
+           CASE WHEN t.txt ~ '/\*([^*]|\*+[^*/])*/\*' THEN 'comentariu imbricat' END,
+           CASE WHEN t.txt ~ '\m(query_to_xml|query_to_xmlschema|query_to_xml_and_xmlschema|cursor_to_xml|cursor_to_xmlschema|table_to_xml|table_to_xmlschema|table_to_xml_and_xmlschema|schema_to_xml|schema_to_xmlschema|schema_to_xml_and_xmlschema|database_to_xml|database_to_xmlschema|database_to_xml_and_xmlschema|ts_stat|ts_rewrite|crosstab|crosstab2|crosstab3|crosstab4|connectby|dblink|dblink_exec|dblink_open|dblink_send_query|xpath_table)\M' THEN 'interpretor SQL' END,
+           CASE WHEN t.txt ~ '\mexecute\M' AND NOT EXISTS (
+                  SELECT 1 FROM (VALUES ('public.fn_completare_aplica(bigint,boolean)', '47a7542895c0ce71cb0e44d2c26d0609')) AS w(semnatura, md5_prosrc)
+                   WHERE t.prosecdef AND t.oid = to_regprocedure(w.semnatura) AND t.md5_src = w.md5_prosrc) THEN 'execute' END
+         ], NULL) AS motive
+    FROM t
+)
+SELECT m.functie, m.prosecdef, array_to_string(m.motive, ',') AS motive
+  FROM m
+ WHERE cardinality(m.motive) > 0
+ ORDER BY 1
+-- POARTA_0E_SFARSIT
+    ) q;
+  IF v_jr IS NOT NULL THEN RAISE EXCEPTION 't_poarta_0e FAIL: functiile jurnalului pica poarta 0e: %', v; END IF;
+  IF v IS NOT NULL THEN RAISE EXCEPTION 't_poarta_0e FAIL: poarta 0e intoarce randuri (in afara jurnalului; baza pica poarta independent de 20270402a): %', v; END IF;
+  RAISE NOTICE 't_poarta_0e ok: interogarea portii 0e intoarce 0 randuri';
+END $t$;
+
+-- ── t_declansatoare: ce alte declansatoare scriu pe tabelele lantului Rest de decontat (informativ; in afara perimetrului garzii LANT) ─────
+DO $t$
+DECLARE v text;
+BEGIN
+  SELECT string_agg(c.relname || '.' || g.tgname || ' -> ' || g.tgfoid::regprocedure::text, '; ' ORDER BY c.relname, g.tgname) INTO v
+    FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
+   WHERE c.oid IN (to_regclass('public.proiect_articole'), to_regclass('public.proiect_articole_istoric')) AND NOT g.tgisinternal
+     AND g.tgfoid NOT IN (coalesce(to_regprocedure('public.fn_rest_decontat_articole_garda()'), 0), coalesce(to_regprocedure('public.fn_rest_decontat_istoric_garda()'), 0));
+  RAISE NOTICE 't_declansatoare ok: alte declansatoare pe proiect_articole / istoric (in afara perimetrului, de citit de om): %', coalesce(v, 'niciunul');
 END $t$;
 
 -- ── t_sesiune: marcajul RPC lipseste la inceput (NULL sau '' dupa o tranzactie anterioara in aceeasi sesiune) ─────────────────────────────────
@@ -192,10 +260,10 @@ DO $t$
 BEGIN
   PERFORM pg_temp.jr_identitate('f1000000-0000-4000-8000-00000000000a');
   IF NOT (public.fn_executie_jurnal_stare(pg_temp.jr_id('p1'))->>'poate_confirma')::boolean OR NOT (public.fn_executie_jurnal_stare(pg_temp.jr_id('p2'))->>'poate_confirma')::boolean
-     OR public.fn_executie_jurnal_stare(pg_temp.jr_id('p1'))->>'schema' IS DISTINCT FROM 'jurnal1' OR public.fn_executie_jurnal_stare(pg_temp.jr_id('p1'))->'jurnal_activ' <> 'null'::jsonb THEN
+     OR public.fn_executie_jurnal_stare(pg_temp.jr_id('p1'))->>'schema' IS DISTINCT FROM 'jurnal2' OR public.fn_executie_jurnal_stare(pg_temp.jr_id('p1'))->'jurnal_activ' <> 'null'::jsonb THEN
     RAISE EXCEPTION 't_stare FAIL: owner';
   END IF;
-  RAISE NOTICE 't_stare (1/6) ok: owner confirma pe P1 si P2, schema jurnal1, niciun jurnal activ';
+  RAISE NOTICE 't_stare (1/6) ok: owner confirma pe P1 si P2, schema jurnal2, niciun jurnal activ';
 END $t$;
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', 'f1000000-0000-4000-8000-00000000000b', true), set_config('request.jwt.claims', '{"sub":"f1000000-0000-4000-8000-00000000000b","role":"authenticated"}', true);
@@ -388,7 +456,14 @@ BEGIN
      OR jsonb_array_length(v->'versiuni') <> 1 OR (v->'devize'->0->>'factor')::numeric <> 1.2 THEN
     RAISE EXCEPTION 't_citire FAIL: sursele P1 pentru viewer %', left(v::text, 400);
   END IF;
-  RAISE NOTICE 't_citire (1/4) ok: viewer-ul pe sub-modul citeste P1 si P2 (tabele + surse)';
+  -- devizul reconciliat pe server (directe = articole + alte directe; general = directe + indirecte + profit), loturile pentru reconcilierea
+  -- ecranului, modificarile pe surse (oferta confirmata = baza, nicio modificare), schema noua
+  IF v->>'schema' IS DISTINCT FROM 'jurnal2' OR (v->'devize'->0->>'reconciliat')::boolean IS NOT TRUE OR (v->'devize'->0->>'alte_randuri')::int IS DISTINCT FROM 1
+     OR jsonb_array_length(v->'loturi') <> 1 OR (v->'loturi'->0->>'activ')::boolean IS NOT TRUE OR v->'loturi'->0->>'amprenta' IS NULL
+     OR v->'modificari' IS DISTINCT FROM '[]'::jsonb OR v ? 'baza' THEN
+    RAISE EXCEPTION 't_citire FAIL: reconcilierea / loturile / modificarile P1 %', left(v::text, 600);
+  END IF;
+  RAISE NOTICE 't_citire (1/4) ok: viewer-ul pe sub-modul citeste P1 si P2 (tabele + surse, deviz reconciliat, lotul, zero modificari)';
 END $t$;
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', 'f1000000-0000-4000-8000-000000000011', true), set_config('request.jwt.claims', '{"sub":"f1000000-0000-4000-8000-000000000011","role":"authenticated"}', true);
@@ -472,8 +547,8 @@ DO $t$
 DECLARE p bigint := pg_temp.jr_id('p1');
 BEGIN
   PERFORM pg_temp.jr_identitate('f1000000-0000-4000-8000-00000000000a');
-  -- marcajul pus de apelant nu ajuta: authenticated nu are niciun drept de scriere pe tabele
-  PERFORM set_config('gazpet.executie_jurnal_scriere', 'jurnal:' || txid_current(), true);
+  -- marcajul pus de apelant (chiar valoarea statica a RPC-ului) nu ajuta: authenticated nu are niciun drept de scriere pe tabele
+  PERFORM set_config('gazpet.executie_jurnal_scriere', 'fn_executie_jurnal_confirma', true);
   PERFORM pg_temp.jr_asteapta('t_scriere insert', format('INSERT INTO public.executie_jurnal_versiune (proiect_id) VALUES (%s)', p), '42501:-');
   PERFORM pg_temp.jr_asteapta('t_scriere update', format('UPDATE public.executie_jurnal_versiune SET activ = false WHERE proiect_id = %s', p), '42501:-');
   PERFORM pg_temp.jr_asteapta('t_scriere update cantitate', 'UPDATE public.executie_jurnal_cantitate SET cantitate = 1', '42501:-');
@@ -492,14 +567,19 @@ BEGIN
   PERFORM pg_temp.jr_asteapta('t_scriere server update lot', format('UPDATE public.executie_oferta_lot SET accept_motiv = %L WHERE proiect_id = %s', 'x', p), '42501:doar_rpc');
   PERFORM pg_temp.jr_asteapta('t_scriere server delete', format('DELETE FROM public.executie_jurnal_cantitate WHERE versiune_id IN (SELECT id FROM public.executie_jurnal_versiune WHERE proiect_id = %s)', p), '42501:fara_stergere');
   PERFORM pg_temp.jr_asteapta('t_scriere server truncate', 'TRUNCATE public.executie_jurnal_cantitate', '42501:fara_stergere');
-  -- cu marcajul tranzactiei: tot doar retragerea (activ -> inactiv), nicio alta coloana
+  -- marcajul vechi (runda 1: 'jurnal:' || txid) nu mai e recunoscut = doar_rpc
   PERFORM set_config('gazpet.executie_jurnal_scriere', 'jurnal:' || txid_current(), true);
+  PERFORM pg_temp.jr_asteapta('t_scriere server marcaj vechi', format('UPDATE public.executie_jurnal_articol SET cod = %L WHERE proiect_id = %s', 'ALT', p), '42501:doar_rpc');
+  -- cu marcajul static al RPC-ului (SET LOCAL din corp): tot doar retragerea (activ -> inactiv), nicio alta coloana
+  PERFORM set_config('gazpet.executie_jurnal_scriere', 'fn_executie_jurnal_confirma', true);
   PERFORM pg_temp.jr_asteapta('t_scriere server schimbare', format('UPDATE public.executie_jurnal_articol SET cod = %L WHERE proiect_id = %s', 'ALT', p), '42501:doar_retragere');
+  PERFORM set_config('gazpet.executie_jurnal_scriere', 'fn_executie_jurnal_oferta_confirma', true);
+  PERFORM pg_temp.jr_asteapta('t_scriere server schimbare lot', format('UPDATE public.executie_oferta_lot SET accept_motiv = %L WHERE proiect_id = %s', 'x', p), '42501:doar_retragere');
   PERFORM set_config('gazpet.executie_jurnal_scriere', '', true);
   IF pg_temp.jr_vizibile(p) <> '1/1/1/2/3' OR NOT EXISTS (SELECT 1 FROM public.executie_jurnal_versiune WHERE proiect_id = p AND activ) THEN
     RAISE EXCEPTION 't_scriere_directa FAIL: randurile P1 s-au schimbat (%)', pg_temp.jr_vizibile(p);
   END IF;
-  RAISE NOTICE 't_scriere_directa (2/2) ok: serverul fara marcaj: UPDATE = doar_rpc, DELETE / TRUNCATE = fara_stergere; cu marcaj doar retragerea';
+  RAISE NOTICE 't_scriere_directa (2/2) ok: serverul fara marcaj: UPDATE = doar_rpc, DELETE / TRUNCATE = fara_stergere; marcajul vechi = doar_rpc; cu marcajul static doar retragerea';
 END $t$;
 
 ROLLBACK;

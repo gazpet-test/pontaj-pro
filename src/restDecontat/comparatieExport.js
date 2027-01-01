@@ -44,7 +44,7 @@ export function construiesteExportComparatie({ rez, cu, proiect, jurnal, generat
   const lat = n => [26, ...Array(n - 1).fill(15)]
   const rT = [CAP_TOTAL('Tronson (obiect)'), ...rez.totaluri.pe_tronson.map(t => randTotal(`${t.obiect_cod || '—'} ${t.obiect_nume || ''}`.trim(), t, cu.pe_tronson.get(t.id)))]
   if (rez.totaluri.proiect) rT.push(randTotal('TOTAL PROIECT', rez.totaluri.proiect, cu.proiect))
-  const rL = [CAP_TOTAL('Tip de lucrare'), ...rez.totaluri.pe_tip_lucrare.map(t => randTotal(t.tip_lucrare || '—', t, cu.pe_tip_lucrare.get(String(t.tip_lucrare || ''))))]
+  const rL = [CAP_TOTAL('Tip de lucrare'), ...rez.totaluri.pe_tip_lucrare.map(t => randTotal(t.tip_lucrare || '—', t, cu.pe_tip_lucrare.get(t.id)))]
   const art = rez.articole
   const rA = [CAP_ARTICOL, ...art.map(randArticol)]
   const rV = [['Rând în jurnal', 'Cod', 'UM', 'Stadiu', 'Lucrat la dată (UM jurnal)', 'De ce'], ...rez.liste.jurnal_de_verificat.map(j => [j.rand, j.cod || '', j.um || '', j.stadiu || '', nr(j.lucrat), j.motiv || ''])]
@@ -55,7 +55,12 @@ export function construiesteExportComparatie({ rez, cu, proiect, jurnal, generat
     ['Data comparației', rez.data],
     ['Jurnal', jurnal ? `${jurnal.fisier || ''} (zile ${jurnal.prima_zi || '—'} – ${jurnal.ultima_zi || '—'})` : 'lipsește'],
     ['Valori', 'CHELTUIELI DIRECTE (prețul unitar din ofertă). „Cu indirecte + profit” = directe × (total general / cheltuieli directe din articole) al devizului, doar unde factorul e cunoscut (oferta din Doclib); altfel gol.'],
-    ['Revizuit', 'cantitatea din ofertă + modificările (NR / NCS / AA) din ERP; fără modificări în ERP, din coloanele jurnalului'],
+    ['Revizuit', 'cantitatea din ofertă + modificările (NR / NCS / AA) citite separat din notele aprobate și actele adiționale active din ERP; unde nu se pot separa, revizuitul e necunoscut (cu motivul); fără modificări în ERP, din coloanele jurnalului'],
+    ['Rotunjire', 'fiecare valoare pe articol e rotunjită la bani; totalurile (tronson, tip, proiect) = suma acestor valori' +
+      ([...(rez.totaluri.proiect?.diferente_rotunjire || []), ...(cu.proiect?.diferente_rotunjire || [])].length
+        ? ` — fără rotunjire pe articol: ${[...(rez.totaluri.proiect?.diferente_rotunjire || []), ...(cu.proiect?.diferente_rotunjire || []).map(x => ({ ...x, camp: `${x.camp} cu indirecte` }))].map(x => `${x.camp} ${x.nerotunjit} (afișat ${x.afisat})`).join('; ')}`
+        : '')],
+    ['Modificări neluate în calcul', rez.liste.modificari_nelegate.length ? rez.liste.modificari_nelegate.map(m => `${m.cheie || [m.obiect_cod, m.deviz_cod, m.cod].filter(Boolean).join(' · ')}: ${m.motiv}`).join('; ') : '—'],
     ['Lucrat', 'suma cantităților din jurnal până la data aleasă'],
     ['Decontat', 'situațiile detaliate confirmate ale lunilor încheiate până la data aleasă'],
     ['De facturat', 'min(lucrat, revizuit) − decontat, doar articolele certe; cele incerte stau separat'],

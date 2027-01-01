@@ -2,7 +2,8 @@
 // restDecontat/ComparatieJurnal.jsx — „📊 Comparația la o dată” (doar citire): pe tronson și pe tip de lucrare, revizuit / lucrat / decontat /
 // de facturat; separat „de verificat” și „renunțat prin act, dar apare lucrat”; detaliul pe articol; export Excel.
 // Sursele vin într-un singur instantaneu din BD (fn_executie_jurnal_surse): oferta din bază, totalurile devizelor Doclib (factorul), situațiile
-// detaliate confirmate, jurnalul activ; modificările (NR / NCS / AA) = baza ERP − oferta, pe cheie. Calculul: comparaLaData (jurnalOferta.js).
+// detaliate confirmate, jurnalul activ; modificările (NR / NCS / AA) citite SEPARAT din sursele lor (notele aprobate, actele active), pe
+// cheie — ce nu se poate separa = revizuit necunoscut, cu motivul. Calculul: comparaLaData (jurnalOferta.js).
 // Valorile sunt CHELTUIELI DIRECTE; coloana „cu indirecte + profit” apare doar unde factorul devizului e cunoscut (L18: necunoscut ≠ 0).
 // ═══════════════════════════════════════════════════════════════════════════
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -111,9 +112,26 @@ export default function ComparatieJurnal({ surse, codProiect = null, proiect = n
             </table>
             <table style={{ borderCollapse: 'collapse', width: '100%', marginTop: 10 }} data-pe-tip="1">
               <thead>{capTotal('Tip de lucrare')}</thead>
-              <tbody>{rez.totaluri.pe_tip_lucrare.map(t => randTotal(`tip:${t.id}`, t.tip_lucrare || '—', t, cu.pe_tip_lucrare.get(String(t.tip_lucrare || ''))))}</tbody>
+              <tbody>{rez.totaluri.pe_tip_lucrare.map(t => randTotal(`tip:${t.id}`, t.tip_lucrare || '—', t, cu.pe_tip_lucrare.get(t.id)))}</tbody>
             </table>
           </div>
+          {(() => {
+            // o singură regulă: fiecare valoare pe articol e rotunjită la bani, totalurile = suma valorilor afișate; diferența față de suma
+            // nerotunjită se spune (nu se ascunde)
+            const d = [...(rez.totaluri.proiect?.diferente_rotunjire || []), ...(cu.proiect?.diferente_rotunjire || []).map(x => ({ ...x, camp: `${x.camp} (cu indirecte + profit)` }))]
+            return d.length > 0 && (
+              <div style={{ fontSize: 12, color: G.dim, margin: '4px 0' }} data-diferente-rotunjire={d.length}>
+                Totalurile sunt suma valorilor pe articol rotunjite la bani. Fără rotunjire pe articol ar fi: {d.slice(0, 6).map(x => `${x.camp} ${fmtLei(x.nerotunjit)} (afișat ${fmtLei(x.afisat)})`).join('; ')}.
+              </div>
+            )
+          })()}
+          {rez.liste.modificari_nelegate.length > 0 && (
+            <div style={{ ...S.err, color: G.yellow, background: G.yellow + '14', borderColor: G.yellow + '44' }} data-modificari-nelegate={rez.liste.modificari_nelegate.length}>
+              Modificări (NR / NCS / AA) care nu intră în revizuit — revizuitul articolului e necunoscut:{'\n'}
+              {rez.liste.modificari_nelegate.slice(0, 12).map(m => `• ${m.cheie || [m.obiect_cod, m.deviz_cod, m.cod].filter(Boolean).join(' · ') || '—'}: ${m.motiv}`).join('\n')}
+              {rez.liste.modificari_nelegate.length > 12 ? '\n…' : ''}
+            </div>
+          )}
 
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
             <div style={{ flex: '1 1 380px', background: '#1C2128', border: `1px solid ${G.orange}44`, borderRadius: 8, padding: '6px 10px' }} data-de-verificat={rez.liste.jurnal_de_verificat.length + rez.liste.incerte.length}>
