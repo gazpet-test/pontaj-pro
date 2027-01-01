@@ -4,6 +4,7 @@
 // Bară fixă sus (proiect, termen, oameni azi, vremea acum, alerte, data + ceas), dedesubt slide-uri
 // care se rotesc singure; după un ciclu complet vin ecranele urgente (ITP / RCA expirat, meteo roșu), grupate, cel mult 3 (tvAlerte.js).
 // Datele se reîmprospătează la 2 minute; la cădere de rețea rămân ultimele date, marcate „vechi”.
+// Sub bară: banda albastră de ploaie pe următoarele 3 zile (tvVreme.js), DOAR când plouă; materialele comenzilor și rândul „date vechi” NU sunt pe televizor.
 // Specificația: docs/proiectare/DASHBOARD_TV_SANTIER.md. Logica: tvRotatie.js + tvDate.js.
 // ════════════════════════════════════════════════════════════════
 import { useState, useEffect, useRef, useMemo } from 'react'
@@ -17,6 +18,7 @@ import {
 import { citesteProiect, citesteTot, combinaCuVechi, slideuriPicate, mesajOameniZero } from './tvDate.js'
 import { TRONSOANE_PE_TV, textSuduri, textLungime } from './tvProgres.js'
 import { fmtZiScurt } from './tvComenzi.js'
+import { avertizarePloaie } from './tvVreme.js'
 
 // Temă întunecată, contrast mare (citit de la 3–5 m)
 const G = { bg: '#0B0F14', surface: '#141A22', card: '#1B232D', border: '#2C3744', text: '#F2F6FA', muted: '#A9B6C3', dim: '#7C8A98',
@@ -403,6 +405,9 @@ export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS, timeou
   const m = curent(date.meteo) ? date.meteo.date : null
   const nrUrgente = curent(date.alerte) ? date.alerte.date.nrUrgente : null
   const nrAlerte = curent(date.alerte) ? date.alerte.date.nrTotal : null
+  // ploaia: din ultimul rând de vreme citit (vechimea prognozei o judecă avertizarePloaie, pe ceasul de acum)
+  const pl = date.meteo?.ok && date.meteo.date ? avertizarePloaie(date.meteo.date, new Date(acumMs)) : null
+  const ploaie = pl?.stare === 'ploaie' ? pl : null
   const peAlerta = stare.tip === 'alerta' && alerteRosii.length > 0
   const sl = slideuri[stare.slide] || slideuri[0]
 
@@ -434,6 +439,13 @@ export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS, timeou
         </div>
         <Ceas />
       </div>
+
+      {/* Avertizarea de ploaie (următoarele 3 zile): singura noutate a filei care apare și pe televizor; doar când plouă */}
+      {ploaie && (
+        <div data-tv-ploaie="1" style={{ background: '#0E2A47', color: '#CFE6FF', fontSize: '3.6vh', fontWeight: 800, padding: '1.2vh 1.6vw', borderBottom: `0.3vh solid ${G.blue}`, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+          🌧 {ploaie.mesaj}{ploaie.nota && <span style={{ fontSize: '2.4vh', fontWeight: 400, color: G.yellow }}> {ploaie.nota}</span>}
+        </div>
+      )}
 
       {/* Slide sau alertă */}
       {peAlerta ? (

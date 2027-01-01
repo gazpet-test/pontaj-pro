@@ -1,6 +1,53 @@
 // Comenzile către furnizori + cererile de pe șantier (31.12.2026): stadii în cuvinte, întârzieri pe ziua României, fără bani. Date sintetice.
 import { describe, it, expect } from 'vitest'
-import { sumarComenziFurnizor, sumarCereri, ziDin, inceputZiBucuresti, STADIU_CF, CF_CITITE } from './tvComenzi.js'
+import { sumarComenziFurnizor, sumarCereri, ziDin, inceputZiBucuresti, STADIU_CF, CF_CITITE, materialeComanda, citesteMaterialeComanda, COLOANE_MATERIALE } from './tvComenzi.js'
+import { clientFals } from './tvClientFals.testutil.js'
+
+// ---- materialele unei comenzi (comenzi_furnizor_linii), doar în filă ----
+const lin = (id, extra = {}) => ({ id, comanda_furnizor_id: 3, denumire: `Material test ${id}`, um: 'buc', cantitate: 10, cantitate_primita: null, termen_livrare: null, display_order: id, ...extra })
+describe('materialeComanda', () => {
+  it('primit din comandat; NULL = nicio recepție (nu 0); complet doar cu primit ≥ comandat; fără termen numărat', () => {
+    const m = materialeComanda([
+      lin(1, { cantitate_primita: 4, termen_livrare: '2027-01-05' }),
+      lin(2, { cantitate_primita: 10, termen_livrare: '2026-12-20' }),
+      lin(3, { termen_livrare: '2026-12-30' }),
+      lin(4, { cantitate: 2.5, um: 'to' }),
+    ], 3, AZI)
+    expect(m.lista.map(x => [x.id, x.primit, x.comandat, x.complet, x.faraTermen, x.depasit])).toEqual([
+      [1, 4, 10, false, false, false],
+      [2, 10, 10, true, false, false],        // termen trecut, dar primit tot = nu e depășit
+      [3, null, 10, false, false, true],      // termen trecut, nimic primit = depășit
+      [4, null, 2.5, false, true, false],
+    ])
+    expect(m.faraTermen).toBe(1)
+    expect(m.complete).toBe(1)
+  })
+  it('rândurile altei comenzi sunt ignorate; ordinea = display_order, apoi id; denumire goală are text', () => {
+    const m = materialeComanda([lin(9, { display_order: 1 }), lin(5, { display_order: 2 }), lin(6, { comanda_furnizor_id: 99 }), lin(7, { display_order: 2, denumire: '  ' })], 3, AZI)
+    expect(m.lista.map(x => x.id)).toEqual([9, 5, 7])
+    expect(m.lista[2].denumire).toBe('reper fără denumire')
+  })
+  it('cantitate lipsă / text = necunoscută (null), niciodată „complet”', () => {
+    const m = materialeComanda([lin(1, { cantitate: null, cantitate_primita: 0 }), lin(2, { cantitate: 'x', cantitate_primita: 'y' })], 3, AZI)
+    expect(m.lista.map(x => [x.comandat, x.primit, x.complet])).toEqual([[null, 0, false], [null, null, false]])
+  })
+  it('citirea: doar select, fără prețuri, filtrată pe comandă, pe pagini până la pagina goală (peste 1000 de repere nu se taie)', async () => {
+    const multe = Array.from({ length: 1203 }, (_, i) => lin(i + 1))
+    const c = clientFals({ comenzi_furnizor_linii: multe })
+    const r = await citesteMaterialeComanda(c, 3)
+    expect(r.length).toBe(1203)
+    expect(c.apeluri.length).toBeGreaterThanOrEqual(3)
+    for (const a of c.apeluri) {
+      expect(a.metoda).toBe('select')
+      expect(a.coloane).toBe(COLOANE_MATERIALE)
+      expect(a.filtre).toEqual([['eq', 'comanda_furnizor_id', 3]])
+    }
+    expect(COLOANE_MATERIALE).not.toMatch(/pret|valoare|moneda|curs/)
+  })
+  it('eroarea serverului se aruncă (nu listă goală)', async () => {
+    await expect(citesteMaterialeComanda(clientFals({ comenzi_furnizor_linii: { error: { code: '42501' } } }), 3)).rejects.toMatchObject({ code: '42501' })
+  })
+})
 
 const AZI = '2026-12-31'
 const F = new Map([['7', 'Furnizor Test A'], ['8', 'Furnizor Test B']])

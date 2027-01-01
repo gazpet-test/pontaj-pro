@@ -10,6 +10,7 @@ import { estePrezenta } from '../lib/pontajPrezenta.js'
 import { zileRamase } from '../adminAlerte.js'
 import { urgenta, ziNr, sorteaza, STARI_DESCHISE, STARE_INFO } from '../executieContractRepere.js'
 import { stareAutorizatie } from '../ctc/ctcTabelSudori.js'
+import { VECHIME_MAX_VREME_ORE, fmtMoment } from './tvVreme.js'
 
 const txt = v => (v === null || v === undefined ? '' : String(v)).replace(/\s+/g, ' ').trim()
 const isoZi = v => (v ? String(v).slice(0, 10) : null)
@@ -105,6 +106,41 @@ export function autorizatiiLaOameni({ prezente, autorizatii }, azi) {
     lista, peTip: [...peTip.values()].sort((a, b) => (b.expirate + b.expira) - (a.expirate + a.expira) || a.tip.localeCompare(b.tip, 'ro')),
   }
 }
+// ── E. Date vechi: UN rând sus când raportul de lucru / utilajele / vremea sunt mai vechi decât pragul (cu data ultimei actualizări) ───────
+// Pragurile: raportul de lucru și lista de utilaje vin din ULTIMUL raport (peste 3 zile = vechi; vinerea → luni nu e „vechi”);
+// vremea: peste VECHIME_MAX_VREME_ORE de la ultima actualizare (sau fără dată de actualizare). O citire picată NU e „vechi” aici
+// (o arată cardul ei); lipsa oricărui raport nu are dată de arătat (o spun cardurile).
+export const PRAG_RAPORT_ZILE = 3
+export const PRAG_UTILAJE_ZILE = 3
+const fmtZiRo = zi => (zi ? `${zi.slice(8, 10)}.${zi.slice(5, 7)}.${zi.slice(0, 4)}` : '—')
+/** @param d rezultatul citesteTot (azi, acumMs, ultimulRaport, utilaje, meteo) @returns {null | { elemente: Array<{cheie, ce, la}>, text: string }} */
+export function randDateVechi(d) {
+  if (!d?.azi) return null
+  const el = []
+  const rap = d.ultimulRaport
+  if (rap?.ok && rap.date) {
+    const v = zileRamase(d.azi, rap.date)
+    if (v != null && v > PRAG_RAPORT_ZILE) el.push({ cheie: 'raport', ce: 'raportul de lucru', la: `ultimul raport din ${fmtZiRo(rap.date)}` })
+  }
+  const u = d.utilaje
+  if (u?.ok && u.date?.total > 0 && u.date.dinData && u.date.vechimeZile > PRAG_UTILAJE_ZILE) {
+    el.push({ cheie: 'utilaje', ce: 'utilajele', la: `ultimul raport din ${fmtZiRo(u.date.dinData)}` })
+  }
+  const m = d.meteo
+  if (m?.ok && m.date) {
+    const t = Date.parse(m.date.actualizat_la || '')
+    const acum = Number.isFinite(d.acumMs) ? d.acumMs : Date.now()
+    if (!Number.isFinite(t)) el.push({ cheie: 'vremea', ce: 'vremea', la: 'fără dată de actualizare' })
+    else if (acum - t > VECHIME_MAX_VREME_ORE * 3600000) el.push({ cheie: 'vremea', ce: 'vremea', la: `ultima actualizare ${fmtMoment(m.date.actualizat_la)}` })
+  }
+  if (!el.length) return null
+  // același „la” (raportul și utilajele vin din același raport) = o singură bucată: „raportul de lucru și utilajele: ultimul raport din …”
+  const grupe = []
+  for (const e of el) { const g = grupe.find(x => x.la === e.la); if (g) g.ce.push(e.ce); else grupe.push({ la: e.la, ce: [e.ce] }) }
+  const text = `Date vechi: ${grupe.map(g => `${g.ce.join(' și ')} (${g.la})`).join(' · ')}.`
+  return { elemente: el, text }
+}
+
 export async function citesteAutorizatii(client, siteId, azi) {
   const de = adunaZile(azi, -(ZILE_PREZENTA - 1))
   const prezente = await citesteToate(() => client.from('pontaj_records').select('id,employee_id,date,site_id,check_in,norma')
