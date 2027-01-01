@@ -2,6 +2,13 @@
 
 DO $garda$
 BEGIN
+  IF current_user IS DISTINCT FROM 'postgres'
+     OR current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270331a_pontaj_doar_prezentii_ROLLBACK:' || txid_current() THEN
+    RAISE EXCEPTION '20270331a ROLLBACK: garda start invalida';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_db_role_setting s, unnest(s.setconfig) c WHERE lower(c) LIKE 'gazpet.livrare_migrare=%') THEN
+    RAISE EXCEPTION '20270331a ROLLBACK: armare persistenta refuzata';
+  END IF;
   PERFORM set_config('lock_timeout', '2000ms', true);
   IF to_regclass('public.v_pontaj_personal_santier') IS NULL THEN RAISE EXCEPTION 'PONTAJ_PREZENTI: vederea lipseste'; END IF;
   IF md5(pg_get_viewdef('public.v_pontaj_personal_santier'::regclass, true)) <> '9529a3cae8520ae234fa0a090adf336a' THEN
@@ -32,3 +39,16 @@ WITH cls AS (
     count(*) FILTER (WHERE is_tesa AND NOT is_trade) AS tesa
    FROM cls
   GROUP BY site_id, data;
+
+DO $post$
+BEGIN
+  IF current_setting('gazpet.livrare_migrare', true) IS DISTINCT FROM '20270331a_pontaj_doar_prezentii_ROLLBACK:' || txid_current() THEN
+    RAISE EXCEPTION '20270331a ROLLBACK post: garda final invalida';
+  END IF;
+  IF md5(pg_get_viewdef('public.v_pontaj_personal_santier'::regclass, true)) IS DISTINCT FROM '798190b75fc32aa4af908464afcf8a9f' THEN
+    RAISE EXCEPTION '20270331a ROLLBACK post: vederea nu are forma asteptata';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = 'public.v_pontaj_personal_santier'::regclass AND 'security_invoker=on' = ANY (reloptions)) THEN
+    RAISE EXCEPTION '20270331a ROLLBACK post: security_invoker lipseste';
+  END IF;
+END $post$;
