@@ -186,7 +186,9 @@ domObligatoriu('RestDecontatTab (jsdom + react-dom)', () => {
     expect(c.u.butoane().some(b => b.textContent.includes('Încarcă situație'))).toBe(false)
     await c.u.apasa(c.u.buton('Încarcă deviz'))
     await c.u.pana(() => c.u.camp('fișierul documentului'))
-    expect(c.st.rpc).toEqual([])
+    // singurul apel e sonda (doar citire) a secțiunii „Jurnal de șantier” (20270402a); nicio scriere
+    expect(c.st.rpc.filter(x => x.fn !== 'fn_executie_jurnal_stare')).toEqual([])
+    expect(c.st.rpc.filter(x => x.fn === 'fn_executie_jurnal_stare')).toEqual([{ fn: 'fn_executie_jurnal_stare', args: { p_proiect: 1 } }])
   })
 
   it(`semnalul de risc apare doar când proiectul a trecut de 70% decontat`, async () => {

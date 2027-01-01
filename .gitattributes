@@ -347,3 +347,7 @@ supabase/migrations/20270328a_executie_plan_echipe.sql text eol=lf
 supabase/revenire/20270328a_executie_plan_echipe_ROLLBACK.sql text eol=lf
 supabase/tests/20270328a_* text eol=lf
 supabase/tests/pglite/20270328a_executie_plan_echipe_local.mjs text eol=lf
+supabase/migrations/20270402a_executie_jurnal_santier.sql text eol=lf
+supabase/revenire/20270402a_executie_jurnal_santier_ROLLBACK.sql text eol=lf
+supabase/tests/20270402a_* text eol=lf
+supabase/tests/pglite/20270402a_executie_jurnal_santier_local.mjs text eol=lf

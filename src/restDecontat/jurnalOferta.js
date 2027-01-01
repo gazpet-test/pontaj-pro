@@ -61,7 +61,14 @@ export function tipLucrare(numeDeviz) {
   s = (i < 0 ? cuv : cuv.slice(0, i)).join(' ').replace(/[ -]*(?:\btr\.?|\btronson)$/i, '').replace(/[ ,;:-]+$/, '').trim()
   return s || '(fără nume)'
 }
-const cheieTip = s => norm(s)
+/** cheia de grupare pe tipul lucrării (O SINGURĂ definiție: totalurile directe și cele cu indirecte grupează la fel, L19) */
+export const cheieTip = s => norm(s)
+/** valoarea în bani (întreg) a unei sume în lei: regula UNICĂ de rotunjire a totalurilor (fiecare articol rotunjit la bani, apoi adunat) */
+export const bani = v => (v == null || !Number.isFinite(v) ? 0 : Math.round(v * 100))
+/** diferențele dintre totalul afișat (suma valorilor rotunjite pe articol) și suma nerotunjită, la nivel de ban */
+export const diferenteRotunjire = (afisat, exact) => Object.keys(exact)
+  .filter(k => Math.round(exact[k] * 100) !== afisat[k])
+  .map(k => ({ camp: k, afisat: afisat[k] / 100, nerotunjit: rot2(exact[k]) }))
 
 /** indexul ofertelor: pe codul devizului (unic) și pe (obiect, capitol); dublurile de cod = problemă, devizul nu se folosește */
 export function indexOferte(oferte) {
@@ -200,9 +207,13 @@ export function sfarsitLuna(an, luna) {
  * comparaLaData({ oferte, legare, situatii, modificari, data }) → { data, articole, liste, totaluri, probleme, complet }
  *   oferte      = rezultatele ofertaDinRanduri / parseOfertaDoclib;
  *   legare      = rezultatul legaJurnalOferta;
- *   situatii    = rezultatele parseSituatieF3 (cu `devize[].luna / an / linii`, `complet`, `probleme`), opțional cu `eticheta`;
+ *   situatii    = rezultatele parseSituatieF3 (cu `devize[].luna / an / linii`, `complet`, `probleme`), opțional cu `eticheta`; o linie cu
+ *                 `cheie` (situațiile confirmate în ERP) se leagă direct pe cheia articolului, dacă ea există în ofertă;
  *   modificari  = null (revizuit din coloanele jurnalului) SAU [{ cheie | (obiect_cod, deviz_cod, cod, nr), cantitate (cu semn: NR −, NCS +),
  *                 tip: 'NR' | 'NCS' | 'AA', um (opțional; lipsă = UM-ul ofertei) }] din ERP (tablou gol = ERP-ul spune că nu sunt modificări);
+ *                 cantitate null + `motiv` = sursele nu se pot separa pe acea cheie → revizuitul articolului e NECUNOSCUT, cu motivul scris;
+ *                 situațiile: o linie cu `cheie` se leagă DOAR pe ea (cheie absentă din ofertă = nelegată, articolele cu același cod incerte);
+ *   totalurile: fiecare valoare pe articol rotunjită la bani, totalurile = suma lor (diferențele față de suma nerotunjită, listate);
  *   data        = 'AAAA-LL-ZZ'.
  */
 export function comparaLaData({ oferte, legare, situatii = [], modificari = null, data }) {
@@ -248,7 +259,14 @@ export function comparaLaData({ oferte, legare, situatii = [], modificari = null
         // orice linie se leagă (și cele marcate „diverse” / „os” de cititorul F3 după denumire): cu articol în ofertă = decontat; fără = listată
         const tip = l.tip_rand && l.tip_rand !== 'articol' ? l.tip_rand : null
         const nelegat = motiv => decontat_nelegat.push({ situatie: et, deviz_cod: l.deviz_cod, nr: l.nr, cod: l.cod, um: l.um, cantitate: l.cantitate, tip_rand: l.tip_rand ?? null, motiv })
-        const g = gaseste(l.obiect_cod, l.deviz_cod, l.cod, l.nr)
+        // linia care poartă cheia articolului din bază (situațiile confirmate în ERP) se leagă DOAR pe ea; altfel după obiect / deviz / cod.
+        // Cheia explicită absentă din oferta curentă (ofertă înlocuită, articol renumerotat) = linia rămâne NELEGATĂ: nu se mută pe alt
+        // articol cu același cod (decontatul ar trece pe alt articol); articolele cu același cod în deviz devin incerte (L09 / L18).
+        const g = l.cheie
+          ? (peCheie.has(l.cheie) ? { x: peCheie.get(l.cheie) }
+            : { motiv: `cheia articolului din situație (${l.cheie}) nu mai există în oferta curentă — linia nu se mută pe alt articol`,
+                candidati: peCheie0.get(cheieClient(l.obiect_cod, l.deviz_cod, l.cod, null)) || [] })
+          : gaseste(l.obiect_cod, l.deviz_cod, l.cod, l.nr)
         // linia există, dar nu se poate aduna: fiecare articol pe care l-ar putea privi devine incert (altfel ar părea nedecontat, L18)
         const inPerioada = !d.luna || !d.an || sfarsitLuna(d.an, d.luna) <= data
         const marcheaza = (xs, motiv) => { if (inPerioada) for (const x of xs) adauga(decIncert, x.a.cheie, `${et}: ${motiv}`) }
@@ -281,7 +299,8 @@ export function comparaLaData({ oferte, legare, situatii = [], modificari = null
       const x = m.cheie ? peCheie.get(m.cheie) : gaseste(m.obiect_cod, m.deviz_cod, m.cod, m.nr).x
       const tip = String(m.tip || '').trim().toUpperCase()
       const f = x ? (m.um == null || m.um === '' ? 1 : factorUm(m.um, x.a.um)) : null
-      const deCe = !x ? 'fără articol în ofertă' : !Number.isFinite(m.cantitate) ? 'fără cantitate' : !['NR', 'NCS', 'AA'].includes(tip) ? `tip necunoscut („${m.tip ?? ''}”)` : f == null ? `UM fără conversie sigură („${m.um}” → „${x.a.um}”)` : null
+      // cantitatea lipsă cu motivul dat de server (ex. sursele NR / NCS / AA nu se pot separa pe cheie) = motivul lui, spus omului
+      const deCe = !x ? 'fără articol în ofertă' : !Number.isFinite(m.cantitate) ? (m.motiv ? `nu se poate separa pe surse: ${m.motiv}` : 'fără cantitate') :!['NR', 'NCS', 'AA'].includes(tip) ? `tip necunoscut („${m.tip ?? ''}”)` : f == null ? `UM fără conversie sigură („${m.um}” → „${x.a.um}”)` : null
       if (deCe) { mod_nelegate.push({ ...m, motiv: deCe }); if (x) adauga(modNecunoscut, x.a.cheie, `modificare din ERP ${deCe}`); continue }
       const v = mod.get(x.a.cheie) || { nr: 0, ncs: 0, aa: 0, f: 1 }
       v.f = Math.min(v.f, f)
@@ -363,15 +382,19 @@ export function comparaLaData({ oferte, legare, situatii = [], modificari = null
     decontat_nelegat, modificari_nelegate: mod_nelegate,
     jurnal_de_verificat: (legare?.articole || []).filter(j => j.legatura?.nivel === 'de_verificat').map(j => ({ rand: j.rand, cod: j.cod, um: j.um, stadiu: j.stadiu_text, motiv: j.legatura.motiv, lucrat: sumaZile(j) })),
   }
-  // totalurile certe (valoare_*) și cele ale articolelor incerte (valoare_*_incert), niciodată amestecate
+  // totalurile certe (valoare_*) și cele ale articolelor incerte (valoare_*_incert), niciodată amestecate.
+  // O SINGURĂ regulă de rotunjire: fiecare valoare pe articol se rotunjește la bani, iar orice total (tronson, tip, proiect) = suma acestor
+  // valori (în bani întregi) → totalul proiectului = suma rândurilor afișate. Unde suma nerotunjită ar da alt ban, diferența e listată în
+  // `diferente_rotunjire` (ecranul o spune), nu ascunsă.
   const CAMPURI_VAL = ['valoare_revizuita', 'valoare_lucrata_in_limita', 'valoare_decontata', 'valoare_nefacturata', 'valoare_renuntat_lucrat', 'valoare_peste_revizuit']
   const totalPe = cheie => {
     const m = new Map()
     for (const r of articole) {
       const k = cheie(r)
-      if (!m.has(k.id)) m.set(k.id, { ...k, articole: 0, fara_jurnal: 0, incerte: 0, ...Object.fromEntries(CAMPURI_VAL.flatMap(c => [[c, 0], [`${c}_incert`, 0]])) })
-      const t = m.get(k.id)
-      const add = (camp, v) => { t[r.incert ? `${camp}_incert` : camp] += v }
+      const zero = () => Object.fromEntries(CAMPURI_VAL.flatMap(c => [[c, 0], [`${c}_incert`, 0]]))
+      if (!m.has(k.id)) m.set(k.id, { t: { ...k, articole: 0, fara_jurnal: 0, incerte: 0 }, b: zero(), x: zero() })
+      const { t, b, x } = m.get(k.id)
+      const add = (camp, v) => { const c = r.incert ? `${camp}_incert` : camp; b[c] += bani(v); x[c] += v }
       t.articole++
       if (r.jurnal_rand == null) t.fara_jurnal++
       if (r.incert) t.incerte++
@@ -384,7 +407,7 @@ export function comparaLaData({ oferte, legare, situatii = [], modificari = null
         add('valoare_peste_revizuit', valoare(r.lucrat_peste_revizuit, r.pret_unitar))
       }
     }
-    return [...m.values()].map(t => ({ ...t, ...Object.fromEntries(Object.entries(t).filter(([k]) => k.startsWith('valoare_')).map(([k, v]) => [k, rot2(v)])) }))
+    return [...m.values()].map(({ t, b, x }) => ({ ...t, ...Object.fromEntries(Object.entries(b).map(([k, v]) => [k, v / 100])), diferente_rotunjire: diferenteRotunjire(b, x) }))
   }
   const totaluri = {
     pe_tronson: totalPe(r => ({ id: parteCheie(r.obiect_cod), obiect_cod: r.obiect_cod, obiect_nume: r.obiect_nume })),
