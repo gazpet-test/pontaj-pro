@@ -9,15 +9,20 @@
 // prezenți (cu nume, doar în filă), Suduri și respingeri pe lucrare / tronson / echipă (la cerere, buton: citire completă), Aprovizionare
 // (comenzi + cereri + materiale primite, fiecare cu eroarea ei). Ordinea: Contract, Oameni, Utilaje, Alerte, Progres, Suduri, Aprovizionare,
 // Vreme, Raport, Alimentări (situațiile după Contract, autorizațiile după Oameni).
+// Pasul 3: sus un singur rând „Date vechi” (raport / utilaje / vreme peste prag, cu data ultimei actualizări) și avertizarea de ploaie pe 3 zile
+// (tvVreme.js; prognoza lipsă / veche / incompletă nu devine „fără ploaie”); la fiecare comandă deschisă, materialele comandate
+// (pliate, citite complet doar la deschidere, primit din comandat, fără prețuri). Pe televizor ajunge doar avertizarea de ploaie.
 // ════════════════════════════════════════════════════════════════
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { iconMeteo, vremeRo } from '../Meteo.jsx'
 import { citesteTot, combinaCuVechi, slideuriPicate, mesajOameniZero } from './tvDate.js'
 import { textSuduri, textLungime } from './tvProgres.js'
-import { fmtZiScurt } from './tvComenzi.js'
+import { fmtZiScurt, materialeComanda, citesteMaterialeComanda, MESAJ_FARA_TERMEN } from './tvComenzi.js'
+import { avertizarePloaie, fmtMoment, fmtZiRo, PRAG_PROB_PLOAIE, PRAG_MM_CU_PROB, PRAG_MM_SIGUR } from './tvVreme.js'
+import { ziBucuresti, zileRamase } from '../adminAlerte.js'
 import { culoareTermen } from './tvRotatie.js'
 import { poateDeschideTv, CHEIE_MODUL_TV } from './dashboardVizibilitate.js'
-import { MESAJ_CONTRACT_GOL, MESAJ_FARA_DATA_FACTURA, MESAJ_AUT_NEVERIFICAT, ZILE_EXPIRARE, ZILE_PREZENTA, etichetaAct } from './dashFila.js'
+import { MESAJ_CONTRACT_GOL, MESAJ_FARA_DATA_FACTURA, MESAJ_AUT_NEVERIFICAT, ZILE_EXPIRARE, ZILE_PREZENTA, PRAG_UTILAJE_ZILE, etichetaAct, randDateVechi } from './dashFila.js'
 import {
   citesteSuduri, calculeazaSuduri, construiesteExcelEchipe, numeFisierExcel, textAcoperire, textProcent, textProgres, METODA_IMPLICITA, NOTA_ECHIPA, PRAG_CONTROLATE,
 } from './dashSuduri.js'
@@ -45,6 +50,7 @@ const ora = ms => new Date(ms).toLocaleTimeString('ro-RO', { timeZone: 'Europe/B
 
 export const REIMPROSPATARE_FILA_MS = 5 * 60 * 1000
 export const TIMEOUT_FILA_MS = 90000
+export const CEAS_FILA_MS = 60000            // ceasul ecranului (zilele prognozei, ploaia, „Date vechi”)
 
 // ---- Cardul: titlu + conținut sau eroarea LUI (nu golește celelalte carduri) ----
 function Card({ id, titlu, r, lat = false, children }) {
@@ -76,17 +82,20 @@ function CardOameni({ r }) {
 }
 
 const STARE_UTILAJ = { defect: 'defect', service: 'în service', deep_sleep: 'deep sleep', necunoscut: 'stare necunoscută' }
-function CardUtilaje({ r }) {
-  return <Card id="utilaje" titlu="🚜 Utilaje" r={r}>{d => !d.total ? <Gol>Nicio listă de utilaje în rapoartele de lucru ale șantierului.</Gol> : (<>
+// vechimea listei se socotește pe ziua CURENTĂ a ecranului (azi din ceas), nu pe ziua citirii
+function CardUtilaje({ r, azi }) {
+  return <Card id="utilaje" titlu="🚜 Utilaje" r={r}>{d => { if (!d.total) return <Gol>Nicio listă de utilaje în rapoartele de lucru ale șantierului.</Gol>
+    const vz = d.dinData && azi ? (zileRamase(azi, String(d.dinData).slice(0, 10)) ?? d.vechimeZile) : d.vechimeZile
+    return (<>
     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
       <Cutie n={d.functional} et="bune" cul={G.green} /><Cutie n={d.defect} et="defecte" cul={G.red} /><Cutie n={d.service} et="în service" cul={G.yellow} />
       <Cutie n={d.deep_sleep} et="deep sleep" cul={G.muted} />{d.necunoscut ? <Cutie n={d.necunoscut} et="stare necunoscută" cul={G.yellow} /> : null}
     </div>
     {d.probleme.map((u, i) => <div key={i} style={S.rand}><span style={S.st}>{u.nume}</span><span style={{ ...S.st, color: u.stare === 'defect' ? G.red : G.yellow }}>{STARE_UTILAJ[u.stare]}{u.motiv ? `: ${u.motiv}` : ''}</span></div>)}
-    {d.vechimeZile > 3
-      ? <div data-utilaje-vechi="1" style={{ fontSize: 12, color: G.yellow, marginTop: 8 }}>⚠ Lista e din raportul din {fmtZiScurt(d.dinData)} ({d.vechimeZile} zile în urmă); poate nu mai e la zi.</div>
+    {vz > PRAG_UTILAJE_ZILE
+      ? <div data-utilaje-vechi="1" style={{ fontSize: 12, color: G.yellow, marginTop: 8 }}>⚠ Lista e din raportul din {fmtZiScurt(d.dinData)} ({vz} zile în urmă); poate nu mai e la zi.</div>
       : <div style={{ ...S.mic, marginTop: 8 }}>Din raportul de lucru din {fmtZi(d.dinData)} și starea din Logistică.</div>}
-  </>)}</Card>
+  </>) }}</Card>
 }
 
 const CUL_PRIOR = { critical: G.red, week: G.yellow, attention: G.muted }
@@ -131,18 +140,18 @@ function Sectiune({ id, titlu, r, children }) {
     </div>
   )
 }
-function CardAprovizionare({ comenzi, cereri, magazie }) {
+function CardAprovizionare({ comenzi, cereri, magazie, client, azi }) {
   return (
     <section data-card="aprovizionare" style={{ ...S.card, gridColumn: '1 / -1' }}>
       <div style={S.titlu}>🛒 Aprovizionare</div>
-      <Sectiune id="comenzi" titlu="Comenzi către furnizori" r={comenzi}>{d => <ContinutComenzi d={d} />}</Sectiune>
+      <Sectiune id="comenzi" titlu="Comenzi către furnizori" r={comenzi}>{d => <ContinutComenzi d={d} client={client} azi={azi} />}</Sectiune>
       <Sectiune id="cereri" titlu="Cereri de pe șantier" r={cereri}>{d => <ContinutCereri d={d} />}</Sectiune>
       <Sectiune id="magazie" titlu="Materiale primite (14 zile)" r={magazie}>{d => <ContinutMagazie d={d} />}</Sectiune>
     </section>
   )
 }
 
-function ContinutComenzi({ d }) {
+function ContinutComenzi({ d, client, azi }) {
   return (<>
     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
       <Cutie n={d.sumar.in_aprobare} et="în aprobare" cul={G.yellow} /><Cutie n={d.sumar.emisa} et="comandate, în așteptare" cul={G.blue} />
@@ -150,12 +159,64 @@ function ContinutComenzi({ d }) {
       <Cutie n={d.sumar.receptionate30} et="recepționate / în stoc (emise în ultimele 30 de zile)" cul={G.green} />
     </div>
     {!d.lista.length ? <Gol>Nicio comandă deschisă către furnizori.</Gol> : d.lista.map(c => (
-      <div key={c.id} data-comanda={c.id} style={S.rand}>
-        <span style={S.st}><b>{c.numar}</b> · {c.furnizor}{c.data ? ` · ${fmtZi(c.data)}` : ''}{c.servicii ? ' · servicii' : ''}</span>
-        <span style={{ ...S.st, color: c.intarziata ? G.red : G.muted }}>{c.stadiu} · {c.intarziata ? `întârziată ${c.zileIntarziere} ${c.zileIntarziere === 1 ? 'zi' : 'zile'} (livrare ${fmtZiScurt(c.livrare)})` : c.livrare ? `livrare estimată ${fmtZi(c.livrare)}` : 'fără termen de livrare'}</span>
+      <div key={c.id} data-comanda={c.id} style={{ ...S.rand, flexDirection: 'column', gap: 4 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
+          <span style={S.st}><b>{c.numar}</b> · {c.furnizor}{c.data ? ` · ${fmtZi(c.data)}` : ''}{c.servicii ? ' · servicii' : ''}</span>
+          <span style={{ ...S.st, color: c.intarziata ? G.red : c.livrare ? G.muted : G.yellow, fontWeight: c.livrare ? 400 : 700 }}>{c.stadiu} · {c.intarziata ? `întârziată ${c.zileIntarziere} ${c.zileIntarziere === 1 ? 'zi' : 'zile'} (livrare ${fmtZiScurt(c.livrare)})` : c.livrare ? `livrare estimată ${fmtZi(c.livrare)}` : MESAJ_FARA_TERMEN}</span>
+        </div>
+        <MaterialeComanda comandaId={c.id} client={client} azi={azi} />
       </div>
     ))}
   </>)
+}
+
+// Materialele comandate (reperele comenzii): pliate implicit; se citesc COMPLET (pe pagini) abia când omul le deschide, la fiecare deschidere.
+// Un răspuns venit după închidere / altă comandă / demontare nu se aplică (L24); eroarea rămâne aici, cu „Reîncearcă” (L18). Fără prețuri.
+const fmtCant = v => fmtNr(v, 3)
+function MaterialeComanda({ comandaId, client, azi }) {
+  const [st, setSt] = useState({ deschis: false, stare: 'inchis', linii: null, eroare: null })
+  const gen = useRef(0)
+  useEffect(() => { gen.current++; setSt({ deschis: false, stare: 'inchis', linii: null, eroare: null }); return () => { gen.current++ } }, [comandaId, client])
+  const citeste = useCallback(async () => {
+    if (!client) return
+    const g = ++gen.current
+    setSt({ deschis: true, stare: 'incarca', linii: null, eroare: null })
+    try {
+      const linii = await citesteMaterialeComanda(client, comandaId)
+      if (g !== gen.current) return
+      setSt({ deschis: true, stare: 'ok', linii, eroare: null })
+    } catch (e) {
+      if (g !== gen.current) return
+      setSt({ deschis: true, stare: 'eroare', linii: null, eroare: e?.code ? `cod ${e.code}` : (e?.message || 'citire nereușită') })
+    }
+  }, [client, comandaId])
+  const comuta = () => { if (st.deschis) { gen.current++; setSt({ deschis: false, stare: 'inchis', linii: null, eroare: null }) } else citeste() }
+  const m = st.stare === 'ok' ? materialeComanda(st.linii, comandaId, azi) : null
+  return (
+    <div data-materiale={comandaId} style={{ minWidth: 0 }}>
+      <button type="button" data-deschide-materiale={comandaId} aria-expanded={st.deschis} onClick={comuta} style={{ ...S.btn, padding: '2px 10px', fontSize: 12 }}>{st.deschis ? '▾' : '▸'} Materiale comandate</button>
+      {st.stare === 'incarca' && <div style={{ ...S.mic, marginTop: 4 }}>Se citesc materialele…</div>}
+      {st.stare === 'eroare' && <div data-materiale-eroare={comandaId} style={{ fontSize: 12, color: G.yellow, marginTop: 4 }}>⚠ Materialele nu s-au putut citi ({st.eroare}). <button type="button" onClick={citeste} style={{ ...S.btn, padding: '1px 8px', fontSize: 12 }}>Reîncearcă</button></div>}
+      {m && (!m.lista.length ? <div style={{ ...S.mic, marginTop: 4 }}>Comanda nu are materiale trecute.</div> : (
+        <div style={{ marginTop: 4 }}>
+          <div style={{ ...S.mic, marginBottom: 2 }}>{m.lista.length} {m.lista.length === 1 ? 'reper' : 'repere'} · {m.complete} {m.complete === 1 ? 'primit complet' : 'primite complet'}{m.faraTermen ? <b style={{ color: G.yellow }}> · {m.faraTermen} {MESAJ_FARA_TERMEN}</b> : ''}</div>
+          {m.lista.map(x => (
+            <div key={x.id} data-material={x.id} style={{ ...S.rand, fontSize: 12, padding: '4px 0' }}>
+              <span style={S.st}>{x.denumire}</span>
+              <span style={{ ...S.st, textAlign: 'right' }}>
+                <span data-primit={x.id} style={{ color: x.complet ? G.green : x.primit > 0 ? G.yellow : G.muted }}>
+                  {x.comandat == null ? 'cantitate necompletată' : x.primit == null ? `comandat ${fmtCant(x.comandat)} ${x.um} · nicio recepție înregistrată` : `primit ${fmtCant(x.primit)} din ${fmtCant(x.comandat)} ${x.um}`}
+                </span>
+                {' · '}
+                {x.faraTermen ? <b data-fara-termen={x.id} style={{ color: G.yellow }}>{MESAJ_FARA_TERMEN}</b>
+                  : <span style={{ color: x.depasit ? G.red : G.muted, fontWeight: x.depasit ? 700 : 400 }}>{x.depasit ? `termen depășit (${fmtZi(x.termen)})` : `termen ${fmtZi(x.termen)}`}</span>}
+              </span>
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  )
 }
 
 function ContinutCereri({ d }) {
@@ -177,12 +238,48 @@ function CardAlimentari({ r }) {
   </>)}</Card>
 }
 
-function CardVremea({ r }) {
-  return <Card id="vremea" titlu="🌤 Vremea" r={r}>{m => !m?.curent ? <Gol>Vremea nu e urmărită pentru acest șantier (bifa „Meteo” din Execuție).</Gol> : (<>
-    <div style={{ fontSize: 22, fontWeight: 800 }}>{iconMeteo(m.curent.icon)} {Math.round(m.curent.temp)}° <span style={{ fontSize: 13, fontWeight: 400, color: G.muted }}>{vremeRo(m.curent.vreme)} · vânt {Math.round(m.curent.vant_kph || 0)} km/h</span></div>
-    {(m.prognoza || []).slice(1, 4).map(z => <div key={z.data} style={S.rand}><span>{fmtZi(z.data)}</span><span>{iconMeteo(z.icon)} {Math.round(z.min)}° / {Math.round(z.max)}° · ploaie {z.prob ?? 0}%</span></div>)}
-    {(m.alerte || []).length > 0 && <div style={{ fontSize: 12, color: G.yellow, marginTop: 6 }}>⚠ {m.alerte.map(a => a.titlu).join(' · ')}</div>}
-  </>)}</Card>
+// Vremea: acum + următoarele 3 zile (după dată), cu ploaia în % și mm și rafalele; dedesubt concluzia (plouă / nu plouă / nu se poate spune)
+const CUL_PLOAIE = { ploaie: G.blue, fara: G.green, necunoscut: G.yellow }
+const fmtMm = v => `${fmtNr(v, 1)} mm`
+function CardVremea({ r, acumMs }) {
+  return <Card id="vremea" titlu="🌤 Vremea" r={r}>{m => {
+    if (!m) return <Gol>Vremea nu e urmărită pentru acest șantier (bifa „Meteo” din Execuție).</Gol>
+    const p = avertizarePloaie(m, new Date(acumMs ?? Date.now()))
+    return (<>
+      {m.curent && <div style={{ fontSize: 22, fontWeight: 800, overflowWrap: 'anywhere' }}>{iconMeteo(m.curent.icon)} {Math.round(m.curent.temp)}° <span style={{ fontSize: 13, fontWeight: 400, color: G.muted }}>{vremeRo(m.curent.vreme)} · vânt {Math.round(m.curent.vant_kph || 0)} km/h</span></div>}
+      {p.zile.map(z => (
+        <div key={z.data} data-zi-prognoza={z.data} style={S.rand}>
+          <span style={S.st}><b style={{ textTransform: 'capitalize' }}>{z.numeZi}</b> {fmtZi(z.data)}</span>
+          {z.lipsa ? <span style={{ ...S.st, color: G.yellow }}>lipsește din prognoză</span> : (
+            <span style={{ ...S.st, textAlign: 'right' }}>
+              {iconMeteo(z.icon)} {z.min != null ? Math.round(z.min) : '—'}° / {z.max != null ? Math.round(z.max) : '—'}°{z.vreme ? ` · ${vremeRo(z.vreme)}` : ''}
+              <br /><span style={{ color: z.ploua ? G.blue : z.ploua == null ? G.yellow : G.muted, fontWeight: z.ploua ? 700 : 400 }}>
+                ploaie {z.prob != null ? `${Math.round(z.prob)}%` : '—'} · {z.precip_mm != null ? fmtMm(z.precip_mm) : '— mm'}</span>
+              {z.rafale_kph != null && <span style={S.mic}> · rafale {Math.round(z.rafale_kph)} km/h</span>}
+            </span>)}
+        </div>
+      ))}
+      {p.mesaj && <div data-ploaie-stare={p.stare} style={{ fontSize: 13, fontWeight: 700, color: CUL_PLOAIE[p.stare] || G.yellow, marginTop: 8 }}>{p.stare === 'fara' ? '✓' : p.stare === 'ploaie' ? '🌧' : '⚠'} {p.mesaj}</div>}
+      {p.nota && <div style={{ fontSize: 12, color: G.yellow, marginTop: 4 }}>⚠ {p.nota}</div>}
+      <div style={{ ...S.mic, marginTop: 6 }}>Plouă = probabilitate de cel puțin {PRAG_PROB_PLOAIE}% și cel puțin {PRAG_MM_CU_PROB} mm, sau cel puțin {PRAG_MM_SIGUR} mm.</div>
+      {/* prognoza nu are oră proprie: doar ziua în care a fost luată; ora (actualizat_la) e a vremii curente */}
+      <div data-vreme-surse="1" style={{ ...S.mic, marginTop: 2 }}>Prognoza din {p.dataPrognoza ? fmtZiRo(p.dataPrognoza) : '— (fără dată)'}.{m.curent ? ` Vremea actuală: ${m.actualizat_la ? `actualizată ${fmtMoment(m.actualizat_la)}` : 'fără oră de actualizare'}.` : ''}</div>
+      {(m.alerte || []).length > 0 && <div style={{ fontSize: 12, color: G.yellow, marginTop: 6 }}>⚠ {m.alerte.map(a => a.titlu).join(' · ')}</div>}
+    </>)
+  }}</Card>
+}
+
+// Avertizarea de ploaie sus în pagină: DOAR când plouă în următoarele 3 zile (restul stărilor se spun în cardul Vremea)
+function AvertizarePloaie({ r, acumMs }) {
+  if (!r?.ok || !r.date) return null
+  const p = avertizarePloaie(r.date, new Date(acumMs ?? Date.now()))
+  if (p.stare !== 'ploaie') return null
+  return (
+    <div data-avertizare-ploaie="1" style={{ background: '#0E2A47', border: `1px solid ${G.blue}`, borderRadius: 10, padding: '10px 14px', marginBottom: 14, fontSize: 14, fontWeight: 700, color: '#CFE6FF', overflowWrap: 'anywhere' }}>
+      🌧 {p.mesaj}
+      {p.nota && <div style={{ fontSize: 12, fontWeight: 400, color: G.yellow, marginTop: 4 }}>⚠ {p.nota}</div>}
+    </div>
+  )
 }
 
 function CardRaport({ r, ieri }) {
@@ -437,7 +534,7 @@ function useAccesTv(client, isOwner) {
   return poateDeschideTv({ isOwner, randuriAcces: randuri })
 }
 
-export default function DashboardLucrare({ proiect, client, isOwner = false, onDeschideFila = null, reimprospatareMs = REIMPROSPATARE_FILA_MS, timeoutMs = TIMEOUT_FILA_MS }) {
+export default function DashboardLucrare({ proiect, client, isOwner = false, onDeschideFila = null, reimprospatareMs = REIMPROSPATARE_FILA_MS, timeoutMs = TIMEOUT_FILA_MS, ceasMs = CEAS_FILA_MS }) {
   const esteOwner = isOwner === true
   const proiectId = proiect?.id ?? null
   const proiectRef = useRef(proiect)
@@ -447,6 +544,10 @@ export default function DashboardLucrare({ proiect, client, isOwner = false, onD
   const gen = useRef(0)
   const incarcaRef = useRef(null)
   const poateTv = useAccesTv(client, isOwner)
+  // ceasul CURENT (tick la ceasMs, implicit 1 minut, oprit la demontare): zilele prognozei, avertizarea de ploaie și rândul „Date vechi”
+  // se socotesc pe el, nu pe ora ultimei citiri — o citire blocată nu înghețează „fără ploaie” peste miezul nopții
+  const [acumCeas, setAcumCeas] = useState(() => Date.now())
+  useEffect(() => { setAcumCeas(Date.now()); const t = setInterval(() => setAcumCeas(Date.now()), ceasMs); return () => clearInterval(t) }, [ceasMs])
 
   useEffect(() => {
     if (proiectId == null || !client) return undefined
@@ -498,6 +599,8 @@ export default function DashboardLucrare({ proiect, client, isOwner = false, onD
   if (proiectId == null) return <div style={{ ...S.pagina, ...S.mic }}>Se încarcă proiectul…</div>
   const d = date?.pentru === proiectId ? date.d : null
   const ter = d?.termen
+  const vechi = d ? randDateVechi(d, acumCeas) : null
+  const aziCeas = ziBucuresti(new Date(acumCeas))
   return (
     <div data-dashboard-lucrare={proiectId} style={S.pagina}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 14 }}>
@@ -509,17 +612,19 @@ export default function DashboardLucrare({ proiect, client, isOwner = false, onD
         <button type="button" data-reimprospateaza="1" onClick={reincarca} disabled={stare.incarca} title="Reîmprospătează acum" style={{ ...S.btn, opacity: stare.incarca ? 0.6 : 1 }}>↻</button>
         {poateTv && <a data-buton-tv="1" href={`/tv/${encodeURIComponent(proiectId)}`} target="_blank" rel="noopener noreferrer" style={S.btn}>📺 Deschide pe televizor</a>}
       </div>
+      {vechi && <div data-date-vechi="1" style={{ fontSize: 13, color: G.yellow, background: '#2A2108', border: `1px solid ${G.yellow}55`, borderRadius: 8, padding: '6px 12px', marginBottom: 10, overflowWrap: 'anywhere' }}>⚠ {vechi.text}</div>}
+      <AvertizarePloaie r={d?.meteo} acumMs={acumCeas} />
       <div style={S.grila}>
         <CardContract r={d?.contract} ter={ter} onDeschideFila={onDeschideFila} />
         {esteOwner && <CardSituatii r={d?.situatii} />}
         <CardOameni r={d?.oameni} />
         <CardAutorizatii r={d?.autorizatii} />
-        <CardUtilaje r={d?.utilaje} />
+        <CardUtilaje r={d?.utilaje} azi={aziCeas} />
         <CardAlerte r={d?.alerte} />
         <CardProgres r={d?.tronsoane} />
         <CardSuduri proiect={proiect} client={client} />
-        <CardAprovizionare comenzi={d?.comenzi} cereri={d?.cereri} magazie={d?.magazie} />
-        <CardVremea r={d?.meteo} />
+        <CardAprovizionare comenzi={d?.comenzi} cereri={d?.cereri} magazie={d?.magazie} client={client} azi={aziCeas} />
+        <CardVremea r={d?.meteo} acumMs={acumCeas} />
         <CardRaport r={d?.raport} ieri={d?.ieri} />
         <CardAlimentari r={d?.alimentari} />
       </div>

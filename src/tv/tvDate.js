@@ -278,7 +278,9 @@ export async function citesteTot(client, proiect, acum = new Date(), { fila = fa
   const [oameni, raport, tronsoane, comenzi, cereri, magazie, contract, autorizatii, situatii] =
     await Promise.all([oameniP, raportP, tronsoaneP, comenziP, cereriP, magazieP, contractP, autorizatiiP, situatiiP])
   return {
-    azi, ieri,
+    azi, ieri, acumMs: acum.getTime(),
+    // data ultimului raport de lucru (pentru rândul „Date vechi” din filă); nu e slide: o citire picată se vede deja la utilaje
+    ultimulRaport: ultimRaport.ok ? { ok: true, date: dinData } : ultimRaport,
     termen: { data: proiect.data_termen || null, zile: zileRamase(proiect.data_termen ? String(proiect.data_termen).slice(0, 10) : null, azi) },
     oameni, meteo, raport, alimentari, utilaje, tronsoane, comenzi, cereri, magazie, alerte,
     ...(fila ? { contract, autorizatii } : {}),

@@ -4,6 +4,7 @@
 // Bară fixă sus (proiect, termen, oameni azi, vremea acum, alerte, data + ceas), dedesubt slide-uri
 // care se rotesc singure; după un ciclu complet vin ecranele urgente (ITP / RCA expirat, meteo roșu), grupate, cel mult 3 (tvAlerte.js).
 // Datele se reîmprospătează la 2 minute; la cădere de rețea rămân ultimele date, marcate „vechi”.
+// Sub bară: banda albastră de ploaie pe următoarele 3 zile (tvVreme.js), DOAR când plouă; materialele comenzilor și rândul „date vechi” NU sunt pe televizor.
 // Specificația: docs/proiectare/DASHBOARD_TV_SANTIER.md. Logica: tvRotatie.js + tvDate.js.
 // ════════════════════════════════════════════════════════════════
 import { useState, useEffect, useRef, useMemo } from 'react'
@@ -17,6 +18,7 @@ import {
 import { citesteProiect, citesteTot, combinaCuVechi, slideuriPicate, mesajOameniZero } from './tvDate.js'
 import { TRONSOANE_PE_TV, textSuduri, textLungime } from './tvProgres.js'
 import { fmtZiScurt } from './tvComenzi.js'
+import { avertizarePloaie, fmtZiRo } from './tvVreme.js'
 
 // Temă întunecată, contrast mare (citit de la 3–5 m)
 const G = { bg: '#0B0F14', surface: '#141A22', card: '#1B232D', border: '#2C3744', text: '#F2F6FA', muted: '#A9B6C3', dim: '#7C8A98',
@@ -92,13 +94,17 @@ function SlideAlimentari({ r }) {
   )
 }
 
-function SlideVremea({ r }) {
+// Zilele vin din același helper ca fila și banda de ploaie (avertizarePloaie): următoarele 3 zile DUPĂ DATĂ, pe ceasul curent al ecranului
+// (nu poziția 1–3 din listă); cifră lipsă = „—”, niciodată 0%; sub zile concluzia (plouă / nu plouă / nu se poate spune).
+const CUL_PLOAIE_TV = { ploaie: G.blue, fara: G.green, necunoscut: G.yellow }
+function SlideVremea({ r, acumMs }) {
   if (!r?.ok) return <Eroare r={r} />
   const m = r.date
   if (!m?.curent) return <Gol>Vremea nu e urmărită pentru acest șantier (bifa „Meteo” din Execuție).</Gol>
-  const c = m.curent, zile = (m.prognoza || []).slice(1, 4)
-  const zi = d => new Date(`${d}T12:00:00Z`).toLocaleDateString('ro-RO', { timeZone: 'Europe/Bucharest', weekday: 'long' })
+  const c = m.curent
+  const p = avertizarePloaie(m, new Date(Number.isFinite(acumMs) ? acumMs : Date.now()))
   const cell = { flex: 1, background: G.card, borderRadius: '1.4vh', padding: '2.4vh 1.6vw', textAlign: 'center' }
+  const grade = v => (v != null ? `${Math.round(v)}°` : '—')
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '3vh', flex: 1 }}>
       <div style={{ display: 'flex', gap: '2vw' }}>
@@ -107,17 +113,23 @@ function SlideVremea({ r }) {
           <div style={{ fontSize: '13vh', fontWeight: 900, lineHeight: 1.1 }}>{iconMeteo(c.icon)} {Math.round(c.temp)}°</div>
           <div style={{ fontSize: '3.6vh' }}>{vremeRo(c.vreme)} · vânt {Math.round(c.vant_kph || 0)} km/h{c.rafale_kph >= 40 ? ` (rafale ${Math.round(c.rafale_kph)})` : ''}</div>
         </div>
-        {zile.map(d => (
-          <div key={d.data} style={cell}>
-            <div style={{ fontSize: '3.6vh', ...S.muted, textTransform: 'capitalize' }}>{zi(d.data)}</div>
-            <div style={{ fontSize: '9vh' }}>{iconMeteo(d.icon)}</div>
-            <div style={{ fontSize: '4.4vh', fontWeight: 800 }}>{Math.round(d.min)}° / {Math.round(d.max)}°</div>
-            <div style={{ fontSize: '3vh', color: d.prob >= 50 ? G.blue : G.muted }}>ploaie {d.prob ?? 0}%</div>
+        {p.zile.map(d => (
+          <div key={d.data} data-tv-zi={d.data} style={cell}>
+            <div style={{ fontSize: '3.6vh', ...S.muted, textTransform: 'capitalize' }}>{d.numeZi}</div>
+            {d.lipsa ? <div style={{ fontSize: '3.6vh', color: G.yellow, marginTop: '3vh' }}>lipsește din prognoză</div> : (<>
+              <div style={{ fontSize: '9vh' }}>{iconMeteo(d.icon)}</div>
+              <div style={{ fontSize: '4.4vh', fontWeight: 800 }}>{grade(d.min)} / {grade(d.max)}</div>
+              <div data-tv-ploaie-zi={d.data} style={{ fontSize: '3vh', color: d.ploua ? G.blue : d.ploua == null ? G.yellow : G.muted, fontWeight: d.ploua ? 800 : 400 }}>
+                ploaie {d.prob != null ? `${Math.round(d.prob)}%` : '—'}
+              </div>
+            </>)}
           </div>
         ))}
       </div>
+      {p.mesaj && <div data-tv-ploaie-stare={p.stare} style={{ fontSize: '3vh', fontWeight: 700, color: CUL_PLOAIE_TV[p.stare] || G.yellow }}>{p.mesaj}{p.nota ? ` ${p.nota}` : ''}</div>}
       {(m.alerte || []).length > 0 && <div style={{ ...S.text, color: G.yellow }}>⚠ {m.alerte.map(a => a.titlu).join(' · ')}</div>}
-      <div style={{ fontSize: '2vh', color: G.dim }}>Actualizat la {m.actualizat_la ? ora(m.actualizat_la) : '—'}</div>
+      {/* prognoza nu are oră proprie (doar ziua în care a fost luată); ora e a vremii curente */}
+      <div data-tv-vreme-surse="1" style={{ fontSize: '2vh', color: G.dim }}>Vremea acum: actualizată la {m.actualizat_la ? ora(m.actualizat_la) : '—'} · prognoza din {p.dataPrognoza ? fmtZiRo(p.dataPrognoza) : '—'}</div>
     </div>
   )
 }
@@ -288,11 +300,12 @@ const IN_CURAND = [
   'Consum de motorină față de normă',
 ]
 
-export function construiesteSlideuri(date) {
+// acumMs = ceasul CURENT al ecranului (zilele din slide-ul Vremea se aleg pe el, nu pe ora citirii)
+export function construiesteSlideuri(date, acumMs) {
   const s = [
     { id: 'oameni', titlu: '👷 Oameni pe șantier azi', render: () => <SlideOameni r={date.oameni} />, r: date.oameni },
     { id: 'alimentari', titlu: '⛽ Alimentări azi', render: () => <SlideAlimentari r={date.alimentari} />, r: date.alimentari },
-    { id: 'vremea', titlu: '🌤 Vremea', render: () => <SlideVremea r={date.meteo} />, r: date.meteo },
+    { id: 'vremea', titlu: '🌤 Vremea', render: () => <SlideVremea r={date.meteo} acumMs={acumMs} />, r: date.meteo },
     { id: 'raport', titlu: `📋 Raportul de lucru · ${fmtZi(date.ieri)}`, render: () => <SlideRaport r={date.raport} ieri={date.ieri} />, r: date.raport },
     { id: 'utilaje', titlu: '🚜 Utilaje', render: () => <SlideUtilaje r={date.utilaje} />, r: date.utilaje },
     { id: 'tronsoane', titlu: '📏 Progres pe tronsoane', render: () => <SlideTronsoane r={date.tronsoane} />, r: date.tronsoane },
@@ -369,7 +382,7 @@ export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS, timeou
   // ceasul pentru „date vechi” (o dată pe minut ajunge)
   useEffect(() => { const t = setInterval(() => setAcumMs(Date.now()), 30000); return () => clearInterval(t) }, [])
 
-  const slideuri = useMemo(() => date ? construiesteSlideuri(date) : [], [date])
+  const slideuri = useMemo(() => date ? construiesteSlideuri(date, acumMs) : [], [date, acumMs])
   // ecranele urgente (grupate, cel mult 3) — doar din alerte citite ACUM (alertele nu se păstrează „vechi”)
   const alerteRosii = useMemo(() => alerteCareIntrerup(date?.alerte?.ok ? date.alerte.date.urgente : []), [date])
 
@@ -403,6 +416,9 @@ export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS, timeou
   const m = curent(date.meteo) ? date.meteo.date : null
   const nrUrgente = curent(date.alerte) ? date.alerte.date.nrUrgente : null
   const nrAlerte = curent(date.alerte) ? date.alerte.date.nrTotal : null
+  // ploaia: din ultimul rând de vreme citit (vechimea prognozei o judecă avertizarePloaie, pe ceasul de acum)
+  const pl = date.meteo?.ok && date.meteo.date ? avertizarePloaie(date.meteo.date, new Date(acumMs)) : null
+  const ploaie = pl?.stare === 'ploaie' ? pl : null
   const peAlerta = stare.tip === 'alerta' && alerteRosii.length > 0
   const sl = slideuri[stare.slide] || slideuri[0]
 
@@ -434,6 +450,13 @@ export default function TvSantier({ reimprospatareMs = REIMPROSPATARE_MS, timeou
         </div>
         <Ceas />
       </div>
+
+      {/* Avertizarea de ploaie (următoarele 3 zile): singura noutate a filei care apare și pe televizor; doar când plouă */}
+      {ploaie && (
+        <div data-tv-ploaie="1" style={{ background: '#0E2A47', color: '#CFE6FF', fontSize: '3.6vh', fontWeight: 800, padding: '1.2vh 1.6vw', borderBottom: `0.3vh solid ${G.blue}`, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+          🌧 {ploaie.mesaj}{ploaie.nota && <span style={{ fontSize: '2.4vh', fontWeight: 400, color: G.yellow }}> {ploaie.nota}</span>}
+        </div>
+      )}
 
       {/* Slide sau alertă */}
       {peAlerta ? (

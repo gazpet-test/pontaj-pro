@@ -3,11 +3,66 @@
 import { describe, it, expect } from 'vitest'
 import {
   sumarContract, citesteContract, situatiiNeincasate, autorizatiiLaOameni, citesteAutorizatii, MESAJ_CONTRACT_GOL, ZILE_EXPIRARE, etichetaAct,
+  randDateVechi, PRAG_RAPORT_ZILE, PRAG_UTILAJE_ZILE,
 } from './dashFila.js'
 import { citesteTot } from './tvDate.js'
 import { clientFals } from './tvClientFals.testutil.js'
 
 const AZI = '2026-12-31'
+
+// ---- E. rândul „Date vechi” ----
+describe('randDateVechi', () => {
+  const ACUM = Date.parse('2026-12-31T10:00:00+02:00')
+  const ok = date => ({ ok: true, date })
+  const baza = (extra = {}) => ({
+    azi: AZI, acumMs: ACUM,
+    ultimulRaport: ok('2026-12-30'),
+    utilaje: ok({ total: 2, dinData: '2026-12-30', vechimeZile: 1 }),
+    meteo: ok({ actualizat_la: '2026-12-31T08:00:00+02:00' }),
+    ...extra,
+  })
+  it('totul la zi = niciun rând', () => {
+    expect(randDateVechi(baza())).toBe(null)
+    expect([PRAG_RAPORT_ZILE, PRAG_UTILAJE_ZILE]).toEqual([3, 3])
+  })
+  it('raportul de vineri, luni dimineața (3 zile) nu e vechi; de 4 zile da — raportul și utilajele, un singur rând cu data', () => {
+    expect(randDateVechi(baza({ ultimulRaport: ok('2026-12-28'), utilaje: ok({ total: 2, dinData: '2026-12-28', vechimeZile: 3 }) }))).toBe(null)
+    const r = randDateVechi(baza({ ultimulRaport: ok('2026-12-27'), utilaje: ok({ total: 2, dinData: '2026-12-27', vechimeZile: 4 }) }))
+    expect(r.text).toBe('Date vechi: raportul de lucru și utilajele (ultimul raport din 27.12.2026).')
+    expect(r.elemente.map(e => e.cheie)).toEqual(['raport', 'utilaje'])
+  })
+  it('vremea peste 6 ore / fără dată; toate trei într-un singur rând', () => {
+    expect(randDateVechi(baza({ meteo: ok({ actualizat_la: '2026-12-31T04:00:00+02:00' }) }))).toBe(null)   // exact 6 ore
+    const r = randDateVechi(baza({ ultimulRaport: ok('2026-12-20'), utilaje: ok({ total: 1, dinData: '2026-12-20', vechimeZile: 11 }), meteo: ok({ actualizat_la: '2026-12-31T03:00:00+02:00' }) }))
+    expect(r.text).toBe('Date vechi: raportul de lucru și utilajele (ultimul raport din 20.12.2026) · vremea (ultima actualizare 31.12.2026 03:00).')
+    expect(randDateVechi(baza({ meteo: ok({ actualizat_la: null }) })).text).toBe('Date vechi: vremea (fără dată de actualizare).')
+  })
+  it('P2 r2: socotit pe CEASUL curent, nu pe ora citirii — citirea blocată de ieri nu mai ascunde trecerea de miezul nopții', () => {
+    // citit joi 31.12 la 10:00: raportul de luni 28.12 (3 zile) și vremea de la 08:00 sunt la zi
+    const d = baza({ ultimulRaport: ok('2026-12-28'), utilaje: ok({ total: 2, dinData: '2026-12-28', vechimeZile: 3 }) })
+    expect(randDateVechi(d, ACUM)).toBe(null)
+    // citirile s-au blocat; ceasul ecranului a trecut de miezul nopții (vineri 01.01, 00:01): raportul are 4 zile, vremea 16 ore
+    const r = randDateVechi(d, Date.parse('2027-01-01T00:01:00+02:00'))
+    expect(r.text).toBe('Date vechi: raportul de lucru și utilajele (ultimul raport din 28.12.2026) · vremea (ultima actualizare 31.12.2026 08:00).')
+    // fără ceas dat: rezerva e momentul citirii (compatibil)
+    expect(randDateVechi(d)).toBe(null)
+  })
+  it('citire picată, vreme neurmărită, fără raport sau listă de utilaje goală NU apar ca „vechi”', () => {
+    const pic = { ok: false, eroare: 'cod 500' }
+    expect(randDateVechi(baza({ ultimulRaport: pic, utilaje: pic, meteo: pic }))).toBe(null)
+    expect(randDateVechi(baza({ meteo: ok(null) }))).toBe(null)
+    expect(randDateVechi(baza({ ultimulRaport: ok(null), utilaje: ok({ total: 0, dinData: null, vechimeZile: null }) }))).toBe(null)
+    expect(randDateVechi(baza({ ultimulRaport: ok('2026-12-30'), utilaje: ok({ total: 0, dinData: '2026-12-01', vechimeZile: 30 }) }))).toBe(null)
+  })
+  it('citesteTot dă data ultimului raport și momentul citirii (pentru rând și pentru ploaie)', async () => {
+    const acum = new Date(ACUM)
+    const c = clientFals({ rapoarte_zilnice: st => st.filtre.some(f => f[0] === 'lte') ? { data: '2026-12-22', utilaje_snapshot: [] } : null, meteo_cache: null, logistica_tipuri_documente: [] })
+    const d = await citesteTot(c, { id: 25, site_id: 40 }, acum)
+    expect(d.acumMs).toBe(ACUM)
+    expect(d.ultimulRaport).toEqual({ ok: true, date: '2026-12-22' })
+    expect(randDateVechi(d).text).toBe('Date vechi: raportul de lucru (ultimul raport din 22.12.2026).')
+  })
+})
 
 describe('eticheta actului adițional (r2: fără „Act Act …”)', () => {
   it('numărul care începe deja cu „Act” rămâne cum e; proba inversă: un număr simplu primește „Act”', () => {

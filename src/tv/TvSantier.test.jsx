@@ -10,6 +10,7 @@ import path from 'node:path'
 const fals = vi.hoisted(() => ({ proiect: { id: 25, cod_intern: 'P-25', nume: 'Proiect test', data_termen: '2026-12-31', site_id: 40 }, intarziere: 0, apeluriProiect: 0, inZbor: 0, maxInZbor: 0, erori: {}, agataPrimul: false, date: {} }))
 vi.mock('../lib/supabase.js', () => {
   const from = (tabel) => {
+    ;(fals.citite ||= []).push(tabel)
     const st = { single: false, head: false, gt: null, filtre: [] }
     const b = {
       select: (c, o) => { st.head = o?.head === true; return b }, eq: (k, v) => { st.filtre.push(['eq', k, v]); return b }, lte: (k, v) => { st.filtre.push(['lte', k, v]); return b },
@@ -63,7 +64,7 @@ async function monteaza(reimprospatareMs, timeoutIncarcareMs) {
   curata.push(() => { act(() => root.unmount()); Object.assign(globalThis, vechi) })
   return { text: () => j.window.document.body.textContent, q: sel => j.window.document.querySelector(sel), asteapta }
 }
-const pregateste = () => { fals.proiect = { id: 25, cod_intern: 'P-25', nume: 'Proiect test', data_termen: '2026-12-31', site_id: 40 }; fals.intarziere = 0; fals.apeluriProiect = 0; fals.inZbor = 0; fals.maxInZbor = 0; fals.erori = {}; fals.agataPrimul = false; fals.date = {} }
+const pregateste = () => { fals.proiect = { id: 25, cod_intern: 'P-25', nume: 'Proiect test', data_termen: '2026-12-31', site_id: 40 }; fals.intarziere = 0; fals.apeluriProiect = 0; fals.inZbor = 0; fals.maxInZbor = 0; fals.erori = {}; fals.agataPrimul = false; fals.date = {}; fals.citite = [] }
 // un utilaj pe șantier (din ultimul raport) cu ITP expirat → o urgență
 const cuItpExpirat = () => {
   fals.date = {
@@ -153,6 +154,28 @@ dom('TvSantier — dashboard pe lucrare (31.12.2026)', () => {
     await m2.asteapta(40)
     expect(m2.text()).toContain('Nimeni pontat azi (încă).')
     expect(m2.text()).not.toContain('toți pontați absenți')
+  })
+  it('ploaia: banda albastră doar când plouă în următoarele 3 zile; fără ea când nu plouă sau prognoza lipsește; materialele nu se citesc pe TV', async () => {
+    // prognoza construită pe ziua de azi a României (testul rulează în orice zi); cifrele sunt sintetice
+    const azi = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+    const z = n => new Date(Date.parse(`${azi}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10)
+    const rand = (ploaie) => ({ site_id: 40, curent: { temp: 3, icon: 'cloudy.png', vreme: 'Cloudy', vant_kph: 10 }, alerte: [], actualizat_la: new Date().toISOString(),
+      prognoza: [0, 1, 2, 3].map(n => ({ data: z(n), min: 0, max: 5, icon: 'cloudy.png', vreme: 'Cloudy', prob: ploaie && n === 2 ? 90 : 10, precip_mm: ploaie && n === 2 ? 7 : 0, rafale_kph: 20 })) })
+    pregateste(); fals.date = { meteo_cache: rand(true) }
+    const m = await monteaza(10000)
+    await m.asteapta(40)
+    expect(m.q('[data-tv-ploaie]').textContent).toMatch(/^🌧 Ploaie \S+: pregătiți lucrări în atelier \/ interior\.$/)
+    expect(fals.citite).not.toContain('comenzi_furnizor_linii')
+    expect(m.q('[data-date-vechi]')).toBe(null)
+    pregateste(); fals.date = { meteo_cache: rand(false) }
+    const m2 = await monteaza(10000)
+    await m2.asteapta(40)
+    expect(m2.q('[data-tv-ploaie]')).toBe(null)
+    pregateste(); fals.date = { meteo_cache: { ...rand(false), prognoza: null } }
+    const m3 = await monteaza(10000)
+    await m3.asteapta(40)
+    expect(m3.q('[data-tv-ploaie]')).toBe(null)
+    expect(m3.text()).not.toMatch(/fără ploaie/i)
   })
   it('totul citit (inclusiv numărările de suduri / comenzi): „Actualizat la”, nu „incomplete”', async () => {
     pregateste()

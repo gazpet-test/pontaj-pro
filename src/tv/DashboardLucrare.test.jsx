@@ -137,6 +137,153 @@ dom('DashboardLucrare — fila din Execuție', () => {
   })
 })
 
+// ---- Pasul 3: ploaia pe 3 zile, materialele comenzilor (la deschidere), rândul „Date vechi” ----
+// prognoza e construită pe ziua de azi a României (testul rulează în orice zi); cifrele sunt sintetice
+const aziRo = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+const ziPlus = n => new Date(Date.parse(`${aziRo()}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10)
+const meteoRand = (zile, actualizat_la = new Date().toISOString()) => ({ site_id: 40, curent: { temp: 3, icon: 'cloudy.png', vreme: 'Cloudy', vant_kph: 10 }, alerte: [], actualizat_la,
+  prognoza: [0, 1, 2, 3].map(n => ({ data: ziPlus(n), min: 0, max: 5, icon: 'cloudy.png', vreme: 'Cloudy', rafale_kph: 35, prob: 10, precip_mm: 0, ...(zile[n] || {}) })) })
+const linieCf = (id, extra = {}) => ({ id, comanda_furnizor_id: 3, denumire: `Material test ${id}`, um: 'm', cantitate: 100, cantitate_primita: null, termen_livrare: null, display_order: id, ...extra })
+
+dom('DashboardLucrare — pasul 3 (ploaie, materiale, date vechi)', () => {
+  it('ploaie în 2 din următoarele 3 zile: avertizarea sus + în cardul Vremea, cu % / mm / rafale pe fiecare zi', async () => {
+    const c = clientFals(raspunsuri({ meteo_cache: meteoRand({ 1: { prob: 80, precip_mm: 3 }, 2: { prob: 20, precip_mm: 6 } }) }))
+    const m = await monteaza({ proiect: P25, client: c, isOwner: true, reimprospatareMs: 100000 })
+    await m.asteapta(30)
+    expect(m.q('[data-avertizare-ploaie]').textContent).toMatch(/^🌧 Ploaie \S+ și \S+: pregătiți lucrări în atelier \/ interior\.$/)
+    expect(m.q('[data-ploaie-stare]').getAttribute('data-ploaie-stare')).toBe('ploaie')
+    expect(m.qa('[data-zi-prognoza]').map(x => x.getAttribute('data-zi-prognoza'))).toEqual([ziPlus(1), ziPlus(2), ziPlus(3)])
+    const z1 = m.q(`[data-zi-prognoza="${ziPlus(1)}"]`).textContent
+    expect(z1).toContain('ploaie 80% · 3 mm'); expect(z1).toContain('rafale 35 km/h')
+  })
+  it('fără ploaie (complet, proaspăt): nimic sus, „fără ploaie” doar în card; prognoza veche / incompletă / lipsă: niciodată „fără ploaie”', async () => {
+    const m = await monteaza({ proiect: P25, client: clientFals(raspunsuri({ meteo_cache: meteoRand({}) })), isOwner: true, reimprospatareMs: 100000 })
+    await m.asteapta(30)
+    expect(m.q('[data-avertizare-ploaie]')).toBe(null)
+    expect(m.q('[data-ploaie-stare]').textContent).toBe('✓ Fără ploaie semnificativă în următoarele 3 zile.')
+    const cazuri = [
+      // r2: prognoza luată acum 2 zile (rândul rescris ACUM cu vremea curentă) — vechimea se judecă după data prognozei, nu după actualizat_la
+      [{ ...meteoRand({}), prognoza: [-2, -1, 0, 1, 2, 3].map(n => ({ data: ziPlus(n), min: 0, max: 5, icon: 'cloudy.png', vreme: 'Cloudy', rafale_kph: 35, prob: 10, precip_mm: 0 })) },
+        new RegExp(`^⚠ Prognoza e veche \\(din ${ziPlus(-2).slice(8, 10)}\\.${ziPlus(-2).slice(5, 7)}\\.${ziPlus(-2).slice(0, 4)}\\): nu se poate spune dacă plouă\\.$`)],
+      [meteoRand({ 3: { precip_mm: null } }), /^⚠ Prognoza e incompletă pentru \S+: nu se poate spune dacă plouă\.$/],
+      [{ ...meteoRand({}), prognoza: null }, /^⚠ Prognoza pe următoarele zile lipsește: nu se poate spune dacă plouă\.$/],
+    ]
+    for (const [rand, re] of cazuri) {
+      const mx = await monteaza({ proiect: P25, client: clientFals(raspunsuri({ meteo_cache: rand })), isOwner: true, reimprospatareMs: 100000 })
+      await mx.asteapta(30)
+      expect(mx.q('[data-ploaie-stare]').getAttribute('data-ploaie-stare')).toBe('necunoscut')
+      expect(mx.q('[data-ploaie-stare]').textContent).toMatch(re)
+      expect(mx.q('[data-card="vremea"]').textContent).not.toMatch(/fără ploaie/i)
+      expect(mx.q('[data-avertizare-ploaie]')).toBe(null)
+    }
+  })
+  it('materialele: pliate și NEcitite la deschiderea filei; la deschidere: primit din comandat, „fără termen de livrare” evidențiat, fără prețuri', async () => {
+    const c = clientFals(raspunsuri({ comenzi_furnizor_linii: [
+      linieCf(1, { cantitate_primita: 40, termen_livrare: ziPlus(5) }),
+      linieCf(2, { cantitate: 12.5, um: 'buc' }),
+      linieCf(3, { cantitate_primita: 100, termen_livrare: ziPlus(-3) }),
+      linieCf(4, { comanda_furnizor_id: 99 }),
+    ] }))
+    const m = await monteaza({ proiect: P25, client: c, isOwner: true, reimprospatareMs: 100000 })
+    await m.asteapta(30)
+    const linii = () => c.apeluri.filter(a => a.tabel === 'comenzi_furnizor_linii')
+    expect(linii().length).toBe(0)
+    expect(m.q('[data-deschide-materiale="3"]').getAttribute('aria-expanded')).toBe('false')
+    expect(m.q('[data-material]')).toBe(null)
+    await m.apasa('[data-deschide-materiale="3"]')
+    await m.asteapta(20)
+    expect(linii().length).toBeGreaterThan(0)
+    expect(linii().every(a => a.metoda === 'select' && !/pret/.test(a.coloane) && a.filtre.some(f => f[0] === 'eq' && f[1] === 'comanda_furnizor_id' && f[2] === 3))).toBe(true)
+    expect(m.qa('[data-material]').map(x => x.getAttribute('data-material'))).toEqual(['1', '2', '3'])
+    expect(m.q('[data-primit="1"]').textContent).toBe('primit 40 din 100 m')
+    expect(m.q('[data-primit="2"]').textContent).toBe('comandat 12,5 buc · nicio recepție înregistrată')
+    expect(m.q('[data-primit="3"]').textContent).toBe('primit 100 din 100 m')
+    expect(m.q('[data-fara-termen="2"]').textContent).toBe('fără termen de livrare')
+    expect(m.q('[data-material="3"]').textContent).not.toContain('depășit')      // termen trecut, dar primit tot
+    expect(m.q('[data-materiale="3"]').textContent).toContain('3 repere · 1 primit complet · 1 fără termen de livrare')
+    await m.apasa('[data-deschide-materiale="3"]')                                 // închis la loc
+    expect(m.q('[data-material]')).toBe(null)
+    expect(c.apeluri.every(a => a.metoda === 'select')).toBe(true)
+  })
+  it('materialele: eroarea rămâne la comanda ei (cu Reîncearcă), restul filei e neatins; un răspuns venit după închidere nu se aplică', async () => {
+    let lent = true, eroare = true
+    const c = clientFals(raspunsuri({ comenzi_furnizor_linii: () => (eroare ? { error: { code: '42501' } } : [linieCf(1)]) }),
+      { intarziere: st => pauza(st.tabel === 'comenzi_furnizor_linii' && lent ? 120 : 0) })
+    const m = await monteaza({ proiect: P25, client: c, isOwner: true, reimprospatareMs: 100000 })
+    const pana = async (f, max = 3000) => { for (let t = 0; t < max && !f(); t += 20) await m.asteapta(20); return f() }
+    expect(await pana(() => m.q('[data-deschide-materiale="3"]'))).not.toBe(null)
+    await m.apasa('[data-deschide-materiale="3"]')
+    expect(await pana(() => m.q('[data-materiale-eroare="3"]'))).not.toBe(null)
+    expect(m.q('[data-materiale-eroare="3"]').textContent).toContain('cod 42501')
+    expect(m.q('[data-card-eroare]')).toBe(null)
+    eroare = false
+    await m.apasa('[data-deschide-materiale="3"]')                                 // închide
+    await m.apasa('[data-deschide-materiale="3"]')                                 // redeschide (lent)
+    await m.apasa('[data-deschide-materiale="3"]')                                 // închide înainte de răspuns
+    await m.asteapta(300)
+    expect(m.q('[data-material]')).toBe(null)
+    expect(m.q('[data-deschide-materiale="3"]').getAttribute('aria-expanded')).toBe('false')
+    lent = false
+  })
+  it('date vechi: un singur rând sus cu data ultimului raport (raport + utilaje) și ora vremii; la zi = niciun rând', async () => {
+    const c = clientFals(raspunsuri({
+      rapoarte_zilnice: st => st.filtre.some(f => f[0] === 'lte') ? { data: ziPlus(-10), utilaje_snapshot: [{ cod: 'U1', stare: 'functional' }] } : null,
+      meteo_cache: meteoRand({}, new Date(Date.now() - 9 * 3600000).toISOString()),
+    }))
+    const m = await monteaza({ proiect: P25, client: c, isOwner: true, reimprospatareMs: 100000 })
+    await m.asteapta(30)
+    const zi = ziPlus(-10)
+    expect(m.qa('[data-date-vechi]').length).toBe(1)
+    expect(m.q('[data-date-vechi]').textContent).toMatch(new RegExp(`^⚠ Date vechi: raportul de lucru și utilajele \\(ultimul raport din ${zi.slice(8, 10)}\\.${zi.slice(5, 7)}\\.${zi.slice(0, 4)}\\) · vremea \\(ultima actualizare .+\\)\\.$`))
+    const m2 = await monteaza({ proiect: P25, client: clientFals(raspunsuri({ meteo_cache: meteoRand({}),
+      rapoarte_zilnice: st => st.filtre.some(f => f[0] === 'lte') ? { data: ziPlus(-1), utilaje_snapshot: [{ cod: 'U1', stare: 'functional' }] } : null })), isOwner: true, reimprospatareMs: 100000 })
+    await m2.asteapta(30)
+    expect(m2.q('[data-date-vechi]')).toBe(null)
+  })
+  it('r2 (P2): citirile blocate + trecerea de miezul nopții — zilele, ploaia și „Date vechi” merg pe ceasul ecranului, nu pe ora ultimei citiri', async () => {
+    // doar Date e falsificat (timerele rămân reale): joi 31.12.2026, 23:50 ora României; calendar scris de mână
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-31T23:50:00+02:00') })
+    curata.push(() => vi.useRealTimers())
+    let blocat = false
+    const uscata = ['2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03', '2027-01-04'].map(data => ({ data, min: 0, max: 5, icon: 'cloudy.png', vreme: 'Cloudy', rafale_kph: 20, prob: 10, precip_mm: 0 }))
+    const c = clientFals(raspunsuri({
+      meteo_cache: { site_id: 40, curent: { temp: 3, icon: 'cloudy.png', vreme: 'Cloudy', vant_kph: 10 }, alerte: [], actualizat_la: '2026-12-31T23:30:00+02:00', prognoza: uscata },
+      rapoarte_zilnice: st => st.filtre.some(f => f[0] === 'lte') ? { data: '2026-12-28', utilaje_snapshot: [{ cod: 'U1', stare: 'functional' }] } : null,
+    }), { intarziere: () => (blocat ? new Promise(() => {}) : pauza(0)) })
+    const m = await monteaza({ proiect: P25, client: c, isOwner: true, reimprospatareMs: 100000, ceasMs: 40 })
+    await m.asteapta(60)
+    expect(m.q('[data-ploaie-stare]').getAttribute('data-ploaie-stare')).toBe('fara')
+    expect(m.qa('[data-zi-prognoza]').map(x => x.getAttribute('data-zi-prognoza'))).toEqual(['2027-01-01', '2027-01-02', '2027-01-03'])
+    expect(m.q('[data-date-vechi]')).toBe(null)
+    // de acum citirile nu mai răspund (reîmprospătarea pornită rămâne agățată), iar ceasul trece de miezul nopții: vineri 01.01, 06:00
+    blocat = true
+    await m.apasa('[data-reimprospateaza]')
+    vi.setSystemTime(new Date('2027-01-01T06:00:00+02:00'))
+    await m.asteapta(120)
+    expect(m.q('[data-ploaie-stare]').getAttribute('data-ploaie-stare')).toBe('necunoscut')
+    expect(m.q('[data-ploaie-stare]').textContent).toBe('⚠ Prognoza e veche (din 31.12.2026): nu se poate spune dacă plouă.')
+    expect(m.qa('[data-zi-prognoza]').map(x => x.getAttribute('data-zi-prognoza'))).toEqual(['2027-01-02', '2027-01-03', '2027-01-04'])
+    expect(m.q('[data-card="vremea"]').textContent).not.toMatch(/fără ploaie/i)
+    expect(m.q('[data-date-vechi]').textContent).toBe('⚠ Date vechi: raportul de lucru și utilajele (ultimul raport din 28.12.2026) · vremea (ultima actualizare 31.12.2026 23:30).')
+    expect(m.q('[data-utilaje-vechi]').textContent).toContain('(4 zile în urmă)')
+    // P1: prognoza are doar ziua ei; ora e a vremii curente
+    expect(m.q('[data-vreme-surse]').textContent).toBe('Prognoza din 31.12.2026. Vremea actuală: actualizată 31.12.2026 23:30.')
+  })
+  it('la 390 px: nicio lățime fixă mai mare decât ecranul în stilurile noi (rândurile se rup, textul lung se împarte)', async () => {
+    const c = clientFals(raspunsuri({ meteo_cache: meteoRand({ 1: { prob: 90, precip_mm: 9 } }), comenzi_furnizor_linii: [linieCf(1, { denumire: 'Material test cu o denumire foarte lungă '.repeat(6) })] }))
+    const m = await monteaza({ proiect: P25, client: c, isOwner: true, reimprospatareMs: 100000 })
+    await m.asteapta(30)
+    await m.apasa('[data-deschide-materiale="3"]')
+    await m.asteapta(20)
+    // butoanele scurte („▸ Materiale comandate”, „Reîncearcă”) rămân pe un rând; textele (denumiri, zile, avertizări) se rup
+    for (const el of m.qa('[data-avertizare-ploaie], [data-card="vremea"] *, [data-materiale="3"] *').filter(e => e.tagName !== 'BUTTON')) {
+      const s = el.getAttribute('style') || ''
+      for (const [, px] of s.matchAll(/(?:^|;)\s*(?:width|min-width):\s*(\d+)px/g)) expect(Number(px)).toBeLessThanOrEqual(390)
+      expect(s).not.toMatch(/white-space:\s*nowrap/)
+    }
+  })
+})
+
 // ---- Pasul 2: Contract, Situații (doar owner), Autorizații, Suduri la cerere ----
 const sudIzo = (id, nr, poanson) => ({ id, tronson_id: 1, nr, sufix: '', tip_sudura: 'linie', stare: 'aprobata', poanson })
 function raspunsuriSuduri(extra = {}) {

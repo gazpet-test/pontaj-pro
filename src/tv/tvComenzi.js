@@ -3,6 +3,7 @@
 // Zilele (întârziere, termen depășit) se calculează pe ziua României (ziBucuresti), nu pe ora calculatorului (L17).
 // Stările sunt pe LISTĂ ALBĂ (L18): o stare necunoscută nu e numărată în tăcere la altă categorie.
 import { ziBucuresti, zileRamase } from '../adminAlerte.js'
+import { citesteToate } from '../lib/citireCompleta.js'
 
 // ---- comenzi către furnizori ----
 export const CF_DESCHISE = ['emisa', 'in_tranzit', 'ajunsa']                   // lista „deschise”
@@ -60,6 +61,36 @@ export function sumarComenziFurnizor(randuri, receptionate30, furnizori, azi) {
     lista,
     intarziate: lista.filter(x => x.intarziata).length,
   }
+}
+
+// ---- materialele unei comenzi deschise (comenzi_furnizor_linii) — DOAR în fila din Execuție, citite când omul deschide comanda ----
+// Fără prețuri: se citesc doar denumire, UM, cantitate comandată / primită, termenul de livrare pe reper.
+export const COLOANE_MATERIALE = 'id,comanda_furnizor_id,denumire,um,cantitate,cantitate_primita,termen_livrare,display_order'
+export const MESAJ_FARA_TERMEN = 'fără termen de livrare'
+// cantitate: număr finit sau null (necunoscut ≠ 0, L18)
+const cant = v => (typeof v === 'number' ? (Number.isFinite(v) ? v : null) : typeof v === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(v) ? Number(v) : null)
+/**
+ * @param {Array} linii rândurile comenzi_furnizor_linii citite pentru comandă
+ * @param {number|string} comandaId comanda deschisă (rândurile altei comenzi sunt ignorate)
+ * @param {string} azi 'YYYY-MM-DD' (ziua României)
+ * primit = cantitate_primita (NULL = nicio recepție înregistrată pe reper, NU „0”); depășit = termenul a trecut și nu s-a primit tot
+ */
+export function materialeComanda(linii, comandaId, azi) {
+  const lista = (Array.isArray(linii) ? linii : []).filter(l => l && String(l.comanda_furnizor_id) === String(comandaId)).map(l => {
+    const comandat = cant(l.cantitate), primit = cant(l.cantitate_primita)
+    const termen = ziDin(l.termen_livrare)
+    const complet = comandat != null && primit != null && primit >= comandat
+    const zile = termen ? zileRamase(termen, azi) : null
+    return {
+      id: l.id, denumire: String(l.denumire ?? '').replace(/\s+/g, ' ').trim() || 'reper fără denumire', um: String(l.um ?? '').trim(),
+      comandat, primit, complet, termen, faraTermen: !termen, depasit: !complet && zile != null && zile < 0, ordine: Number.isFinite(Number(l.display_order)) ? Number(l.display_order) : 1e9,
+    }
+  }).sort((a, b) => a.ordine - b.ordine || Number(a.id) - Number(b.id))
+  return { lista, faraTermen: lista.filter(x => x.faraTermen).length, complete: lista.filter(x => x.complet).length }
+}
+// toate reperele comenzii, pe pagini până la pagina goală (plafonul de 1000 de rânduri al serverului nu taie lista, L23); eroarea se aruncă (L18)
+export async function citesteMaterialeComanda(client, comandaId) {
+  return citesteToate(() => client.from('comenzi_furnizor_linii').select(COLOANE_MATERIALE).eq('comanda_furnizor_id', comandaId))
 }
 
 // ---- cererile de pe șantier (comenzi, tip = 'executie') ----
