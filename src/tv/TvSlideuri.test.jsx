@@ -83,6 +83,17 @@ describe('slide-urile noi și cele reparate', () => {
     expect(text(baza({ utilaje: ok(u) }), 'utilaje')).toContain('Lista e din raportul din 20.12')
     expect(text(baza({ utilaje: ok({ ...u, dinData: '2026-12-29', vechimeZile: 2 }) }), 'utilaje')).not.toContain('Lista e din raportul')
   })
+  it('urgențe de șantier (20270401a): doar numărul și titlurile; tabel lipsă = slide ascuns; citire picată = eroare, nu „0”', () => {
+    const t = ok({ instalat: true, nr: 8, titluri: Array.from({ length: 8 }, (_, i) => `Drum inundat ${i + 1}`) })
+    const s = text(baza({ tichete: t }), 'tichete')
+    expect(s).toContain('8 urgențe deschise'); expect(s).toContain('Drum inundat 1'); expect(s).toContain('Drum inundat 6')
+    expect(s).not.toContain('Drum inundat 7'); expect(s).toContain('și încă 2')
+    expect(text(baza({ tichete: ok({ instalat: true, nr: 0, titluri: [] }) }), 'tichete')).toContain('Nicio urgență de șantier deschisă.')
+    expect(construiesteSlideuri(baza({ tichete: ok({ instalat: false, nr: 0, titluri: [] }) })).map(x => x.id)).not.toContain('tichete')
+    expect(construiesteSlideuri(baza()).map(x => x.id)).not.toContain('tichete')
+    const e = text(baza({ tichete: { ok: false, eroare: 'cod 57014' } }), 'tichete')
+    expect(e).toContain('nu s-au putut citi'); expect(e).not.toMatch(/\b0\b/)
+  })
   it('„În curând” nu mai conține comenzile / cererile (au devenit slide-uri reale)', () => {
     const s = text(baza(), 'in_curand')
     expect(s).not.toMatch(/Comenzi|cereri/i)

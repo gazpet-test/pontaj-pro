@@ -9,6 +9,7 @@ import {
   sumarComenziFurnizor, sumarCereri, inceputZiBucuresti, CF_CITITE, CF_DESCHISE, CF_RECEPTIONATE, CERERI_DESCHISE, ZILE_RECENTE,
 } from './tvComenzi.js'
 import { sumarContract, citesteContract, situatiiNeincasate, citesteSituatii, autorizatiiLaOameni, citesteAutorizatii } from './dashFila.js'
+import { citesteUrgenteTv } from './tichete.js'
 
 // 'YYYY-MM-DD' ± zile, calculat pe zi calendaristică (fără new Date('YYYY-MM-DD') local, L17)
 export function adunaZile(zi, n) {
@@ -80,7 +81,8 @@ export function stareUtilaje(snapshot, activePeId) {
 
 // La o reîmprospătare cu eroare pe un slide, ecranul păstrează ultimele date bune ale slide-ului, marcate „vechi”.
 // contract / situatii / autorizatii: doar în fila din Execuție (citesteTot cu { fila: true }), niciodată pe televizor
-export const CHEI_SLIDE = ['oameni', 'meteo', 'raport', 'alimentari', 'utilaje', 'tronsoane', 'comenzi', 'cereri', 'magazie', 'alerte', 'contract', 'situatii', 'autorizatii']
+// tichete: DOAR pe televizor (urgențele deschise, număr + titluri); în filă tichetele au cardul lor (CardTichete.jsx, prin RPC)
+export const CHEI_SLIDE = ['oameni', 'meteo', 'raport', 'alimentari', 'utilaje', 'tronsoane', 'comenzi', 'cereri', 'magazie', 'alerte', 'contract', 'situatii', 'autorizatii', 'tichete']
 export function combinaCuVechi(nou, vechi) {
   if (!vechi) return nou
   const out = { ...nou }
@@ -94,7 +96,7 @@ export function combinaCuVechi(nou, vechi) {
 
 // Slide-urile citite cu eroare în această încărcare (cu numele lor): „actualizat” se afișează doar când lista e goală (review #1379)
 const NUME_SLIDE = { oameni: 'oameni', meteo: 'vremea', raport: 'raportul', alimentari: 'alimentări', utilaje: 'utilaje', tronsoane: 'progresul', comenzi: 'comenzile', cereri: 'cererile', magazie: 'magazia', alerte: 'alerte',
-  contract: 'contractul', situatii: 'situațiile de plată', autorizatii: 'autorizațiile' }
+  contract: 'contractul', situatii: 'situațiile de plată', autorizatii: 'autorizațiile', tichete: 'tichetele' }
 export function slideuriPicate(d) {
   // „fără șantier legat” e o stare a proiectului, nu o citire eșuată
   return CHEI_SLIDE.filter(k => d?.[k] && !d[k].ok && d[k].eroare !== 'cod fără șantier legat').map(k => NUME_SLIDE[k])
@@ -233,6 +235,8 @@ export async function citesteTot(client, proiect, acum = new Date(), { fila = fa
   const contractP = fila ? slide(async () => sumarContract(await citesteContract(client, proiect.id), azi)) : null
   const autorizatiiP = fila ? slide(async () => siteId == null ? faraSite() : autorizatiiLaOameni(await citesteAutorizatii(client, siteId, azi), azi)) : null
   const situatiiP = fila && isOwner === true ? slide(async () => situatiiNeincasate(await citesteSituatii(client, proiect.id), azi)) : null
+  // doar pe televizor: urgențele deschise (număr + titluri, fără nume); tabelul lipsă (migrarea neinstalată) = { instalat: false }, slide ascuns
+  const ticheteP = fila ? null : slide(async () => citesteUrgenteTv(client, proiect.id, toateKeyset))
 
   // de aici: ce depinde de alte citiri
   const [ultimRaport, alimRand, meteo] = await Promise.all([ultimRaportP, alimRandP, meteoP])
@@ -275,8 +279,8 @@ export async function citesteTot(client, proiect, acum = new Date(), { fila = fa
     return calculeazaAlerte({ docs, active: active.ok ? active.date : [], tipuri, logistica: glob, idsSantier: idList, stauInRaport, meteo: meteoDate, azi })
   })
 
-  const [oameni, raport, tronsoane, comenzi, cereri, magazie, contract, autorizatii, situatii] =
-    await Promise.all([oameniP, raportP, tronsoaneP, comenziP, cereriP, magazieP, contractP, autorizatiiP, situatiiP])
+  const [oameni, raport, tronsoane, comenzi, cereri, magazie, contract, autorizatii, situatii, tichete] =
+    await Promise.all([oameniP, raportP, tronsoaneP, comenziP, cereriP, magazieP, contractP, autorizatiiP, situatiiP, ticheteP])
   return {
     azi, ieri, acumMs: acum.getTime(),
     // data ultimului raport de lucru (pentru rândul „Date vechi” din filă); nu e slide: o citire picată se vede deja la utilaje
@@ -285,5 +289,6 @@ export async function citesteTot(client, proiect, acum = new Date(), { fila = fa
     oameni, meteo, raport, alimentari, utilaje, tronsoane, comenzi, cereri, magazie, alerte,
     ...(fila ? { contract, autorizatii } : {}),
     ...(situatii ? { situatii } : {}),
+    ...(tichete ? { tichete } : {}),
   }
 }

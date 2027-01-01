@@ -286,15 +286,16 @@ describe('citesteTot: dashboard pe lucrare', () => {
 })
 
 describe('citirile independente pornesc împreună (31.12.2026)', () => {
-  it('blochez toate răspunsurile: cele 9 citiri independente sunt deja pornite, nu așteaptă una după alta', async () => {
+  it('blochez toate răspunsurile: cele 10 citiri independente sunt deja pornite, nu așteaptă una după alta', async () => {
     let elibereaza; const poarta = new Promise(r => { elibereaza = r })
     const c = clientFals({}, { intarziere: () => poarta })
     const p = citesteTot(c, { id: 7, site_id: 3 }, new Date('2026-12-11T08:00:00Z'))
     await new Promise(r => setTimeout(r, 0))
     const t = c.apeluri.map(a => a.tabel)
-    expect(t).toHaveLength(9)
+    // + urgențele de șantier (20270401a), doar pe televizor
+    expect(t).toHaveLength(10)
     expect(new Set(t)).toEqual(new Set(['v_pontaj_personal_santier', 'meteo_cache', 'rapoarte_zilnice', 'logistica_alimentari',
-      'executie_tronsoane', 'comenzi_furnizor', 'comenzi', 'izo_documente_intrare']))
+      'executie_tronsoane', 'comenzi_furnizor', 'comenzi', 'izo_documente_intrare', 'executie_tichete']))
     elibereaza(); const d = await p
     expect(d.oameni.ok && d.comenzi.ok && d.alerte.ok).toBe(true)
   })
