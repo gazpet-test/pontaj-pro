@@ -74,7 +74,7 @@ export function foaieJurnal({ L = 21, primaZi = 19, zile = ['2026-03-02', '2026-
   const et = { 0: 'POZ.', 1: 'CAPITOL DE LUCRĂRI', 3: 'U.M.', 4: 'CANT.', 5: 'NOTE DE RENUNȚARE', 6: 'NOTE COMANDĂ SUPLIMENTARĂ', 7: 'CANTITATE REVIZUITĂ', 8: 'TOTAL', 16: 'CANTITATE', 17: '%', ...eticheteStricate.L }
   for (const [c, v] of Object.entries(et)) if (v != null) pune(L, Number(c), v)
   // zilele săptămânii curente (9–15) — copii, nu se adună
-  zile.slice(0, 7).forEach((z, i) => pune(L, 9 + i, serial(z)))
+  zile.slice(0, 7).forEach((z, i) => { if (typeof z === 'string') pune(L, 9 + i, serial(z)) })
   zile.forEach((z, i) => { if (z != null) pune(L - 1, primaZi + i, typeof z === 'object' ? z : serial(z)); pune(L, primaZi + i, 'MON') })
   for (let c = 0; c <= 18; c++) pune(L + 1, c, c)
   randuri.forEach((rd, i) => {

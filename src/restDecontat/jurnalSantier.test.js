@@ -102,6 +102,46 @@ describe('citesteJurnalFoaie — capcanele', () => {
     expect(r.articole[0].zile).toEqual([])
     expect(r.articole[0].incert.map(x => x.motiv)).toEqual(['cantitate pe un articol fără obiect / stadiu sigur', 'cantitate pe un articol fără obiect / stadiu sigur'])
   })
+  it('prima zi scrisă ca TEXT în antet (T), următoarele numere-dată: coloana T = problemă, cantitatea ei = de verificat (nu pierdută)', () => {
+    // T21 = „02.03.2026” text, U21.. = 03–04.03 numerice; T26 = 5 (articolul QA01X1), U26 = 2
+    const zile = [{ t: 's', v: '02.03.2026' }, Z[1], Z[2]]
+    const r = citesteJurnalFoaie(foaieJurnal({ zile, randuri: [RANDURI[0], RANDURI[1], { ...RANDURI[2], zile: { 19: 5, [Z[1]]: 2 } }] }), { azi: '2026-03-10' })
+    expect(r.antet.prima_coloana_zi).toBe('U')
+    expect(r.probleme.map(p => p.motiv)).toContain('coloana T (înaintea primei zile recunoscute): antetul nu e o zi („02.03.2026”) — cantitățile din ea nu pot fi datate')
+    expect(r.articole[0].zile.map(z => z.slice(0, 2))).toEqual([[Z[1], 2]])
+    expect(r.articole[0].incert.map(x => [x.motiv, x.sursa])).toEqual([['cantitate într-o coloană fără zi sigură (T)', 'T26']])
+    expect(r.numaratori).toMatchObject({ cantitati: 1, de_verificat: 1, reconciliere: true })
+    expect(r.complet).toBe(false)
+  })
+  it('coloană după „REST” fără antet, înaintea primei zile, cu cantitate: tot de verificat', () => {
+    const r = citesteJurnalFoaie(foaieJurnal({ primaZi: 20, randuri: [RANDURI[0], RANDURI[1], { ...RANDURI[2], zile: { 19: 4, [Z[0]]: 1 } }] }), { azi: '2026-03-10' })
+    expect(r.articole[0].zile.map(z => z.slice(0, 2))).toEqual([[Z[0], 1]])
+    expect(r.articole[0].incert.map(x => x.motiv)).toEqual(['cantitate într-o coloană fără zi sigură (T)'])
+    expect(r.complet).toBe(false)
+  })
+  it('două rânduri de calendar la fel de lungi, cu zile diferite (martie / aprilie) → refuz, nu alegem unul', () => {
+    // rândul 21 (L − 1) = 02–05.03; rândul 20 (L − 2) = 02–05.04 în aceleași coloane T–W
+    const aprilie = Object.fromEntries(['2026-04-02', '2026-04-03', '2026-04-04', '2026-04-05'].map((z, i) => [`${COL(19 + i)}20`, { t: 'n', v: serial(z) }]))
+    expect(() => citesteJurnalFoaie(foaieJurnal({ randuri: RANDURI, extra: aprilie }), { azi: '2026-03-10' })).toThrow(/calendar ambiguu: rândurile 20 și 21/)
+  })
+  it('un al doilea rând cu ACELEAȘI zile în aceleași coloane (copie) nu e ambiguu', () => {
+    const copie = Object.fromEntries(Z.map((z, i) => [`${COL(19 + i)}20`, { t: 'n', v: serial(z) }]))
+    const r = citesteJurnalFoaie(foaieJurnal({ randuri: RANDURI, extra: copie }), { azi: '2026-03-10' })
+    expect(r.articole[0].total_zile).toBe(3)
+  })
+  it('cantitate într-o celulă formatată ca DATĂ (02/03/2026 = 46083) → de verificat, nu 46083', () => {
+    const data = { t: 'n', v: serial('2026-03-02'), z: 'dd/mm/yyyy', w: '02/03/2026' }
+    const r = citesteJurnalFoaie(foaieJurnal({ randuri: [RANDURI[0], RANDURI[1], { ...RANDURI[2], zile: { [Z[0]]: data, [Z[1]]: 2 } }] }), { azi: '2026-03-10' })
+    expect(r.articole[0].zile.map(z => z.slice(0, 2))).toEqual([[Z[1], 2]])
+    expect(r.articole[0].incert.map(x => x.motiv)).toEqual(['celulă formatată ca dată („02/03/2026”), nu cantitate'])
+    expect(r.complet).toBe(false)
+  })
+  it('NR / NCS / revizuit necitibile: null + motivul în `necitite` (necunoscut, nu gol)', () => {
+    const r = citesteJurnalFoaie(foaieJurnal({ randuri: [RANDURI[0], RANDURI[1], { ...RANDURI[2], f: { t: 'e', v: 15, w: '#VALUE!' }, h: { t: 'n', v: 46083, z: 'd.m.yyyy', w: '2.3.2026' } }] }), { azi: '2026-03-10' })
+    expect(r.articole[0]).toMatchObject({ nr_renuntare: null, revizuit: null })
+    expect(Object.keys(r.articole[0].necitite)).toEqual(['nr_renuntare', 'revizuit'])
+    expect(r.articole[0].necitite.nr_renuntare).toBe('NOTE DE RENUNȚARE: eroare Excel (#VALUE!) (F26)') // RANDURI[0] = 24, [1] = 25, articolul = 26
+  })
   it('„Obiect nr. 19” cu numărul în coloana B (formularul de lucrări civile)', () => {
     const r = citesteJurnalFoaie(foaieJurnal({ randuri: [{ b: 'Obiect nr. 19', c: 'Organizare sintetica' }, RANDURI[1], RANDURI[2]] }), { azi: '2026-03-10' })
     expect(r.grupuri[0]).toMatchObject({ obiect_nr: 19, obiect_text: '19 Organizare sintetica' })
@@ -143,10 +183,22 @@ describe('ajutoare', () => {
     expect(cantitateCelula({ t: 'e', v: 15, w: '#VALUE!' }).motiv).toBe('eroare Excel (#VALUE!)')
     expect(cantitateCelula({ t: 'b', v: true }).motiv).toMatch(/logică/)
   })
+  it('cantitateCelula: formatul de dată / oră se vede din z sau, fără z, din textul afișat; formatele de număr trec', () => {
+    expect(cantitateCelula({ t: 'n', v: 46083, z: 'dd/mm/yyyy', w: '02/03/2026' }).motiv).toMatch(/formatată ca dată/)
+    expect(cantitateCelula({ t: 'n', v: 46083, z: '[$-418]d mmmm yyyy;@' }).motiv).toMatch(/formatată ca dată/)
+    expect(cantitateCelula({ t: 'n', v: 0.5, z: 'h:mm' }).motiv).toMatch(/formatată ca dată/)
+    expect(cantitateCelula({ t: 'n', v: 46083, w: '2.3.26' }).motiv).toMatch(/formatată ca dată/)
+    expect(cantitateCelula({ t: 'n', v: 46083, w: '2-Mar' }).motiv).toMatch(/formatată ca dată/)
+    expect(cantitateCelula({ t: 'd', v: new Date(0) }).motiv).toMatch(/dată/)
+    expect(cantitateCelula({ t: 'n', v: 2.5, z: '0.00', w: '2.50' })).toEqual({ valoare: 2.5 })
+    expect(cantitateCelula({ t: 'n', v: 5, z: '#,##0.00\\ "mc"', w: '5.00 mc' })).toEqual({ valoare: 5 })
+    expect(cantitateCelula({ t: 'n', v: 5, z: '[Red]0.00;[Blue]-0.00', w: '5.00' })).toEqual({ valoare: 5 })
+    expect(cantitateCelula({ t: 'n', v: 12.5, z: 'General', w: '12.5' })).toEqual({ valoare: 12.5 })
+  })
   it('stadiuDin: cu / fără codul devizului', () => {
-    expect(stadiuDin(' BJ0203 4.1.2/1 Firul conductei')).toEqual({ deviz_cod: 'BJ0203', capitol: '4.1.2/1', nume: '4.1.2/1 Firul conductei' })
+    expect(stadiuDin(' ZZ0203 4.1.2/1 Firul conductei')).toEqual({ deviz_cod: 'ZZ0203', capitol: '4.1.2/1', nume: '4.1.2/1 Firul conductei' })
     expect(stadiuDin('1.2.1/1 Pregatire culoar')).toEqual({ deviz_cod: null, capitol: '1.2.1/1', nume: '1.2.1/1 Pregatire culoar' })
-    expect(stadiuDin('BJ02 4.1.2/1 X').deviz_cod).toBeNull()
+    expect(stadiuDin('ZZ02 4.1.2/1 X').deviz_cod).toBeNull()
   })
   it('adrese: ABZ = (1 × 26 + 2) × 26 + 26 = 754 → indexul 753, litera înapoi', () => {
     expect(decodeAdresa('ABZ2157')).toEqual({ r: 2156, c: 753 })
@@ -169,6 +221,13 @@ describe('parseJurnalSantier — fișierul .xlsx (dus și întors prin SheetJS)'
     expect(r.foaie).toBe('Baza Date')
     expect(r.numaratori).toMatchObject({ articole: 5, cantitati: 5, de_verificat: 1, reconciliere: true })
     expect(Number.isFinite(r.durata_totala_ms)).toBe(true)
+  })
+  it('prin fișier: formatul de dată al unei celule de cantitate ajunge la cititor (cellNF) → de verificat', async () => {
+    const ws = foaieJurnal({ randuri: [RANDURI[0], RANDURI[1], { ...RANDURI[2], zile: { [Z[0]]: { t: 'n', v: serial('2026-03-02'), z: 'dd/mm/yyyy' }, [Z[1]]: 2 } }] })
+    const r = await parseJurnalSantier(fisier('jurnal.xlsx', ws), { azi: '2026-03-10' })
+    expect(r.articole[0].zile.map(z => z.slice(0, 2))).toEqual([[Z[1], 2]])
+    expect(r.articole[0].incert[0].motiv).toMatch(/^celulă formatată ca dată/)
+    expect(r.complet).toBe(false)
   })
   it('fără foaia „Baza Date” / alt tip de fișier → refuz', async () => {
     await expect(parseJurnalSantier(fisier('jurnal.xlsx', foaieJurnal({ randuri: RANDURI }), 'Altceva'))).rejects.toThrow(/nu are foaia „Baza Date”/)

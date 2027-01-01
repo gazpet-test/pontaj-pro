@@ -3,7 +3,7 @@
 // („form_c4c5”, un fișier pe deviz). Rulează în browser și în Node (teste). devizParser.js citește greșit acest format (ia antetul
 // drept articol, fără preț / deviz / obiect), de aceea el are cititorul lui; devizParser.js rămâne neschimbat.
 //
-// FORMATUL (calibrat local pe 156 + 7 devize de ofertă, 01.01.2027; nicio cifră reală în repo):
+// FORMATUL (calibrat local pe devize de ofertă reale, 01.01.2027; nicio cifră și nicio denumire reală în repo):
 //   coloana 0, sus:  „Obiectivul: <cod> <clasificare> <nume>”, „Obiectul: <cod> <clasificare> <nume>”, „Lista cu cantitatile de lucrari”,
 //                    „Deviz oferta <COD> <capitol> <nume>” (numele poate continua pe rândurile următoare), „Categoria de lucrari: …”,
 //                    „Preturile sunt exprimate in RON”
@@ -96,7 +96,7 @@ export function ofertaDinRanduri(rows, { fisier = null } = {}) {
       deviz = { cod: m[1], nume: m[2].trim(), rand: i + 1 }; stareNume = 'deviz'; continue
     }
     if (RE_CATEGORIA.test(t) || RE_PRETURI.test(t) || /^Lista cu cantitatile/i.test(t)) { stareNume = null; continue }
-    // continuarea numelui devizului (calibrat: 4 devize din 163 au numele pe două rânduri)
+    // continuarea numelui devizului (unele devize reale au numele pe două rânduri)
     if (stareNume === 'deviz') { deviz.nume = `${deviz.nume} ${t}`.trim(); continue }
     avertismente.push({ rand: i + 1, motiv: `rând necunoscut în antetul documentului: „${t.slice(0, 80)}”` })
   }
@@ -242,7 +242,7 @@ function articolDinRand(r, i, nr, antet, problema) {
     a.pu[k] = numarCelula(r[5 + j]); a.valori[k] = numarCelula(r[9 + j])
     if (a.pu[k] == null || a.valori[k] == null) { puOk = false; problema(i, `${et}: prețul / valoarea de ${k} nu e număr`, { nr }); return }
     pu += a.pu[k]
-    // PU-ul e tipărit cu 5 zecimale, valoarea e calculată din PU-ul neîntrunchiat (calibrat: 0,006 lei pe 1.000+ unități) → toleranța
+    // PU-ul e tipărit cu 5 zecimale, valoarea e calculată din PU-ul neîntrunchiat (la cantități mari diferența trece de un ban) → toleranța
     // crește cu cantitatea: 0,005 lei + cantitate × 0,00001
     if (a.cantitate != null && Math.abs(a.cantitate * a.pu[k] - a.valori[k]) > 0.005 + Math.abs(a.cantitate) * 1e-5) {
       problema(i, `${et}: ${k} — cantitate × PU (${rot(a.cantitate * a.pu[k], 4)}) ≠ valoarea din document (${a.valori[k]})`, { nr })

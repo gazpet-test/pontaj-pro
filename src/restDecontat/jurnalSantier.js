@@ -4,15 +4,16 @@
 // Nu înlocuiește unealta J0 (scripts/ctc/jurnal_import, import în jurnalul ERP): aceea cere antetul pe rânduri fixe și nu citește
 // coloanele NR / NCS / revizuit; aici antetul se CAUTĂ, iar coloanele fixe se VERIFICĂ după etichete (altfel refuz, nu ghicire).
 //
-// FORMATUL (calibrat local pe jurnalul Lot 1, 01.01.2027; nicio cifră reală în repo):
+// FORMATUL (calibrat local pe jurnale reale, 01.01.2027; nicio cifră și nicio denumire reală în repo):
 //   rândul de etichete: 1 „CAPITOL DE LUCRĂRI” (codul; denumirea în 2), 3 „U.M.”, 4 „CANT.” (oferta), 5 „NOTE DE RENUNȚARE”, 6 „NOTE
 //     COMANDĂ SUPLIMENT…”, 7 „CANTITATE REVIZUITĂ”; pe rândul de deasupra 16 „REALIZAT TOTAL”, 18 „REST DE REALIZAT”; coloanele 9–15 sunt
 //     zilele săptămânii curente (o COPIE a zilelor, calculată) — NU se adună.
 //   rândul zilelor: numere-dată consecutive începând cu prima coloană după „REST” (de obicei 19); se întind și în viitor (sunt date, nu cantități).
-//   grupurile: „Obiect nr.” | „N TRONSON N”; „STADIUL FIZIC :” | „[BJ0101 ]1.2.1/1 <nume deviz>” (capitolul poate avea spațiu: „4.1.20 /1”).
+//     Două rânduri de calendar diferite = refuz; o coloană după „REST” fără zi sigură (antet text, gol, dublat) → cantitățile ei „de verificat”.
+//   grupurile: „Obiect nr.” | „N TRONSON N”; „STADIUL FIZIC :” | „[ZZ0101 ]1.2.1/1 <nume deviz>” (capitolul poate avea spațiu: „4.1.20 /1”).
 //   articolele: cod (text sau număr) + UM, fără număr de poziție, în ordinea ofertei; un rând doar cu text în coloana 2 = notă, nu articol.
 //   capcane: celule #VALUE!, rânduri goale cu formule, zeci de mii de rânduri goale (se parcurg DOAR celulele existente, timpul se măsoară).
-// NR în jurnal = cantitatea la care s-a renunțat, scrisă POZITIV (revizuit = cant. − NR + NCS; calibrat: 62 de rânduri). În BD (NR cu minus)
+// NR în jurnal = cantitatea la care s-a renunțat, scrisă POZITIV (revizuit = cant. − NR + NCS; verificat pe rândurile reale cu NR). În BD (NR cu minus)
 // semnul se schimbă la comparație, nu aici.
 // CONTROL (L12): fiecare celulă nevidă din matricea zilelor e numărată într-una din: cantitate, zero, de verificat (cu motiv). Pe articol:
 // suma zilelor vs „REALIZAT TOTAL” din fișier și revizuit vs cant. − NR + NCS (diferență = avertisment pe articol). `complet` = fără probleme.
@@ -33,7 +34,7 @@ const acum = () => (typeof performance !== 'undefined' && performance.now ? perf
 const rot3 = x => Math.round(x * 1000) / 1000
 const et = s => norm(textCelula(s)).replace(/\s+/g, ' ').trim()
 
-/** adresa „ABZ2157” → { r: 2156, c: 727 } (fără librărie; null = nu e adresă de celulă) */
+/** adresa „ABZ2157” → { r: 2156, c: 753 } (fără librărie; null = nu e adresă de celulă) */
 export function decodeAdresa(k) {
   const m = /^([A-Z]{1,3})(\d{1,7})$/.exec(k)
   if (!m) return null
@@ -59,10 +60,27 @@ export function ziDinSerial(v, date1904 = false) {
   return `${y}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`
 }
 
-/** o celulă de cantitate → { valoare } sau { motiv } (L17: helperul existent parseNumar; textul ambiguu „1.234” nu se ghicește) */
+/**
+ * formatul de număr al celulei (SheetJS `z`) e de dată / oră? Se scot întâi textele între ghilimele, caracterele scăpate cu „\”,
+ * parantezele pătrate ([Red], [$-418]) și spațierile „_x” / „*x”; rămân literele d / m / y / h / s doar în formatele de dată / oră.
+ */
+export function eFormatData(z) {
+  if (typeof z !== 'string' || !z.trim() || /^general$/i.test(z.trim())) return false
+  const s = z.replace(/"[^"]*"/g, '').replace(/\\./g, '').replace(/\[[^\]]*\]/g, '').replace(/[_*]./g, '')
+  return /[dmyhs]/i.test(s)
+}
+/** textul afișat al celulei arată ca o dată („02/03/2026”, „2.3.26”, „2-Mar”) — rezerva când formatul (z) lipsește */
+const RE_TEXT_DATA = /^(?:\d{1,4}[./-]\d{1,2}[./-]\d{1,4}|\d{1,2}[ -][A-Za-z]{3,}(?:[ -]\d{2,4})?)$/
+
+/**
+ * o celulă de cantitate → { valoare } sau { motiv } (L17: helperul existent parseNumar; textul ambiguu „1.234” nu se ghicește).
+ * Un număr formatat ca DATĂ (z de dată sau textul afișat ca dată) nu e cantitate: 02.03.2026 e numărul 46083 → de verificat.
+ */
 export function cantitateCelula(x) {
   if (!x) return { valoare: null }
   if (x.t === 'e') return { motiv: `eroare Excel (${x.w || '#VALUE!'})` }
+  if (x.t === 'd') return { motiv: 'celulă de tip dată, nu cantitate' }
+  if (x.t === 'n' && (eFormatData(x.z) || RE_TEXT_DATA.test(String(x.w ?? '').trim()))) return { motiv: `celulă formatată ca dată („${String(x.w ?? x.z ?? '').slice(0, 20)}”), nu cantitate` }
   if (x.t === 'n') return Number.isFinite(x.v) ? { valoare: x.v } : { motiv: 'număr nefinit' }
   if (x.t === 'b') return { motiv: 'valoare logică (ADEVĂRAT / FALS), nu cantitate' }
   if (typeof x.v === 'string') {
@@ -80,7 +98,7 @@ const plina = x => !!x && (x.t === 'e' || (x.v != null && !(typeof x.v === 'stri
 /** „Obiect nr.” (numărul în coloana C) sau „Obiect nr. 19” (numărul în B, numele în C — varianta din formularul de lucrări civile) */
 const RE_OBIECT_NR = /^obiect nr\.?(?: ?(\d+))?$/
 const RE_STADIU = /^stadiul fizic ?:?$/
-/** codul devizului scris în fața stadiului: „ BJ0203 4.1.2/1 Firul conductei” → BJ0203 */
+/** codul devizului scris în fața stadiului: „ ZZ0203 4.1.2/1 Firul conductei” → ZZ0203 */
 export const RE_DEVIZ_IN_STADIU = /^([A-Z]{2}\d{4})[ \t]+(.*)$/
 const RE_COD_ARTICOL = /^[A-Za-z0-9][A-Za-z0-9._/%-]*(?:[ \t]*\[[ \t]*\d+[ \t]*\])?$/
 
@@ -134,23 +152,35 @@ export function citesteJurnalFoaie(ws, { azi = null, date1904 = false, fisier = 
   const lipsa = asteptat.filter(([r, c, ok]) => !ok(et(cel(r, c)?.v))).map(([r, c, , nume]) => `${sursa(r, c)} ≠ „${nume}” (găsit „${textCelula(cel(r, c)?.v).slice(0, 30)}”)`)
   if (lipsa.length) throw new Error(`${MOTIV_FORMAT_JURNAL}; coloanele nu sunt cele așteptate: ${lipsa.join('; ')}`)
 
-  // 3. rândul zilelor: dintre rândurile din jurul etichetelor, cel cu cele mai multe numere-dată începând cu prima coloană după „REST”
-  let zile = null
+  // 3. rândul zilelor: dintre rândurile din jurul etichetelor, cel cu cele mai multe numere-dată după coloana „REST”. Alt rând din jur cu
+  //    numere-dată care NU sunt aceleași zile în aceleași coloane (ex. martie și aprilie, la fel de lungi) = calendar ambiguu → refuz, nu alegem.
+  const candidati = []
   for (const r of [L - 3, L - 2, L - 1, L, L + 1]) {
     const rr = randuri.get(r)
     if (!rr) continue
-    const cols = [...rr.keys()].filter(c => c >= PRIMA_COLOANA_ZI_MIN && c > COL_JURNAL.rest).sort((a, b) => a - b)
-    const cuData = cols.filter(c => ziDinSerial(rr.get(c).v, date1904))
-    if (!cuData.length) continue
-    if (!zile || cuData.length > zile.cuData.length) zile = { rand: r, cols, cuData }
+    const zc = new Map()
+    for (const c of [...rr.keys()].filter(c => c > COL_JURNAL.rest).sort((a, b) => a - b)) { const z = ziDinSerial(rr.get(c).v, date1904); if (z) zc.set(c, z) }
+    if (zc.size) candidati.push({ rand: r, zc, cuData: [...zc.keys()] })
   }
-  if (!zile) throw new Error(`${MOTIV_FORMAT_JURNAL}; rândul zilelor (numere-dată după coloana „REST DE REALIZAT”) nu a fost găsit lângă rândul ${L + 1}`)
+  if (!candidati.length) throw new Error(`${MOTIV_FORMAT_JURNAL}; rândul zilelor (numere-dată după coloana „REST DE REALIZAT”) nu a fost găsit lângă rândul ${L + 1}`)
+  const zile = candidati.reduce((a, b) => (b.zc.size > a.zc.size ? b : a))
+  for (const alt of candidati) {
+    if (alt === zile) continue
+    const dif = [...alt.zc].filter(([c, z]) => zile.zc.get(c) !== z)
+    if (dif.length) throw new Error(`${MOTIV_FORMAT_JURNAL}; calendar ambiguu: rândurile ${zile.rand + 1} și ${alt.rand + 1} au amândouă zile în antet, diferite (ex. ${literaColoana(dif[0][0])}${alt.rand + 1} = ${dif[0][1]}, ${literaColoana(dif[0][0])}${zile.rand + 1} = ${zile.zc.get(dif[0][0]) ?? 'gol'}) — nu alegem unul`)
+  }
   const probleme = [], avertismente = []
   const problema = (motiv, extra) => probleme.push({ motiv, ...(extra || {}) })
   const primaCol = zile.cuData[0], ultimaCol = zile.cuData[zile.cuData.length - 1]
   if (primaCol !== PRIMA_COLOANA_ZI_MIN) avertismente.push({ motiv: `zilele încep în coloana ${literaColoana(primaCol)} (de obicei ${literaColoana(PRIMA_COLOANA_ZI_MIN)})` })
   const ziCol = new Map() // coloană → 'AAAA-LL-ZZ'
   const colInvalide = new Set()
+  // coloanele dintre „REST” și prima zi recunoscută: un antet completat acolo (ex. prima zi scrisă ca TEXT) = problemă; cantitățile de sub ele
+  // sunt „de verificat” în zileRand (orice coloană după „REST” fără zi sigură), nu pierdute
+  for (let c = COL_JURNAL.rest + 1; c < primaCol; c++) {
+    const x = cel(zile.rand, c)
+    if (x) { colInvalide.add(c); problema(`coloana ${literaColoana(c)} (înaintea primei zile recunoscute): antetul nu e o zi („${String(x.w ?? x.v ?? '').slice(0, 20)}”) — cantitățile din ea nu pot fi datate`, { sursa: sursa(zile.rand, c) }) }
+  }
   for (let c = primaCol; c <= ultimaCol; c++) {
     const zi = ziDinSerial(cel(zile.rand, c)?.v, date1904)
     if (!zi) { colInvalide.add(c); problema(`coloana ${literaColoana(c)}: antetul nu e o zi („${String(cel(zile.rand, c)?.v ?? '').slice(0, 20)}”) — cantitățile din ea nu pot fi datate`, { sursa: sursa(zile.rand, c) }); continue }
@@ -192,7 +222,7 @@ export function citesteJurnalFoaie(ws, { azi = null, date1904 = false, fisier = 
     const rr = randuri.get(r)
     if (!rr) return
     for (const [c, x] of rr) {
-      if (c < primaCol) continue
+      if (c <= COL_JURNAL.rest) continue // coloanele fixe (cod … „REST”); tot ce e după „REST” e matricea zilelor
       num.celule_zi++
       const s = sursa(r, c)
       const q = cantitateCelula(x)
@@ -211,11 +241,15 @@ export function citesteJurnalFoaie(ws, { azi = null, date1904 = false, fisier = 
       if (referinta && zi > referinta) { num.viitoare++; articol.viitoare.push([zi, q.valoare, s]); problema(`cantitate pe o zi viitoare (${zi}, după ${referinta})`, { sursa: s }) }
     }
   }
-  const numarCamp = (r, c, articol, camp) => {
+  // null = celulă goală; necitibilă = null + motivul în articol.necitite[cheie] (comparația o tratează ca NECUNOSCUT, nu 0 — L18)
+  const numarCamp = (r, c, articol, camp, cheie) => {
     const x = cel(r, c)
     if (!x) return null
     const q = cantitateCelula(x)
-    if (q.motiv) { articol.incert.push({ motiv: `${camp}: ${q.motiv}`, sursa: sursa(r, c) }); avertismente.push({ motiv: `${camp}: ${q.motiv}`, sursa: sursa(r, c) }); return null }
+    if (q.motiv) {
+      articol.necitite[cheie] = `${camp}: ${q.motiv} (${sursa(r, c)})`
+      articol.incert.push({ motiv: `${camp}: ${q.motiv}`, sursa: sursa(r, c), camp: cheie }); avertismente.push({ motiv: `${camp}: ${q.motiv}`, sursa: sursa(r, c) }); return null
+    }
     return q.valoare
   }
 
@@ -251,15 +285,15 @@ export function citesteJurnalFoaie(ws, { azi = null, date1904 = false, fisier = 
         stadiu_text: grup?.stadiu_text ?? null, deviz_cod: grup?.deviz_cod ?? null, capitol: grup?.capitol ?? null,
         pozitie: grup ? ++pozitie : null, cod, faza, denumire: den, um,
         cantitate_oferta: null, nr_renuntare: null, ncs: null, revizuit: null, realizat_excel: null, rest_excel: null,
-        nota: null, zile: [], viitoare: [], incert: [], total_zile: 0, context_incert: contextIncert || !grup,
+        nota: null, zile: [], viitoare: [], incert: [], necitite: {}, total_zile: 0, context_incert: contextIncert || !grup,
       }
       if (grup) grup.articole++
-      a.cantitate_oferta = numarCamp(r, COL_JURNAL.cantitate, a, 'CANT.')
-      a.nr_renuntare = numarCamp(r, COL_JURNAL.nr, a, 'NOTE DE RENUNȚARE')
-      a.ncs = numarCamp(r, COL_JURNAL.ncs, a, 'NOTE COMANDĂ SUPLIMENTARĂ')
-      a.revizuit = numarCamp(r, COL_JURNAL.revizuit, a, 'CANTITATE REVIZUITĂ')
-      a.realizat_excel = numarCamp(r, COL_JURNAL.realizat, a, 'REALIZAT TOTAL')
-      a.rest_excel = numarCamp(r, COL_JURNAL.rest, a, 'REST DE REALIZAT')
+      a.cantitate_oferta = numarCamp(r, COL_JURNAL.cantitate, a, 'CANT.', 'cantitate_oferta')
+      a.nr_renuntare = numarCamp(r, COL_JURNAL.nr, a, 'NOTE DE RENUNȚARE', 'nr_renuntare')
+      a.ncs = numarCamp(r, COL_JURNAL.ncs, a, 'NOTE COMANDĂ SUPLIMENTARĂ', 'ncs')
+      a.revizuit = numarCamp(r, COL_JURNAL.revizuit, a, 'CANTITATE REVIZUITĂ', 'revizuit')
+      a.realizat_excel = numarCamp(r, COL_JURNAL.realizat, a, 'REALIZAT TOTAL', 'realizat_excel')
+      a.rest_excel = numarCamp(r, COL_JURNAL.rest, a, 'REST DE REALIZAT', 'rest_excel')
       if (a.context_incert) problema(`articolul ${cod} (rândul ${r + 1}) nu are obiect / stadiu sigur deasupra`, { sursa: sursa(r, COL_JURNAL.cod) })
       zileRand(r, a)
       a.total_zile = rot3(a.zile.reduce((s, z) => s + z[1], 0))
@@ -310,7 +344,8 @@ export async function parseJurnalSantier(file, { azi = null } = {}) {
   const _x = await import('xlsx-js-style')
   const XLSX = _x.default?.read ? _x.default : _x
   let wb
-  try { wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellFormula: false, cellHTML: false, cellStyles: false }) } catch (e) { throw new Error(`${MOTIV_FORMAT_JURNAL}; „${nume}” nu poate fi deschis (${e.message})`) }
+  // cellNF: formatul de număr (z) rămâne pe celulă → o cantitate formatată ca dată e recunoscută (cantitateCelula); datele rămân numere (cellDates: false)
+  try { wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellFormula: false, cellHTML: false, cellStyles: false, cellNF: true, cellDates: false }) } catch (e) { throw new Error(`${MOTIV_FORMAT_JURNAL}; „${nume}” nu poate fi deschis (${e.message})`) }
   const foaie = wb.SheetNames.find(s => s.trim().toLowerCase() === FOAIE_JURNAL.toLowerCase())
   if (!foaie) throw new Error(`${MOTIV_FORMAT_JURNAL}; „${nume}” nu are foaia „${FOAIE_JURNAL}” (foi: ${wb.SheetNames.join(', ')})`)
   const citire = Math.round(acum() - t0)

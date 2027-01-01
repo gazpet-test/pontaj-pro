@@ -32,6 +32,20 @@ export function normalizeUm(um) {
  *  „PER” …) rămân ele însele, factor 1, și se potrivesc doar cu același UM brut normalizat (ca în BD). */
 export const eUmCunoscut = um => UM_MAP.has(umCanonic(um))
 
+/**
+ * Factorul SIGUR de conversie a unei cantități din UM-ul `din` în UM-ul `spre`: q_spre = q_din × factor. Doar prin UM_LISTA (aceleași
+ * rânduri ca în migrare): „MC” → „100 MC.” = 0,01; „HM” → „M” = 100. Același UM scris identic (după umCanonic, ex. „ORA” / „ora”) = 1.
+ * Altfel (bază diferită, UM necunoscut scris altfel, UM gol) → null = fără conversie sigură; apelantul pune „de verificat”, nu ghicește.
+ */
+export function factorUm(din, spre) {
+  const a = umCanonic(din), b = umCanonic(spre)
+  if (!a || !b) return null
+  if (a === b) return 1
+  const x = UM_MAP.get(a), y = UM_MAP.get(b)
+  if (!x || !y || x.um !== y.um) return null
+  return x.factor / y.factor
+}
+
 /** Două UM-uri brute înseamnă același lucru? (după normalizare; '' nu e egal cu nimic, nici cu '') */
 export const acelasiUm = (a, b) => {
   const x = normalizeUm(a).um, y = normalizeUm(b).um
