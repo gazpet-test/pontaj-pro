@@ -1,7 +1,8 @@
 // Dashboard pe lucrare (fila din Execuție + televizorul) — AVERTIZAREA DE PLOAIE pe următoarele 3 zile, funcție pură (fără React / Supabase).
 // Sursa: rândul din meteo_cache al șantierului (prognoza zilnică: data, precip_mm, prob, rafale_kph, vreme, icon, min, max; actualizat_la).
 // Regula (L18): avertizarea spune „plouă” doar din cifre; prognoza LIPSĂ / VECHE / INCOMPLETĂ se spune clar și NICIODATĂ nu devine „fără ploaie”.
-// „Fără ploaie” apare DOAR când toate cele 3 zile sunt în prognoză, cu ambele cifre, iar prognoza e proaspătă.
+// „Fără ploaie” apare DOAR când toate cele 3 zile sunt în prognoză, cu ambele cifre, iar prognoza e valabilă (luată azi; vezi ORA_TOLERANTA_IERI).
+// Totul se judecă pe ceasul CURENT primit în `acum` (ecranele îl reîmprospătează la 1 minut), nu pe momentul ultimei citiri.
 // Zilele se aleg după DATĂ (mâine, poimâine, răspoimâine, pe ziua României), nu după poziția în listă (L17).
 import { ziBucuresti } from '../adminAlerte.js'
 
@@ -10,11 +11,15 @@ export const PRAG_PROB_PLOAIE = 60          // %
 export const PRAG_MM_CU_PROB = 1            // mm pe zi, împreună cu probabilitatea de mai sus
 export const PRAG_MM_SIGUR = 5              // mm pe zi, oricare ar fi probabilitatea
 export const ZILE_AVERTIZARE = 3            // mâine + încă 2 zile
-// vremea se actualizează la 2 ore, prognoza de 4 ori pe zi: peste 6 ore fără actualizare = veche
+// VREMEA CURENTĂ (meteo_cache.actualizat_la, rescris la fiecare 2 ore): peste 6 ore fără actualizare = veche.
+// actualizat_la NU dovedește prognoza: rândul se rescrie cu vremea curentă și când prognoza nu s-a mai luat (ea vine doar la 04/10/16/22 UTC).
 export const VECHIME_MAX_VREME_ORE = 6
+// PROGNOZA nu are oră proprie; singura dovadă e prognoza[0].data = ziua în care a fost luată (meteo-sync cere 4 zile de la azi).
+// E valabilă dacă prognoza[0].data = azi (ziua României); între 00:00 și ORA_TOLERANTA_IERI (exclusiv) se acceptă și ieri
+// (prognoza nouă se ia la 22 UTC = 00:00 / 01:00 ora României). Altfel: „nu se poate spune dacă plouă”.
+export const ORA_TOLERANTA_IERI = 2
 export const MESAJ_PREGATIRE = 'pregătiți lucrări în atelier / interior'
 
-const ORA_MS = 3600000
 const ZI_RE = /^\d{4}-\d{2}-\d{2}$/
 // 'YYYY-MM-DD' ± zile pe zi calendaristică (fără new Date('YYYY-MM-DD') local, L17)
 const adunaZile = (zi, n) => { const t = Date.parse(`${zi}T00:00:00Z`); return Number.isFinite(t) ? new Date(t + n * 86400000).toISOString().slice(0, 10) : null }
@@ -41,25 +46,48 @@ export function plouaInZi(z) {
   return null
 }
 
+// ora (0–23) pe ceasul României
+export function oraBucuresti(acum) {
+  const h = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Bucharest', hour: '2-digit', hourCycle: 'h23' }).formatToParts(acum).find(p => p.type === 'hour')
+  return h ? Number(h.value) : null
+}
+// „31.12.2026” din 'YYYY-MM-DD'
+export const fmtZiRo = zi => (ZI_RE.test(String(zi || '')) ? `${zi.slice(8, 10)}.${zi.slice(5, 7)}.${zi.slice(0, 4)}` : '—')
+
+/**
+ * Ziua în care a fost luată prognoza = prognoza[0].data (prima zi din listă, exact cum o scrie meteo-sync).
+ * Fără dată validă sau cu o zi din listă ÎNAINTEA ei (ordine neașteptată: dovada nu mai e sigură) = null.
+ */
+export function dataPrognozei(meteo) {
+  const p = Array.isArray(meteo?.prognoza) ? meteo.prognoza : []
+  const d = String(p[0]?.data || '')
+  if (!ZI_RE.test(d)) return null
+  return p.some(z => z && ZI_RE.test(String(z.data || '')) && z.data < d) ? null : d
+}
+
+/** Prognoza e valabilă acum? azi = prognoza[0].data; între 00:00 și ORA_TOLERANTA_IERI se acceptă și ieri. Fără dată = nu. */
+export function prognozaValabila(dataP, acum) {
+  if (!dataP) return false
+  const azi = ziBucuresti(acum)
+  if (dataP === azi) return true
+  const ora = oraBucuresti(acum)
+  return dataP === adunaZile(azi, -1) && ora != null && ora < ORA_TOLERANTA_IERI
+}
+
 /**
  * @param {object|null} meteo rândul din meteo_cache (sau null = vremea nu e urmărită pe șantier)
- * @param {Date} acum momentul citirii (ziua României + vechimea)
- * @returns {{ stare: 'neurmarit'|'ploaie'|'fara'|'necunoscut', zile: Array, zilePloaie: string[], mesaj: string|null, nota: string|null, proaspata: boolean, actualizat: string|null }}
- *   stare 'ploaie' = cel puțin o zi cu ploaie (chiar dacă alte zile sunt necunoscute sau prognoza e veche — se spune în `nota`);
- *   'fara' = DOAR când toate zilele sunt complete și prognoza e proaspătă; 'necunoscut' = lipsă / veche / incompletă.
+ * @param {Date} acum ceasul CURENT (ziua României + valabilitatea prognozei), nu momentul citirii
+ * @returns {{ stare: 'neurmarit'|'ploaie'|'fara'|'necunoscut', zile: Array, zilePloaie: string[], mesaj: string|null, nota: string|null, proaspata: boolean, dataPrognoza: string|null }}
+ *   stare 'ploaie' = cel puțin o zi cu ploaie (chiar dacă alte zile sunt necunoscute sau prognoza e veche — se spune în `nota`, cu data ei);
+ *   'fara' = DOAR când toate zilele sunt complete și prognoza e valabilă; 'necunoscut' = lipsă / veche / incompletă.
+ *   dataPrognoza = ziua în care a fost luată prognoza (fără oră: prognoza nu are oră proprie).
  */
 export function avertizarePloaie(meteo, acum = new Date()) {
   const azi = ziBucuresti(acum)
-  if (!meteo) return { stare: 'neurmarit', zile: [], zilePloaie: [], mesaj: null, nota: null, proaspata: false, actualizat: null }
-  const actualizatMs = Date.parse(meteo.actualizat_la || '')
-  const actualizat = Number.isFinite(actualizatMs) ? new Date(actualizatMs).toISOString() : null
+  if (!meteo) return { stare: 'neurmarit', zile: [], zilePloaie: [], mesaj: null, nota: null, proaspata: false, dataPrognoza: null }
   const prognoza = Array.isArray(meteo.prognoza) ? meteo.prognoza.filter(z => z && ZI_RE.test(String(z.data || ''))) : []
-  // prognoza e veche dacă rândul nu s-a actualizat de VECHIME_MAX_VREME_ORE, sau dacă prima ei zi e mai veche de ieri
-  // (vremea curentă se scrie și când prognoza nu se mai reîmprospătează: data primei zile prinde și cazul acesta)
-  const primaZi = prognoza.map(z => z.data).sort()[0] || null
-  const rowVechi = !Number.isFinite(actualizatMs) || acum.getTime() - actualizatMs > VECHIME_MAX_VREME_ORE * ORA_MS
-  const prognozaVeche = primaZi != null && primaZi < adunaZile(azi, -1)
-  const proaspata = !rowVechi && !prognozaVeche
+  const dataPrognoza = dataPrognozei(meteo)
+  const proaspata = prognozaValabila(dataPrognoza, acum)
 
   const tinte = Array.from({ length: ZILE_AVERTIZARE }, (_, i) => adunaZile(azi, i + 1))
   const zile = tinte.map(data => {
@@ -74,11 +102,11 @@ export function avertizarePloaie(meteo, acum = new Date()) {
   const zilePloaie = zile.filter(z => z.ploua === true).map(z => z.data)
   const necunoscute = zile.filter(z => z.ploua == null).map(z => z.data)
   const motivVechi = !proaspata
-    ? (actualizat ? `prognoza e veche (ultima actualizare ${fmtMoment(actualizat)})` : 'prognoza nu are data actualizării')
+    ? (dataPrognoza ? `prognoza e veche (din ${fmtZiRo(dataPrognoza)})` : 'prognoza nu are data zilei în care a fost luată')
     : null
 
   if (!prognoza.length) {
-    return { stare: 'necunoscut', zile, zilePloaie: [], mesaj: 'Prognoza pe următoarele zile lipsește: nu se poate spune dacă plouă.', nota: null, proaspata, actualizat }
+    return { stare: 'necunoscut', zile, zilePloaie: [], mesaj: 'Prognoza pe următoarele zile lipsește: nu se poate spune dacă plouă.', nota: null, proaspata, dataPrognoza }
   }
   if (zilePloaie.length) {
     const note = [
@@ -86,18 +114,18 @@ export function avertizarePloaie(meteo, acum = new Date()) {
       motivVechi,
     ].filter(Boolean)
     return {
-      stare: 'ploaie', zile, zilePloaie, proaspata, actualizat,
+      stare: 'ploaie', zile, zilePloaie, proaspata, dataPrognoza,
       mesaj: `Ploaie ${listaZile(zilePloaie)}: ${MESAJ_PREGATIRE}.`,
       nota: note.length ? `Atenție: ${note.join('; ')}.` : null,
     }
   }
   if (!proaspata) {
-    return { stare: 'necunoscut', zile, zilePloaie: [], proaspata, actualizat, mesaj: `${motivVechi[0].toUpperCase()}${motivVechi.slice(1)}: nu se poate spune dacă plouă.`, nota: null }
+    return { stare: 'necunoscut', zile, zilePloaie: [], proaspata, dataPrognoza, mesaj: `${motivVechi[0].toUpperCase()}${motivVechi.slice(1)}: nu se poate spune dacă plouă.`, nota: null }
   }
   if (necunoscute.length) {
-    return { stare: 'necunoscut', zile, zilePloaie: [], proaspata, actualizat, mesaj: `Prognoza e incompletă pentru ${listaZile(necunoscute)}: nu se poate spune dacă plouă.`, nota: null }
+    return { stare: 'necunoscut', zile, zilePloaie: [], proaspata, dataPrognoza, mesaj: `Prognoza e incompletă pentru ${listaZile(necunoscute)}: nu se poate spune dacă plouă.`, nota: null }
   }
-  return { stare: 'fara', zile, zilePloaie: [], proaspata, actualizat, mesaj: `Fără ploaie semnificativă în următoarele ${ZILE_AVERTIZARE} zile.`, nota: null }
+  return { stare: 'fara', zile, zilePloaie: [], proaspata, dataPrognoza, mesaj: `Fără ploaie semnificativă în următoarele ${ZILE_AVERTIZARE} zile.`, nota: null }
 }
 
 // „31.12.2026 08:05”, ora României

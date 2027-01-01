@@ -7,10 +7,10 @@
 // ════════════════════════════════════════════════════════════════
 import { citesteToate } from '../lib/citireCompleta.js'
 import { estePrezenta } from '../lib/pontajPrezenta.js'
-import { zileRamase } from '../adminAlerte.js'
+import { zileRamase, ziBucuresti } from '../adminAlerte.js'
 import { urgenta, ziNr, sorteaza, STARI_DESCHISE, STARE_INFO } from '../executieContractRepere.js'
 import { stareAutorizatie } from '../ctc/ctcTabelSudori.js'
-import { VECHIME_MAX_VREME_ORE, fmtMoment } from './tvVreme.js'
+import { VECHIME_MAX_VREME_ORE, fmtMoment, fmtZiRo } from './tvVreme.js'
 
 const txt = v => (v === null || v === undefined ? '' : String(v)).replace(/\s+/g, ' ').trim()
 const isoZi = v => (v ? String(v).slice(0, 10) : null)
@@ -112,24 +112,29 @@ export function autorizatiiLaOameni({ prezente, autorizatii }, azi) {
 // (o arată cardul ei); lipsa oricărui raport nu are dată de arătat (o spun cardurile).
 export const PRAG_RAPORT_ZILE = 3
 export const PRAG_UTILAJE_ZILE = 3
-const fmtZiRo = zi => (zi ? `${zi.slice(8, 10)}.${zi.slice(5, 7)}.${zi.slice(0, 4)}` : '—')
-/** @param d rezultatul citesteTot (azi, acumMs, ultimulRaport, utilaje, meteo) @returns {null | { elemente: Array<{cheie, ce, la}>, text: string }} */
-export function randDateVechi(d) {
-  if (!d?.azi) return null
+/**
+ * @param d rezultatul citesteTot (ultimulRaport, utilaje, meteo; azi / acumMs = momentul CITIRII, doar rezervă)
+ * @param acumCeas ceasul CURENT al ecranului (ms; tick la 1 minut): zilele și orele se socotesc pe el, ca o citire blocată să nu înghețe rândul
+ * @returns {null | { elemente: Array<{cheie, ce, la}>, text: string }}
+ */
+export function randDateVechi(d, acumCeas) {
+  if (!d) return null
+  const acum = Number.isFinite(acumCeas) ? acumCeas : Number.isFinite(d.acumMs) ? d.acumMs : Date.now()
+  const azi = ziBucuresti(new Date(acum))
   const el = []
   const rap = d.ultimulRaport
   if (rap?.ok && rap.date) {
-    const v = zileRamase(d.azi, rap.date)
-    if (v != null && v > PRAG_RAPORT_ZILE) el.push({ cheie: 'raport', ce: 'raportul de lucru', la: `ultimul raport din ${fmtZiRo(rap.date)}` })
+    const v = zileRamase(azi, rap.date)
+    if (v != null && v > PRAG_RAPORT_ZILE) el.push({ cheie: 'raport', ce: 'raportul de lucru', la: `ultimul raport din ${fmtZiRo(String(rap.date).slice(0, 10))}` })
   }
   const u = d.utilaje
-  if (u?.ok && u.date?.total > 0 && u.date.dinData && u.date.vechimeZile > PRAG_UTILAJE_ZILE) {
-    el.push({ cheie: 'utilaje', ce: 'utilajele', la: `ultimul raport din ${fmtZiRo(u.date.dinData)}` })
+  const vu = u?.ok && u.date?.total > 0 && u.date.dinData ? zileRamase(azi, String(u.date.dinData).slice(0, 10)) : null
+  if (vu != null && vu > PRAG_UTILAJE_ZILE) {
+    el.push({ cheie: 'utilaje', ce: 'utilajele', la: `ultimul raport din ${fmtZiRo(String(u.date.dinData).slice(0, 10))}` })
   }
   const m = d.meteo
   if (m?.ok && m.date) {
     const t = Date.parse(m.date.actualizat_la || '')
-    const acum = Number.isFinite(d.acumMs) ? d.acumMs : Date.now()
     if (!Number.isFinite(t)) el.push({ cheie: 'vremea', ce: 'vremea', la: 'fără dată de actualizare' })
     else if (acum - t > VECHIME_MAX_VREME_ORE * 3600000) el.push({ cheie: 'vremea', ce: 'vremea', la: `ultima actualizare ${fmtMoment(m.date.actualizat_la)}` })
   }

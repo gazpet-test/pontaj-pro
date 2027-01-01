@@ -37,6 +37,16 @@ describe('randDateVechi', () => {
     expect(r.text).toBe('Date vechi: raportul de lucru și utilajele (ultimul raport din 20.12.2026) · vremea (ultima actualizare 31.12.2026 03:00).')
     expect(randDateVechi(baza({ meteo: ok({ actualizat_la: null }) })).text).toBe('Date vechi: vremea (fără dată de actualizare).')
   })
+  it('P2 r2: socotit pe CEASUL curent, nu pe ora citirii — citirea blocată de ieri nu mai ascunde trecerea de miezul nopții', () => {
+    // citit joi 31.12 la 10:00: raportul de luni 28.12 (3 zile) și vremea de la 08:00 sunt la zi
+    const d = baza({ ultimulRaport: ok('2026-12-28'), utilaje: ok({ total: 2, dinData: '2026-12-28', vechimeZile: 3 }) })
+    expect(randDateVechi(d, ACUM)).toBe(null)
+    // citirile s-au blocat; ceasul ecranului a trecut de miezul nopții (vineri 01.01, 00:01): raportul are 4 zile, vremea 16 ore
+    const r = randDateVechi(d, Date.parse('2027-01-01T00:01:00+02:00'))
+    expect(r.text).toBe('Date vechi: raportul de lucru și utilajele (ultimul raport din 28.12.2026) · vremea (ultima actualizare 31.12.2026 08:00).')
+    // fără ceas dat: rezerva e momentul citirii (compatibil)
+    expect(randDateVechi(d)).toBe(null)
+  })
   it('citire picată, vreme neurmărită, fără raport sau listă de utilaje goală NU apar ca „vechi”', () => {
     const pic = { ok: false, eroare: 'cod 500' }
     expect(randDateVechi(baza({ ultimulRaport: pic, utilaje: pic, meteo: pic }))).toBe(null)

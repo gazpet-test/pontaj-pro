@@ -162,7 +162,9 @@ dom('DashboardLucrare — pasul 3 (ploaie, materiale, date vechi)', () => {
     expect(m.q('[data-avertizare-ploaie]')).toBe(null)
     expect(m.q('[data-ploaie-stare]').textContent).toBe('✓ Fără ploaie semnificativă în următoarele 3 zile.')
     const cazuri = [
-      [meteoRand({}, new Date(Date.now() - 7 * 3600000).toISOString()), /^⚠ Prognoza e veche \(ultima actualizare .+\): nu se poate spune dacă plouă\.$/],
+      // r2: prognoza luată acum 2 zile (rândul rescris ACUM cu vremea curentă) — vechimea se judecă după data prognozei, nu după actualizat_la
+      [{ ...meteoRand({}), prognoza: [-2, -1, 0, 1, 2, 3].map(n => ({ data: ziPlus(n), min: 0, max: 5, icon: 'cloudy.png', vreme: 'Cloudy', rafale_kph: 35, prob: 10, precip_mm: 0 })) },
+        new RegExp(`^⚠ Prognoza e veche \\(din ${ziPlus(-2).slice(8, 10)}\\.${ziPlus(-2).slice(5, 7)}\\.${ziPlus(-2).slice(0, 4)}\\): nu se poate spune dacă plouă\\.$`)],
       [meteoRand({ 3: { precip_mm: null } }), /^⚠ Prognoza e incompletă pentru \S+: nu se poate spune dacă plouă\.$/],
       [{ ...meteoRand({}), prognoza: null }, /^⚠ Prognoza pe următoarele zile lipsește: nu se poate spune dacă plouă\.$/],
     ]
@@ -237,6 +239,35 @@ dom('DashboardLucrare — pasul 3 (ploaie, materiale, date vechi)', () => {
       rapoarte_zilnice: st => st.filtre.some(f => f[0] === 'lte') ? { data: ziPlus(-1), utilaje_snapshot: [{ cod: 'U1', stare: 'functional' }] } : null })), isOwner: true, reimprospatareMs: 100000 })
     await m2.asteapta(30)
     expect(m2.q('[data-date-vechi]')).toBe(null)
+  })
+  it('r2 (P2): citirile blocate + trecerea de miezul nopții — zilele, ploaia și „Date vechi” merg pe ceasul ecranului, nu pe ora ultimei citiri', async () => {
+    // doar Date e falsificat (timerele rămân reale): joi 31.12.2026, 23:50 ora României; calendar scris de mână
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-31T23:50:00+02:00') })
+    curata.push(() => vi.useRealTimers())
+    let blocat = false
+    const uscata = ['2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03', '2027-01-04'].map(data => ({ data, min: 0, max: 5, icon: 'cloudy.png', vreme: 'Cloudy', rafale_kph: 20, prob: 10, precip_mm: 0 }))
+    const c = clientFals(raspunsuri({
+      meteo_cache: { site_id: 40, curent: { temp: 3, icon: 'cloudy.png', vreme: 'Cloudy', vant_kph: 10 }, alerte: [], actualizat_la: '2026-12-31T23:30:00+02:00', prognoza: uscata },
+      rapoarte_zilnice: st => st.filtre.some(f => f[0] === 'lte') ? { data: '2026-12-28', utilaje_snapshot: [{ cod: 'U1', stare: 'functional' }] } : null,
+    }), { intarziere: () => (blocat ? new Promise(() => {}) : pauza(0)) })
+    const m = await monteaza({ proiect: P25, client: c, isOwner: true, reimprospatareMs: 100000, ceasMs: 40 })
+    await m.asteapta(60)
+    expect(m.q('[data-ploaie-stare]').getAttribute('data-ploaie-stare')).toBe('fara')
+    expect(m.qa('[data-zi-prognoza]').map(x => x.getAttribute('data-zi-prognoza'))).toEqual(['2027-01-01', '2027-01-02', '2027-01-03'])
+    expect(m.q('[data-date-vechi]')).toBe(null)
+    // de acum citirile nu mai răspund (reîmprospătarea pornită rămâne agățată), iar ceasul trece de miezul nopții: vineri 01.01, 06:00
+    blocat = true
+    await m.apasa('[data-reimprospateaza]')
+    vi.setSystemTime(new Date('2027-01-01T06:00:00+02:00'))
+    await m.asteapta(120)
+    expect(m.q('[data-ploaie-stare]').getAttribute('data-ploaie-stare')).toBe('necunoscut')
+    expect(m.q('[data-ploaie-stare]').textContent).toBe('⚠ Prognoza e veche (din 31.12.2026): nu se poate spune dacă plouă.')
+    expect(m.qa('[data-zi-prognoza]').map(x => x.getAttribute('data-zi-prognoza'))).toEqual(['2027-01-02', '2027-01-03', '2027-01-04'])
+    expect(m.q('[data-card="vremea"]').textContent).not.toMatch(/fără ploaie/i)
+    expect(m.q('[data-date-vechi]').textContent).toBe('⚠ Date vechi: raportul de lucru și utilajele (ultimul raport din 28.12.2026) · vremea (ultima actualizare 31.12.2026 23:30).')
+    expect(m.q('[data-utilaje-vechi]').textContent).toContain('(4 zile în urmă)')
+    // P1: prognoza are doar ziua ei; ora e a vremii curente
+    expect(m.q('[data-vreme-surse]').textContent).toBe('Prognoza din 31.12.2026. Vremea actuală: actualizată 31.12.2026 23:30.')
   })
   it('la 390 px: nicio lățime fixă mai mare decât ecranul în stilurile noi (rândurile se rup, textul lung se împarte)', async () => {
     const c = clientFals(raspunsuri({ meteo_cache: meteoRand({ 1: { prob: 90, precip_mm: 9 } }), comenzi_furnizor_linii: [linieCf(1, { denumire: 'Material test cu o denumire foarte lungă '.repeat(6) })] }))

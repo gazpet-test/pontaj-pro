@@ -20,6 +20,35 @@ const baza = (x = {}) => ({
 })
 const text = (date, id) => { const s = construiesteSlideuri(date).find(x => x.id === id); return renderToStaticMarkup(s.inCurand ? <div>{s.elemente.join('|')}</div> : s.render()).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') }
 
+// r2 (P2): slide-ul Vremea folosește același helper ca fila și banda de ploaie: următoarele 3 zile DUPĂ DATĂ pe ceasul ecranului,
+// probabilitate lipsă = „—”, nu 0%. Calendar scris de mână: 31.12.2026 joi, 01.01 vineri, 02.01 sâmbătă, 03.01 duminică.
+describe('slide-ul Vremea (r2)', () => {
+  const textLa = (date, acumMs) => renderToStaticMarkup(construiesteSlideuri(date, acumMs).find(x => x.id === 'vremea').render()).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  const z = (data, prob, precip_mm) => ({ data, prob, precip_mm, min: -1, max: 4, icon: 'cloudy.png', vreme: 'Cloudy', rafale_kph: 20 })
+  const meteo = prognoza => ok({ site_id: 40, curent: { temp: 2, icon: 'cloudy.png', vreme: 'Cloudy', vant_kph: 8 }, alerte: [], actualizat_la: '2026-12-31T09:30:00+02:00', prognoza })
+  const JOI_10 = Date.parse('2026-12-31T10:00:00+02:00')
+  it('prognoza de IERI: mâine, poimâine, răspoimâine după dată (nu azi), ziua lipsă spusă, „—” la probabilitatea lipsă, data prognozei fără oră', () => {
+    const s = textLa(baza({ meteo: meteo([z('2026-12-30', 10, 0), z('2026-12-31', 10, 0), z('2027-01-01', null, 0), z('2027-01-02', 20, 0)]) }), JOI_10)
+    expect(s).toMatch(/vineri .*sâmbătă .*duminică/)
+    expect(s).not.toContain('joi')                                              // azi nu e „următoarea zi”
+    expect(s).toContain('lipsește din prognoză')                                // duminica nu e în prognoza de ieri
+    expect(s).toContain('ploaie —')
+    expect(s).not.toMatch(/ploaie 0%/)
+    expect(s).toContain('Prognoza e veche (din 30.12.2026): nu se poate spune dacă plouă.')
+    expect(s).toContain('prognoza din 30.12.2026')
+    expect(s).not.toMatch(/fără ploaie/i)
+  })
+  it('aceeași prognoză pe ceasul de acum: la 01:00 în ziua următoare zilele se mută (ceasul ecranului, nu al citirii)', () => {
+    const d = baza({ meteo: meteo([z('2026-12-31', 10, 0), z('2027-01-01', 10, 0), z('2027-01-02', 90, 8), z('2027-01-03', 10, 0), z('2027-01-04', 10, 0)]) })
+    const joi = textLa(d, JOI_10)
+    expect(joi).toMatch(/vineri .*sâmbătă .*duminică/)
+    expect(joi).toContain('Ploaie sâmbătă: pregătiți lucrări în atelier / interior.')
+    const vineri = textLa(d, Date.parse('2027-01-01T01:00:00+02:00'))          // prognoza de ieri, acceptată până la 02:00
+    expect(vineri).toMatch(/sâmbătă .*duminică .*luni/)
+    expect(vineri).not.toContain('vineri')
+  })
+})
+
 describe('slide-urile noi și cele reparate', () => {
   it('progres: 12 tronsoane cu suduri → primele 4 + „încă 8”; nimic „neînceput”; fără „0%”', () => {
     const t = Array.from({ length: 12 }, (_, i) => ({ id: i + 1, cod: `T${i + 1}`, status: 'neinceput', lungime_planificata_km: 1 }))
