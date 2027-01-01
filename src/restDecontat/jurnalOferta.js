@@ -222,7 +222,7 @@ export function comparaLaData({ oferte, legare, situatii = [], modificari = null
   const gaseste = (obiect, deviz, cod, nr) => {
     const c = peCheie0.get(cheieClient(obiect, deviz, cod, null)) || []
     if (c.length === 1) return { x: c[0] }
-    if (c.length > 1) { const n = c.filter(x => parteCheie(x.a.nr) === parteCheie(nr)); return n.length === 1 ? { x: n[0] } : { motiv: `codul ${cod} se repetă în devizul ${deviz} și nr-ul ${nr ?? '—'} nu decide` } }
+    if (c.length > 1) { const n = c.filter(x => parteCheie(x.a.nr) === parteCheie(nr)); return n.length === 1 ? { x: n[0] } : { motiv: `codul ${cod} se repetă în devizul ${deviz} și nr-ul ${nr ?? '—'} nu decide`, candidati: c } }
     return { motiv: `articolul ${obiect}|${deviz}|${cod} nu există în ofertă` }
   }
 
@@ -231,7 +231,7 @@ export function comparaLaData({ oferte, legare, situatii = [], modificari = null
   for (const j of legare?.articole || []) if (j.legatura?.cheie) jurnalPe.set(j.legatura.cheie, j)
 
   // decontat: liniile situațiilor din lunile încheiate până la data aleasă
-  const dec = new Map(), decIncert = new Map(), decNote = new Map(), decontat_nelegat = [], vazut = new Map()
+  const dec = new Map(), decIncert = new Map(), decNote = new Map(), decFactor = new Map(), decontat_nelegat = [], vazut = new Map()
   const adauga = (m, k, v) => m.set(k, [...(m.get(k) || []), v])
   situatii.forEach((s, si) => {
     const et = s.eticheta || `situația ${si + 1}`
@@ -241,15 +241,22 @@ export function comparaLaData({ oferte, legare, situatii = [], modificari = null
         if (vazut.has(kLuna) && vazut.get(kLuna) !== si) probleme.push({ motiv: `devizul ${d.deviz_cod} pe luna ${d.luna}/${d.an} apare în două situații (${situatii[vazut.get(kLuna)].eticheta || `situația ${vazut.get(kLuna) + 1}`} și ${et}) — posibilă dublare; articolele lui sunt marcate incerte` })
         else vazut.set(kLuna, si)
       }
+      // situație citită cu probleme: pot lipsi linii, deci decontatul devizelor ei nu e sigur
+      if (s.complet === false && (!d.luna || !d.an || sfarsitLuna(d.an, d.luna) <= data)) for (const x of art) if (parteCheie(x.a.deviz_cod) === parteCheie(d.deviz_cod)) adauga(decIncert, x.a.cheie, `${et}: situația nu e citită complet`)
       const dubla = kLuna && vazut.get(kLuna) !== si
       for (const l of d.linii || []) {
         // orice linie se leagă (și cele marcate „diverse” / „os” de cititorul F3 după denumire): cu articol în ofertă = decontat; fără = listată
         const tip = l.tip_rand && l.tip_rand !== 'articol' ? l.tip_rand : null
         const nelegat = motiv => decontat_nelegat.push({ situatie: et, deviz_cod: l.deviz_cod, nr: l.nr, cod: l.cod, um: l.um, cantitate: l.cantitate, tip_rand: l.tip_rand ?? null, motiv })
         const g = gaseste(l.obiect_cod, l.deviz_cod, l.cod, l.nr)
+        // linia există, dar nu se poate aduna: fiecare articol pe care l-ar putea privi devine incert (altfel ar părea nedecontat, L18)
+        const inPerioada = !d.luna || !d.an || sfarsitLuna(d.an, d.luna) <= data
+        const marcheaza = (xs, motiv) => { if (inPerioada) for (const x of xs) adauga(decIncert, x.a.cheie, `${et}: ${motiv}`) }
+        if (!g.x) marcheaza(g.candidati || [], g.motiv)
         if (!g.x) { nelegat(tip ? `linie marcată „${tip}” în situație, fără articol în ofertă (${g.motiv})` : g.motiv); continue }
         const k = g.x.a.cheie
         const f = factorUm(l.um, g.x.a.um)
+        if (f == null) marcheaza([g.x], `linie în „${l.um}”, ofertă „${g.x.a.um}” — UM fără conversie sigură`)
         if (f == null) { nelegat(`UM fără conversie sigură: situație „${l.um}”, ofertă „${g.x.a.um}”`); continue }
         if (!d.luna || !d.an) { adauga(decIncert, k, `${et}: devizul ${d.deviz_cod} fără lună / an`); continue }
         if (sfarsitLuna(d.an, d.luna) > data) continue
@@ -257,6 +264,7 @@ export function comparaLaData({ oferte, legare, situatii = [], modificari = null
         if (dubla) adauga(decIncert, k, `${et}: deviz pe aceeași lună în două situații`)
         if (tip) adauga(decNote, k, `${et}: linia ${l.nr} e marcată „${tip}” în situație, dar are articol în ofertă — se adună la decontat`)
         if (f !== 1) adauga(decNote, k, `${et}: ${l.cantitate} ${l.um} = ${rotQ(l.cantitate * f)} ${g.x.a.um}`)
+        decFactor.set(k, Math.max(decFactor.get(k) || 0, f))
         dec.set(k, (dec.get(k) || 0) + l.cantitate * f)
       }
     }
@@ -288,7 +296,7 @@ export function comparaLaData({ oferte, legare, situatii = [], modificari = null
     const r = {
       cheie: a.cheie, obiect_cod: a.obiect_cod, obiect_nume: a.obiect_nume, deviz_cod: a.deviz_cod, deviz_nume: a.deviz_nume,
       tip_lucrare: tipLucrare(a.deviz_nume), nr: a.nr, cod: a.cod, denumire: a.denumire, um: a.um, pret_unitar: a.pret_unitar,
-      cantitate_oferta: a.cantitate, nr_cant: 0, ncs_cant: 0, aa_cant: 0, revizuit: null, revizuit_sursa: null, revizuit_incert: [],
+      cantitate_oferta: a.cantitate, nr_cant: 0, ncs_cant: 0, aa_cant: 0, revizuit: null, revizuit_sursa: null, revizuit_incert: [], oferta_incert: o.complet === true ? [] : ['devizul ofertei nu e citit complet / reconciliat'],
       lucrat: null, lucrat_incert: [], jurnal_incert: [], decontat: rotQ(dec.get(a.cheie) || 0), decontat_incert: decIncert.get(a.cheie) || [],
       nefacturat: null, valoare_nefacturata: null, renuntat_lucrat: false, decontat_peste_lucrat: null, lucrat_peste_revizuit: null,
       jurnal_rand: j ? j.rand : null, jurnal_legatura: j ? j.legatura.nivel : null, jurnal_um: j ? j.um : null, jurnal_factor_um: null,
@@ -323,23 +331,27 @@ export function comparaLaData({ oferte, legare, situatii = [], modificari = null
       if (fj != null) r.lucrat = rotQ(r.lucrat_um_jurnal * fj)
       if (fj != null && fj !== 1) r.avertismente.push(`jurnalul scrie în „${j.um}”: lucrat ${r.lucrat_um_jurnal} ${j.um} = ${r.lucrat} ${a.um}`)
     }
+    // toleranța la 3 zecimale în UM-ul în care a fost SCRISĂ cantitatea (jurnal / situație), dusă în UM-ul ofertei: 0,01 MC = 0,0001 × 100 MC e real
+    const tol = TOL_CANTITATE * Math.max(fj || 0, decFactor.get(a.cheie) || 0) || TOL_CANTITATE
+    r.de_facturat = false
     if (r.lucrat != null && r.revizuit != null) {
       const rev = Math.max(0, r.revizuit)
-      if (renuntatPrinNr && r.lucrat > TOL_CANTITATE) { r.renuntat_lucrat = true; r.nefacturat = 0 }
+      if (renuntatPrinNr && r.lucrat > tol) { r.renuntat_lucrat = true; r.nefacturat = 0 }
       else r.nefacturat = rotQ(Math.max(0, Math.min(r.lucrat, rev) - r.decontat))
-      if (r.decontat - r.lucrat > TOL_CANTITATE) r.decontat_peste_lucrat = rotQ(r.decontat - r.lucrat)
-      if (!r.renuntat_lucrat && r.lucrat - rev > TOL_CANTITATE) r.lucrat_peste_revizuit = rotQ(r.lucrat - rev)
+      if (r.decontat - r.lucrat > tol) r.decontat_peste_lucrat = rotQ(r.decontat - r.lucrat)
+      if (!r.renuntat_lucrat && r.lucrat - rev > Math.max(tol, TOL_CANTITATE)) r.lucrat_peste_revizuit = rotQ(r.lucrat - rev)
+      r.de_facturat = !r.renuntat_lucrat && r.nefacturat > tol
       if (r.pret_unitar != null) r.valoare_nefacturata = rot2(r.nefacturat * r.pret_unitar)
     }
-    r.incert = r.lucrat_incert.length > 0 || r.jurnal_incert.length > 0 || r.decontat_incert.length > 0 || r.revizuit_incert.length > 0 || r.revizuit == null
+    r.incert = r.oferta_incert.length > 0 || r.lucrat_incert.length > 0 || r.jurnal_incert.length > 0 || r.decontat_incert.length > 0 || r.revizuit_incert.length > 0 || r.revizuit == null
     return r
   })
   const valoare = (q, p) => (q == null || p == null ? 0 : q * p)
   const sumaZile = j => rotQ(j.zile.filter(z => z[0] <= data).reduce((s, z) => s + z[1], 0))
   const liste = {
     // DOAR articolele certe; cele incerte cu nefacturat calculat stau separat (nu se facturează până nu se lămuresc)
-    de_facturat: articole.filter(r => !r.incert && r.nefacturat > TOL_CANTITATE && !r.renuntat_lucrat).map(r => r.cheie),
-    de_facturat_incert: articole.filter(r => r.incert && r.nefacturat > TOL_CANTITATE && !r.renuntat_lucrat).map(r => r.cheie),
+    de_facturat: articole.filter(r => !r.incert && r.de_facturat).map(r => r.cheie),
+    de_facturat_incert: articole.filter(r => r.incert && r.de_facturat).map(r => r.cheie),
     renuntat_lucrat: articole.filter(r => r.renuntat_lucrat).map(r => r.cheie),
     decontat_peste_lucrat: articole.filter(r => r.decontat_peste_lucrat != null).map(r => r.cheie),
     lucrat_peste_revizuit: articole.filter(r => r.lucrat_peste_revizuit != null).map(r => r.cheie),

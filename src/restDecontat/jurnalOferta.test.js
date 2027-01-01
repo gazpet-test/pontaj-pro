@@ -128,7 +128,8 @@ describe('comparaLaData — la 31.03.2026, revizuit din jurnal', () => {
     expect(pe(R, '0003|ZZ0301|QB02X1|#002')).toMatchObject({ renuntat_lucrat: true, nr_cant: -3, revizuit_sursa: 'jurnal' })
   })
   it('listele: de facturat, decontat peste lucrat, lucrat peste revizuit, fără jurnal, linii de situație fără articol', () => {
-    expect(R.liste.de_facturat).toEqual(['0003|ZZ0301|QA01X1', '0003|ZZ0301|QB02X1|#003', '0003|ZZ0301|7000001', '0003|ZZ0302|TRZ01', '0003|ZZ0302|GD17A1%'])
+    expect(R.liste.de_facturat).toEqual(['0003|ZZ0301|QA01X1', '0003|ZZ0301|QB02X1|#003', '0003|ZZ0302|TRZ01', '0003|ZZ0302|GD17A1%'])
+    expect(R.liste.de_facturat_incert).toEqual(['0003|ZZ0301|7000001']) // SL1 îl are în „M”, oferta în „BUC.” → decontatul lui nu se știe
     expect(R.liste.decontat_peste_lucrat).toEqual(['0003|ZZ0301|TRZ01'])
     expect(pe(R, '0003|ZZ0301|TRZ01').decontat_peste_lucrat).toBe(2)
     expect(R.liste.lucrat_peste_revizuit).toEqual(['0003|ZZ0301|QB02X1|#003'])
@@ -142,13 +143,13 @@ describe('comparaLaData — la 31.03.2026, revizuit din jurnal', () => {
   })
   it('totaluri pe tronson și pe tipul lucrării (lei, prețul ofertei)', () => {
     const t3 = R.totaluri.pe_tronson.find(t => t.obiect_cod === '0003')
-    // nefacturat: 200 + 310 + 100 + 100 + 36 = 746; decontat: 6×100 + 1×310 + 12×5 = 970; renunțat lucrat: 1 × 310
-    expect(t3).toMatchObject({ articole: 7, fara_jurnal: 0, valoare_nefacturata: 746, valoare_decontata: 970, valoare_renuntat_lucrat: 310 })
-    // lucrat în limită: 8×100 + 2×310 + 10×5 + 4×25 + 20×5 + 6×6 = 800 + 620 + 50 + 100 + 100 + 36 = 1706; peste revizuit 0,5 × 310 = 155
-    expect(t3).toMatchObject({ valoare_lucrata_in_limita: 1706, valoare_peste_revizuit: 155 })
+    // nefacturat cert: 200 + 310 + 100 + 36 = 646, incert (7000001): 100; decontat: 6×100 + 1×310 + 12×5 = 970; renunțat lucrat: 1 × 310
+    expect(t3).toMatchObject({ articole: 7, fara_jurnal: 0, valoare_nefacturata: 646, valoare_nefacturata_incert: 100, valoare_decontata: 970, valoare_renuntat_lucrat: 310 })
+    // lucrat în limită cert: 8×100 + 2×310 + 10×5 + 20×5 + 6×6 = 800 + 620 + 50 + 100 + 36 = 1606, incert 4×25 = 100; peste revizuit 0,5 × 310 = 155
+    expect(t3).toMatchObject({ valoare_lucrata_in_limita: 1606, valoare_lucrata_in_limita_incert: 100, valoare_peste_revizuit: 155 })
     expect(R.totaluri.pe_tronson.find(t => t.obiect_cod === '0004')).toMatchObject({ articole: 1, fara_jurnal: 1, valoare_nefacturata: 0 })
-    expect(R.totaluri.pe_tip_lucrare.map(t => [t.tip_lucrare, t.articole, t.valoare_nefacturata])).toEqual([['Firul conductei', 6, 610], ['Subtraversare sintetica', 2, 136]])
-    expect(R.totaluri.proiect).toMatchObject({ articole: 8, valoare_nefacturata: 746 })
+    expect(R.totaluri.pe_tip_lucrare.map(t => [t.tip_lucrare, t.articole, t.valoare_nefacturata])).toEqual([['Firul conductei', 6, 510], ['Subtraversare sintetica', 2, 136]])
+    expect(R.totaluri.proiect).toMatchObject({ articole: 8, valoare_nefacturata: 646 })
     expect(R.factori_deviz.find(f => f.deviz_cod === 'ZZ0301').factor).toBeCloseTo(3503.98 / 3000, 6)
   })
 })
@@ -309,7 +310,7 @@ describe('complet: sursele lipsă / incomplete și legăturile nerezolvate, cu m
   it('ofertă cu totalul general nereconciliat → incomplet (înainte: complet)', () => {
     const O = ofertaDinRanduri(randuriOferta({ articole: [['001', 'A1', 'X', 5, 'M', [1, 0, 0, 0]]], strica: { totalGeneral: 5 } }), { fisier: 'ZZ0301.xls' })
     expect(O.complet).toBe(false)
-    expect(cmp([O], legaJurnalOferta(Jc, [O])).motive_incomplet).toEqual(['1 devize ale ofertei nu sunt citite complet / reconciliate (ZZ0301)'])
+    expect(cmp([O], legaJurnalOferta(Jc, [O])).motive_incomplet).toEqual(['1 devize ale ofertei nu sunt citite complet / reconciliate (ZZ0301)', '1 articole incerte (lucrat / decontat / revizuit îndoielnice)'])
   })
   it('fără jurnal (legare fără jurnal sau lipsă) → incomplet (înainte: complet)', () => {
     expect(cmp([Oc], legaJurnalOferta(null, [Oc])).motive_incomplet).toEqual(['jurnalul lipsește — lucratul e necunoscut pe toate articolele'])
@@ -321,7 +322,7 @@ describe('complet: sursele lipsă / incomplete și legăturile nerezolvate, cu m
     expect(cmp([Oc], legaJurnalOferta(J, [Oc])).motive_incomplet).toEqual(['jurnalul nu e citit complet (1 probleme în citire)'])
   })
   it('situație necitită complet / fără `complet` → incomplet', () => {
-    expect(cmp([Oc], legaJurnalOferta(Jc, [Oc]), [{ ...Sc, complet: false }]).motive_incomplet).toEqual(['1 situații nu sunt citite complet / reconciliate (S)'])
+    expect(cmp([Oc], legaJurnalOferta(Jc, [Oc]), [{ ...Sc, complet: false }]).motive_incomplet).toEqual(['1 situații nu sunt citite complet / reconciliate (S)', '1 articole incerte (lucrat / decontat / revizuit îndoielnice)'])
     const { complet, ...faraComplet } = Sc
     expect(cmp([Oc], legaJurnalOferta(Jc, [Oc]), [faraComplet]).complet).toBe(false)
   })
@@ -329,6 +330,48 @@ describe('complet: sursele lipsă / incomplete și legăturile nerezolvate, cu m
     const O = ofertaDinRanduri(randuriOferta({ articole: [['001', 'A1', 'X', 5, 'M', [1, 0, 0, 0]], ['002', 'B1', 'Y', 1, 'M', [1, 0, 0, 0]]] }), { fisier: 'ZZ0301.xls' })
     const J = citesteJurnalFoaie(foaieJurnal({ randuri: [...RJ, { b: 'C1', c: 'Z', d: 'M', e: 1 }] }), { azi: '2026-03-10' })
     expect(cmp([O], legaJurnalOferta(J, [O])).motive_incomplet).toEqual(['1 rânduri de jurnal nelegate de ofertă (de verificat)', '1 articole ale ofertei fără rând de jurnal — lucratul lor e necunoscut'])
+  })
+})
+
+describe('certitudinea pe articol: ce nu e sigur nu se propune la facturat', () => {
+  const of = (um, pu = 10, extra = {}) => ofertaDinRanduri(randuriOferta({ articole: [['001', 'QA01X1', 'SAPATURA', 10, um, [pu, 0, 0, 0]], ['002', 'QB02X1', 'MONTAJ', 10, 'M', [1, 0, 0, 0]]], ...extra }), { fisier: 'ZZ0301.xls' })
+  const jr = (um, e, q) => citesteJurnalFoaie(foaieJurnal({ randuri: [{ b: 'Obiect nr. ', c: '3 TRONSON FICTIV 3' }, { b: 'STADIUL FIZIC :', c: '4.1.3/1 Firul conductei' }, { b: 'QA01X1', c: 'S', d: um, e, h: e, zile: { [Z[0]]: q } }, { b: 'QB02X1', c: 'M', d: 'M', e: 10, h: 10, zile: { [Z[0]]: 4 } }] }), { azi: '2026-03-10' })
+  const sit = (um, extra = {}) => ({ eticheta: 'S', complet: true, devize: [{ deviz_cod: 'ZZ0301', luna: 3, an: 2026, linii: [lin('ZZ0301', '001', 'QA01X1', um, 5)] }], ...extra })
+  const cmp = (o, j, situatii, data = '2026-03-31') => comparaLaData({ oferte: [o], legare: legaJurnalOferta(j, [o]), situatii, data })
+  const CH = '0003|ZZ0301|QA01X1|001'
+  const art = r => r.articole.find(a => a.cod === 'QA01X1')
+  it('situație în UM fără conversie → articolul incert, nu „decontat 0” sigur; celălalt articol rămâne cert', () => {
+    const r = cmp(of('M'), jr('M', 10, 5), [sit('MC')])
+    expect(art(r)).toMatchObject({ incert: true, decontat: 0 })
+    expect(r.liste.de_facturat_incert).toEqual([art(r).cheie])
+    expect(r.liste.de_facturat).toEqual([r.articole.find(a => a.cod === 'QB02X1').cheie])
+    expect(r.totaluri.proiect).toMatchObject({ valoare_nefacturata: 4, valoare_nefacturata_incert: 50 }) // 4 × 1; 5 × 10
+  })
+  it('aceeași linie dintr-o lună de după data aleasă nu face articolul incert', () => {
+    expect(art(cmp(of('M'), jr('M', 10, 5), [sit('MC')], '2026-03-10')).incert).toBe(false)
+  })
+  it('deviz de ofertă nereconciliat → nimic cert de facturat', () => {
+    const o = of('M', 10, { strica: { totalGeneral: 100 } })
+    expect(o.complet).toBe(false)
+    const r = cmp(o, jr('M', 10, 5), [])
+    expect(r.liste.de_facturat).toEqual([])
+    expect(r.totaluri.proiect).toMatchObject({ valoare_nefacturata: 0, valoare_nefacturata_incert: 54 }) // 50 + 4
+  })
+  it('situație citită incomplet → articolele devizelor ei sunt incerte', () => {
+    expect(cmp(of('M'), jr('M', 10, 5), [sit('M', { complet: false })]).liste.de_facturat).toEqual([])
+  })
+  it('cod repetat în deviz, nr care nu decide → ambele articole posibile sunt incerte', () => {
+    const r = comparaLaData({ oferte: OFERTE, legare: LEGARE, data: '2026-03-31', situatii: [{ eticheta: 'S', complet: true, devize: [{ deviz_cod: 'ZZ0301', luna: 3, an: 2026, linii: [lin('ZZ0301', '099', 'QB02X1', 'HM.', 1)] }] }] })
+    expect(r.articole.filter(a => a.deviz_cod === 'ZZ0301' && a.cod === 'QB02X1').map(a => a.incert)).toEqual([true, true])
+  })
+  it('0,01 MC pe „100 MC” = 0,0001 × 10.000 lei = 1 leu, apare și în listă, și în total', () => {
+    const r = cmp(of('100 MC.', 10000), jr('MC', 1000, 0.01), [])
+    expect(r.liste.de_facturat).toContain(art(r).cheie)
+    expect(art(r).valoare_nefacturata).toBe(1)
+  })
+  it('rotunjirea situației (3 zecimale × 100 MC) nu devine rest de facturat', () => {
+    const s = sit('100 MC.'); s.devize[0].linii[0].cantitate = 0.123
+    expect(cmp(of('100 MC.'), jr('MC', 1000, 12.34), [s]).liste.de_facturat).not.toContain(CH) // 0,1234 − 0,123 = 0,0004 < 0,0005
   })
 })
 
