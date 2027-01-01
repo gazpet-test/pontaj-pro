@@ -11,8 +11,21 @@ import { comprima } from '../lib/pozeIncarcare.js'
 import {
   TIPURI, ETICHETA_TIP, ETICHETA_STARE, ETICHETA_URGENTA, ETICHETA_ROL, FORMULAR_GOL, valideazaFormular, cerereDeschidere, cerereModificare,
   formularDinTichet, uuidNou, citesteLista, citesteDetalii, deschide, modifica, inchide, redeschide, comenteaza, urcaSiAtaseaza, linkAtasament,
-  imparteLista, stareTermen, textIstoric,
+  imparteLista, stareTermen, textIstoric, diferenteTichet, cerereDejaAplicata, numeCamp, valoareCamp, acelasi,
 } from './tichete.js'
+
+// #1569 r1 (P3): un răspuns întârziat (scriere / citire) NU mai atinge ecranul după schimbarea lucrării, închiderea tichetului sau a cardului.
+// `sesiune()` = tokenul lucrării curente (obiect nou la fiecare schimbare de proiect și la demontare, ținut de CardTichete); fiecare componentă
+// are și tokenul ei de montare. garda() se ia ÎNAINTEA unui await; funcția întoarsă spune dacă, după await, ambele tokenuri sunt aceleași
+// (altfel: niciun setState, niciun callback către părinte, nicio citire nouă).
+function useGarda(sesiune) {
+  const viu = useRef(null)
+  useEffect(() => { const t = {}; viu.current = t; return () => { if (viu.current === t) viu.current = null } }, [])
+  return useCallback(() => {
+    const s = sesiune(), v = viu.current
+    return () => v !== null && viu.current === v && sesiune() === s
+  }, [sesiune])
+}
 
 const G = {
   surface: '#161B22', card: '#1C2128', card2: '#21262D', text: '#E6EDF3', muted: '#8B949E', dim: '#6E7681', border: '#30363D',
@@ -104,11 +117,12 @@ function Formular({ f, setF, erori, optiuni, blocat }) {
 }
 
 // ---- Tichet nou ----
-function TichetNou({ client, proiectId, optiuni, onGata, onRenunta }) {
+function TichetNou({ client, proiectId, optiuni, sesiune, onGata, onRenunta }) {
   const [f, setF] = useState(FORMULAR_GOL)
   const [erori, setErori] = useState(null)
   const [st, setSt] = useState({ trimite: false, blocat: false, mesaj: null })
   const cerereRef = useRef(null)      // { cheie, cerere }: păstrată de la primul „trimite” până la un rezultat sigur
+  const garda = useGarda(sesiune)
   const trimite = async () => {
     if (st.trimite) return
     let c = cerereRef.current
@@ -120,7 +134,9 @@ function TichetNou({ client, proiectId, optiuni, onGata, onRenunta }) {
       cerereRef.current = c
     }
     setSt(s => ({ ...s, trimite: true, mesaj: null }))
+    const e = garda()
     const r = await deschide(client, c.cheie, c.cerere)
+    if (!e()) return     // alt proiect / formular închis între timp: răspunsul nu mai are unde ajunge
     if (r.stare === 'ok') { cerereRef.current = null; setSt({ trimite: false, blocat: false, mesaj: null }); onGata(r.date?.id ?? null); return }
     if (r.stare === 'necunoscut') { setSt({ trimite: false, blocat: true, mesaj: mesajDin(r) }); return }
     // după un „nu știm”, un refuz la retrimitere NU dovedește că prima cerere n-a ajuns (ex. dreptul retras între timp): cererea rămâne
@@ -145,16 +161,19 @@ function TichetNou({ client, proiectId, optiuni, onGata, onRenunta }) {
 }
 
 // ---- Un fișier (poză / dovadă): comprimat, urcat pe calea lui, înregistrat; aceeași cheie la reluare ----
-function IncarcaFisier({ client, proiectId, tichetId, rol, eticheta, onGata }) {
+function IncarcaFisier({ client, proiectId, tichetId, rol, eticheta, sesiune, onGata }) {
   const [st, setSt] = useState({ lucreaza: false, mesaj: null, reia: false })
   const intentie = useRef(null)      // { uuid, blob, ext, nume }
   const inputRef = useRef(null)
+  const garda = useGarda(sesiune)
   const ruleaza = async () => {
     const x = intentie.current
     if (!x) return
     const reluare = st.reia
     setSt({ lucreaza: true, mesaj: null, reia: false })
+    const e = garda()
     const r = await urcaSiAtaseaza(client, { proiectId, tichetId, uuid: x.uuid, blob: x.blob, ext: x.ext, numeFisier: x.nume, rol })
+    if (!e()) return
     if (r.stare === 'ok') { intentie.current = null; setSt({ lucreaza: false, mesaj: { tip: 'ok', text: 'Fișierul a fost atașat.' }, reia: false }); onGata(); return }
     if (r.stare === 'necunoscut') { setSt({ lucreaza: false, mesaj: mesajDin(r), reia: true }); return }
     // refuz după un „nu știm”: nu dovedește că prima încercare n-a ajuns → aceeași cerere rămâne pentru retrimitere
@@ -162,16 +181,18 @@ function IncarcaFisier({ client, proiectId, tichetId, rol, eticheta, onGata }) {
     intentie.current = null
     setSt({ lucreaza: false, mesaj: mesajDin(r), reia: false })
   }
-  const alege = async e => {
-    const file = e.target.files?.[0]
-    e.target.value = ''
+  const alege = async ev => {
+    const file = ev.target.files?.[0]
+    ev.target.value = ''
     if (!file) return
+    const e = garda()
     try {
       const pdf = file.type === 'application/pdf'
       if (!pdf && !file.type?.startsWith('image/')) throw new Error('Se pot atașa doar poze sau PDF.')
       const blob = pdf ? file : await comprima(file)
+      if (!e()) return
       intentie.current = { uuid: uuidNou(), blob, ext: pdf ? 'pdf' : 'jpg', nume: file.name || (pdf ? 'document.pdf' : 'poza.jpg') }
-    } catch (err) { setSt({ lucreaza: false, mesaj: { tip: 'refuz', text: err?.message || 'Fișierul nu poate fi citit.' }, reia: false }); return }
+    } catch (err) { if (e()) setSt({ lucreaza: false, mesaj: { tip: 'refuz', text: err?.message || 'Fișierul nu poate fi citit.' }, reia: false }); return }
     await ruleaza()
   }
   return (
@@ -187,11 +208,16 @@ function IncarcaFisier({ client, proiectId, tichetId, rol, eticheta, onGata }) {
 }
 
 // ---- Detaliile unui tichet (citite la deschidere, cu tokenul lor) ----
-function DetaliiTichet({ client, proiectId, tichetId, azi, optiuni, cereOptiuni, onSchimbat }) {
+function DetaliiTichet({ client, proiectId, tichetId, azi, optiuni, sesiune, cereOptiuni, onSchimbat }) {
   const [d, setD] = useState({ pentru: null, r: null })
   const [panou, setPanou] = useState(null)              // null | 'modifica' | 'inchide' | 'redeschide'
   const [text, setText] = useState('')                   // explicația / motivul
   const [f, setF] = useState(null)
+  // #1569 r1 (P2): BAZA formularului = tichetul citit când s-a deschis „Modifică” (cu versiunea lui). Se trimit DOAR câmpurile schimbate de om
+  // față de bază, pe versiunea bazei; o recitire a tichetului (comentariu, fișier, alt om) NU mută baza. La conflict: ce s-a schimbat între
+  // timp + confirmare explicită (abia atunci baza devine tichetul nou, iar câmpurile editate de om rămân ale lui).
+  const [baza, setBaza] = useState(null)
+  const [conflict, setConflict] = useState(null)         // null | { nou, schimbate, cerere }
   const [erori, setErori] = useState(null)
   const [act, setAct] = useState({ lucreaza: false, mesaj: null })
   const [comentariu, setComentariu] = useState('')
@@ -199,11 +225,15 @@ function DetaliiTichet({ client, proiectId, tichetId, azi, optiuni, cereOptiuni,
   const [comSt, setComSt] = useState({ lucreaza: false, mesaj: null, blocat: false })
   const [istoricDeschis, setIstoricDeschis] = useState(false)
   const gen = useRef(0)
+  const garda = useGarda(sesiune)
 
+  // întoarce răspunsul DOAR dacă e încă cel curent (altfel null: a venit între timp o citire mai nouă / alt tichet / demontare)
   const incarca = useCallback(async () => {
     const g = ++gen.current
     const r = await citesteDetalii(client, tichetId)
-    if (g === gen.current) setD({ pentru: tichetId, r })
+    if (g !== gen.current) return null
+    setD({ pentru: tichetId, r })
+    return r
   }, [client, tichetId])
   useEffect(() => { incarca(); return () => { gen.current++ } }, [incarca])
 
@@ -211,24 +241,54 @@ function DetaliiTichet({ client, proiectId, tichetId, azi, optiuni, cereOptiuni,
   if (d.r.stare !== 'ok') return <div style={{ fontSize: 12, color: G.yellow, padding: '6px 0' }}>⚠ {d.r.mesaj || 'Tichetul nu s-a putut citi.'} <button type="button" onClick={incarca} style={S.btnMic}>↻</button></div>
   const x = d.r.date, t = x.tichet
   const inchis = t.stare === 'inchis'
-  const dupaScriere = async (r, ok) => {
+  // după o scriere (e = garda luată înaintea ei): nimic dacă între timp s-a schimbat lucrarea / s-a închis tichetul / cardul
+  const dupaScriere = async (e, r, ok) => {
+    if (!e()) return
     setAct({ lucreaza: false, mesaj: r.stare === 'necunoscut' ? { tip: 'necunoscut', text: `${r.mesaj} Se recitește tichetul: verifică starea de mai jos.` } : mesajDin(r, ok) })
     // CAS pe versiune: după orice rezultat se recitește (o reluare nu poate scrie de două ori: versiunea s-a mișcat)
-    if (r.stare === 'ok') { setPanou(null); setText('') }
-    await incarca(); onSchimbat()
+    if (r.stare === 'ok') { setPanou(null); setText(''); setBaza(null); setConflict(null) }
+    await incarca()
+    if (e()) onSchimbat()
   }
-  const schimbaStare = async nou => { setAct({ lucreaza: true, mesaj: null }); dupaScriere(await modifica(client, t.id, t.versiune, { stare: nou }), 'Starea a fost schimbată.') }
-  const salveazaModificare = async () => {
-    const v = valideazaFormular(f)
+  const scrie = async (fa, ok) => { const e = garda(); setAct({ lucreaza: true, mesaj: null }); await dupaScriere(e, await fa(), ok) }
+  const schimbaStare = nou => scrie(() => modifica(client, t.id, t.versiune, { stare: nou }), 'Starea a fost schimbată.')
+  const deschideModificare = () => { cereOptiuni(); setBaza(t); setConflict(null); setF(formularDinTichet(t)); setErori(null); setAct({ lucreaza: false, mesaj: null }); setPanou('modifica') }
+  const inchidePanou = () => { setPanou(null); setBaza(null); setConflict(null) }
+  // salvarea pe o bază dată (formularul f sau, după confirmarea unui conflict, formularul refăcut pe tichetul nou)
+  const salveazaPe = async (b, formular) => {
+    const v = valideazaFormular(formular)
     setErori(v.erori)
     if (!v.ok) return
-    const cerere = cerereModificare(t, v.date)
-    if (!Object.keys(cerere).length) { setAct({ lucreaza: false, mesaj: { tip: 'ok', text: 'Nimic schimbat.' } }); setPanou(null); return }
+    const cerere = cerereModificare(b, v.date)
+    if (!Object.keys(cerere).length) { setAct({ lucreaza: false, mesaj: { tip: 'ok', text: 'Nimic schimbat.' } }); inchidePanou(); return }
+    const e = garda()
     setAct({ lucreaza: true, mesaj: null })
-    dupaScriere(await modifica(client, t.id, t.versiune, cerere), 'Tichetul a fost modificat.')
+    const r = await modifica(client, t.id, b.versiune, cerere)
+    if (!e()) return
+    if (r.stare !== 'refuz' || r.cod !== 'TICHET_VERSIUNE') { await dupaScriere(e, r, 'Tichetul a fost modificat.'); return }
+    // conflict: tichetul s-a schimbat de la deschiderea formularului → recitire + ce s-a schimbat; NIMIC nu se retrimite fără confirmare
+    const rr = await incarca()
+    if (!e()) return
+    const nou = rr?.stare === 'ok' ? rr.date?.tichet : null
+    if (!nou) { setAct({ lucreaza: false, mesaj: { tip: 'refuz', text: 'Tichetul a fost schimbat între timp și nu s-a putut reciti. Apasă din nou „Salvează”.' } }); return }
+    if (cerereDejaAplicata(cerere, b, nou)) {   // ex. după un „nu știm”: modificarea mea ajunsese deja
+      setAct({ lucreaza: false, mesaj: { tip: 'ok', text: 'Modificarea ta era deja salvată.' } }); inchidePanou(); onSchimbat(); return
+    }
+    setConflict({ nou, schimbate: diferenteTichet(b, nou), cerere })
+    setAct({ lucreaza: false, mesaj: null })
+    onSchimbat()
   }
-  const confirmaInchidere = async () => { setAct({ lucreaza: true, mesaj: null }); dupaScriere(await inchide(client, t.id, t.versiune, text), 'Tichetul a fost închis.') }
-  const confirmaRedeschidere = async () => { setAct({ lucreaza: true, mesaj: null }); dupaScriere(await redeschide(client, t.id, t.versiune, text), 'Tichetul a fost redeschis.') }
+  const salveazaModificare = () => salveazaPe(baza, f)
+  // confirmarea explicită: baza devine tichetul nou; câmpurile editate de om (cererea refuzată) rămân ale lui, restul vin din tichetul nou
+  const confirmaConflict = () => {
+    const { nou, cerere } = conflict
+    const fNou = { ...formularDinTichet(nou) }
+    for (const k of Object.keys(cerere)) fNou[k] = f[k]
+    setBaza(nou); setF(fNou); setConflict(null)
+    salveazaPe(nou, fNou)
+  }
+  const confirmaInchidere = () => scrie(() => inchide(client, t.id, t.versiune, text), 'Tichetul a fost închis.')
+  const confirmaRedeschidere = () => scrie(() => redeschide(client, t.id, t.versiune, text), 'Tichetul a fost redeschis.')
   const trimiteComentariu = async () => {
     if (comSt.lucreaza) return
     if (!com.current) {
@@ -236,7 +296,9 @@ function DetaliiTichet({ client, proiectId, tichetId, azi, optiuni, cereOptiuni,
       com.current = { cheie: uuidNou(), text: comentariu }
     }
     setComSt(s => ({ ...s, lucreaza: true, mesaj: null }))
+    const e = garda()
     const r = await comenteaza(client, t.id, com.current.cheie, com.current.text)
+    if (!e()) return
     if (r.stare === 'ok') { com.current = null; setComentariu(''); setComSt({ lucreaza: false, mesaj: null, blocat: false }); incarca(); onSchimbat(); return }
     if (r.stare === 'necunoscut') { setComSt({ lucreaza: false, mesaj: mesajDin(r), blocat: true }); return }
     if (comSt.blocat) { setComSt({ lucreaza: false, mesaj: { tip: 'refuz', text: `${r.mesaj || 'Cererea a fost refuzată.'} Verifică lista: comentariul poate să fi ajuns la prima încercare.` }, blocat: true }); return }
@@ -245,10 +307,18 @@ function DetaliiTichet({ client, proiectId, tichetId, azi, optiuni, cereOptiuni,
   }
   const deschideFisier = async a => {
     const w = typeof window !== 'undefined' ? window.open('about:blank', '_blank') : null
+    const e = garda()
     try {
       const url = await linkAtasament(client, a.cale)
+      if (!e()) { if (w) w.close(); return }
       if (w) { w.opener = null; w.location.href = url } else window.location.assign(url)
-    } catch (e) { if (w) w.close(); setAct({ lucreaza: false, mesaj: { tip: 'refuz', text: e?.message || 'Fișierul nu se poate deschide.' } }) }
+    } catch (err) { if (w) w.close(); if (e()) setAct({ lucreaza: false, mesaj: { tip: 'refuz', text: err?.message || 'Fișierul nu se poate deschide.' } }) }
+  }
+  // valoarea pusă de om în formular, în cuvinte (responsabilul / tronsonul din listele formularului)
+  const valoareFormular = (k, v) => {
+    if (k === 'responsabil_employee_id') return v === '' || v == null ? '—' : ((optiuni.angajati || []).find(a => String(a.id) === String(v))?.name || `#${v}`)
+    if (k === 'tronson_id') return v === '' || v == null ? 'toată lucrarea' : ((optiuni.tronsoane || []).find(a => String(a.id) === String(v))?.cod || `#${v}`)
+    return valoareCamp(k, { [k]: v })
   }
   const termen = stareTermen(t.termen, azi)
   return (
@@ -270,18 +340,39 @@ function DetaliiTichet({ client, proiectId, tichetId, azi, optiuni, cereOptiuni,
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
           {!inchis && t.stare === 'deschis' && <button type="button" data-actiune="in_lucru" disabled={act.lucreaza} onClick={() => schimbaStare('in_lucru')} style={S.btnMic}>▶ În lucru</button>}
           {!inchis && t.stare === 'in_lucru' && <button type="button" data-actiune="deschis" disabled={act.lucreaza} onClick={() => schimbaStare('deschis')} style={S.btnMic}>↩ Înapoi la deschis</button>}
-          {!inchis && <button type="button" data-actiune="modifica" disabled={act.lucreaza} onClick={() => { cereOptiuni(); setF(formularDinTichet(t)); setErori(null); setPanou('modifica') }} style={S.btnMic}>✎ Modifică</button>}
+          {!inchis && <button type="button" data-actiune="modifica" disabled={act.lucreaza} onClick={deschideModificare} style={S.btnMic}>✎ Modifică</button>}
           {!inchis && <button type="button" data-actiune="inchide" disabled={act.lucreaza} onClick={() => { setText(''); setPanou('inchide') }} style={{ ...S.btnMic, borderColor: G.green, color: G.green }}>✓ Închide</button>}
           {inchis && <button type="button" data-actiune="redeschide" disabled={act.lucreaza} onClick={() => { setText(''); setPanou('redeschide') }} style={S.btnMic}>↺ Redeschide</button>}
         </div>
       )}
-      {panou === 'modifica' && f && (
+      {panou === 'modifica' && f && baza && (
         <div style={S.panou}>
-          <Formular f={f} setF={setF} erori={erori} optiuni={optiuni} blocat={act.lucreaza} />
-          <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
-            <button type="button" data-salveaza="1" disabled={act.lucreaza} onClick={salveazaModificare} style={{ ...S.btnMic, borderColor: G.blue, color: G.blue }}>Salvează</button>
-            <button type="button" disabled={act.lucreaza} onClick={() => setPanou(null)} style={S.btnMic}>Renunță</button>
-          </div>
+          <Formular f={f} setF={setF} erori={erori} optiuni={optiuni} blocat={act.lucreaza || !!conflict} />
+          {conflict ? (
+            <div data-conflict="1" style={{ ...S.panou, borderColor: G.yellow }}>
+              <div style={{ fontSize: 13, fontWeight: 700, color: G.yellow }}>Altcineva a schimbat tichetul cât îl modificai tu. Nu s-a salvat nimic.</div>
+              <div style={{ ...S.mic, marginTop: 6 }}>Între timp s-a schimbat:</div>
+              {conflict.schimbate.length ? conflict.schimbate.map(k => (
+                <div key={k} data-conflict-camp={k} style={{ fontSize: 12, ...S.st }}>
+                  • {numeCamp(k)}: {valoareCamp(k, baza)} → {valoareCamp(k, conflict.nou)}
+                  {Object.hasOwn(conflict.cerere, k) && <b style={{ color: G.orange }}> (ai schimbat și tu: {valoareFormular(k, f[k])})</b>}
+                </div>
+              )) : <div style={{ fontSize: 12 }}>• alte detalii ale tichetului (câmpurile din formular au rămas la fel)</div>}
+              <div style={{ ...S.mic, marginTop: 6 }}>Modificările tale:</div>
+              {Object.keys(conflict.cerere).map(k => (
+                <div key={k} data-conflict-al-meu={k} style={{ fontSize: 12, ...S.st }}>• {numeCamp(k)}: {valoareFormular(k, f[k])}{acelasi(conflict.nou[k], conflict.cerere[k]) ? ' (deja la fel pe tichet)' : ''}</div>
+              ))}
+              <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                <button type="button" data-confirma-conflict="1" disabled={act.lucreaza} onClick={confirmaConflict} style={{ ...S.btnMic, borderColor: G.blue, color: G.blue }}>Salvează doar modificările mele peste versiunea nouă</button>
+                <button type="button" data-renunta-conflict="1" disabled={act.lucreaza} onClick={inchidePanou} style={S.btnMic}>Renunț la modificările mele</button>
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+              <button type="button" data-salveaza="1" disabled={act.lucreaza} onClick={salveazaModificare} style={{ ...S.btnMic, borderColor: G.blue, color: G.blue }}>Salvează</button>
+              <button type="button" disabled={act.lucreaza} onClick={inchidePanou} style={S.btnMic}>Renunță</button>
+            </div>
+          )}
         </div>
       )}
       {panou === 'inchide' && (
@@ -289,7 +380,7 @@ function DetaliiTichet({ client, proiectId, tichetId, azi, optiuni, cereOptiuni,
           <div style={S.eticheta}>Pentru închidere: scrie ce s-a rezolvat SAU atașează o poză de dovadă (cel puțin una din ele).</div>
           <textarea data-camp="explicatie" value={text} onChange={e => setText(e.target.value)} rows={3} disabled={act.lucreaza} style={{ ...S.input, resize: 'vertical' }} />
           <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-            <IncarcaFisier client={client} proiectId={proiectId} tichetId={t.id} rol="dovada" eticheta="📷 Atașează dovadă" onGata={() => { incarca(); onSchimbat() }} />
+            <IncarcaFisier client={client} proiectId={proiectId} tichetId={t.id} rol="dovada" eticheta="📷 Atașează dovadă" sesiune={sesiune} onGata={() => { incarca(); onSchimbat() }} />
             <button type="button" data-confirma-inchidere="1" disabled={act.lucreaza} onClick={confirmaInchidere} style={{ ...S.btnMic, borderColor: G.green, color: G.green }}>Închide tichetul</button>
             <button type="button" disabled={act.lucreaza} onClick={() => setPanou(null)} style={S.btnMic}>Renunță</button>
           </div>
@@ -309,7 +400,7 @@ function DetaliiTichet({ client, proiectId, tichetId, azi, optiuni, cereOptiuni,
 
       <div style={{ fontSize: 13, fontWeight: 700, margin: '12px 0 4px', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         Poze și documente ({x.atasamente_total})
-        <IncarcaFisier client={client} proiectId={proiectId} tichetId={t.id} rol="poza" eticheta="📎 Adaugă poză / PDF" onGata={() => { incarca(); onSchimbat() }} />
+        <IncarcaFisier client={client} proiectId={proiectId} tichetId={t.id} rol="poza" eticheta="📎 Adaugă poză / PDF" sesiune={sesiune} onGata={() => { incarca(); onSchimbat() }} />
       </div>
       {!x.atasamente.length ? <div style={S.mic}>Niciun fișier.</div> : x.atasamente.map(a => (
         <div key={a.id} data-atasament={a.id} style={{ ...S.rand, display: 'flex', gap: 8, justifyContent: 'space-between', flexWrap: 'wrap' }}>
@@ -356,16 +447,27 @@ export default function CardTichete({ proiect, client }) {
   const [deschis, setDeschis] = useState(null)
   const [vreauOptiuni, setVreauOptiuni] = useState(false)
   const gen = useRef(0)
+  // tokenul lucrării curente (#1569 r1, P3): obiect nou la fiecare schimbare de proiect / client și la demontare. O funcție `incarca` a
+  // proiectului vechi (ținută de un răspuns întârziat) nu mai citește nimic și nu mai mută generația listei curente.
+  const sesiune = useRef({ proiect: null })
+  const sesiuneCurenta = useCallback(() => sesiune.current, [])
   const optiuni = useOptiuni(client, proiectId, vreauOptiuni)
 
   const incarca = useCallback(async () => {
-    if (proiectId == null || !client) return
+    const s = sesiune.current
+    if (proiectId == null || !client || s.proiect !== proiectId) return
     const g = ++gen.current
     const r = await citesteLista(client, proiectId)
-    if (g === gen.current) setL({ pentru: proiectId, r })
+    if (g === gen.current && sesiune.current === s) setL({ pentru: proiectId, r })
   }, [client, proiectId])
-  useEffect(() => { setL({ pentru: null, r: null }); setNou(false); setDeschis(null); incarca(); return () => { gen.current++ } }, [incarca])
+  useEffect(() => {
+    sesiune.current = { proiect: proiectId }
+    setL({ pentru: null, r: null }); setNou(false); setDeschis(null); incarca()
+    return () => { gen.current++; sesiune.current = { proiect: null } }
+  }, [incarca, proiectId])
 
+  // a doua verificare, în părinte: callback-ul vine de la lucrarea afișată acum (copiii verifică deja tokenul sesiunii + montarea lor)
+  const acelasiProiect = () => sesiune.current.proiect === proiectId && proiectId != null
   const r = l.pentru === proiectId ? l.r : null
   // migrarea neinstalată: cardul nu apare deloc
   if (r?.stare === 'lipsa') return null
@@ -391,8 +493,9 @@ export default function CardTichete({ proiect, client }) {
         <button type="button" onClick={incarca} title="Reîmprospătează" style={S.btnMic}>↻</button>
         {d.poate_deschide && !nou && <button type="button" data-tichet-nou-buton="1" onClick={() => { setVreauOptiuni(true); setNou(true) }} style={{ ...S.btnMic, borderColor: G.blue, color: G.blue }}>＋ Tichet nou</button>}
       </div>
-      {nou && <TichetNou client={client} proiectId={proiectId} optiuni={optiuni}
-        onGata={id => { setNou(false); if (id != null) { setArataInchise(false); setDeschis(id) } incarca() }} onRenunta={() => { setNou(false); incarca() }} />}
+      {nou && <TichetNou client={client} proiectId={proiectId} optiuni={optiuni} sesiune={sesiuneCurenta}
+        onGata={id => { if (!acelasiProiect()) return; setNou(false); if (id != null) { setArataInchise(false); setDeschis(id) } incarca() }}
+        onRenunta={() => { setNou(false); incarca() }} />}
       <div style={{ display: 'flex', gap: 6, margin: '8px 0 4px', flexWrap: 'wrap' }}>
         <button type="button" data-filtru="deschise" onClick={() => setArataInchise(false)} style={{ ...S.btnMic, ...(!arataInchise ? { borderColor: G.blue, color: G.blue } : null) }}>Deschise ({d.deschise})</button>
         <button type="button" data-filtru="inchise" onClick={() => setArataInchise(true)} style={{ ...S.btnMic, ...(arataInchise ? { borderColor: G.blue, color: G.blue } : null) }}>Închise ({d.inchise_total})</button>
@@ -415,7 +518,7 @@ export default function CardTichete({ proiect, client }) {
                 {t.stare === 'inchis' ? ` · închis ${fmtMoment(t.inchis_la)}` : ''}
               </div>
             </button>
-            {deschis === t.id && <DetaliiTichet client={client} proiectId={proiectId} tichetId={t.id} azi={d.azi} optiuni={optiuni} cereOptiuni={() => setVreauOptiuni(true)} onSchimbat={incarca} />}
+            {deschis === t.id && <DetaliiTichet client={client} proiectId={proiectId} tichetId={t.id} azi={d.azi} optiuni={optiuni} sesiune={sesiuneCurenta} cereOptiuni={() => setVreauOptiuni(true)} onSchimbat={incarca} />}
           </div>
         )
       })}

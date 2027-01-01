@@ -190,6 +190,146 @@ dom('CardTichete', () => {
     expect(m.q('[data-incarca="poza"]')).not.toBe(null)
   })
 
+  // ---- #1569 r2 (P2): conflictul la modificare ----
+  // serverul fals face CAS pe versiune exact ca RPC-ul (altă versiune = PT409 / TICHET_VERSIUNE, nimic scris)
+  const serverCas = (srv, extra = {}) => ({
+    fn_executie_tichete_lista: () => lista([{ ...srv }]),
+    fn_executie_tichet_detalii: () => ({ ok: true, tichet: { ...srv }, comentarii: [], comentarii_total: 0, atasamente: [], atasamente_total: 0, istoric: [], istoric_total: 0 }),
+    fn_executie_tichet_modifica: a => {
+      if (a.p_versiune !== srv.versiune) return { error: { code: 'PT409', hint: 'TICHET_VERSIUNE', message: 'Tichetul a fost schimbat între timp. Se reîncarcă.' } }
+      Object.assign(srv, a.p_date); srv.versiune++
+      return { ok: true, versiune: srv.versiune }
+    },
+    fn_executie_tichet_comenteaza: () => ({ ok: true, id: 1, duplicat: false }),
+    ...extra,
+  })
+  const deschideModificare = async (m, id) => {
+    await m.asteapta(10)
+    await m.apasa(`[data-tichet="${id}"] button`)
+    await m.asteapta(10)
+    await m.apasa('[data-actiune="modifica"]')
+    await m.asteapta(10)
+  }
+  const modificari = c => c.apeluri.filter(a => a.nume === 'fn_executie_tichet_modifica').map(a => a.args)
+
+  it('P2: A schimbă termenul, B titlul între timp: conflict cu schimbarea lui B; confirmarea trimite DOAR termenul, pe versiunea nouă; titlul lui B rămâne', async () => {
+    const srv = T(7, { versiune: 1, titlu: 'Titlu vechi', descriere: null, responsabil_employee_id: null, tronson_id: null })
+    const c = fals(serverCas(srv), { employees: [], executie_tronsoane: [] })
+    const m = await monteaza({ proiect: P25, client: c })
+    await deschideModificare(m, 7)
+    await m.scrie('[data-camp="termen"]', '2027-01-10')
+    Object.assign(srv, { titlu: 'Titlul lui B' }); srv.versiune++        // B salvează între timp (altă sesiune)
+    await m.apasa('[data-salveaza]')
+    await m.asteapta(10)
+    expect(modificari(c)).toEqual([{ p_tichet: 7, p_versiune: 1, p_date: { termen: '2027-01-10' } }])
+    // nu s-a scris nimic; omul vede ce s-a schimbat și ce a schimbat el
+    expect(srv).toMatchObject({ titlu: 'Titlul lui B', termen: null, versiune: 2 })
+    expect(m.q('[data-conflict-camp="titlu"]').textContent).toContain('„Titlu vechi” → „Titlul lui B”')
+    expect(m.q('[data-conflict-al-meu="termen"]').textContent).toContain('10.01.2027')
+    expect(m.q('[data-salveaza]')).toBe(null)
+    expect(m.q('[data-camp="titlu"]').disabled).toBe(true)
+    await m.apasa('[data-confirma-conflict]')
+    await m.asteapta(10)
+    expect(modificari(c)[1]).toEqual({ p_tichet: 7, p_versiune: 2, p_date: { termen: '2027-01-10' } })
+    expect(srv).toMatchObject({ titlu: 'Titlul lui B', termen: '2027-01-10', versiune: 3 })
+    expect(m.q('[data-conflict]')).toBe(null)
+    expect(m.q('[data-mesaj-tichet="ok"]').textContent).toContain('Tichetul a fost modificat.')
+  })
+
+  it('P2: o recitire a tichetului în timpul editării (comentariu) NU mută baza formularului: salvarea dă conflict, nu suprascrie titlul lui B', async () => {
+    const srv = T(8, { versiune: 1, titlu: 'Titlu vechi', descriere: null, responsabil_employee_id: null, tronson_id: null })
+    const c = fals(serverCas(srv), { employees: [], executie_tronsoane: [] })
+    const m = await monteaza({ proiect: P25, client: c })
+    await deschideModificare(m, 8)
+    await m.scrie('[data-camp="termen"]', '2027-01-10')
+    Object.assign(srv, { titlu: 'Titlul lui B' }); srv.versiune++
+    await m.scrie('[data-camp="comentariu"]', 'văzut')
+    await m.apasa('[data-trimite-comentariu]')           // recitește tichetul (versiunea 2 ajunge pe ecran)
+    await m.asteapta(10)
+    await m.apasa('[data-salveaza]')
+    await m.asteapta(10)
+    expect(modificari(c)).toEqual([{ p_tichet: 8, p_versiune: 1, p_date: { termen: '2027-01-10' } }])
+    expect(srv.titlu).toBe('Titlul lui B')
+    expect(m.q('[data-conflict]')).not.toBe(null)
+    // renunțarea nu trimite nimic
+    await m.apasa('[data-renunta-conflict]')
+    await m.asteapta(10)
+    expect(modificari(c)).toHaveLength(1)
+    expect(srv).toMatchObject({ titlu: 'Titlul lui B', termen: null })
+  })
+
+  it('P2: „nu știm” la modificare, iar modificarea ajunsese: la reluare se recunoaște, fără a doua scriere', async () => {
+    const srv = T(11, { versiune: 1, descriere: null, responsabil_employee_id: null, tronson_id: null })
+    let prima = true
+    const baza = serverCas(srv)
+    const c = fals({ ...baza, fn_executie_tichet_modifica: a => { const r = baza.fn_executie_tichet_modifica(a); if (prima) { prima = false; return { error: { message: 'Failed to fetch' } } } return r } },
+      { employees: [], executie_tronsoane: [] })
+    const m = await monteaza({ proiect: P25, client: c })
+    await deschideModificare(m, 11)
+    await m.scrie('[data-camp="termen"]', '2027-01-10')
+    await m.apasa('[data-salveaza]')
+    await m.asteapta(10)
+    expect(m.q('[data-mesaj-tichet="necunoscut"]')).not.toBe(null)
+    expect(srv).toMatchObject({ termen: '2027-01-10', versiune: 2 })
+    await m.apasa('[data-salveaza]')
+    await m.asteapta(10)
+    expect(modificari(c)).toHaveLength(2)
+    expect(modificari(c)[1].p_versiune).toBe(1)              // aceeași bază → CAS refuză, nimic scris de două ori
+    expect(srv.versiune).toBe(2)
+    expect(m.q('[data-conflict]')).toBe(null)
+    expect(m.q('[data-mesaj-tichet="ok"]').textContent).toContain('era deja salvată')
+  })
+
+  // ---- #1569 r2 (P3): răspunsuri întârziate după schimbarea lucrării / închiderea tichetului ----
+  it('P3: deschiderea din proiectul 25 răspunde după trecerea pe 26: nu citește lista lui 25, nu deschide tichetul, lista lui 26 apare', async () => {
+    let elibDeschide, elib26
+    const c = fals({
+      fn_executie_tichete_lista: a => (a.p_proiect === 25 ? lista([])
+        : new Promise(r => { elib26 = () => r(lista([T(2, { titlu: 'Din proiectul nou' })], { proiect_id: 26 })) })),
+      fn_executie_tichet_deschide: () => new Promise(r => { elibDeschide = () => r({ ok: true, id: 9, versiune: 1, duplicat: false }) }),
+    }, { employees: [], executie_tronsoane: [] })
+    const m = await monteaza({ proiect: P25, client: c })
+    await m.asteapta(10)
+    await m.apasa('[data-tichet-nou-buton]')
+    await m.asteapta(10)
+    await m.scrie('[data-camp="tip"]', 'drum_blocat')
+    await m.scrie('[data-camp="titlu"]', 'Drum inundat')
+    await m.apasa('[data-trimite-tichet]')
+    await m.asteapta(10)
+    await m.randeaza({ proiect: { id: 26 }, client: c })
+    await m.asteapta(10)
+    const lista25 = () => c.apeluri.filter(a => a.nume === 'fn_executie_tichete_lista' && a.args.p_proiect === 25).length
+    const inainte = lista25()
+    elibDeschide()
+    await m.asteapta(10)
+    elib26()
+    await m.asteapta(10)
+    expect(m.text()).toContain('Din proiectul nou')
+    expect(lista25()).toBe(inainte)
+    expect(nr(c, 'fn_executie_tichet_detalii')).toBe(0)
+  })
+
+  it('P3: tichetul închis cât se salvează o modificare: răspunsul nu mai recitește tichetul și nici lista', async () => {
+    const srv = T(12, { versiune: 1, descriere: null, responsabil_employee_id: null, tronson_id: null })
+    let elib
+    const baza = serverCas(srv)
+    const c = fals({ ...baza, fn_executie_tichet_modifica: a => new Promise(r => { elib = () => r(baza.fn_executie_tichet_modifica(a)) }) },
+      { employees: [], executie_tronsoane: [] })
+    const m = await monteaza({ proiect: P25, client: c })
+    await deschideModificare(m, 12)
+    await m.scrie('[data-camp="termen"]', '2027-01-10')
+    await m.apasa('[data-salveaza]')
+    await m.asteapta(10)
+    await m.apasa('[data-tichet="12"] button')              // închide tichetul (detaliile se demontează)
+    await m.asteapta(10)
+    expect(m.q('[data-detalii-tichet]')).toBe(null)
+    const [l0, d0] = [nr(c, 'fn_executie_tichete_lista'), nr(c, 'fn_executie_tichet_detalii')]
+    elib()
+    await m.asteapta(10)
+    expect([nr(c, 'fn_executie_tichete_lista'), nr(c, 'fn_executie_tichet_detalii')]).toEqual([l0, d0])
+    expect(m.q('[data-card="tichete"]')).not.toBe(null)
+  })
+
   it('L24: schimbarea proiectului cât se citește lista: răspunsul vechi e ignorat', async () => {
     let elibereaza25
     const c = fals({ fn_executie_tichete_lista: a => (a.p_proiect === 25

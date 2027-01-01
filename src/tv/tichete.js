@@ -97,6 +97,27 @@ export function cerereModificare(tichet, date) {
   }
   return out
 }
+// Conflict la modificare (#1569 r1, P2): câmpurile schimbate pe server între BAZA formularului (tichetul citit la deschiderea lui) și tichetul
+// recitit. Include starea (nu e în formular, dar o schimbare de stare e tot o schimbare de care omul trebuie să afle).
+export const CAMPURI_CONFLICT = ['tip', 'titlu', 'descriere', 'urgenta', 'termen', 'responsabil_employee_id', 'tronson_id', 'stare']
+export const acelasi = (a, b) => String(a ?? '') === String(b ?? '')
+export function diferenteTichet(baza, nou) {
+  return CAMPURI_CONFLICT.filter(k => !acelasi(baza?.[k], nou?.[k]))
+}
+// „Modificarea mea a ajuns deja” (ex. după un „nu știm”): tot ce s-a schimbat pe server e în cererea mea și are valoarea mea
+export function cerereDejaAplicata(cerere, baza, nou) {
+  const sch = diferenteTichet(baza, nou)
+  return Object.keys(cerere).length > 0 && sch.every(k => Object.hasOwn(cerere, k)) && Object.keys(cerere).every(k => acelasi(nou?.[k], cerere[k]))
+}
+export const numeCamp = k => ETICHETA_CAMP[k] || k
+// valoarea unui câmp al tichetului, în cuvinte (responsabilul / tronsonul: numele / codul citit de server)
+export function valoareCamp(k, t) {
+  const v = t?.[k]
+  if (k === 'responsabil_employee_id') return v == null || v === '' ? '—' : (t?.responsabil_nume || `#${v}`)
+  if (k === 'tronson_id') return v == null || v === '' ? 'toată lucrarea' : (t?.tronson_cod || `#${v}`)
+  if (k === 'titlu' || k === 'descriere') return v == null || v === '' ? '—' : `„${String(v).length > 80 ? `${String(v).slice(0, 80)}…` : v}”`
+  return valoare(k, v) ?? String(v)
+}
 export const formularDinTichet = t => ({
   tip: t?.tip || '', titlu: t?.titlu || '', descriere: t?.descriere || '', urgenta: t?.urgenta || 'normala', termen: t?.termen || '',
   responsabil_employee_id: t?.responsabil_employee_id ?? '', tronson_id: t?.tronson_id ?? '',
@@ -183,19 +204,49 @@ export function textIstoric(h) {
   return parti.length ? `${act}: ${parti.join(', ')}` : act
 }
 
-// ---- Televizorul: DOAR numărul de urgențe deschise și titlurile (fără nume de oameni) ----
-// citire directă din tabel (RLS = dreptul de citire pe proiect); tabelul lipsă = { instalat: false } (slide-ul nu apare)
+// ---- Televizorul: DOAR numărul de urgențe deschise + tipul, tronsonul și termenul fiecăreia ----
+// Textul scris de om (titlu, descriere) și numele NU ajung pe televizor (review #1569 r1: un titlu poate conține un nume): nici nu se citesc.
+// Citire directă din tabel (RLS = dreptul de citire pe proiect); tabelul lipsă = { instalat: false } (slide-ul nu apare).
+// Tronsonul: codul din executie_tronsoane (aceeași lucrare), citit doar pentru tronsoanele urgențelor.
 export const URGENTE_PE_TV = 6
+const FELIE_IN = 100
 export async function citesteUrgenteTv(client, proiectId, toateKeyset) {
   try {
     const r = await toateKeyset(dupa => {
-      let x = client.from('executie_tichete').select('id,titlu').eq('proiect_id', proiectId).eq('urgenta', 'urgenta').in('stare', ['deschis', 'in_lucru'])
+      let x = client.from('executie_tichete').select('id,tip,tronson_id,termen').eq('proiect_id', proiectId).eq('urgenta', 'urgenta').in('stare', ['deschis', 'in_lucru'])
       if (dupa != null) x = x.gt('id', dupa)
       return x
     }, 'tichete')
-    return { instalat: true, nr: r.length, titluri: r.map(t => t.titlu) }
+    const ids = [...new Set(r.map(t => t.tronson_id).filter(v => v != null))]
+    const cod = new Map()
+    for (let i = 0; i < ids.length; i += FELIE_IN) {
+      const { data, error } = await client.from('executie_tronsoane').select('id,cod').eq('proiect_id', proiectId).in('id', ids.slice(i, i + FELIE_IN))
+      if (error) throw error
+      for (const t of data || []) cod.set(String(t.id), t.cod)
+    }
+    // ordinea pe ecran: termenul cel mai apropiat întâi, fără termen la final; apoi cel mai vechi tichet
+    const urgente = r.map(t => ({ id: t.id, tip: t.tip, tronson: t.tronson_id == null ? null : (cod.get(String(t.tronson_id)) ?? 'tronson necunoscut'), termen: t.termen || null }))
+      .sort((a, b) => (a.termen === b.termen ? a.id - b.id : a.termen == null ? 1 : b.termen == null ? -1 : a.termen < b.termen ? -1 : 1))
+      .map(({ tip, tronson, termen }) => ({ tip, tronson, termen }))
+    return { instalat: true, nr: r.length, urgente }
   } catch (e) {
-    if (esteLipsa(e)) return { instalat: false, nr: 0, titluri: [] }
+    if (esteLipsa(e)) return { instalat: false, nr: 0, urgente: [] }
     throw e
   }
+}
+// un rând pe televizor: „Drum blocat / inundat - T5 - până mâine” (azi = ziua României a ecranului, 'YYYY-MM-DD')
+export function textUrgentaTv(u, azi) {
+  const tip = ETICHETA_TIP[u?.tip] || 'Urgență'
+  const tronson = u?.tronson != null ? String(u.tronson) : 'toată lucrarea'
+  return `${tip} - ${tronson} - ${textTermenTv(u?.termen, azi)}`
+}
+const adunaZi = (zi, n) => { const t = Date.parse(`${zi}T00:00:00Z`); return Number.isFinite(t) ? new Date(t + n * 86400000).toISOString().slice(0, 10) : null }
+export function textTermenTv(termen, azi) {
+  if (!termen || !ziValida(termen)) return 'fără termen'
+  const zz = `${termen.slice(8, 10)}.${termen.slice(5, 7)}`
+  if (!azi || !ziValida(azi)) return `până la ${zz}`
+  if (termen < azi) return `termen depășit (${zz})`
+  if (termen === azi) return 'până azi'
+  if (termen === adunaZi(azi, 1)) return 'până mâine'
+  return `până la ${zz}`
 }

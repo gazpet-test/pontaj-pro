@@ -52,8 +52,10 @@ Ecranul (`src/tv/tichete.js`, `src/tv/CardTichete.jsx`):
 
 ## Televizorul
 
-Doar **numărul urgențelor deschise și titlurile lor** (cel mult 6 + „și încă N”), fără nume de oameni sau responsabili. Citire directă din
-`executie_tichete` (filtrată pe urgență și stare, cu dreptul contului TV). Slide-ul apare doar după aplicarea migrării.
+Doar **numărul urgențelor deschise** și, pentru fiecare (cel mult 6 + „și încă N”), **tipul, tronsonul și termenul**, de ex.
+„Drum blocat / inundat - T5 - până mâine”. Titlul și descrierea (text scris de om, pot conține nume), responsabilul și cine a deschis NU apar
+pe televizor și nici nu se citesc. Citire directă din `executie_tichete` (coloanele `id, tip, tronson_id, termen`, filtrată pe urgență și
+stare, cu dreptul contului TV) + codul tronsonului din `executie_tronsoane`. Slide-ul apare doar după aplicarea migrării.
 
 ## Ce NU face
 

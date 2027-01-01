@@ -81,7 +81,7 @@ export function stareUtilaje(snapshot, activePeId) {
 
 // La o reîmprospătare cu eroare pe un slide, ecranul păstrează ultimele date bune ale slide-ului, marcate „vechi”.
 // contract / situatii / autorizatii: doar în fila din Execuție (citesteTot cu { fila: true }), niciodată pe televizor
-// tichete: DOAR pe televizor (urgențele deschise, număr + titluri); în filă tichetele au cardul lor (CardTichete.jsx, prin RPC)
+// tichete: DOAR pe televizor (urgențele deschise: număr + tip / tronson / termen, fără titluri); în filă tichetele au cardul lor (CardTichete.jsx, prin RPC)
 export const CHEI_SLIDE = ['oameni', 'meteo', 'raport', 'alimentari', 'utilaje', 'tronsoane', 'comenzi', 'cereri', 'magazie', 'alerte', 'contract', 'situatii', 'autorizatii', 'tichete']
 export function combinaCuVechi(nou, vechi) {
   if (!vechi) return nou
@@ -235,7 +235,7 @@ export async function citesteTot(client, proiect, acum = new Date(), { fila = fa
   const contractP = fila ? slide(async () => sumarContract(await citesteContract(client, proiect.id), azi)) : null
   const autorizatiiP = fila ? slide(async () => siteId == null ? faraSite() : autorizatiiLaOameni(await citesteAutorizatii(client, siteId, azi), azi)) : null
   const situatiiP = fila && isOwner === true ? slide(async () => situatiiNeincasate(await citesteSituatii(client, proiect.id), azi)) : null
-  // doar pe televizor: urgențele deschise (număr + titluri, fără nume); tabelul lipsă (migrarea neinstalată) = { instalat: false }, slide ascuns
+  // doar pe televizor: urgențele deschise (număr + tip / tronson / termen; fără titluri, descrieri, nume); tabelul lipsă (migrarea neinstalată) = { instalat: false }, slide ascuns
   const ticheteP = fila ? null : slide(async () => citesteUrgenteTv(client, proiect.id, toateKeyset))
 
   // de aici: ce depinde de alte citiri

@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   clasifica, esteLipsa, curataTitlu, curataText, ziValida, valideazaFormular, cerereDeschidere, cerereModificare, caleFisier, textIstoric,
-  stareTermen, imparteLista, citesteUrgenteTv, urcaSiAtaseaza, deschide, MARIME_MAXIMA,
+  stareTermen, imparteLista, citesteUrgenteTv, textUrgentaTv, textTermenTv, urcaSiAtaseaza, deschide, MARIME_MAXIMA,
 } from './tichete.js'
 import { citesteTot, toateKeyset } from './tvDate.js'
 import { clientFals } from './tvClientFals.testutil.js'
@@ -108,23 +108,49 @@ describe('lista și istoricul', () => {
   })
 })
 
-describe('televizorul: doar numărul și titlurile urgențelor deschise', () => {
-  it('citire din tabel: filtrele exacte, doar id + titlu', async () => {
-    const c = clientFals({ executie_tichete: [{ id: 1, titlu: 'Drum inundat' }, { id: 2, titlu: 'Lipsă țeavă' }] })
+describe('televizorul: numărul urgențelor + tip / tronson / termen, FĂRĂ textul scris de om (#1569 r1)', () => {
+  // serverul fals întoarce și titlul / descrierea / responsabilul: dacă ecranul le-ar cere sau folosi, testul le-ar vedea
+  const RANDURI = [
+    { id: 1, tip: 'utilaj_defect', tronson_id: null, termen: null, titlu: 'Utilaj defect - Ion Popescu', descriere: 'sună-l pe Popescu', responsabil_employee_id: 9 },
+    { id: 2, tip: 'drum_blocat', tronson_id: 50, termen: '2027-01-02', titlu: 'Drum inundat la Vasile', descriere: null, responsabil_employee_id: null },
+    { id: 3, tip: 'lipsa_material', tronson_id: 77, termen: '2026-12-30', titlu: 'Lipsă țeavă', descriere: null, responsabil_employee_id: null },
+  ]
+  const TRONSOANE = st => [{ id: 50, cod: 'T5' }, { id: 77, cod: 'T7' }].filter(t => (st.filtre.find(f => f[0] === 'in' && f[1] === 'id')?.[2] || []).includes(t.id))
+  it('citire din tabel: filtrele exacte, DOAR id / tip / tronson / termen; codul tronsonului din executie_tronsoane', async () => {
+    const c = clientFals({ executie_tichete: RANDURI, executie_tronsoane: TRONSOANE })
     const r = await citesteUrgenteTv(c, 25, toateKeyset)
-    expect(r).toEqual({ instalat: true, nr: 2, titluri: ['Drum inundat', 'Lipsă țeavă'] })
+    expect(r).toEqual({ instalat: true, nr: 3, urgente: [
+      { tip: 'lipsa_material', tronson: 'T7', termen: '2026-12-30' }, { tip: 'drum_blocat', tronson: 'T5', termen: '2027-01-02' },
+      { tip: 'utilaj_defect', tronson: null, termen: null }] })
     const st = c.apeluri[0]
-    expect(st.coloane).toBe('id,titlu')
+    expect(st.coloane).toBe('id,tip,tronson_id,termen')
     expect(st.filtre).toEqual([['eq', 'proiect_id', 25], ['eq', 'urgenta', 'urgenta'], ['in', 'stare', ['deschis', 'in_lucru']]])
+    const tr = c.apeluri.find(a => a.tabel === 'executie_tronsoane')
+    expect(tr.coloane).toBe('id,cod')
+    expect(tr.filtre).toEqual([['eq', 'proiect_id', 25], ['in', 'id', [50, 77]]])
+    expect(JSON.stringify(r)).not.toMatch(/Popescu|Vasile|Lipsă țeavă|titlu|descriere|responsabil/)
+  })
+  it('rândul de pe TV: „Drum blocat / inundat - T5 - până mâine”; termenul față de ziua ecranului', () => {
+    expect(textUrgentaTv({ tip: 'drum_blocat', tronson: 'T5', termen: '2027-01-02' }, '2027-01-01')).toBe('Drum blocat / inundat - T5 - până mâine')
+    expect(textUrgentaTv({ tip: 'utilaj_defect', tronson: null, termen: null }, '2027-01-01')).toBe('Utilaj defect - toată lucrarea - fără termen')
+    expect(textUrgentaTv({ tip: 'necunoscut_x', tronson: 'T1', termen: '2027-01-01' }, '2027-01-01')).toBe('Urgență - T1 - până azi')
+    expect(textTermenTv('2026-12-30', '2027-01-01')).toBe('termen depășit (30.12)')
+    expect(textTermenTv('2027-01-20', '2027-01-01')).toBe('până la 20.01')
+    expect(textTermenTv('2027-01-02', null)).toBe('până la 02.01')
+  })
+  it('tronsonul negăsit = „tronson necunoscut”; eroarea la tronsoane = eroare (nu listă tăcută)', async () => {
+    const r = await citesteUrgenteTv(clientFals({ executie_tichete: [RANDURI[1]], executie_tronsoane: [] }), 25, toateKeyset)
+    expect(r.urgente).toEqual([{ tip: 'drum_blocat', tronson: 'tronson necunoscut', termen: '2027-01-02' }])
+    await expect(citesteUrgenteTv(clientFals({ executie_tichete: [RANDURI[1]], executie_tronsoane: { error: { code: '57014' } } }), 25, toateKeyset)).rejects.toBeTruthy()
   })
   it('tabel lipsă = slide ascuns; altă eroare = eroare (nu „0”)', async () => {
-    expect(await citesteUrgenteTv(clientFals({ executie_tichete: { error: { code: 'PGRST205' } } }), 25, toateKeyset)).toEqual({ instalat: false, nr: 0, titluri: [] })
+    expect(await citesteUrgenteTv(clientFals({ executie_tichete: { error: { code: 'PGRST205' } } }), 25, toateKeyset)).toEqual({ instalat: false, nr: 0, urgente: [] })
     await expect(citesteUrgenteTv(clientFals({ executie_tichete: { error: { code: '57014' } } }), 25, toateKeyset)).rejects.toBeTruthy()
   })
   it('citesteTot: pe TV citește urgențele, în filă NU (acolo e cardul cu RPC)', async () => {
-    const tv = clientFals({ executie_tichete: [{ id: 4, titlu: 'Utilaj defect' }] })
+    const tv = clientFals({ executie_tichete: [{ id: 4, tip: 'utilaj_defect', tronson_id: null, termen: null, titlu: 'Utilaj defect' }] })
     const d = await citesteTot(tv, { id: 25, site_id: 3 }, new Date('2026-12-11T08:00:00Z'))
-    expect(d.tichete).toEqual({ ok: true, date: { instalat: true, nr: 1, titluri: ['Utilaj defect'] } })
+    expect(d.tichete).toEqual({ ok: true, date: { instalat: true, nr: 1, urgente: [{ tip: 'utilaj_defect', tronson: null, termen: null }] } })
     const fila = clientFals({})
     const f = await citesteTot(fila, { id: 25, site_id: 3 }, new Date('2026-12-11T08:00:00Z'), { fila: true })
     expect(f.tichete).toBe(undefined)

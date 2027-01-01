@@ -9,6 +9,7 @@
 // ════════════════════════════════════════════════════════════════
 import { useState, useEffect } from 'react'
 import { supabase } from './lib/supabase.js'
+import { vremeRo } from './lib/vremeRo.js'
 
 const G = { surface:'#161B22', card:'#1C2128', border:'#30363D', text:'#E6EDF3', muted:'#8B949E', dim:'#6E7681', blue:'#58A6FF', red:'#F85149', yellow:'#E3B341' }
 
@@ -25,8 +26,8 @@ export const iconMeteo = (icon = '') => {
   if (i.includes('cloudy')) return '☁️'
   return '🌡️'
 }
-const RO = { 'Sunny':'Însorit', 'Clear':'Senin', 'Mostly Sunny':'Mai mult soare', 'Partly Cloudy':'Parțial noros', 'Mostly Cloudy':'Mai mult noros', 'Cloudy':'Înnorat', 'Showers':'Averse', 'Rain':'Ploaie', 'Light Rain':'Ploaie slabă', 'Thunderstorms':'Furtuni', 'Snow':'Ninsoare', 'Fog':'Ceață', 'Drizzle':'Burniță', 'Windy':'Vânt' }
-export const vremeRo = (s = '') => RO[s] || s
+// descrierea vremii în română (compusă: „Cloudy with Chance of Wintry Mix” → „Înnorat, posibil lapoviță”); necunoscut = textul original
+export { vremeRo }
 const vechi = (t) => t && (Date.now() - new Date(t).getTime()) > 3 * 3600e3
 
 export function useMeteo(siteIds) {

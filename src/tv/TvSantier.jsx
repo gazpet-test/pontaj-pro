@@ -19,7 +19,8 @@ import { citesteProiect, citesteTot, combinaCuVechi, slideuriPicate, mesajOameni
 import { TRONSOANE_PE_TV, textSuduri, textLungime } from './tvProgres.js'
 import { fmtZiScurt } from './tvComenzi.js'
 import { avertizarePloaie, fmtZiRo } from './tvVreme.js'
-import { URGENTE_PE_TV } from './tichete.js'
+import { URGENTE_PE_TV, textUrgentaTv } from './tichete.js'
+import { ziBucuresti } from '../adminAlerte.js'
 
 // Temă întunecată, contrast mare (citit de la 3–5 m)
 const G = { bg: '#0B0F14', surface: '#141A22', card: '#1B232D', border: '#2C3744', text: '#F2F6FA', muted: '#A9B6C3', dim: '#7C8A98',
@@ -273,17 +274,20 @@ function SlideAlerte({ r }) {
   )
 }
 
-// Tichetele de șantier URGENTE, deschise: doar numărul și titlurile (fără nume de oameni, fără responsabili)
-function SlideTichete({ r }) {
+// Tichetele de șantier URGENTE, deschise: numărul + tipul, tronsonul și termenul fiecăreia. Titlul / descrierea (text scris de om, poate
+// conține nume) și responsabilii NU apar pe televizor (review #1569 r1). Termenul „azi / mâine” e pe ziua României a ecranului.
+function SlideTichete({ r, acumMs }) {
   if (!r?.ok) return <Eroare r={r} />
   const d = r.date
   if (!d.nr) return <div style={{ ...S.text, color: G.green, fontSize: '6vh' }}>✓ Nicio urgență de șantier deschisă.</div>
-  const rest = d.titluri.length - URGENTE_PE_TV
+  const lista = Array.isArray(d.urgente) ? d.urgente : []
+  const azi = ziBucuresti(new Date(Number.isFinite(acumMs) ? acumMs : Date.now()))
+  const rest = d.nr - Math.min(lista.length, URGENTE_PE_TV)
   return (
     <div style={{ display: 'flex', gap: '5vw', alignItems: 'center', flex: 1 }}>
       <div style={{ textAlign: 'center' }}><div data-tichete-nr="1" style={{ ...S.cifraUriasa, color: G.red }}>{d.nr}</div><div style={{ ...S.text, ...S.muted }}>{d.nr === 1 ? 'urgență deschisă' : 'urgențe deschise'}</div></div>
       <div style={{ flex: 1, minWidth: 0 }}>
-        {d.titluri.slice(0, URGENTE_PE_TV).map((t, i) => <div key={i} data-tichet-titlu="1" style={S.rand}><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t}</span></div>)}
+        {lista.slice(0, URGENTE_PE_TV).map((u, i) => <div key={i} data-tichet-tv="1" style={S.rand}><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{textUrgentaTv(u, azi)}</span></div>)}
         {rest > 0 && <div data-mai-multe="tichete" style={{ fontSize: '2.2vh', color: G.dim, marginTop: '1vh' }}>și încă {rest} (în fila Dashboard din Execuție)</div>}
       </div>
     </div>
@@ -333,7 +337,7 @@ export function construiesteSlideuri(date, acumMs) {
     { id: 'alerte', titlu: '🔔 Alerte', render: () => <SlideAlerte r={date.alerte} />, r: date.alerte },
     // tichetele: slide-ul apare doar după instalarea migrării (tabel lipsă = ascuns); o citire picată se arată ca eroare, nu ca „0”
     ...(date.tichete && (!date.tichete.ok || date.tichete.date?.instalat)
-      ? [{ id: 'tichete', titlu: '🚧 Urgențe de șantier', render: () => <SlideTichete r={date.tichete} />, r: date.tichete }] : []),
+      ? [{ id: 'tichete', titlu: '🚧 Urgențe de șantier', render: () => <SlideTichete r={date.tichete} acumMs={acumMs} />, r: date.tichete }] : []),
     ...IN_CURAND.map((t, i) => ({ id: `curand_${i}`, titlu: t, inCurand: true })),
   ]
   return slideuriInRotatie(s)
