@@ -200,7 +200,8 @@ export function sfarsitLuna(an, luna) {
  * comparaLaData({ oferte, legare, situatii, modificari, data }) → { data, articole, liste, totaluri, probleme, complet }
  *   oferte      = rezultatele ofertaDinRanduri / parseOfertaDoclib;
  *   legare      = rezultatul legaJurnalOferta;
- *   situatii    = rezultatele parseSituatieF3 (cu `devize[].luna / an / linii`, `complet`, `probleme`), opțional cu `eticheta`;
+ *   situatii    = rezultatele parseSituatieF3 (cu `devize[].luna / an / linii`, `complet`, `probleme`), opțional cu `eticheta`; o linie cu
+ *                 `cheie` (situațiile confirmate în ERP) se leagă direct pe cheia articolului, dacă ea există în ofertă;
  *   modificari  = null (revizuit din coloanele jurnalului) SAU [{ cheie | (obiect_cod, deviz_cod, cod, nr), cantitate (cu semn: NR −, NCS +),
  *                 tip: 'NR' | 'NCS' | 'AA', um (opțional; lipsă = UM-ul ofertei) }] din ERP (tablou gol = ERP-ul spune că nu sunt modificări);
  *   data        = 'AAAA-LL-ZZ'.
@@ -248,7 +249,8 @@ export function comparaLaData({ oferte, legare, situatii = [], modificari = null
         // orice linie se leagă (și cele marcate „diverse” / „os” de cititorul F3 după denumire): cu articol în ofertă = decontat; fără = listată
         const tip = l.tip_rand && l.tip_rand !== 'articol' ? l.tip_rand : null
         const nelegat = motiv => decontat_nelegat.push({ situatie: et, deviz_cod: l.deviz_cod, nr: l.nr, cod: l.cod, um: l.um, cantitate: l.cantitate, tip_rand: l.tip_rand ?? null, motiv })
-        const g = gaseste(l.obiect_cod, l.deviz_cod, l.cod, l.nr)
+        // linia care poartă deja cheia articolului din bază (situațiile confirmate în ERP) se leagă direct pe ea; altfel după obiect / deviz / cod
+        const g = l.cheie && peCheie.has(l.cheie) ? { x: peCheie.get(l.cheie) } : gaseste(l.obiect_cod, l.deviz_cod, l.cod, l.nr)
         // linia există, dar nu se poate aduna: fiecare articol pe care l-ar putea privi devine incert (altfel ar părea nedecontat, L18)
         const inPerioada = !d.luna || !d.an || sfarsitLuna(d.an, d.luna) <= data
         const marcheaza = (xs, motiv) => { if (inPerioada) for (const x of xs) adauga(decIncert, x.a.cheie, `${et}: ${motiv}`) }

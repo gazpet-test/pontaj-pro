@@ -1,0 +1,521 @@
+// Proba LOCALĂ a migrării 20270402a (Rest de decontat: jurnalul de șantier + oferta Doclib pe devize) pe PGlite — NU atinge nicio bază reală.
+// Baza: scheletul 20270105a (rolurile Supabase, privilegiile implicite ALL, auth.uid() din claim, lanțul 20261209a VERBATIM, stub-urile porților)
+// + migrarea 20270105a aplicată ca de runner (plafonul de 15 s, marcajele, tabelul ag_ina_* al pasului L15 „înainte”) + date SINTETICE.
+// Conturile: owner; editor (modulul executie_rest_decontat, editor); viewer (același modul, viewer = doar citire); mp (MP-ul lucrării 1, fără
+// modul); restrans (editor pe modul, dar restrâns la lucrarea 2); strain (fără modul).
+// Secțiuni (--sectiune t0,t1,t2,t3,t4,t5,t6; implicit toate):
+//   t0  aplicarea: refuzurile (fără marcaj, fără 20270105a, lanțul schimbat), aplicarea, reaplicarea refuzată, blocurile comune cu revenirea
+//   t1  jurnalul: drepturile, confirmarea, idempotența, cheia cu alt conținut, același fișier, CAS, mai vechi, diferențele din trecut (și paritatea
+//       cu diferenteTrecut din ecran), potrivirea slabă, citirea incompletă, zilele declarate, celulele invalide, scrierile directe, sursele
+//   t2  oferta Doclib: lotul pe un obiect (liniile prin RPC-ul bazei + devizele), idempotența, amprenta lotului, liniile fără deviz, acceptul cu
+//       motiv, factorul, înlocuirea, sursele (devizele doar cât liniile lotului sunt în bază)
+//   t3  volumul: 5.000 de articole / 10.000 de celule într-un apel
+//   t4  revenirea: refuz cu date / fără marcaj / cu o funcție schimbată; pe baza goală: catalogul identic cu cel dinainte; re-aplicarea
+//   t5  MUTANȚI (fiecare TREBUIE prins de postcondiții sau de comportament)
+//   t6  proba clonei (supabase/tests/20270402a_…_clona.sql) cu constrângerile producției + mutanți de drept pe care proba clonei trebuie să-i pice
+// Rulare (din rădăcina repo-ului): node supabase/tests/pglite/20270402a_executie_jurnal_santier_local.mjs [--amprente]
+//   PGLITE_DIR=<folder cu node_modules/@electric-sql/pglite> (implicit .tmp/pglite). --amprente tipărește constantele calculate.
+import { readFileSync, existsSync } from 'node:fs'
+import { dirname, resolve, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { randomUUID, randomBytes, createHash } from 'node:crypto'
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+const arg = n => { const i = process.argv.indexOf(n); return i >= 0 ? process.argv[i + 1] : null }
+const PGLITE_DIR = arg('--pglite') ? resolve(arg('--pglite')) : process.env.PGLITE_DIR ? resolve(process.env.PGLITE_DIR) : join(ROOT, '.tmp/pglite')
+const { PGlite } = await import(pathToFileURL(join(PGLITE_DIR, 'node_modules/@electric-sql/pglite/dist/index.js')).href)
+const { diferenteTrecut, zileJurnal, potrivireCod } = await import(pathToFileURL(join(ROOT, 'src/restDecontat/jurnalEcranLogica.js')).href)
+const citeste = rel => readFileSync(join(ROOT, rel), 'utf8').replace(/\r/g, '')
+const A = '20270105a_executie_rest_decontat'
+const NUME = '20270402a_executie_jurnal_santier', NUME_REV = NUME + '_ROLLBACK'
+const MIG_A = citeste(`supabase/migrations/${A}.sql`), SCHELET = citeste(`supabase/tests/${A}_schelet.sql`)
+const MIG = citeste(`supabase/migrations/${NUME}.sql`)
+const REV = existsSync(join(ROOT, `supabase/revenire/${NUME_REV}.sql`)) ? citeste(`supabase/revenire/${NUME_REV}.sql`) : ''
+const SECTIUNI = (arg('--sectiune') || 't0,t1,t2,t3,t4,t5,t6').split(',')
+const ruleaza = s => SECTIUNI.includes(s)
+const AMPRENTE = process.argv.includes('--amprente')
+
+let esec = 0, nrOk = 0
+let ultimaEroare = null // --depanare: la o verificare picată se afișează ultima eroare a unui apel
+const ok = (cond, msg) => {
+  if (cond) { nrOk++; console.log('  OK  ' + msg) } else {
+    esec++; console.log('  NU  ' + msg)
+    if (process.argv.includes('--depanare') && ultimaEroare) console.log('      ultima eroare: ' + JSON.stringify(ultimaEroare).slice(0, 400))
+  }
+}
+const sha = s => createHash('sha256').update(s).digest('hex')
+
+// runner-ul: 20270105a cere plafonul de 15 s pus înainte de BEGIN + marcajele + tabelul temporar ag_ina_* creat în aceeași tranzacție
+async function caRunner(db, nume, text, { marcaj = true, plafon = false } = {}) {
+  const jurnal = []
+  const ina = plafon ? `CREATE TEMP TABLE ag_ina_${randomBytes(8).toString('hex')} (x int) ON COMMIT DROP;` : ''
+  try {
+    await db.exec('RESET ROLE')
+    if (plafon) await db.exec('SET transaction_timeout = 15000')
+    await db.exec(`BEGIN ISOLATION LEVEL READ COMMITTED; ${marcaj ? `SELECT set_config('gazpet.livrare_migrare', '${nume}:' || txid_current(), true);` : ''}
+      ${plafon ? `SELECT set_config('gazpet.plafon_tranzactie', '15000:' || txid_current(), true);` : ''} ${ina}`)
+    await db.exec(text, { onNotice: n => jurnal.push(n.message) })
+    await db.exec('COMMIT')
+  } catch (e) { try { await db.exec('ROLLBACK') } catch { /* deja anulată */ } e.jurnal = jurnal; throw e } finally { if (plafon) await db.exec('SET transaction_timeout = 0') }
+  return jurnal
+}
+const aplicaMig = (db, text = MIG, o) => caRunner(db, NUME, text, o)
+const revino = (db, text = REV, o) => caRunner(db, NUME_REV, text, o)
+const eroare = async p => { try { await p; return null } catch (e) { return e.message } }
+const q1 = async (db, sql, p) => { await db.exec('RESET ROLE'); return (await db.query(sql, p)).rows[0] }
+const val = async (db, sql, p) => { const r = await q1(db, sql, p); return r ? Object.values(r)[0] : undefined }
+async function caRol(db, rol, u, sql, params) {
+  await db.exec(`RESET ROLE; BEGIN; ${rol ? `SET LOCAL ROLE ${rol};` : ''}`)
+  if (u) await db.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [u])
+  try { const r = await db.query(sql, params); await db.exec('COMMIT'); ultimaEroare = null; return { rows: r.rows, n: r.affectedRows } }
+  catch (e) {
+    await db.exec('ROLLBACK')
+    ultimaEroare = { err: e.code || 'X', msg: e.message, hint: e.hint, detail: e.detail }
+    return { ...ultimaEroare }
+  }
+}
+const rpc = async (db, u, expr, params, rol = 'authenticated') => {
+  const x = await caRol(db, rol, u, `SELECT ${expr} AS r`, params)
+  return x.err ? x : { r: x.rows[0].r }
+}
+const stare = (db, u, p) => rpc(db, u, 'public.fn_executie_jurnal_stare($1::bigint)', [p])
+const surse = (db, u, p) => rpc(db, u, 'public.fn_executie_jurnal_surse($1::bigint)', [p])
+const confirma = (db, u, p, cheie, activa, date, rol) => rpc(db, u, 'public.fn_executie_jurnal_confirma($1::bigint, $2::uuid, $3::bigint, $4::jsonb)',
+  [p, cheie, activa, JSON.stringify(date)], rol)
+const oferta = (db, u, p, lot, rol) => rpc(db, u, 'public.fn_executie_jurnal_oferta_confirma($1::bigint, $2::text, $3::jsonb, $4::jsonb, $5::boolean, $6::text)',
+  [p, lot.amprenta, JSON.stringify(lot.linii), JSON.stringify(lot.devize), lot.inlocuieste ?? false, lot.motiv ?? null], rol)
+
+const uid = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+const U = { owner: uid(1), editor: uid(2), viewer: uid(3), mp: uid(4), restrans: uid(5), strain: uid(6) }
+const DATE = `
+INSERT INTO public.employees (id, name) VALUES (11, 'MP TEST'), (12, 'ALT TEST');
+INSERT INTO public.profiles (id, name, is_owner, employee_id) VALUES
+  ('${U.owner}', 'OWNER T', true, NULL), ('${U.editor}', 'EDITOR T', false, NULL), ('${U.viewer}', 'VIEWER T', false, NULL),
+  ('${U.mp}', 'MP T', false, 11), ('${U.restrans}', 'RESTRANS T', false, 12), ('${U.strain}', 'STRAIN T', false, NULL);
+INSERT INTO public.user_module_access (profile_id, module, access_level) VALUES
+  ('${U.editor}', 'executie_rest_decontat', 'editor'), ('${U.viewer}', 'executie_rest_decontat', 'viewer'),
+  ('${U.restrans}', 'executie_rest_decontat', 'editor'), ('${U.strain}', 'executie', 'editor');
+INSERT INTO public.executie_proiecte (id, cod_intern, nume, mp_employee_id) VALUES (1, 'TEST-A', 'LUCRARE TEST A', 11), (2, 'TEST-B', 'LUCRARE TEST B', NULL);
+INSERT INTO public.executie_acces_proiect (profile_id, proiect_id, nivel) VALUES ('${U.restrans}', 2, 'editor');`
+
+// lanțul și corpurile: amprentele calculate din catalog (pentru --amprente și pentru textul migrării fără constante)
+const LANT = ['fn_rest_decontat_drept(bigint, text)', 'fn_rest_decontat_confirma_baza(bigint, text, bigint, bigint, text, text, text, jsonb, boolean)',
+  'fn_rest_decontat_baza_proiect(bigint)', 'fn_rest_decontat_obiect_confirmat(bigint, text)', 'fn_rest_decontat_cheie(text, text, text, text)']
+const ETICHETE_LANT = ['AMPRENTA_DREPT', 'AMPRENTA_CONFIRMA_BAZA', 'AMPRENTA_BAZA_PROIECT', 'AMPRENTA_OBIECT_CONFIRMAT', 'AMPRENTA_CHEIE']
+const md5fn = (db, s) => val(db, `SELECT md5(replace(p.prosrc, chr(13), '')) FROM pg_proc p WHERE p.oid = to_regprocedure($1)`, ['public.' + s])
+
+// PGlite (PG17, un singur proces) are pg_backend_pid() = 0 și pg_locks fără pid: verificarea „tabelul ag_ina_* e ținut de ACEST proces” din
+// garda lui 20270105a nu se poate îndeplini aici → DOAR în probă condiția pe pid e scoasă (20270105a e precondiție, nu obiectul testului;
+// restul gărzii ei rămâne: plafonul, marcajele, tabelul creat în aceeași tranzacție)
+const MIG_A_LOCAL = (() => {
+  const din = '                    AND (SELECT count(*) FROM pg_locks l WHERE l.relation = c.oid AND l.pid = pg_backend_pid() AND l.granted) > 0) THEN'
+  if (MIG_A.split(din).length !== 2) throw new Error('garda L15 din 20270105a s-a schimbat: proba trebuie actualizată')
+  return MIG_A.split(din).join('                    ) THEN')
+})()
+async function bazaA() {
+  const db = await PGlite.create()
+  await db.exec(SCHELET)
+  await caRunner(db, A, MIG_A_LOCAL, { plafon: true })
+  await db.exec(DATE)
+  return db
+}
+// catalogul (pentru „revenirea lasă starea identică”)
+const CATALOG = db => val(db, `SELECT md5(jsonb_build_object(
+  'col', (SELECT string_agg(c.relname || '.' || a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY c.relname, a.attnum)
+          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relnamespace = 'public'::regnamespace AND a.attnum > 0 AND NOT a.attisdropped),
+  'acl', (SELECT string_agg(c.relname || '=' || coalesce(c.relacl::text, '-') || '/' || c.relrowsecurity, ',' ORDER BY c.relname) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace),
+  'fn', (SELECT string_agg(p.oid::regprocedure::text || ':' || md5(p.prosrc) || ':' || coalesce(p.proacl::text, '-') || ':' || p.prosecdef, ',' ORDER BY p.oid::regprocedure::text) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace),
+  'pol', (SELECT string_agg(p.polrelid::regclass::text || '.' || p.polname || ':' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-'), ',' ORDER BY p.polname) FROM pg_policy p),
+  'trg', (SELECT string_agg(t.tgname, ',' ORDER BY t.tgname) FROM pg_trigger t),
+  'con', (SELECT string_agg(k.conname, ',' ORDER BY k.conname) FROM pg_constraint k WHERE k.connamespace = 'public'::regnamespace))::text) AS c`)
+
+function mutant(text, lista) {
+  let t = text
+  for (const [din, in_] of lista) {
+    if (!t.includes(din)) throw new Error('mutantul nu găsește textul: ' + din.slice(0, 90))
+    if (t.split(din).length !== 2) throw new Error('mutantul găsește textul de mai multe ori: ' + din.slice(0, 90))
+    t = t.split(din).join(in_)
+  }
+  return t
+}
+
+// ── datele sintetice ale jurnalului ──
+const articol = (rand, cod, zile, extra = {}) => ({
+  cheie_jurnal: `1|D01|${cod}|${extra.aparitie || 1}`, rand, grup: 1, obiect_text: 'TRONSON 1', obiect_nr: 1, stadiu_text: 'D01 Terasamente', deviz_cod: 'D01',
+  capitol: null, pozitie: rand, cod, faza: null, denumire: 'Articol ' + cod, um: 'MC', cantitate_oferta: 100, nr_renuntare: null, ncs: null, revizuit: null,
+  realizat_excel: null, context_incert: false, incert: [], necitite: {}, zile, ...extra,
+})
+function jurnal(arts, extra = {}) {
+  const { sare = '', ...rest } = extra // „sare” schimbă doar amprenta fișierului, nu intră în cerere
+  const z = zileJurnal(arts)
+  const baza = { fisier_nume: 'jurnal_test.xlsx', versiune_cititor: 'jurnal-santier-1', data_raport: '2026-10-31', complet: true, probleme: 0, acceptari: {}, articole: arts }
+  const d = { ...baza, prima_zi: z.prima_zi, ultima_zi: z.ultima_zi, ...rest }
+  return { ...d, amprenta: rest.amprenta || sha(JSON.stringify(arts) + sare) }
+}
+const ART1 = [articol(1, 'TSA01A1', [['2026-10-01', 10], ['2026-10-02', 5]]), articol(2, 'GC01', [['2026-10-03', 100]]), articol(3, 'XYZ99', [['2026-10-04', 1]])]
+
+// ── oferta Doclib sintetică: un obiect, două devize ──
+function lotOferta({ obiect = '0001', devize = [['D01', 3], ['D02', 2]], complet = true, motiv = null, inlocuieste = false, sare = '' } = {}) {
+  const linii = [], dv = []
+  for (const [deviz, n] of devize) {
+    let s = 0
+    for (let i = 1; i <= n; i++) {
+      const v = 100 * i
+      s += v
+      linii.push({ obiect_cod: obiect, obiect_nume: 'TRONSON ' + obiect, deviz_cod: deviz, deviz_nume: `4.1.1/${deviz.slice(-1)} Lucrari ${deviz}`, nr: String(i).padStart(3, '0'),
+        cod: i === 1 ? 'TSA01A1' : i === 2 ? 'GC01' : `ART${i}`, denumire: 'Articol ' + i, um: 'MC', cantitate: 10 * i, pret_unitar: 10, valoare: v, tip_rand: 'articol' })
+    }
+    const f = sha(`${obiect}/${deviz}/${sare}`)
+    dv.push({ obiect_cod: obiect, deviz_cod: deviz, deviz_nume: `4.1.1/${deviz.slice(-1)} Lucrari ${deviz}`, fisier_nume: `${deviz}.xls`, fisier_amprenta: f, articole: n,
+      valoare_articole: s, total_directe: s + 10, alte_directe: 10, indirecte: 20, profit: 30, total_general: s + 60, complet, probleme: complet ? 0 : 1 })
+  }
+  const amprenta = sha(dv.map(d => d.fisier_amprenta).sort().join('\n'))
+  return { amprenta, linii, devize: dv, motiv, inlocuieste }
+}
+
+async function main() {
+  // ── t0: aplicarea ──
+  let db = await bazaA()
+  const am = {}
+  for (let i = 0; i < LANT.length; i++) am[ETICHETE_LANT[i]] = await md5fn(db, LANT[i])
+  let MIGX = MIG
+  for (const [k, v] of Object.entries(am)) MIGX = MIGX.split(`'${k}'`).join(`'${v}'`)
+  let REVX = REV
+  for (const [k, v] of Object.entries(am)) REVX = REVX.split(`'${k}'`).join(`'${v}'`)
+  if (AMPRENTE) {
+    console.log('AMPRENTE LANT', JSON.stringify(am))
+    // constanta structurii (eticheta sau un md5 vechi) înlocuită cu una sigur greșită → mesajul postcondiției dă md5-ul real
+    const reStr = /(s := pg_temp\.structura_20270402a\(\);\n  IF md5\(s\) IS DISTINCT FROM ')([^']*)(')/
+    const MIGS = MIGX.replace(reStr, `$1${'0'.repeat(32)}$3`)
+    const e = await eroare(aplicaMig(db, MIGS))
+    const m = String(e || '').match(/structura jurnalului difera de cea revizuita \(md5 ([0-9a-f]{32})\)/)
+    console.log('STRUCTURA', m ? m[1] : 'necunoscuta: ' + e)
+    if (m) {
+      await aplicaMig(db, MIGS.replace(reStr, `$1${m[1]}$3`))
+      const fn = (await db.query(`SELECT p.oid::regprocedure::text AS s, md5(replace(p.prosrc, chr(13), '')) AS m FROM pg_proc p
+        WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'fn\\_executie\\_jurnal%' OR p.proname LIKE 'trg\\_executie\\_jurnal%') ORDER BY 1`)).rows
+      console.log('CORPURI\n' + fn.map(r => `      ('public.${r.s}', '${r.m}')`).join(',\n'))
+    }
+    return
+  }
+  if (ruleaza('t0')) {
+    console.log('t0 aplicarea')
+    ok(/AMPRENTA_|[0-9a-f]{32}/.test(MIG) && !/'AMPRENTA_(DREPT|CONFIRMA_BAZA|BAZA_PROIECT|OBIECT_CONFIRMAT|CHEIE|STRUCTURA)'/.test(MIG),
+      'migrarea are constantele calculate (nicio etichetă AMPRENTA_* rămasă)')
+    const bloc = (t, m) => { const a = t.indexOf(`-- >>> ${m}`), b = t.indexOf(`-- <<< ${m}`); return a < 0 || b < 0 ? null : t.slice(a, b) }
+    ok(REV && bloc(MIG, 'LANT_20270402a') === bloc(REV, 'LANT_20270402a') && bloc(MIG, 'STRUCTURA_20270402a') === bloc(REV, 'STRUCTURA_20270402a'),
+      'revenirea are blocurile LANT / STRUCTURA identice cu migrarea')
+    const sA = await PGlite.create(); await sA.exec(SCHELET)
+    const eA = String(await eroare(aplicaMig(sA)))
+    // refuzul vine din precondiția pe coloanele puse de 20270105a (primul lucru verificat) sau din lanț
+    ok(/lantul|difera|lipses/.test(eA), 'fără 20270105a: refuz (coloanele / lanțul lipsesc), nimic schimbat' + (/lantul|difera|lipses/.test(eA) ? '' : ': ' + eA))
+    ok(await val(sA, "SELECT to_regclass('public.executie_jurnal_versiune') IS NULL"), 'fără 20270105a: niciun tabel creat')
+    ok(/garda start invalida/.test(String(await eroare(aplicaMig(db, MIG, { marcaj: false })))), 'fără marcajul runner-ului: refuz')
+    // dreptul schimbat după 20270105a = lanțul refuză
+    await db.exec(`RESET ROLE; CREATE OR REPLACE FUNCTION public.fn_rest_decontat_drept(p_proiect bigint, p_nivel text) RETURNS boolean
+      LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $f$ SELECT true $f$`)
+    ok(/fn_rest_decontat_drept/.test(String(await eroare(aplicaMig(db)))), 'dreptul Rest de decontat schimbat: lanțul refuză aplicarea')
+    await db.close()
+    db = await bazaA()
+    const inainte = await CATALOG(db)
+    const j = await eroare(aplicaMig(db))
+    ok(j === null, 'aplicarea trece' + (j ? ': ' + j : ''))
+    ok(/reaplicare/.test(String(await eroare(aplicaMig(db)))), 'a doua aplicare: refuz (reaplicare)')
+    ok(await val(db, `SELECT count(*) FROM pg_proc WHERE proname LIKE 'fn\\_executie\\_jurnal%' OR proname LIKE 'trg\\_executie\\_jurnal%'`) == 9, '9 funcții')
+    globalThis.CATALOG_INAINTE = inainte
+  } else await aplicaMig(db)
+
+  // ── t1: jurnalul ──
+  if (ruleaza('t1')) {
+    console.log('t1 jurnalul')
+    // oferta proiectului 1 (pentru potrivire): codurile TSA01A1 / GC01 / ART3
+    const lot = lotOferta()
+    let x = await oferta(db, U.owner, 1, lot)
+    ok(x.r && x.r.deja === false, 'oferta proiectului 1 confirmată (pentru potrivire)' + (x.err ? ': ' + x.msg : ''))
+    // drepturile
+    x = await stare(db, U.strain, 1); ok(x.err === '42501', 'stare: fără modul = 42501')
+    x = await stare(db, U.restrans, 1); ok(x.err === '42501', 'stare: restrâns la alt proiect = 42501')
+    x = await stare(db, null, 1); ok(x.err === '42501', 'stare: fără identitate = 42501')
+    x = await surse(db, U.strain, 1); ok(x.err === '42501', 'surse: fără modul = 42501')
+    x = await surse(db, U.restrans, 1); ok(x.err === '42501', 'surse: restrâns la alt proiect = 42501')
+    x = await rpc(db, null, 'public.fn_executie_jurnal_stare(1)', [], 'anon'); ok(x.err === '42501', 'anon: fără EXECUTE (42501)')
+    x = await stare(db, U.viewer, 1); ok(x.r?.schema === 'jurnal1' && x.r.poate_confirma === false && x.r.jurnal_activ === null, 'stare: viewer vede, nu poate confirma')
+    x = await stare(db, U.mp, 1); ok(x.r?.poate_confirma === true, 'stare: MP-ul lucrării poate confirma')
+    const J1 = jurnal(ART1, { acceptari: { potrivire_motiv: null } })
+    x = await confirma(db, U.viewer, 1, randomUUID(), null, J1); ok(x.err === '42501', 'confirmare: viewer = 42501')
+    x = await confirma(db, U.restrans, 1, randomUUID(), null, J1); ok(x.err === '42501', 'confirmare: restrâns la alt proiect = 42501')
+    x = await confirma(db, U.editor, 1, randomUUID(), null, J1, 'anon'); ok(x.err === '42501', 'confirmare: anon = 42501')
+    // potrivire: 2 din 3 coduri în ofertă = 0,6667 ≥ 0,6 → fără motiv
+    const k1 = randomUUID()
+    x = await confirma(db, U.editor, 1, k1, null, J1)
+    ok(x.r && x.r.deja === false && x.r.celule === 4 && x.r.ultima_zi === '2026-10-04' && Number(x.r.potrivire) === 0.6667, 'prima versiune confirmată (4 celule, ultima zi, potrivire 0,6667)' + (x.err ? ': ' + x.msg : ''))
+    ok(Number(potrivireCod(ART1, lot.linii)) === 0.6667, 'paritate: potrivireCod din ecran = serverul')
+    const v1 = x.r?.id
+    x = await confirma(db, U.editor, 1, k1, null, J1); ok(x.r?.deja === true && x.r.id === v1, 'retrimitere identică (aceeași cheie) = deja, același id')
+    x = await confirma(db, U.editor, 1, k1, null, { ...J1, data_raport: '2026-10-30' }); ok(x.err === '23505' && x.hint === 'cheie_alt_continut', 'aceeași cheie, alt conținut = 23505')
+    x = await confirma(db, U.editor, 1, randomUUID(), v1, J1); ok(x.err === '23505' && x.hint === 'fisier_deja', 'același fișier, cheie nouă = 23505 fisier_deja')
+    x = await surse(db, U.viewer, 1)
+    ok(x.r?.jurnal?.id === v1 && x.r.jurnal.articole.length === 3 && JSON.stringify(x.r.jurnal.articole[0].zile) === '[["2026-10-01", 10], ["2026-10-02", 5]]'.replace(/ /g, '')
+      || JSON.stringify(x.r?.jurnal?.articole?.[0]?.zile) === JSON.stringify([['2026-10-01', 10], ['2026-10-02', 5]]), 'surse: jurnalul activ cu zilele')
+    ok(x.r?.oferta?.length === 5 && x.r.devize?.length === 2 && x.r.baza?.length === 5 && Array.isArray(x.r.situatii) && x.r.versiuni?.length === 1
+      && x.r.versiuni[0].confirmat_de === 'EDITOR T', 'surse: oferta, devizele, baza, situațiile, versiunile (cu numele celui care a confirmat)')
+    // CAS
+    const ART2 = ART1.map(a => ({ ...a, zile: a.cod === 'GC01' ? [['2026-10-03', 100], ['2026-10-10', 50]] : a.zile }))
+    const J2 = jurnal(ART2, { data_raport: '2026-11-15' })
+    x = await confirma(db, U.editor, 1, randomUUID(), null, J2); ok(x.err === 'PT409' && x.hint === 'conflict', 'CAS: versiunea activă văzută greșit = PT409 (HTTP 409)')
+    const k2 = randomUUID()
+    x = await confirma(db, U.editor, 1, k2, v1, J2)
+    ok(x.r?.deja === false && x.r.inlocuieste_id === v1 && x.r.diferente === 0, 'versiunea 2 (doar zile noi) fără acceptări' + (x.err ? ': ' + x.msg : ''))
+    const v2 = x.r?.id
+    ok(await val(db, `SELECT string_agg(id || ':' || activ, ',' ORDER BY id) FROM public.executie_jurnal_versiune`) === `${v1}:false,${v2}:true`, 'o singură versiune activă, istoricul rămâne')
+    // mai veche
+    const ART3 = ART1.map(a => ({ ...a, zile: a.zile.map(z => [z[0], z[1]]) }))
+    const J3 = jurnal(ART3, { data_raport: '2026-10-20', sare: 'v3' })
+    x = await confirma(db, U.editor, 1, randomUUID(), v2, J3); ok(x.err === '22023' && x.hint === 'mai_veche', 'versiune mai veche fără accept = refuz mai_veche')
+    // diferențe în trecut (GC01 pe 03.10: 100 → 90; TSA01A1 pe 02.10 șters) + paritate cu ecranul
+    const ART4 = ART2.map(a => ({ ...a, zile: a.cod === 'GC01' ? [['2026-10-03', 90], ['2026-10-10', 50], ['2026-10-12', 7]] : a.cod === 'TSA01A1' ? [['2026-10-01', 10]] : a.zile }))
+    const J4 = jurnal(ART4, { data_raport: '2026-11-20' })
+    const difEcran = diferenteTrecut(ART2, ART4, '2026-10-10')
+    x = await confirma(db, U.editor, 1, randomUUID(), v2, J4)
+    ok(x.err === '22023' && x.hint === 'diferente' && JSON.parse(x.detail).diferente === 2, 'diferențe în trecut fără accept = refuz cu numărul (2)')
+    ok(difEcran.length === 2, `paritate: diferenteTrecut din ecran = serverul (${difEcran.length})`)
+    x = await confirma(db, U.editor, 1, randomUUID(), v2, { ...J4, acceptari: { diferente: 1 } }); ok(x.hint === 'diferente', 'accept cu alt număr de diferențe = refuz')
+    x = await confirma(db, U.editor, 1, randomUUID(), v2, { ...J4, acceptari: { diferente: 2 } })
+    ok(x.r?.diferente === 2, 'accept cu numărul exact de diferențe = confirmat' + (x.err ? ': ' + x.msg : ''))
+    const v4 = x.r?.id
+    x = await confirma(db, U.editor, 1, randomUUID(), v4, { ...J3, acceptari: { mai_veche: true, diferente: 0 } })
+    const dif3 = diferenteTrecut(ART4, ART3, '2026-10-12')
+    ok(x.err === '22023' && x.hint === 'diferente' && JSON.parse(x.detail).diferente === dif3.length, `mai veche + diferențe: refuz pe diferențe, paritate (${dif3.length})`)
+    x = await confirma(db, U.editor, 1, randomUUID(), v4, { ...J3, acceptari: { mai_veche: true, diferente: dif3.length } })
+    ok(x.r?.mai_veche === true, 'mai veche cu accept explicit = confirmată' + (x.err ? ': ' + x.msg : ''))
+    const v5 = x.r?.id
+    // potrivire slabă (jurnal de la altă lucrare)
+    const STRAIN = [articol(1, 'AAA1', [['2026-12-01', 1]]), articol(2, 'BBB2', [['2026-12-02', 1]])]
+    x = await confirma(db, U.editor, 1, randomUUID(), v5, jurnal(STRAIN, { data_raport: '2026-12-31', acceptari: { diferente: 0 } }))
+    ok(x.hint === 'diferente' || x.hint === 'potrivire', 'jurnal străin: refuzat (diferențe / potrivire)')
+    const difS = diferenteTrecut(ART3, STRAIN, '2026-10-04')
+    x = await confirma(db, U.editor, 1, randomUUID(), v5, jurnal(STRAIN, { data_raport: '2026-12-31', acceptari: { diferente: difS.length } }))
+    ok(x.hint === 'potrivire' && JSON.parse(x.detail).potrivire === 0, 'potrivire 0 fără motiv = refuz potrivire')
+    x = await confirma(db, U.editor, 1, randomUUID(), v5, jurnal(STRAIN, { data_raport: '2026-12-31', acceptari: { diferente: difS.length, potrivire_motiv: '   ' } }))
+    ok(x.hint === 'potrivire', 'motiv gol = refuz potrivire')
+    // citire incompletă
+    x = await confirma(db, U.editor, 2, randomUUID(), null, jurnal(ART1, { complet: false, probleme: 2, acceptari: { potrivire_motiv: 'fara oferta' } }))
+    ok(x.hint === 'probleme', 'jurnal citit incomplet fără accept = refuz probleme')
+    x = await confirma(db, U.editor, 2, randomUUID(), null, jurnal(ART1, { complet: false, probleme: 2, acceptari: { potrivire_motiv: 'fara oferta' }, sare: 'p2' }))
+    ok(x.hint === 'probleme', '(idem, alt fișier)')
+    x = await confirma(db, U.editor, 2, randomUUID(), null, jurnal(ART1, { complet: false, probleme: 2, acceptari: { potrivire_motiv: 'proiect fara oferta incarcata', probleme: true } }))
+    ok(x.r?.deja === false && x.r.potrivire === null, 'proiect fără ofertă: potrivire necunoscută, confirmat doar cu motiv + accept probleme' + (x.err ? ': ' + x.msg : ''))
+    // zilele declarate / celulele invalide
+    x = await confirma(db, U.editor, 1, randomUUID(), v5, { ...jurnal(ART1, { sare: 'z' }), ultima_zi: '2026-10-05' }); ok(x.hint === 'zile_declarate', 'ultima zi declarată ≠ calculată = refuz')
+    x = await confirma(db, U.editor, 1, randomUUID(), v5, { ...jurnal([articol(1, 'TSA01A1', [['2026-02-30', 1]])]), prima_zi: '2026-03-01', ultima_zi: '2026-03-01' })
+    ok(x.hint === 'celula_forma', 'zi inexistentă (30 februarie) = refuz')
+    x = await confirma(db, U.editor, 1, randomUUID(), v5, jurnal([articol(1, 'TSA01A1', [['2026-10-01', 0]])])); ok(x.hint === 'celula_forma', 'cantitate 0 = refuz (zilele sunt nenule)')
+    x = await confirma(db, U.editor, 1, randomUUID(), v5, jurnal([articol(1, 'TSA01A1', [['2026-10-01', 1], ['2026-10-01', 2]])])); ok(x.hint === 'celula_dubla', 'aceeași zi de două ori = refuz')
+    x = await confirma(db, U.editor, 1, randomUUID(), v5, jurnal([articol(1, 'TSA01A1', [['2026-10-01', '1']])])); ok(x.hint === 'celula_forma', 'cantitate text = refuz (L17)')
+    x = await confirma(db, U.editor, 1, randomUUID(), v5, jurnal([articol(1, 'TSA01A1', [], { parola: 'x' })])); ok(x.hint === 'articol_forma', 'câmp necunoscut pe articol = refuz')
+    x = await confirma(db, U.editor, 1, randomUUID(), v5, jurnal([articol(1, 'TSA01A1', []), articol(1, 'GC01', [])])); ok(x.hint === 'articol_dublu', 'același rând de două ori = refuz')
+    x = await confirma(db, U.editor, 1, randomUUID(), v5, { ...jurnal(ART1, { sare: 'q' }), confirmat_de: U.owner }); ok(x.hint === 'parametri', 'identitatea nu vine din parametri (cheie necunoscută = refuz)')
+    // scrierile directe
+    for (const [t, sql] of [['versiune', `UPDATE public.executie_jurnal_versiune SET activ = false`], ['cantitate', `DELETE FROM public.executie_jurnal_cantitate`],
+      ['lot', `INSERT INTO public.executie_oferta_lot (proiect_id, obiect_k, amprenta, continut_md5, devize, linii, incomplet, inlocuieste, confirmat_de) VALUES (1, 'X', '${'0'.repeat(64)}', '${'0'.repeat(32)}', 1, 1, false, false, '${U.owner}')`]]) {
+      x = await caRol(db, 'authenticated', U.owner, sql); ok(x.err === '42501', `scriere directă ca authenticated (owner) pe ${t}: refuz (${x.err})`)
+    }
+    x = await caRol(db, null, null, `UPDATE public.executie_jurnal_versiune SET fisier_nume = 'x'`); ok(x.hint === 'doar_rpc', 'operator fără marcaj: UPDATE refuzat de gardă')
+    x = await caRol(db, null, null, `DELETE FROM public.executie_jurnal_versiune`); ok(x.hint === 'fara_stergere', 'operator: DELETE refuzat de gardă')
+    x = await caRol(db, null, null, `TRUNCATE public.executie_jurnal_cantitate`); ok(x.err && /nu se sterg/.test(x.msg), 'operator: TRUNCATE refuzat de gardă')
+    x = await caRol(db, null, null, `UPDATE public.executie_jurnal_versiune v SET fisier_nume = 'x'
+      FROM (SELECT set_config('gazpet.executie_jurnal_scriere', 'jurnal:' || txid_current(), true) AS m) s WHERE v.activ AND s.m IS NOT NULL`)
+    ok(x.hint === 'doar_retragere', 'cu marcaj: UPDATE doar pe activ → inactiv (altă coloană = refuz)')
+    // RLS: viewer vede proiectul 1, strain nu
+    x = await caRol(db, 'authenticated', U.viewer, 'SELECT count(*)::int AS n FROM public.executie_jurnal_cantitate'); ok(x.rows?.[0]?.n > 0, 'RLS: viewer citește cantitățile proiectului')
+    x = await caRol(db, 'authenticated', U.strain, 'SELECT (SELECT count(*) FROM public.executie_jurnal_versiune)::int + (SELECT count(*) FROM public.executie_jurnal_cantitate)::int AS n')
+    ok(x.rows?.[0]?.n === 0, 'RLS: fără drept = niciun rând')
+    x = await caRol(db, 'authenticated', U.restrans, 'SELECT count(*)::int AS n FROM public.executie_jurnal_versiune WHERE proiect_id = 1'); ok(x.rows?.[0]?.n === 0, 'RLS: restrâns la alt proiect = niciun rând')
+  }
+
+  // ── t2: oferta Doclib ──
+  if (ruleaza('t2')) {
+    console.log('t2 oferta Doclib')
+    const L = lotOferta({ obiect: '0002' })
+    let x = await oferta(db, U.viewer, 1, L); ok(x.err === '42501', 'viewer: refuz')
+    x = await oferta(db, U.editor, 1, { ...L, amprenta: sha('altceva') }); ok(x.hint === 'amprenta_lot', 'amprenta lotului ≠ fișierele declarate = refuz')
+    x = await oferta(db, U.editor, 1, { ...L, linii: [...L.linii, { ...L.linii[0], deviz_cod: 'D09', nr: '009' }] }); ok(x.hint === 'linii_fara_deviz', 'linie fără deviz declarat = refuz')
+    x = await oferta(db, U.editor, 1, { ...L, devize: L.devize.map((d, i) => i ? d : { ...d, valoare_articole: d.valoare_articole + 5 }) }); ok(x.hint === 'deviz_linii', 'suma liniilor ≠ devizul = refuz')
+    x = await oferta(db, U.editor, 1, { ...L, devize: L.devize.map(d => ({ ...d, total_general: '999' })) }); ok(x.hint === 'devize_forma', 'total ca text = refuz (L17)')
+    const L2 = lotOferta({ obiect: '0002' }); L2.linii = [...L2.linii, ...lotOferta({ obiect: '0003', devize: [['D01', 1]] }).linii]
+    x = await oferta(db, U.editor, 1, L2); ok(x.hint === 'deviz_linii' || x.hint === 'un_obiect', 'două obiecte într-un apel = refuz')
+    const LI = lotOferta({ obiect: '0002', complet: false, sare: 'inc' })
+    x = await oferta(db, U.editor, 1, LI); ok(x.hint === 'incomplet_fara_motiv', 'deviz incomplet fără motiv = refuz')
+    x = await oferta(db, U.editor, 1, L)
+    ok(x.r?.deja === false && x.r.devize === 2 && x.r.baza?.inserate === 5, 'lotul obiectului 0002 confirmat (5 linii prin RPC-ul bazei, 2 devize)' + (x.err ? ': ' + x.msg : ''))
+    const fac = await val(db, `SELECT string_agg(deviz_cod || '=' || factor, ',' ORDER BY deviz_cod) FROM public.executie_oferta_deviz WHERE obiect_cod = '0002'`)
+    ok(fac === 'D01=1.100000,D02=1.200000', 'factorul = total general / suma articolelor (D01 660/600, D02 360/300): ' + fac)
+    ok(await val(db, `SELECT count(*) FROM public.proiect_articole WHERE proiect_id = 1 AND fisier_amprenta = $1 AND activ`, [L.amprenta]) == 5, 'liniile în bază cu amprenta lotului')
+    x = await oferta(db, U.editor, 1, L); ok(x.r?.deja === true, 'retrimitere identică = deja')
+    x = await oferta(db, U.editor, 1, { ...L, motiv: 'alt motiv' }); ok(x.hint === 'lot_alt_continut', 'aceeași amprentă, alt conținut = 23505')
+    const LR = lotOferta({ obiect: '0002', sare: 'r2', devize: [['D01', 2]] })
+    x = await oferta(db, U.editor, 1, LR); ok(x.err === '23505', 'reconfirmarea obiectului fără „înlocuiește” = refuzată de RPC-ul bazei')
+    x = await oferta(db, U.editor, 1, { ...LR, inlocuieste: true })
+    ok(x.r?.deja === false && x.r.baza?.inlocuite === 5, 'reconfirmarea cu „înlocuiește”: 5 rânduri mutate în istoric' + (x.err ? ': ' + x.msg : ''))
+    ok(await val(db, `SELECT string_agg(l.activ::text || '/' || l.devize, ',' ORDER BY l.id) FROM public.executie_oferta_lot l WHERE obiect_k = public.fn_rest_decontat_cheie('0002', NULL, NULL, NULL)`) === 'false/2,true/1', 'lotul vechi retras, cel nou activ')
+    const LI2 = lotOferta({ obiect: '0003', complet: false, motiv: 'Devizul D02 are o diferenta de rotunjire acceptata', sare: 'i2' })
+    x = await oferta(db, U.editor, 1, LI2)
+    ok(x.r?.incomplet === true && await val(db, `SELECT factor IS NULL FROM public.executie_oferta_deviz WHERE obiect_cod = '0003' LIMIT 1`), 'incomplet cu motiv = confirmat, fără factor')
+    x = await surse(db, U.viewer, 1)
+    ok(x.r?.devize?.filter(d => d.obiect_cod === '0002').length === 1 && x.r.devize.some(d => d.obiect_cod === '0003' && d.incomplet_acceptat === true), 'surse: devizele loturilor active')
+    // obiectul reconfirmat direct prin RPC-ul bazei (fără lot): totalurile vechi nu mai apar
+    const LD = lotOferta({ obiect: '0003', sare: 'direct', devize: [['D01', 1]] })
+    x = await rpc(db, U.editor, `public.fn_rest_decontat_confirma_baza(1, 'contract_initial', NULL, NULL, 'lista_completa', NULL, $1, $2::jsonb, true)`, [LD.amprenta, JSON.stringify(LD.linii)])
+    ok(!x.err, 'obiectul 0003 reconfirmat direct (calea bazei)' + (x.err ? ': ' + x.msg : ''))
+    x = await surse(db, U.viewer, 1)
+    ok(!x.r?.devize?.some(d => d.obiect_cod === '0003'), 'surse: devizele lotului 0003 nu mai apar (liniile lui nu mai sunt în bază)')
+  }
+
+  // ── t3: volumul ──
+  if (ruleaza('t3')) {
+    console.log('t3 volumul')
+    const arts = []
+    for (let i = 1; i <= 5000; i++) arts.push(articol(i, i % 3 ? 'TSA01A1' : 'GC01', i <= 2500 ? [['2026-11-01', 1], ['2026-11-02', 2], ['2026-11-03', 3], ['2026-11-04', 4]] : [], { cheie_jurnal: `v|${i}` }))
+    const t0 = Date.now()
+    const x = await confirma(db, U.owner, 2, randomUUID(), await val(db, 'SELECT id FROM public.executie_jurnal_versiune WHERE proiect_id = 2 AND activ'),
+      jurnal(arts, { acceptari: { potrivire_motiv: 'test volum', diferente: null } }))
+    const dt = Date.now() - t0
+    const dif = x.hint === 'diferente' ? JSON.parse(x.detail).diferente : null
+    const y = dif == null ? x : await confirma(db, U.owner, 2, randomUUID(), await val(db, 'SELECT id FROM public.executie_jurnal_versiune WHERE proiect_id = 2 AND activ'),
+      jurnal(arts, { acceptari: { potrivire_motiv: 'test volum', diferente: dif } }))
+    ok(y.r?.articole === 5000 && y.r.celule === 10000, `5.000 de articole / 10.000 de celule într-un apel (${dt} ms PGlite)` + (y.err ? ': ' + y.msg : ''))
+    const s = await surse(db, U.owner, 2)
+    ok(s.r?.jurnal?.articole?.length === 5000 && JSON.stringify(s.r).length < 4e6, `surse: 5.000 de articole într-un răspuns (${Math.round(JSON.stringify(s.r || {}).length / 1024)} KiB)`)
+    const arts2 = [...arts, articol(5001, 'X', [], { cheie_jurnal: 'v|5001' })]
+    const z = await confirma(db, U.owner, 2, randomUUID(), null, jurnal(arts2)); ok(z.hint === 'parametri', 'peste 5.000 de articole = refuz')
+  }
+
+  // ── t4: revenirea ──
+  if (ruleaza('t4')) {
+    console.log('t4 revenirea')
+    ok(/exista date confirmate/.test(String(await eroare(revino(db, REVX)))), 'revenirea cu date = refuz, nimic schimbat')
+    ok(await val(db, `SELECT to_regclass('public.executie_jurnal_versiune') IS NOT NULL`), '(tabelele rămân)')
+    await db.close()
+    const d2 = await bazaA()
+    const inainte = await CATALOG(d2)
+    await aplicaMig(d2)
+    ok(/garda start invalida/.test(String(await eroare(revino(d2, REVX, { marcaj: false })))), 'revenirea fără marcaj = refuz')
+    const d3 = await bazaA()
+    await aplicaMig(d3)
+    await d3.exec(`RESET ROLE; CREATE OR REPLACE FUNCTION public.fn_executie_jurnal_cod(p text) RETURNS text LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $fn$ SELECT upper(p) $fn$`)
+    ok(/fn_executie_jurnal_cod|nu e cea pusa/.test(String(await eroare(revino(d3, REVX)))), 'o funcție schimbată după migrare = revenirea refuză')
+    await d3.close(); await d2.close()
+    const d4 = await bazaA()
+    const c0 = await CATALOG(d4)
+    await aplicaMig(d4)
+    const e = await eroare(revino(d4, REVX))
+    ok(e === null, 'revenirea pe baza fără date trece' + (e ? ': ' + e : ''))
+    ok(await CATALOG(d4) === c0 && c0 === inainte, 'după revenire: catalogul identic cu cel dinainte de migrare')
+    ok(await eroare(aplicaMig(d4)) === null, 're-aplicarea după revenire trece')
+    await d4.close()
+    db = await bazaA(); await aplicaMig(db)
+  }
+
+  // ── t5: mutanți ──
+  if (ruleaza('t5')) {
+    console.log('t5 mutanți')
+    const M = [
+      // DUPĂ revocările migrării (înaintea lor ar fi șters de REVOKE ALL și mutantul n-ar schimba nimic)
+      ['GRANT pe tabel pentru anon', [['-- ── 10. Postconditii', 'GRANT SELECT ON public.executie_oferta_lot TO anon;\n-- ── 10. Postconditii']], 'post'],
+      ['EXECUTE pe funcția de refuz pentru authenticated', [['GRANT EXECUTE ON FUNCTION public.fn_executie_jurnal_stare(bigint),', 'GRANT EXECUTE ON FUNCTION public.fn_executie_jurnal_refuz(text, text, text, jsonb), public.fn_executie_jurnal_stare(bigint),']], 'post'],
+      ['politica de citire deschisă', [["CREATE POLICY executie_jurnal_versiune_citire ON public.executie_jurnal_versiune FOR SELECT TO authenticated\n  USING (fn_rest_decontat_drept(proiect_id, 'citire'::text));", 'CREATE POLICY executie_jurnal_versiune_citire ON public.executie_jurnal_versiune FOR SELECT TO authenticated\n  USING (true);']], 'post'],
+      ['trigger-ul de gardă scos', [['CREATE TRIGGER executie_jurnal_cantitate_garda BEFORE INSERT OR UPDATE OR DELETE ON public.executie_jurnal_cantitate FOR EACH ROW EXECUTE FUNCTION public.trg_executie_jurnal_garda();\n', '']], 'post'],
+      ['lock_timeout scos de pe confirmare', [["LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '5s' AS $fn$\nDECLARE\n  v_uid uuid := auth.uid(); v_md5 text; v_ex record;", "LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $fn$\nDECLARE\n  v_uid uuid := auth.uid(); v_md5 text; v_ex record;"]], 'post'],
+    ]
+    for (const [nume, lista, tip] of M) {
+      const d = await bazaA()
+      let e
+      try { e = await eroare(aplicaMig(d, mutant(MIG, lista))) } catch (x) { e = 'mutant invalid: ' + x.message }
+      ok(tip === 'post' ? /20270402a post|mutant invalid/.test(String(e)) && !/mutant invalid/.test(String(e)) : e !== null, `mutant „${nume}”: prins (${String(e).slice(0, 80)})`)
+      await d.close()
+    }
+    // mutanți de comportament (trec de postcondiții doar dacă amprenta structurii nu-i vede: corpul funcției nu intră în structură)
+    const B = [
+      ['CAS scos', [["  IF (CASE WHEN FOUND THEN v_act.id END) IS DISTINCT FROM p_activa_anterioara THEN", "  IF false THEN"]],
+        async d => { await confirma(d, U.owner, 1, randomUUID(), null, jurnal(ART1, { acceptari: { potrivire_motiv: 'm' } })); const x = await confirma(d, U.owner, 1, randomUUID(), null, jurnal(ART1, { sare: 'b', acceptari: { potrivire_motiv: 'm' } })); return x.hint === 'conflict' }],
+      ['dreptul reverificat scos', [["  IF NOT FOUND OR NOT public.fn_rest_decontat_drept(p_proiect, 'confirmare') THEN\n    PERFORM public.fn_executie_jurnal_refuz('42501', 'drept', 'proiectul nu exista sau nu ai drept sa confirmi jurnalul');", "  IF false THEN\n    PERFORM 1;"],
+        ["  IF NOT public.fn_rest_decontat_drept(p_proiect, 'confirmare') THEN\n    PERFORM public.fn_executie_jurnal_refuz('42501', 'drept', 'proiectul nu exista sau nu ai drept sa confirmi jurnalul');", "  IF false THEN\n    PERFORM 1;"]],
+        async d => (await confirma(d, U.viewer, 1, randomUUID(), null, jurnal(ART1, { acceptari: { potrivire_motiv: 'm' } }))).err === '42501'],
+      ['dreptul de citire scos din surse', [["DECLARE v jsonb;\nBEGIN\n  IF auth.uid() IS NULL OR NOT public.fn_rest_decontat_drept(p_proiect, 'citire') THEN", "DECLARE v jsonb;\nBEGIN\n  IF false THEN"]],
+        async d => (await surse(d, U.strain, 1)).err === '42501' && (await surse(d, U.restrans, 1)).err === '42501'],
+      ['pragul diferențelor de 0,0005 scos', [["abs(coalesce(n.cantitate, 0) - coalesce(o.cantitate, 0)) > 0.0005", "abs(coalesce(n.cantitate, 0) - coalesce(o.cantitate, 0)) > 1000"]],
+        async d => { const a = await confirma(d, U.owner, 1, randomUUID(), null, jurnal(ART1, { acceptari: { potrivire_motiv: 'm' } })); const x = await confirma(d, U.owner, 1, randomUUID(), a.r?.id, jurnal(ART1.map(q => ({ ...q, zile: q.zile.map(z => [z[0], z[1] + 1]) })), { acceptari: { potrivire_motiv: 'm' } })); return x.hint === 'diferente' }],
+    ]
+    for (const [nume, lista, prinde] of B) {
+      const d = await bazaA()
+      let prins
+      try {
+        const t = mutant(MIG, lista)
+        const e = await eroare(aplicaMig(d, t))
+        prins = e !== null ? 'post' : (await prinde(d)) ? null : 'comportament'
+        // testul comportamentului pe migrarea ORIGINALĂ trebuie să treacă (altfel mutantul e prins din motive greșite)
+        const d0 = await bazaA(); await aplicaMig(d0); const bun = await prinde(d0); await d0.close()
+        ok(prins !== null && bun, `mutant „${nume}”: prins (${prins}); pe migrarea originală testul trece (${bun})`)
+      } catch (x) { ok(false, `mutant „${nume}”: ${x.message}`) }
+      await d.close()
+    }
+  }
+
+  // ── t6: proba clonei (supabase/tests/…_clona.sql) pe PGlite, cu constrângerile producției doar în tranzacția ei; + mutanți de drept pe care
+  //    proba TREBUIE să-i pice (dacă trec, proba clonei nu dovedește nimic pe acel drept) ──
+  if (ruleaza('t6')) {
+    console.log('t6 proba clonei')
+    const CLONA = citeste(`supabase/tests/${NUME}_clona.sql`)
+    const CONSTR = citeste('scripts/pglite/fixturi/executie_constrangeri_productie.sql')
+    const m = /^BEGIN;/m.exec(CLONA)
+    const TEXT = CLONA.slice(0, m.index + 6) + '\n' + CONSTR + '\n' + CLONA.slice(m.index + 6)
+    const BLOCURI = ['fixturi ok', 't_catalog ok', 't_sesiune ok', 't_stare (1/6) ok', 't_stare (2/6) ok', 't_stare (3/6) ok', 't_stare (4/6) ok', 't_stare (5/6) ok',
+      't_stare (6/6) ok', 't_oferta (1/4) ok', 't_oferta (2/4) ok', 't_oferta (3/4) ok', 't_oferta (4/4) ok', 't_oferta (restrans viewer) ok', 't_jurnal (1/4) ok',
+      't_jurnal (2/4) ok', 't_jurnal (3/4) ok', 't_jurnal (4/4) ok', 't_citire (1/4) ok', 't_citire (2/4) ok', 't_citire (3/4) ok', 't_citire (4/4) ok',
+      't_fara_identitate ok', 't_anon_service (1/2) ok', 't_anon_service (2/2) ok', 't_scriere_directa (1/2) ok', 't_scriere_directa (2/2) ok']
+    // baza: scheletul + 20270105a + 20270402a, FĂRĂ datele sintetice ale celorlalte secțiuni (proba clonei își face fixturile)
+    const bazaClona = async (mig = MIG) => {
+      const d = await PGlite.create(); await d.exec(SCHELET); await caRunner(d, A, MIG_A_LOCAL, { plafon: true }); await aplicaMig(d, mig); return d
+    }
+    const ruleazaClona = async d => {
+      const j = []
+      try { await d.exec(TEXT, { onNotice: n => j.push(n.message) }); return { j, e: null } }
+      catch (e) { try { await d.exec('ROLLBACK') } catch { /* anulată */ } return { j, e: e.message } }
+    }
+    const d = await bazaClona()
+    const r = await ruleazaClona(d)
+    const lipsa = BLOCURI.filter(b => !r.j.some(x => x.startsWith(b)))
+    ok(r.e === null && lipsa.length === 0, `proba clonei: ${BLOCURI.length} blocuri ok` + (r.e ? ` — picată: ${r.e}` : '') + (lipsa.length ? ` — lipsă: ${lipsa.join(', ')}` : ''))
+    ok(await val(d, `SELECT (SELECT count(*) FROM public.executie_jurnal_versiune) + (SELECT count(*) FROM public.executie_oferta_lot) + (SELECT count(*) FROM public.employees WHERE id > 9200)`) == 0,
+      'proba clonei nu lasă nimic (ROLLBACK)')
+    await d.close()
+    // mutanții: postcondițiile migrării scoase (altfel refuză aplicarea), apoi dreptul slăbit → proba clonei trebuie să pice
+    const iPost = MIG.indexOf('-- ── 10. Postconditii')
+    const MUT = [
+      ['citirea pe surse cu dreptul de confirmare scos (viewer-ul nu mai citește)', ["  IF auth.uid() IS NULL OR NOT public.fn_rest_decontat_drept(p_proiect, 'citire') THEN\n    PERFORM public.fn_executie_jurnal_refuz('42501', 'drept', 'nu ai drept de citire pe Rest de decontat pentru acest proiect');\n  END IF;\n  WITH jv",
+        "  IF auth.uid() IS NULL OR NOT public.fn_rest_decontat_drept(p_proiect, 'confirmare') THEN\n    PERFORM public.fn_executie_jurnal_refuz('42501', 'drept', 'nu ai drept de citire pe Rest de decontat pentru acest proiect');\n  END IF;\n  WITH jv"]],
+      ['oferta confirmată cu dreptul de citire', ["  IF NOT FOUND OR NOT public.fn_rest_decontat_drept(p_proiect, 'confirmare') THEN\n    PERFORM public.fn_executie_jurnal_refuz('42501', 'drept', 'proiectul nu exista sau nu ai drept sa confirmi oferta');",
+        "  IF NOT FOUND OR NOT public.fn_rest_decontat_drept(p_proiect, 'citire') THEN\n    PERFORM public.fn_executie_jurnal_refuz('42501', 'drept', 'proiectul nu exista sau nu ai drept sa confirmi oferta');"],
+        ["  IF NOT public.fn_rest_decontat_drept(p_proiect, 'confirmare') THEN\n    PERFORM public.fn_executie_jurnal_refuz('42501', 'drept', 'proiectul nu exista sau nu ai drept sa confirmi oferta');",
+        "  IF NOT public.fn_rest_decontat_drept(p_proiect, 'citire') THEN\n    PERFORM public.fn_executie_jurnal_refuz('42501', 'drept', 'proiectul nu exista sau nu ai drept sa confirmi oferta');"]],
+      ['SELECT pe tabele pentru anon', ['  public.executie_jurnal_cantitate TO authenticated;\n', '  public.executie_jurnal_cantitate TO authenticated, anon;\n']],
+      ['politica cantităților fără drept', ["  USING (EXISTS (SELECT 1 FROM public.executie_jurnal_versiune v WHERE v.id = versiune_id AND fn_rest_decontat_drept(v.proiect_id, 'citire'::text)));",
+        '  USING (true);']],
+    ]
+    for (const [nume, ...lista] of MUT) {
+      let dm
+      try {
+        const t = mutant(MIG.slice(0, iPost), lista) + '\n'
+        dm = await bazaClona(t)
+        const x = await ruleazaClona(dm)
+        ok(x.e !== null, `t6 mutant „${nume}”: proba clonei pică` + (x.e ? ` (${x.e.slice(0, 120)})` : ' — NU a picat'))
+      } catch (e) { ok(false, `t6 mutant „${nume}”: ${e.message}`) }
+      if (dm) await dm.close()
+    }
+  }
+
+  await db.close()
+  console.log(`\n${nrOk} OK, ${esec} NU`)
+  process.exit(esec ? 1 : 0)
+}
+main().catch(e => { console.error(e); process.exit(2) })

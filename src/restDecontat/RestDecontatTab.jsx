@@ -14,6 +14,7 @@ import { citesteToate, SURSE_BAZA } from './incarcareLogica.js'
 import { totaluriProiect, semnalRisc, filtreazaArticole, grupePeObiect, grupeazaLipsuri, totalAjustari, nr0, PRAG_PROIECT_AVANSAT_PCT, PRAG_ARTICOL_SUB_PCT } from './tabLogica.js'
 import { aziBucuresti } from '../hrDeciziiUtil.js'
 import { useDreptRestDecontat } from './dreptRestDecontat.js'
+import JurnalSantierSectiune from './JurnalSantierSectiune.jsx'
 
 const G = { bg: '#0D1117', surface: '#161B22', card: '#1C2128', card2: '#21262D', text: '#E6EDF3', muted: '#8B949E', dim: '#6E7681',
   border: '#30363D', blue: '#58A6FF', green: '#2EA043', yellow: '#D29922', orange: '#F0883E', red: '#F85149', purple: '#A371F7' }
@@ -230,6 +231,9 @@ export default function RestDecontatTab({ proiectId, codProiect = null, proiect 
           {risc.length > 15 && <div style={{ fontSize: 11.5, color: G.dim }}>… încă {risc.length - 15} (filtrul „nedecontat deloc” / exportul le arată pe toate)</div>}
         </div>
       )}
+
+      {/* jurnalul de șantier + oferta Doclib + comparația (20270402a): nu apare deloc cât migrarea nu e aplicată */}
+      <JurnalSantierSectiune proiectId={pid} codProiect={codProiect} client={client} onSchimbat={() => setReload(x => x + 1)} />
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
         <select aria-label="obiectul" value={filtre.obiect} onChange={e => setF('obiect', e.target.value)} style={{ ...S.inp, minWidth: 200 }}>
